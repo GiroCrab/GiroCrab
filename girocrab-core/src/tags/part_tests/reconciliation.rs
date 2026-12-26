@@ -247,26 +247,27 @@ fn a_part_added_on_one_device_keeps_the_tag_edit_of_the_other() {
 }
 
 #[test]
-fn a_tag_edit_survives_the_part_it_was_made_on() {
-    // the other device replaced both parts at 200; this tag came after that
+fn deleting_a_part_wins_over_a_later_tag_edit_on_that_part() {
+    // Replace only the first part at 200. A later edit to the surviving part
+    // must still apply, without inheriting the deleted part's tag.
     let replace = format!(
-        "{RESIZE} UPDATE transaction_splits SET uuid='new-' || uuid WHERE transaction_id=70001;"
+        "{RESIZE} UPDATE transaction_splits SET uuid='new-first' WHERE transaction_id=70001 AND position=0;"
     );
     both_orders(
         &replace,
         |a, _| {
+            keep_first(a, a);
             a.set_part_tags(BOOKING, "first".into(), vec![TRIP, WORK])
                 .unwrap();
+            pin(a, "second", 300);
+            pin(a, "first", 400);
         },
         |v| {
-            check(
-                v,
-                [
-                    vec!["Sync-Arbeit", "Sync-Urlaub"],
-                    vec!["Sync-Arbeit", "Sync-Urlaub"],
-                ],
-                &[(TRIP, -10000), (WORK, -10000)],
-            )
+            assert_eq!(
+                v.list_transaction_splits(BOOKING).unwrap()[0].uuid,
+                "new-first"
+            );
+            check(v, [vec!["Sync-Urlaub"], vec![]], &[(TRIP, -6000)]);
         },
     );
 }

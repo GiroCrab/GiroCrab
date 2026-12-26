@@ -203,52 +203,37 @@ pub(crate) fn entry_tags(
 }
 
 /// Merges the tags of one booking on two devices for the parts `parts` it has afterwards
-/// (none: not split); the same result in either order. `splits_ms` is the stamp of these
-/// parts, `newest_ms` the newer of the two bookings' stamps. Returns the tag set, the booking's
-/// stamp and the parts' own stamps.
-///
-/// - Per part the newest edit wins; equal stamps: the larger set by value.
-/// - A newer edit of the whole booking, on a device where it was not split, goes to every part.
-/// - Tags of a part that is gone fall away with it, unless they were edited after the last
-///   edit of the parts (`splits_ms`): then every entry with an older stamp gets them. An entry
-///   edited later keeps its own set, or a tag removed there would come back with every merge.
+/// (none: not split). A removed part takes its tags with it, even if a peer edited
+/// them later. Only a whole-booking edit can reach every surviving part.
+/// Per part the newest edit wins; equal stamps: the larger set by value.
+/// `newest_ms` is the newer of the two bookings' stamps.
 pub(crate) fn merge_part_tags(
     a: &EntryTags,
     b: &EntryTags,
     parts: &[String],
-    splits_ms: i64,
     newest_ms: i64,
 ) -> (TagSet, i64, PartStamps) {
     let whole = [String::new()];
     let entries = if parts.is_empty() { &whole } else { parts };
-    let gone: Vec<_> = a
-        .iter()
-        .chain(b)
-        .filter(|(e, _)| !e.is_empty() && !parts.contains(e))
-        .map(|(_, state)| state)
-        .collect();
     let mut merged = EntryTags::new();
     for e in entries {
         let own = a.get(e).max(b.get(e));
         let of_whole = a.get("").max(b.get(""));
-        let (mut ms, mut set) = match (own, of_whole) {
+        let state = match (own, of_whole) {
             (Some(own), Some(all)) if all.0 > own.0 => all.clone(),
             (Some(own), _) => own.clone(),
             (None, Some(all)) => all.clone(),
-            // both sides' parts were dropped: the booking keeps the tags of all of them
+            // Neither allocation fit the corrected amount. There is no explicit
+            // deletion on either device, so keep the union on the booking.
             (None, None) => (
-                gone.iter().map(|g| g.0).max().unwrap_or(0),
-                gone.iter().flat_map(|g| g.1.iter().cloned()).collect(),
+                a.values().chain(b.values()).map(|g| g.0).max().unwrap_or(0),
+                a.values()
+                    .chain(b.values())
+                    .flat_map(|g| g.1.iter().cloned())
+                    .collect(),
             ),
         };
-        let floor = ms.max(splits_ms);
-        for (gone_ms, tags) in &gone {
-            if *gone_ms > floor && !tags.is_empty() {
-                ms = ms.max(*gone_ms);
-                set.extend(tags.iter().cloned());
-            }
-        }
-        merged.insert(e.clone(), (ms, set));
+        merged.insert(e.clone(), state);
     }
     // a booking without parts has only the one stamp, which must be that of its tags
     let tags_ms = match merged.get("") {

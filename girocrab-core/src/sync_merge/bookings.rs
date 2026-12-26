@@ -198,7 +198,6 @@ impl BookingFields {
             &entries(a),
             &entries(b),
             &parts(self),
-            self.splits_ms,
             a.tags_ms.max(b.tags_ms),
         );
     }
