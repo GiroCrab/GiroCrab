@@ -808,6 +808,8 @@ impl Vault {
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
         let lock = Self::acquire_lock(&path)?;
+        #[cfg(test)]
+        crate::test_support::start_from_template(&path, &key);
         // Default (SQLCipher 4 settings) first; if the key check fails, retry with
         // explicit compatibility modes for vaults written by older SQLCipher builds.
         // SQLCipher wants cipher_compatibility after the key, so it is set second.
