@@ -263,7 +263,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
         }
     }
 

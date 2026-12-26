@@ -123,6 +123,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         ConnectorKind::AlteLeipziger
         | ConnectorKind::Advanzia
         | ConnectorKind::Fnz
+        | ConnectorKind::Dab
         | ConnectorKind::Quirion
         | ConnectorKind::Sharinbox
         | ConnectorKind::EquatePlus

@@ -162,6 +162,7 @@ CONNECTOR_DOCS = {
     "bitpanda": ("Bitpanda", "Bitpanda"),
     "bwbank": ("BW-Bank Kreditkarte (Kartenservice online)", "BW-Bank"),
     "consorsbank": ("Consorsbank", "Consorsbank"),
+    "dab": ("DAB BNP Paribas", "DAB BNP Paribas"),
     "easybank": ("easybank (ehem. Barclays)", "easybank"),
     "equateplus": ("EquatePlus", "EquatePlus"),
     "ethereum": ("Ethereum-Adressen", "Ethereum"),

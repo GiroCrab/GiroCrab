@@ -234,8 +234,14 @@ pub(super) fn prepare(
     let mut choices = load(db, id)?;
     // A held-back account this fetch no longer delivers and that was never
     // stored (a card matched to another account since) is dropped.
+    let complete =
+        (data.accounts_complete && !data.accounts.is_empty()) || data.account_inventory.is_some();
     let mut stale = Vec::new();
-    for c in choices.iter().filter(|c| c.pending) {
+    // DAB captures one product at a time; omitted products remain selectable.
+    for c in choices
+        .iter()
+        .filter(|c| c.pending && (kind != ConnectorKind::Dab || !data.single_account || complete))
+    {
         let stored: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND external_ref=?2)",
             params![id, c.account_ref],
@@ -251,8 +257,6 @@ pub(super) fn prepare(
         }
     }
     choices.retain(|c| !stale.contains(&c.account_ref));
-    let complete =
-        (data.accounts_complete && !data.accounts.is_empty()) || data.account_inventory.is_some();
     let mut visible_deleted = HashSet::new();
     let mut stmt = db.prepare(
         "SELECT a.external_ref, a.deleted_ms, a.deleted_ms > c.created_ms
@@ -445,6 +449,13 @@ pub(super) fn hides_depot(db: &Connection, connection_id: i64) -> CoreResult<boo
     Ok(false)
 }
 
+/// Deferred browser captures retain the identity of the login that produced them.
+pub(crate) struct DeferredAccountFetch {
+    pub kind: ConnectorKind,
+    pub incarnation: Option<i64>,
+    pub data: FetchResult,
+}
+
 /// Retain only pending accounts for an immediate replay after the user chooses.
 pub(super) fn deferred(data: &FetchResult, pending: &HashSet<String>) -> FetchResult {
     let mut copy = data.clone();
@@ -511,6 +522,12 @@ impl Vault {
         connection_id: i64,
         enabled_refs: Vec<String>,
     ) -> CoreResult<()> {
+        // The lock precedes both vault and cache locks. A fresh DAB capture
+        // cannot commit between removing and replaying an older capture.
+        let _capture = self
+            .dab_capture_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut rows = self.connection_account_choices(connection_id)?;
         if enabled_refs
             .iter()
@@ -582,8 +599,40 @@ impl Vault {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&connection_id);
-        if let Some((kind, data)) = deferred {
-            super::store_fetch(&self, kind, connection_id, data)?;
+        let mut entries = deferred.into_iter().flatten();
+        while let Some(entry) = entries.next() {
+            if let Some(incarnation) = entry.incarnation {
+                let result = super::persist::store_dab_fetch_locked(
+                    &self,
+                    connection_id,
+                    incarnation,
+                    entry.data.clone(),
+                );
+                if let Err(error) = result {
+                    // Replay succeeded for the earlier entries, so keep only
+                    // the failed and unattempted captures of the live login.
+                    let db = self.db()?;
+                    let mut remaining = Vec::new();
+                    for entry in std::iter::once(entry).chain(entries) {
+                        if let Some(token) = entry.incarnation
+                            && super::dab::live_incarnation(&db, connection_id, token)?
+                        {
+                            remaining.push(entry);
+                        }
+                    }
+                    if !remaining.is_empty() {
+                        self.pending_account_fetches
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(connection_id)
+                            .or_default()
+                            .extend(remaining);
+                    }
+                    return Err(error);
+                }
+            } else {
+                super::store_fetch(&self, entry.kind, connection_id, entry.data)?;
+            }
         }
         self.checkpoint()?;
         Ok(())

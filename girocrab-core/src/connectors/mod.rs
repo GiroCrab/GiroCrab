@@ -35,6 +35,7 @@ pub mod bwbank;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
 pub(crate) mod consorsbank_archive;
+pub mod dab;
 pub mod demo;
 mod document_matching;
 pub(crate) mod document_resort;

@@ -112,6 +112,7 @@ pub enum ConnectorKind {
     LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    Dab,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
@@ -135,6 +136,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders => "amazon-orders",
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
+            ConnectorKind::Dab => "dab",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
             ConnectorKind::AxaShareplan => "axashareplan",
@@ -215,6 +217,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders,
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
+            ConnectorKind::Dab,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
             ConnectorKind::AxaShareplan,
