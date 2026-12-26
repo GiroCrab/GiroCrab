@@ -225,6 +225,7 @@ object VaultSnapshotMapper {
         openingBalanceCents = row.openingBalanceCents,
         openingBalanceDate = row.openingBalanceDate,
         balanceDerived = row.balanceDerived,
+        balanceUnknown = row.balanceUnknown,
         connector = row.connector?.let(::connector),
         userGroupUuid = row.userGroupUuid,
     )

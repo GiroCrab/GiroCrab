@@ -18,7 +18,9 @@ struct AccountCopyMenu: View {
             if let bic {
                 Button("BIC") { copyToPasteboard(bic) }
             }
-            Button("Kontostand") { copyToPasteboard(Money.clipboard(account.balanceCents)) }
+            if !account.balanceUnknown {
+                Button("Kontostand") { copyToPasteboard(Money.clipboard(account.balanceCents)) }
+            }
         }
     }
 
