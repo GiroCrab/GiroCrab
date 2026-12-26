@@ -328,5 +328,30 @@ final class BookingListScrollTests: XCTestCase {
             }
         }
     }
+
+    /// The repeated aims after a key end when the user scrolls: the list stays where the user takes it.
+    func test_scrolling_right_after_a_key_is_not_pulled_back() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        for _ in 0..<12 { model.moveSelection(1) }
+        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        let revealed = try offset()
+        for phase in [NSEvent.Phase.began, .changed, .changed, .ended] {
+            try list().scrollWheel(with: wheel(by: phase == .ended ? 0 : -150, phase: phase))
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let scrolled = try offset()
+        XCTAssertGreaterThan(scrolled, revealed + 300, "the user has scrolled")
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(try offset(), scrolled, accuracy: 1)
+    }
+
+    private func wheel(by pixels: Int32, phase: NSEvent.Phase) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                          wheel1: pixels, wheel2: 0, wheel3: 0))
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase == .began ? 1 : phase == .changed ? 2 : 4))
+        return try XCTUnwrap(NSEvent(cgEvent: event))
+    }
 }
 #endif
