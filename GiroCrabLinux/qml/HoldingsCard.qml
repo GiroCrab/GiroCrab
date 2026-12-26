@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 // BalanceHeaderView.swift › HoldingsCard: positions of a depot account. DepotPositionsView.swift
 // (#351): each position carries its classification („Aktien · ETF“ in the detail line) and
-// „Klassifizierung bearbeiten“ in its context menu.
+// „Stammdaten bearbeiten“ in its context menu.
 ColumnLayout {
     id: hc
     property var account
@@ -63,7 +63,7 @@ ColumnLayout {
                        color: g && g.cents < 0 ? HeaderBand.negative : HeaderBand.inflow; Sensitive { amounts: true } } }
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: menu.popup() }
             AppMenu { id: menu
-                AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); visible: !!row.c.security_key; height: visible ? implicitHeight : 0
+                AppMenuItem { text: qsTr("Stammdaten bearbeiten"); visible: !!row.c.security_key; height: visible ? implicitHeight : 0
                               onTriggered: AssetClassification.edit(row.h.name, row.c) }
                 AppMenuItem { text: qsTr("Position kopieren"); enabled: AppModel.exportAllowed
                               onTriggered: AppModel.copyHoldings(hc.line(row.h)) }

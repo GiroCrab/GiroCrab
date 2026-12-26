@@ -2558,6 +2558,8 @@ vault_methods! {
     position_value_history(account_id, position)
     wealth_snapshot_on(date, account_ids)
     set_asset_class_override(security_key, value) set_instrument_override(security_key, value)
+    // ticker symbol per ISIN, typed in the same dialog (#3694)
+    security_symbols() set_security_symbol(isin, symbol)
     // --- Händler-Logos (AppModel+Logos, MerchantLogoSettingsSection); logos: `merchant_logo` ---
     online_logo_provider() clear_logo_cache() set_merchant_domain(merchant_key, domain)
     // --- Händlererkennung (AppModel+Merchants, MerchantRecognitionSettings, #1373) ---
@@ -5798,6 +5800,21 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|e| panic!("{m}: {e}"))
         };
+        // ticker symbol (#3694): stored in capitals per ISIN, "" removes it, an odd one is refused
+        let isin = "IE00B4L5Y983";
+        call(
+            "set_security_symbol",
+            json!({ "isin": isin, "symbol": " eunl.de " }),
+        );
+        assert_eq!(call("security_symbols", json!({}))[isin], json!("EUNL.DE"));
+        let odd = json!({ "isin": isin, "symbol": "a/b" });
+        assert!(
+            dispatch_vault(&v, "set_security_symbol", &odd)
+                .unwrap()
+                .is_err()
+        );
+        call("set_security_symbol", json!({ "isin": isin, "symbol": "" }));
+        assert!(call("security_symbols", json!({})).get(isin).is_none());
         let point_fields = |p: &Value| {
             let date = p["date"].as_str().expect("date");
             assert_eq!(date.len(), 10, "ISO day");

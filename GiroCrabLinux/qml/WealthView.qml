@@ -1737,8 +1737,8 @@ Rectangle {
                             IconButton {
                                 visible: !!classRow.modelData.classification.security_key
                                 symbol: "pencil"; symbolSize: 14
-                                ToolTip.text: qsTr("Klassifizierung bearbeiten")
-                                Accessible.name: qsTr("Klassifizierung bearbeiten")
+                                ToolTip.text: qsTr("Stammdaten bearbeiten")
+                                Accessible.name: qsTr("Stammdaten bearbeiten")
                                 onClicked: AssetClassification.edit(classRow.modelData.name, classRow.modelData.classification)
                             }
                         }
