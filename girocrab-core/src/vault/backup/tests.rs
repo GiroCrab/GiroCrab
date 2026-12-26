@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use rusqlite::Connection;
 
@@ -263,11 +264,21 @@ fn short_password_is_refused() {
     assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
 }
 
-const DEVICE_AND_DATA: [(&str, &str); 5] = [
-    ("fints.url.12345678", "https://evil.example/fints"),
-    ("pin.conn.1", "backup-pin"),
+const DEVICE_AND_DATA: [(&str, &str); 12] = [
+    ("fints.url.12345678", "https://device-only.example/fints"),
+    ("pin.conn.1", "device-only-pin"),
     ("sync.psd2_auto_hours", "1"),
-    ("fints.tan_medium.1", "Evil"),
+    ("fints.tan_medium.1", "DeviceOnlyMedium"),
+    ("fints.tan_function.1", "device-only-912"),
+    ("fints.rah10.private.1", "device-only-rah10-key"),
+    ("fints.rah10.counter.1", "device-only-4711"),
+    ("fints.rah10.bank_keys.1", "device-only-bank-keys"),
+    ("fints.rah10.counter_start", "device-only-100"),
+    ("web.secret_cookies.1", "device-only-session-cookies"),
+    (
+        "local_api.scope",
+        "{\"token_sha256\":\"device-only-revoked\"}",
+    ),
     ("ui.note", "from backup"),
 ];
 
@@ -299,10 +310,24 @@ fn backup_is_written_without_the_devices_own_settings() {
     let keys: Vec<&str> = DEVICE_AND_DATA
         .iter()
         .map(|(k, _)| *k)
-        .chain(["pin.conn.7"])
+        .chain([
+            "pin.conn.7",
+            "fints.rah10.private.7",
+            "web.secret_cookies.7",
+        ])
         .filter(|k| stored.contains_key(*k))
         .collect();
     assert_eq!(keys, ["ui.note"]);
+    // no secret value may be carried along under another key either
+    for (_, v) in &DEVICE_AND_DATA {
+        // short values like "1" also occur in ordinary backup metadata
+        if *v != "from backup" && v.len() > 2 {
+            assert!(
+                !stored.values().any(|sv| sv.contains(*v)),
+                "backup still contains {v}"
+            );
+        }
+    }
     // the vault itself keeps them
     assert_eq!(
         src.get_setting("pin.conn.7".into()).unwrap().as_deref(),
@@ -321,7 +346,7 @@ fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
     {
         let c = Connection::open(&backup).unwrap();
         c.pragma_update(None, "key", PASSWORD).unwrap();
-        for (k, v) in &DEVICE_AND_DATA[..4] {
+        for (k, v) in &DEVICE_AND_DATA[..DEVICE_AND_DATA.len() - 1] {
             c.execute(
                 "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
                 [k, v],
@@ -330,6 +355,8 @@ fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
         }
     }
     assert!(backup_settings(&backup).contains_key("pin.conn.1"));
+    assert!(backup_settings(&backup).contains_key("fints.rah10.private.1"));
+    assert!(backup_settings(&backup).contains_key("web.secret_cookies.1"));
 
     let (dst, _) = filled(2);
     dst.set_setting(
@@ -347,8 +374,16 @@ fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
         Some("https://bank.example/fints")
     );
     assert_eq!(get("sync.psd2_auto_hours").as_deref(), Some("6"));
-    assert_eq!(get("pin.conn.1"), None);
-    assert_eq!(get("fints.tan_medium.1"), None);
+    for (k, _) in &DEVICE_AND_DATA[..DEVICE_AND_DATA.len() - 1] {
+        // RAH-10 bundles from a legacy backup follow their login (see
+        // restore_of_a_legacy_backup_keeps_its_rah10_bundle); pins, cookies,
+        // endpoints and TAN settings of an old backup must be dropped.
+        if !matches!(*k, "fints.url.12345678" | "sync.psd2_auto_hours")
+            && !k.starts_with("fints.rah10.")
+        {
+            assert_eq!(get(k), None, "old backup's {k} must be dropped");
+        }
+    }
     assert_eq!(get("ui.note").as_deref(), Some("from backup"));
 }
 
@@ -363,8 +398,28 @@ fn add_login(v: &Vault, blz: &str, login: &str) -> i64 {
     db.last_insert_rowid()
 }
 
-/// The backup numbers its logins itself: a stored PIN and TAN medium stay with
-/// the login they were saved for, and a login the device does not know has none.
+/// All per-login device settings, as the app writes them (including the ones
+/// that must never travel in a portable backup).
+fn set_login_secrets(v: &Vault, id: i64, tag: &str) {
+    v.set_connection_pin(id, Some(format!("{tag}-pin")))
+        .unwrap();
+    v.set_setting(format!("pin.conn.{id}.login"), format!("user-{tag}"))
+        .unwrap();
+    for (part, value) in [
+        ("fints.tan_medium", format!("medium-{tag}")),
+        ("fints.tan_function", format!("tan-{tag}")),
+        ("fints.rah10.private", format!("key-{tag}")),
+        ("fints.rah10.counter", format!("counter-{tag}")),
+        ("fints.rah10.bank_keys", format!("bank-{tag}")),
+        ("web.secret_cookies", format!("cookies-{tag}")),
+    ] {
+        v.set_setting(format!("{part}.{id}"), value).unwrap();
+    }
+}
+
+/// The backup numbers its logins itself: a stored PIN, RAH-10 key file, TAN
+/// choice and portal cookies stay with the login they were saved for, and a
+/// login the device does not know has none.
 #[test]
 fn restore_keeps_a_stored_pin_with_its_login() {
     let (src, _) = filled(1);
@@ -377,35 +432,38 @@ fn restore_keeps_a_stored_pin_with_its_login() {
     let same_here = add_login(&dst, "37050198", "max");
     let gone_here = add_login(&dst, "70150000", "moni");
     assert_eq!(same_here, other_there, "the ids must cross for this test");
-    for (id, pin) in [(same_here, "pin-max"), (gone_here, "pin-moni")] {
-        dst.set_connection_pin(id, Some(pin.into())).unwrap();
-        dst.set_setting(format!("pin.conn.{id}.login"), format!("user-{pin}"))
-            .unwrap();
-        dst.set_setting(format!("fints.tan_medium.{id}"), format!("medium-{pin}"))
-            .unwrap();
+    for (id, tag) in [(same_here, "pin-max"), (gone_here, "pin-moni")] {
+        set_login_secrets(&dst, id, tag);
     }
     dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
 
     let get = |k: String| dst.get_setting(k).unwrap();
-    assert_eq!(
-        get(format!("pin.conn.{same_there}")).as_deref(),
-        Some("pin-max")
-    );
+    for (part, value) in [
+        ("pin.conn", "pin-max-pin"),
+        ("fints.tan_medium", "medium-pin-max"),
+        ("fints.tan_function", "tan-pin-max"),
+        ("fints.rah10.private", "key-pin-max"),
+        ("fints.rah10.counter", "counter-pin-max"),
+        ("fints.rah10.bank_keys", "bank-pin-max"),
+        ("web.secret_cookies", "cookies-pin-max"),
+    ] {
+        assert_eq!(
+            get(format!("{part}.{same_there}")).as_deref(),
+            Some(value),
+            "{part}"
+        );
+        assert_eq!(get(format!("{part}.{other_there}")), None, "{part}");
+    }
     assert_eq!(
         get(format!("pin.conn.{same_there}.login")).as_deref(),
         Some("user-pin-max")
     );
-    assert_eq!(
-        get(format!("fints.tan_medium.{same_there}")).as_deref(),
-        Some("medium-pin-max")
-    );
     assert!(dst.connection_status(same_there).unwrap().has_pin);
     assert!(!dst.connection_status(other_there).unwrap().has_pin);
-    assert_eq!(get(format!("fints.tan_medium.{other_there}")), None);
     let db = dst.db().unwrap();
     let left: i64 = db
         .query_row(
-            "SELECT count(*) FROM settings WHERE value LIKE '%pin-moni'",
+            "SELECT count(*) FROM settings WHERE value LIKE '%pin-moni%'",
             [],
             |r| r.get(0),
         )
@@ -739,12 +797,44 @@ fn restore_drops_a_login_setting_with_an_unusual_number() {
         .unwrap();
     dst.set_setting(format!("pin.conn.0{here}"), "stray".into())
         .unwrap();
+    for part in [
+        "fints.tan_medium",
+        "fints.tan_function",
+        "fints.rah10.private",
+        "fints.rah10.counter",
+        "fints.rah10.bank_keys",
+        "web.secret_cookies",
+    ] {
+        dst.set_setting(format!("{part}.0{here}"), "stray".into())
+            .unwrap();
+    }
     dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
 
     let get = |k: String| dst.get_setting(k).unwrap();
     assert_eq!(get(format!("pin.conn.{there}")).as_deref(), Some("pin-max"));
-    assert_eq!(get(format!("pin.conn.0{here}")), None);
-    assert_eq!(get(format!("pin.conn.0{there}")), None);
+    for part in [
+        "pin.conn",
+        "fints.tan_medium",
+        "fints.tan_function",
+        "fints.rah10.private",
+        "fints.rah10.counter",
+        "fints.rah10.bank_keys",
+        "web.secret_cookies",
+    ] {
+        assert_eq!(get(format!("{part}.0{here}")), None, "{part}");
+        assert_eq!(get(format!("{part}.0{there}")), None, "{part}");
+    }
+    // only the stored PIN of the real login was remapped to its id there
+    for part in [
+        "fints.tan_medium",
+        "fints.tan_function",
+        "fints.rah10.private",
+        "fints.rah10.counter",
+        "fints.rah10.bank_keys",
+        "web.secret_cookies",
+    ] {
+        assert_eq!(get(format!("{part}.{there}")), None, "{part}");
+    }
 }
 
 /// Two logins the device cannot tell apart: the settings survive the restore, which
@@ -760,16 +850,701 @@ fn restore_keeps_settings_of_look_alike_logins_with_the_one_left() {
     let (dst, _) = filled(2);
     assert_eq!(add_login(&dst, "37050198", "max"), first);
     assert_eq!(add_login(&dst, "37050198", "max"), second);
-    dst.set_setting(format!("fints.tan_medium.{second}"), "medium-second".into())
-        .unwrap();
+    for (part, value) in [
+        ("fints.tan_medium", "medium-second"),
+        ("fints.tan_function", "tan-second"),
+        ("fints.rah10.private", "key-second"),
+        ("fints.rah10.counter", "counter-second"),
+        ("fints.rah10.bank_keys", "bank-second"),
+    ] {
+        dst.set_setting(format!("{part}.{second}"), value.into())
+            .unwrap();
+    }
+    // portal cookies are deliberately dropped when two logins are folded (#1090)
+    dst.set_setting(
+        format!("web.secret_cookies.{second}"),
+        "cookies-second".into(),
+    )
+    .unwrap();
     dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
 
     let get = |k: String| dst.get_setting(k).unwrap();
-    assert_eq!(
-        get(format!("fints.tan_medium.{first}")).as_deref(),
-        Some("medium-second")
+    for (part, value) in [
+        ("fints.tan_medium", "medium-second"),
+        ("fints.tan_function", "tan-second"),
+        ("fints.rah10.private", "key-second"),
+        ("fints.rah10.counter", "counter-second"),
+        ("fints.rah10.bank_keys", "bank-second"),
+    ] {
+        assert_eq!(
+            get(format!("{part}.{first}")).as_deref(),
+            Some(value),
+            "{part}"
+        );
+        assert_eq!(get(format!("{part}.{second}")), None, "{part}");
+    }
+    assert_eq!(get(format!("web.secret_cookies.{first}")), None);
+    assert_eq!(get(format!("web.secret_cookies.{second}")), None);
+}
+
+/// `_` is a LIKE wildcard: only literal underscores in the device key names
+/// are escaped, so look-alike data keys are neither stripped from a backup nor
+/// dropped by a restore.
+#[test]
+fn escaping_like_patterns_keeps_look_alike_keys() {
+    let device_keys = [
+        "fints.tan_medium.7",
+        "fints.tan_function.7",
+        "web.secret_cookies.7",
+    ];
+    let look_alikes = [
+        ("fints.tanXmedium.7", "tan-medium-note"),
+        ("fints.tanXfunction.7", "tan-function-note"),
+        ("web.secretXcookies.7", "cookie-note"),
+    ];
+    let (src, _) = filled(1);
+    for k in device_keys {
+        src.set_setting(k.into(), "device-secret".into()).unwrap();
+    }
+    for (k, v) in look_alikes {
+        src.set_setting(k.into(), v.into()).unwrap();
+    }
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    let stored = backup_settings(&backup);
+    for k in device_keys {
+        assert!(!stored.contains_key(k), "backup still holds {k}");
+    }
+    for (k, v) in look_alikes {
+        assert_eq!(stored.get(k).map(String::as_str), Some(v), "{k}");
+    }
+
+    // A legacy backup still contains the device keys; restore drops exactly
+    // those and leaves look-alike data keys alone.
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for k in device_keys {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, 'legacy-secret', 1)",
+                [k],
+            )
+            .unwrap();
+        }
+    }
+    let (dst, _) = filled(2);
+    for (k, v) in look_alikes {
+        dst.set_setting(k.into(), format!("device-{v}")).unwrap();
+    }
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    for k in device_keys {
+        assert_eq!(dst.get_setting(k.into()).unwrap(), None, "old backup's {k}");
+    }
+    for (k, v) in look_alikes {
+        assert_eq!(
+            dst.get_setting(k.into()).unwrap().as_deref(),
+            Some(v),
+            "{k}"
+        );
+    }
+}
+
+/// A Commerzbank RAH-10 login with its key file and counter (dummy contents:
+/// `begin_sync` reserves a counter range before any network access).
+fn add_rah10_login(v: &Vault, blz: &str, login: &str, counter: &str) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+         VALUES ('fints:' || ?1 || ':rah10', 'Bank', ?2, ?1)",
+        [blz, login],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    drop(db);
+    v.set_setting(format!("fints.rah10.private.{id}"), "key-file".into())
+        .unwrap();
+    v.set_setting(format!("fints.rah10.counter.{id}"), counter.into())
+        .unwrap();
+    id
+}
+
+/// A legacy backup's RAH-10 bundle keeps a restored login usable; this device's
+/// own keys win, and keys without a matching live login are dropped. New
+/// backups still strip all RAH-10 keys.
+#[test]
+fn restore_of_a_legacy_backup_keeps_its_rah10_bundle() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there_own = add_rah10_login(&src, "28040000", "max", "42");
+    let there_legacy = add_rah10_login(&src, "28040000", "erika", "500");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert!(
+        backup_settings(&backup)
+            .keys()
+            .all(|k| !k.starts_with("fints.rah10."))
     );
-    assert_eq!(get(format!("fints.tan_medium.{second}")), None);
+
+    // What a backup written by an older app still held.
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (id, tag) in [(there_own, "legacy-max"), (there_legacy, "legacy-erika")] {
+            for (part, value, secret) in [
+                ("private", format!("key-{tag}"), 1),
+                ("counter", "42".to_string(), 0),
+                ("bank_keys", format!("bank-{tag}"), 0),
+            ] {
+                c.execute(
+                    "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![format!("fints.rah10.{part}.{id}"), value, secret],
+                )
+                .unwrap();
+            }
+        }
+        for k in ["fints.rah10.private.99", "fints.rah10.counter_start"] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, 'stray', 0)",
+                [k],
+            )
+            .unwrap();
+        }
+    }
+
+    let (dst, _) = filled(2);
+    // Shift the destination's ids so they cross with the backup's.
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_own = add_rah10_login(&dst, "28040000", "max", "7");
+    let here_legacy = add_rah10_login(&dst, "28040000", "erika", "8");
+    assert_ne!(here_own, there_own);
+    assert_ne!(here_legacy, there_legacy);
+    // The second login has no key file on this device: only the legacy bundle
+    // from the backup can keep it usable after the restore.
+    for part in ["private", "counter", "bank_keys"] {
+        dst.set_setting(format!("fints.rah10.{part}.{here_legacy}"), String::new())
+            .unwrap();
+    }
+    for (part, value) in [
+        ("private", "device-key-max"),
+        ("counter", "7"),
+        ("bank_keys", "device-bank-max"),
+    ] {
+        dst.set_setting(format!("fints.rah10.{part}.{here_own}"), value.into())
+            .unwrap();
+    }
+    for part in ["private", "counter", "bank_keys"] {
+        assert_eq!(
+            dst.get_setting(format!("fints.rah10.{part}.{here_legacy}"))
+                .unwrap(),
+            None
+        );
+    }
+
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let get = |k: String| dst.get_setting(k).unwrap();
+    // This device's own bundle wins over the legacy backup's.
+    for (part, value) in [
+        ("private", "device-key-max"),
+        ("counter", "7"),
+        ("bank_keys", "device-bank-max"),
+    ] {
+        assert_eq!(
+            get(format!("fints.rah10.{part}.{there_own}")).as_deref(),
+            Some(value),
+            "{part}"
+        );
+    }
+    // The login without a key here keeps the bundle from the legacy backup.
+    for (part, value) in [
+        ("private", "key-legacy-erika"),
+        ("counter", "42"),
+        ("bank_keys", "bank-legacy-erika"),
+    ] {
+        assert_eq!(
+            get(format!("fints.rah10.{part}.{there_legacy}")).as_deref(),
+            Some(value),
+            "{part}"
+        );
+    }
+    assert_eq!(get("fints.rah10.private.99".into()), None);
+    assert_eq!(get("fints.rah10.counter_start".into()), None);
+    for id in [here_own, here_legacy] {
+        assert_eq!(get(format!("fints.rah10.private.{id}")), None);
+    }
+    // The restored login can reserve a counter range on its first fetch.
+    drop(
+        dst.clone()
+            .begin_sync(there_legacy, "pw".into(), true)
+            .unwrap(),
+    );
+    assert_eq!(
+        get(format!("fints.rah10.counter.{there_legacy}")).as_deref(),
+        Some("10042")
+    );
+    // A new portable backup still strips every RAH-10 key.
+    let fresh = temp_path("fresh");
+    dst.write_backup(path(&fresh), PASSWORD.into()).unwrap();
+    assert!(
+        backup_settings(&fresh)
+            .keys()
+            .all(|k| !k.starts_with("fints.rah10."))
+    );
+}
+
+/// A valid destination keyfile can embed its bank keys and therefore have no
+/// separate `bank_keys` row. A legacy backup holding `bank_keys` for the same
+/// login must not fill that row in: on the next fetch `FinTsConnector::begin`
+/// would replace the destination's embedded bank keys with the legacy ones.
+/// Bundle choice is per login: a login without a destination key file still
+/// takes the legacy bundle as a whole.
+#[test]
+fn restore_of_a_legacy_backup_keeps_embedded_bank_keys_of_destination() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there_embedded = add_rah10_login(&src, "28040000", "max", "42");
+    let there_legacy = add_rah10_login(&src, "28040000", "erika", "500");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    // What a backup written by an older app still held.
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (id, tag, counter) in [
+            (there_embedded, "legacy-max", "42"),
+            (there_legacy, "legacy-erika", "500"),
+        ] {
+            for (part, value, secret) in [
+                ("private", format!("key-{tag}"), 1),
+                ("counter", counter.to_string(), 0),
+                ("bank_keys", format!("bank-{tag}"), 0),
+            ] {
+                c.execute(
+                    "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![format!("fints.rah10.{part}.{id}"), value, secret],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    // Shift the destination's ids so they cross with the backup's.
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_embedded = add_rah10_login(&dst, "28040000", "max", "7");
+    let here_legacy = add_rah10_login(&dst, "28040000", "erika", "8");
+    assert_ne!(here_embedded, there_embedded);
+    assert_ne!(here_legacy, there_legacy);
+
+    // The destination bundle keeps its bank keys inside the key file: no
+    // separate bank_keys row (as written by add_rah10_connection).
+    dst.set_setting(
+        format!("fints.rah10.private.{here_embedded}"),
+        "device-key-max".into(),
+    )
+    .unwrap();
+    dst.set_setting(format!("fints.rah10.counter.{here_embedded}"), "7".into())
+        .unwrap();
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.bank_keys.{here_embedded}"))
+            .unwrap(),
+        None
+    );
+    // The other login has no key file on this device.
+    for part in ["private", "counter", "bank_keys"] {
+        dst.set_setting(format!("fints.rah10.{part}.{here_legacy}"), String::new())
+            .unwrap();
+    }
+
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let get = |k: String| dst.get_setting(k).unwrap();
+    // The complete destination bundle wins, including the absence of a
+    // separate bank_keys row that would override the embedded bank keys.
+    assert_eq!(
+        get(format!("fints.rah10.private.{there_embedded}")).as_deref(),
+        Some("device-key-max")
+    );
+    assert_eq!(
+        get(format!("fints.rah10.counter.{there_embedded}")).as_deref(),
+        Some("7")
+    );
+    assert_eq!(get(format!("fints.rah10.bank_keys.{there_embedded}")), None);
+    // The login without a key file here gets the whole legacy bundle.
+    for (part, value) in [
+        ("private", "key-legacy-erika"),
+        ("counter", "500"),
+        ("bank_keys", "bank-legacy-erika"),
+    ] {
+        assert_eq!(
+            get(format!("fints.rah10.{part}.{there_legacy}")).as_deref(),
+            Some(value),
+            "{part}"
+        );
+    }
+    for id in [here_embedded, here_legacy] {
+        assert_eq!(get(format!("fints.rah10.private.{id}")), None);
+    }
+}
+
+/// A legacy backup with two live logins under one identity key must not displace
+/// this device's RAH-10 key file (CodeRabbit #3907 Major).
+#[test]
+fn restore_with_duplicate_backup_logins_keeps_destination_rah10_bundle() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there_a = add_rah10_login(&src, "28040000", "max", "1");
+    let there_b = add_rah10_login(&src, "28040000", "max", "2");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for id in [there_a, there_b] {
+            for (part, value) in [
+                ("private", format!("key-legacy-{id}")),
+                ("counter", "42".to_string()),
+                ("bank_keys", format!("bank-legacy-{id}")),
+            ] {
+                c.execute(
+                    "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                    rusqlite::params![format!("fints.rah10.{part}.{id}"), value],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "max", "9");
+    dst.set_setting(
+        format!("fints.rah10.private.{here}"),
+        "device-key-max".into(),
+    )
+    .unwrap();
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.bank_keys.{here}"))
+            .unwrap(),
+        None
+    );
+
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let get = |k: String| dst.get_setting(k).unwrap();
+    let first = there_a.min(there_b);
+    assert_eq!(
+        get(format!("fints.rah10.private.{first}")).as_deref(),
+        Some("device-key-max")
+    );
+    assert_eq!(
+        get(format!("fints.rah10.counter.{first}")).as_deref(),
+        Some("9")
+    );
+    assert_eq!(get(format!("fints.rah10.bank_keys.{first}")), None);
+    // The duplicate backup login must not receive a legacy bundle either: it
+    // shares the destination's login identity.
+    assert_eq!(
+        get(format!("fints.rah10.private.{}", there_a.max(there_b))).unwrap_or_default(),
+        ""
+    );
+}
+
+/// Partial destination state (counter without private key) owns the bundle too,
+/// so restore never pairs a legacy key file with a foreign counter (CodeRabbit #3907 Minor).
+#[test]
+fn counter_only_destination_state_does_not_mix_in_a_legacy_key() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there = add_rah10_login(&src, "28040000", "max", "42");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (part, value) in [
+            ("private", "key-legacy-max"),
+            ("counter", "42"),
+            ("bank_keys", "bank-legacy-max"),
+        ] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                rusqlite::params![format!("fints.rah10.{part}.{there}"), value],
+            )
+            .unwrap();
+        }
+    }
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "max", "7");
+    for part in ["private", "bank_keys"] {
+        dst.set_setting(format!("fints.rah10.{part}.{here}"), String::new())
+            .unwrap();
+    }
+
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(
+        get(format!("fints.rah10.counter.{there}")).as_deref(),
+        Some("7")
+    );
+    assert_eq!(
+        get(format!("fints.rah10.private.{there}")).unwrap_or_default(),
+        ""
+    );
+    assert_eq!(
+        get(format!("fints.rah10.bank_keys.{there}")).unwrap_or_default(),
+        ""
+    );
+}
+
+/// Restoring a legacy backup with the same key file must not roll the counter
+/// back to an older value (CodeRabbit #3907 Minor).
+#[test]
+fn same_keyfile_keeps_the_higher_counter_on_legacy_restore() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there = add_rah10_login(&src, "28040000", "max", "500");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (part, value) in [("private", "shared-key"), ("counter", "500")] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                rusqlite::params![format!("fints.rah10.{part}.{there}"), value],
+            )
+            .unwrap();
+        }
+    }
+
+    for (device_counter, expected) in [("100", "500"), ("900", "900")] {
+        let (dst, _) = filled(2);
+        dst.set_setting("fints.product_id".into(), "TEST".into())
+            .unwrap();
+        for n in 1..=3 {
+            add_login(&dst, &format!("9999999{n}"), "filler");
+        }
+        let here = add_rah10_login(&dst, "28040000", "max", device_counter);
+        dst.set_setting(format!("fints.rah10.private.{here}"), "shared-key".into())
+            .unwrap();
+        dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+        assert_eq!(
+            dst.get_setting(format!("fints.rah10.counter.{there}"))
+                .unwrap()
+                .as_deref(),
+            Some(expected),
+            "device counter {device_counter}"
+        );
+    }
+}
+
+/// The matching key file can sit under a different backup login of the same
+/// identity when that identity is duplicated (CodeRabbit #3907 Minor).
+#[test]
+fn same_keyfile_counter_across_duplicate_backup_logins() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there_a = add_rah10_login(&src, "28040000", "max", "42");
+    let there_b = add_rah10_login(&src, "28040000", "max", "500");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (id, private, counter) in [(there_a, "key-a", "42"), (there_b, "device-key-b", "500")] {
+            for (part, value) in [("private", private), ("counter", counter)] {
+                c.execute(
+                    "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                    rusqlite::params![format!("fints.rah10.{part}.{id}"), value],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "max", "100");
+    dst.set_setting(format!("fints.rah10.private.{here}"), "device-key-b".into())
+        .unwrap();
+
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    let target = there_a.min(there_b);
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{target}"))
+            .unwrap()
+            .as_deref(),
+        Some("device-key-b")
+    );
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.counter.{target}"))
+            .unwrap()
+            .as_deref(),
+        Some("500")
+    );
+}
+
+/// Two live destination logins with the same identity must not silently collide
+/// on one backup target during restore (CodeRabbit #3907 Minor).
+#[test]
+fn restore_rejects_two_destination_logins_mapping_to_one_target() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    add_rah10_login(&src, "28040000", "max", "1");
+    add_rah10_login(&src, "28040000", "max", "2");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_a = add_rah10_login(&dst, "28040000", "max", "7");
+    let here_b = add_rah10_login(&dst, "28040000", "max", "8");
+    dst.set_setting(format!("fints.rah10.private.{here_a}"), "key-a".into())
+        .unwrap();
+    dst.set_setting(format!("fints.rah10.private.{here_b}"), "key-b".into())
+        .unwrap();
+
+    let err = dst
+        .restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::InvalidInput { message } if message.contains("denselben Zugang der Sicherung")),
+        "{err:?}"
+    );
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{here_a}"))
+            .unwrap()
+            .as_deref(),
+        Some("key-a")
+    );
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{here_b}"))
+            .unwrap()
+            .as_deref(),
+        Some("key-b")
+    );
+}
+
+/// A counter reservation made while `restore_via` is in flight must not be
+/// rolled back by the restored pages (CodeRabbit: restore_via race).
+#[test]
+fn reservation_during_restore_is_preserved() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    let there = add_rah10_login(&src, "28040000", "erika", "1");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let dst = Vault::open(path(&temp_path("dest")), vec![2; 32]).unwrap();
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    // Align the row ids so the concurrent reservation lands on the same login
+    // key that the restored backup uses.
+    let existing: i64 = dst
+        .db()
+        .unwrap()
+        .query_row("SELECT count(*) FROM bank_connections", [], |r| r.get(0))
+        .unwrap();
+    for n in existing..(there - 1) {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "erika", "1");
+    assert_eq!(here, there);
+
+    let (tx, rx) = mpsc::channel();
+    let (stage_tx, stage_rx) = mpsc::channel();
+    let (at_lock_tx, at_lock_rx) = mpsc::channel();
+    let (reserved_tx, reserved_rx) = mpsc::channel();
+    let sync_dst = dst.clone();
+    let target = dst.file_path();
+    let hook_target = target.clone();
+    *super::RESTORE_LOCK_HOOK.lock().unwrap() = Some(Box::new(move |p| {
+        if p != target {
+            return;
+        }
+        let done = tx.clone();
+        let stage = stage_tx.clone();
+        let at_lock = at_lock_tx.clone();
+        let reserved = reserved_tx.clone();
+        let db_target = hook_target.clone();
+        *crate::vault::DB_LOCK_HOOK.lock().unwrap() = Some(Box::new(move |p| {
+            if p == db_target {
+                let _ = at_lock.send(());
+            }
+        }));
+        let sync_dst = sync_dst.clone();
+        std::thread::spawn(move || {
+            // Establish which side wins the race instead of sleeping: a failed
+            // try_lock proves the restore holds the vault connection, so the
+            // begin_sync below must block on acquiring it. If the lock is free,
+            // the reservation completes before the restore overwrites it.
+            let blocked = matches!(
+                sync_dst.conn.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            );
+            let _ = stage.send(blocked);
+            let res = sync_dst.begin_sync(here, "pw".into(), true);
+            if !blocked {
+                let _ = reserved.send(());
+            }
+            let _ = done.send(res);
+        });
+        // Release the hook only once the concurrent thread has reached the
+        // lock acquisition with the restore connection held (or has finished
+        // its reservation in the unlocked case), never on a fixed sleep.
+        match stage_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            true => {
+                at_lock_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            false => {
+                reserved_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        }
+    }));
+    let res = dst.restore_backup(path(&backup), PASSWORD.into());
+    *super::RESTORE_LOCK_HOOK.lock().unwrap() = None;
+    *crate::vault::DB_LOCK_HOOK.lock().unwrap() = None;
+    res.unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.counter.{there}"))
+            .unwrap()
+            .as_deref(),
+        Some("10001"),
+        "a reservation made during restore must survive it"
+    );
 }
 
 /// A failed copy (full disk, drive gone) must not cost the backup that was there.
@@ -846,4 +1621,132 @@ fn a_backup_may_have_the_longest_name_the_file_system_takes() {
     std::fs::write(&from, b"new").unwrap();
     super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
+
+#[test]
+fn restore_keeps_this_devices_customer_id_over_a_legacy_backup() {
+    let (src, _) = filled(1);
+    let backup = temp_path("bak-customer-id");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        c.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES ('fints.customer_id.1', 'stale-customer', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.customer_id.1".into(), "live-customer".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(
+        dst.get_setting("fints.customer_id.1".into())
+            .unwrap()
+            .as_deref(),
+        Some("live-customer")
+    );
+}
+
+#[test]
+fn restore_rejects_two_folded_logins_with_two_tan_functions() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    add_rah10_login(&src, "28040000", "max", "1");
+    add_rah10_login(&src, "28040000", "max", "2");
+    let backup = temp_path("bak-tan-collision");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_a = add_rah10_login(&dst, "28040000", "max", "7");
+    let here_b = add_rah10_login(&dst, "28040000", "max", "8");
+    dst.set_setting(format!("fints.tan_function.{here_a}"), "912".into())
+        .unwrap();
+    dst.set_setting(format!("fints.tan_function.{here_b}"), "913".into())
+        .unwrap();
+    let err = dst
+        .restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::InvalidInput { message } if message.contains("denselben Zugang der Sicherung")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn paypal_credentials_are_device_local_and_never_copied_by_a_backup() {
+    let (src, _) = filled(1);
+    for field in crate::vault::paypal_logins::KEYS {
+        src.set_setting(
+            crate::vault::paypal_logins::own_key(field, 1),
+            "secret".into(),
+        )
+        .unwrap();
+        src.set_setting(field.into(), "global-secret".into())
+            .unwrap();
+    }
+    let backup = temp_path("bak-paypal");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    for field in crate::vault::paypal_logins::KEYS {
+        assert!(
+            !backup_settings(&backup).contains_key(&crate::vault::paypal_logins::own_key(field, 1))
+        );
+        assert!(!backup_settings(&backup).contains_key(field));
+    }
+    // A legacy backup still carrying per-login PayPal secrets must not overwrite
+    // or duplicate this device's own PayPal login credentials.
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        c.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES ('paypal.api_password.conn.1', 'stale', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let (dst, _) = filled(2);
+    dst.set_setting("paypal.api_password.conn.2".into(), "live".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(
+        dst.get_setting("paypal.api_password.conn.2".into())
+            .unwrap()
+            .as_deref(),
+        Some("live")
+    );
+    assert_eq!(
+        dst.get_setting("paypal.api_password.conn.1".into())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn restore_allows_empty_folded_login_keys() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    add_login(&src, "28040000", "max");
+    add_login(&src, "28040000", "max");
+    let backup = temp_path("bak-empty-folded");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_a = add_login(&dst, "28040000", "max");
+    let here_b = add_login(&dst, "28040000", "max");
+    dst.set_setting(format!("fints.tan_function.{here_a}"), "912".into())
+        .unwrap();
+    dst.set_setting(format!("fints.tan_function.{here_b}"), String::new())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
 }

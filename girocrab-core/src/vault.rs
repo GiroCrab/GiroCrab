@@ -424,11 +424,26 @@ impl Drop for DbGuard<'_> {
     }
 }
 
+/// Test-only hook invoked by [`Vault::db`] immediately before acquiring the
+/// vault connection lock, with the vault path. Lets lock-contention tests
+/// synchronize on the actual lock acquisition without a sleep.
+#[cfg(test)]
+pub(crate) static DB_LOCK_HOOK: std::sync::Mutex<Option<Box<dyn Fn(&str) + Send>>> =
+    std::sync::Mutex::new(None);
+
 impl Vault {
     #[track_caller]
     pub(crate) fn db(&self) -> CoreResult<DbGuard<'_>> {
         let caller = Location::caller();
         let asked = Instant::now();
+        #[cfg(test)]
+        if let Some(hook) = DB_LOCK_HOOK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            hook(&self.path);
+        }
         let conn = match self.conn.lock() {
             Ok(conn) => conn,
             Err(poisoned) => self.recover_poisoned(poisoned.into_inner())?,
