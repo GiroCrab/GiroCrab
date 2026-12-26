@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../GiroCrabApp"
 # Names of the XCTestCase classes in files with a line matching $1, one per line.
 classes_with() {
   { grep -rlE -e "$1" Tests || true; } \
-    | xargs grep -hoE 'class [A-Za-z0-9_]+ *: *XCTestCase' /dev/null \
+    | { xargs grep -hoE 'class [A-Za-z0-9_]+ *: *XCTestCase' /dev/null || true; } \
     | sed -E 's/class ([A-Za-z0-9_]+).*/\1/' | sort -u
 }
 serial=$(classes_with '^// test: serial-defaults' | paste -sd'|' -)
@@ -38,14 +38,17 @@ swift test list --skip-build "$@" | grep / | grep -v ')$' | grep -vE "${serial_p
   grep -vE "${own_pattern:-$none}" "$work/expected" | cut -d/ -f1 | sort -u
 } > "$work/units"
 
-run_unit() {
-  local log="$WORK/logs/${1//\//.}.log" start=$SECONDS result=ok
-  "$XCTEST" -XCTest "$1" "$BUNDLE" > "$log" 2>&1 || { result=FAILED; echo "$1" >> "$WORK/failed"; }
-  echo "$result $1 ($((SECONDS - start)) s)"
-}
-export -f run_unit
-WORK=$work BUNDLE=$bundles XCTEST=$(xcrun --find xctest) \
-  xargs -P "$(sysctl -n hw.ncpu)" -I{} bash -c 'run_unit "$1"' _ {} < "$work/units"
+# `exec`: every test process is a child of the same xargs. The demo vault is seeded once per parent
+# process and then copied (AppModel.demoVaultTemplate).
+# SWIFT_TESTING_ENABLED=0: those tests run once, below.
+WORK=$work BUNDLE=$bundles XCTEST=$(xcrun --find xctest) SWIFT_TESTING_ENABLED=0 \
+  xargs -P "$(sysctl -n hw.ncpu)" -I{} bash -c \
+  'echo "$1"; exec "$XCTEST" -XCTest "$1" "$BUNDLE" > "$WORK/logs/${1//\//.}.log" 2>&1' _ {} \
+  < "$work/units" || touch "$work/not-ok"
+
+while read -r unit; do
+  grep -q "^Test Suite 'Selected tests' passed" "$work/logs/${unit//\//.}.log" || echo "$unit" >> "$work/failed"
+done < "$work/units"
 
 status=0
 if [ -s "$work/failed" ]; then
@@ -54,6 +57,9 @@ if [ -s "$work/failed" ]; then
     cat "$work/logs/${unit//\//.}.log"
   done < "$work/failed"
   echo "error: failed: $(paste -sd' ' "$work/failed")" >&2
+  status=1
+elif [ -e "$work/not-ok" ]; then
+  echo "error: a test process ended with an error although its tests passed" >&2
   status=1
 fi
 # A crash or a wrong name must not drop tests silently.
