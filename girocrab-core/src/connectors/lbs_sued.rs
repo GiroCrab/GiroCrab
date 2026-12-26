@@ -267,6 +267,8 @@ static BOOKINGS: LazyLock<Regex> =
 /// has no such leading date.
 static DATE_CELL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}").unwrap());
+static DATE_FRAGMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\d{1,4}[./-]\d{1,2}").unwrap());
 
 /// The bookings of `contract` from `since` (`YYYY-MM-DD`) on. The page names
 /// its contract between title and table: bookings of another one are never taken over,
@@ -286,9 +288,14 @@ fn parse_bookings(
     let mut out = Vec::new();
     for row in html::table_texts(&found[2]) {
         let first = row.first().map(String::as_str).unwrap_or_default();
-        // title, column names or a summary row; a row that names a date with an
-        // impossible calendar day must be reported instead of silently dropped
+        // Title, column names or a summary row carry at most a bare year. A row
+        // with a date fragment (weekday prefix, truncated date, date in a later
+        // cell) claims to be a booking and must fail loudly instead of silently
+        // losing bookings (Kodus-Review).
         if !DATE_CELL.is_match(first) {
+            if DATE_FRAGMENT.is_match(first) {
+                return Err(page_changed());
+            }
             continue;
         }
         let parsed = match row.as_slice() {
