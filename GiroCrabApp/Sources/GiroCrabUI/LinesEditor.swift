@@ -33,13 +33,23 @@ struct LinesEditor: View {
         text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: " ")
     }
 
-    /// `value` with no more than `maxLines` lines: further breaks become spaces, empty ones are dropped.
-    private func limited(_ value: String) -> String {
-        guard let maxLines else { return value }
+    /// `value` with no more than `maxLines` lines: further breaks become spaces, keeping empty
+    /// lines (as on Android, `editPurpose`).
+    static func folded(_ value: String, maxLines: Int?) -> String {
+        guard let maxLines, maxLines > 0 else { return value }
         let parts = value.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard parts.count > maxLines else { return value }
-        let rest = parts.dropFirst(maxLines - 1).filter { !$0.isEmpty }.joined(separator: " ")
+        let rest = parts.dropFirst(maxLines - 1).map(String.init).joined(separator: " ")
         return (parts.prefix(maxLines - 1).map(String.init) + [rest]).joined(separator: "\n")
+    }
+
+    /// The text to take for an edit: lines are folded, and an edit that would grow the text past
+    /// `maxLength` is refused, keeping `current`. Shortening an imported over-long value is allowed
+    /// step by step, as in `editPurpose` on Android.
+    static func edited(current: String, typed: String, maxLines: Int?, maxLength: Int?) -> String {
+        let value = folded(typed, maxLines: maxLines)
+        if let maxLength, value.count > maxLength, value.count >= current.count { return current }
+        return value
     }
 
     private var isFull: Bool {
@@ -53,8 +63,8 @@ struct LinesEditor: View {
             // a value set from elsewhere (picked, pasted, filled in) replaces what was typed
             get: { Self.oneLine(typed.wrappedValue) == text ? typed.wrappedValue : text },
             set: { new in
-                var value = new
-                if let maxLength { value = String(value.prefix(maxLength)) }
+                let current = Self.oneLine(typed.wrappedValue) == text ? typed.wrappedValue : text
+                let value = Self.edited(current: current, typed: new, maxLines: maxLines, maxLength: maxLength)
                 typed.wrappedValue = value
                 text = Self.oneLine(value)
             })
@@ -69,7 +79,7 @@ struct LinesEditor: View {
             .onKeyPress(.return) { takeReturn?() == true || isFull ? .handled : .ignored }
             // pasted text and the on-screen keyboard: corrected after the editor has taken it
             .onChange(of: shown.wrappedValue) { _, new in
-                let value = limited(new)
+                let value = Self.folded(new, maxLines: maxLines)
                 if value != new { shown.wrappedValue = value }
             }
             #if os(macOS)

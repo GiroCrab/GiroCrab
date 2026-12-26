@@ -291,9 +291,6 @@ struct StandingOrderSheet: View {
         .formStyle(.grouped)
         // The list floats over the form below the name field, so a row cannot clip it.
         .recipientSuggestionList(suggestions, pick: pick)
-        .onChange(of: draft.purpose) { _, new in
-            if new.count > 140 { model.standingDraft.purpose = String(new.prefix(140)) }
-        }
         .onChange(of: draft.accountID) {
             model.refreshStandingLimits()
             // the sending account is no target: keep a valid one, or fall back to a transfer

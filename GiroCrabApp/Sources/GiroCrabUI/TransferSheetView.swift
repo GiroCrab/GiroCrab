@@ -25,8 +25,9 @@ struct TransferSheetView: View {
     @FocusState private var amountFocused: Bool
     /// Return then adds a line instead of pressing the default button.
     @FocusState private var purposeFocused: Bool
-    /// The recipient as typed, with its line break.
+    /// The recipient and purpose as typed, with their line breaks; the draft stays one line.
     @State private var typedName = ""
+    @State private var typedPurpose = ""
     /// "Empfänger verwalten" (#978).
     @State private var managingRecipients = false
     @State private var dropTargeted = false
@@ -259,9 +260,6 @@ struct TransferSheetView: View {
             if !ownTargets.contains(where: { $0.id == ownTargetID }) { ownTargetID = ownTargets.first?.id }
             applyOwnTarget(ownTargetID)
         }
-        .onChange(of: model.transferDraft.purpose) { _, new in
-            if new.count > maxPurpose { model.transferDraft.purpose = String(new.prefix(maxPurpose)) }
-        }
     }
 
     private var title: LocalizedStringKey {
@@ -381,7 +379,8 @@ struct TransferSheetView: View {
                     }
                 }
                 LabeledContent("Verwendungszweck") {
-                    LinesEditor(label: "Verwendungszweck", prompt: "optional", lines: 4, text: draft.purpose, maxLines: 4)
+                    LinesEditor(label: "Verwendungszweck", prompt: "optional", lines: 4,
+                                text: draft.purpose, typed: $typedPurpose, maxLines: 4, maxLength: maxPurpose)
                         .focused($purposeFocused)
                         .sensitive()
                 }

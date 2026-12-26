@@ -17,7 +17,11 @@ TextArea {
     property var takeReturn: null
     signal edited(string line)
 
-    readonly property real lineHeight: contentHeight / Math.max(1, lineCount)
+    FontMetrics {
+        id: fieldMetrics
+        font: field.font
+    }
+    readonly property real lineHeight: fieldMetrics.lineSpacing
     Layout.minimumHeight: lines * lineHeight + topPadding + bottomPadding
     // Long text wraps past the reserved lines; growing with it keeps the caret visible, the
     // sheet's ScrollView takes the extra height (#2777 review).
@@ -26,31 +30,41 @@ TextArea {
     wrapMode: TextEdit.Wrap
     selectByMouse: true
     clip: true
+    /// The last accepted multiline text; an over-long edit is measured against it.
+    property string settled: ""
 
     function oneLine(s) { return s.replace(/\r\n|[\r\n\u2028\u2029]/g, " ") }
-    function limited(s) {
+    function folded(s) {
+        if (maxLines <= 0) return s
         let parts = s.split(/\r\n|[\r\n\u2028\u2029]/)
-        if (maxLines > 0 && parts.length > maxLines)
-            parts = parts.slice(0, maxLines - 1).concat(parts.slice(maxLines - 1).join(" "))
-        const t = parts.join("\n")
-        return maxLength < 0 ? t : t.slice(0, maxLength)
+        if (parts.length <= maxLines) return s
+        return parts.slice(0, maxLines - 1).concat(parts.slice(maxLines - 1).join(" ")).join("\n")
+    }
+    function accepted(current, typed) {
+        const t = folded(typed)
+        if (maxLength >= 0 && t.length > maxLength && t.length >= current.length) return current
+        return t
     }
     function handleReturn(e) {
-        e.accepted = (takeReturn !== null && takeReturn()) || (maxLines > 0 && text.split("\n").length >= maxLines)
+        e.accepted = (takeReturn !== null && takeReturn()) || (maxLines > 0 && text.split(/\r\n|[\r\n\u2028\u2029]/).length >= maxLines)
     }
 
-    Component.onCompleted: text = value
-    onValueChanged: if (oneLine(text) !== value) text = value
-    onTextChanged: {
+    Component.onCompleted: { settled = value; text = value }
+    onValueChanged: {
         if (oneLine(text) === value) return
-        const t = limited(text)
+        settled = value
+        text = value
+    }
+    onTextChanged: {
+        const t = accepted(settled, text)
         if (t !== text) {
             const at = cursorPosition
             text = t   // handled again by this handler
             cursorPosition = Math.min(at, t.length)
             return
         }
-        edited(oneLine(t))
+        settled = t
+        if (oneLine(t) !== value) edited(oneLine(t))
     }
     Keys.onReturnPressed: e => handleReturn(e)
     Keys.onEnterPressed: e => handleReturn(e)

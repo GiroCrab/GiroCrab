@@ -2583,9 +2583,12 @@ export component MainWindow inherits Window {
                     current-index <=> root.tr-account-index;
                     selected(value) => { root.transfer-account-changed(self.current-index); }
                 }
-                // two lines at most: a break past the limit becomes a space, also when pasting
+                // two lines at most: a break past the limit becomes a space, also when pasting.
+                // Slint's TextInput ignores Tab/Backtab and the window moves focus; the wrapper
+                // must not become a tab stop of its own.
                 if !root.tr-recipient-locked : FocusScope {
                     height: 56px;
+                    focus-on-tab-navigation: false;
                     TextEdit {
                         width: parent.width; height: parent.height; wrap: word-wrap;
                         text <=> root.transfer-pre-name;
@@ -2613,6 +2616,7 @@ export component MainWindow inherits Window {
                 // four lines at most: a break past the limit becomes a space, also when pasting
                 FocusScope {
                     height: 96px;
+                    focus-on-tab-navigation: false;
                     tr-purpose := TextEdit {
                         width: parent.width; height: parent.height; wrap: word-wrap;
                         text <=> root.transfer-pre-purpose;

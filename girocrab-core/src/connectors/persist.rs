@@ -3957,10 +3957,10 @@ pub(crate) fn postbox_window(
     }
 }
 
-/// The apps' purpose fields take line breaks, SEPA remittance text is one line:
+/// The apps' recipient and purpose fields take line breaks, SEPA texts are one line:
 /// breaks become spaces.
-pub(super) fn one_line_purpose(purpose: &str) -> String {
-    let joined = purpose.replace("\r\n", " ").replace(['\r', '\n'], " ");
+pub(super) fn one_line_text(text: &str) -> String {
+    let joined = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
     joined.trim().to_string()
 }
 
@@ -3994,10 +3994,11 @@ impl Vault {
         {
             return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
         }
-        if request.recipient_name.trim().is_empty() {
+        let name = one_line_text(&request.recipient_name);
+        if name.is_empty() {
             return Err(CoreError::invalid(tr("Der Empfängername fehlt.")));
         }
-        let purpose = one_line_purpose(&request.purpose);
+        let purpose = one_line_text(&request.purpose);
         if purpose.chars().count() > 140 {
             return Err(CoreError::invalid(tr(
                 "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
@@ -4038,7 +4039,7 @@ impl Vault {
         let job = TransferJob {
             source_iban: iban,
             source_owner: owner,
-            recipient_name: request.recipient_name.trim().to_string(),
+            recipient_name: name,
             recipient_iban: normalize_iban(&request.recipient_iban),
             recipient_bic: request
                 .recipient_bic
@@ -4076,7 +4077,7 @@ impl Vault {
         let mut payments = Vec::with_capacity(request.payments.len());
         for (i, p) in request.payments.iter().enumerate() {
             let payment = sepa::BatchPayment {
-                name: p.name.trim().to_string(),
+                name: one_line_text(&p.name),
                 iban: normalize_iban(&p.iban),
                 bic: p
                     .bic
@@ -4085,7 +4086,7 @@ impl Vault {
                     .filter(|b| !b.is_empty())
                     .map(normalize_iban),
                 amount_cents: p.amount_cents,
-                purpose: p.purpose.trim().to_string(),
+                purpose: one_line_text(&p.purpose),
                 end_to_end_id: new_end_to_end_id(),
             };
             sepa::validate_batch_payment(i + 1, &payment)?;
@@ -4194,13 +4195,13 @@ impl Vault {
         }
         let order = match request.action {
             Action::Create | Action::Change => {
-                let name = request.recipient_name.trim().to_string();
+                let name = one_line_text(&request.recipient_name);
                 if name.is_empty() || name.chars().count() > 70 {
                     return Err(CoreError::invalid(tr(
                         "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
                     )));
                 }
-                let purpose = request.purpose.trim().to_string();
+                let purpose = one_line_text(&request.purpose);
                 if purpose.chars().count() > 140 {
                     return Err(CoreError::invalid(tr(
                         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
@@ -4424,13 +4425,13 @@ impl Vault {
                 {
                     return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
                 }
-                let name = request.recipient_name.trim().to_string();
+                let name = one_line_text(&request.recipient_name);
                 if name.is_empty() || name.chars().count() > 70 {
                     return Err(CoreError::invalid(tr(
                         "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
                     )));
                 }
-                let purpose = request.purpose.trim().to_string();
+                let purpose = one_line_text(&request.purpose);
                 if purpose.chars().count() > 140 {
                     return Err(CoreError::invalid(tr(
                         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
