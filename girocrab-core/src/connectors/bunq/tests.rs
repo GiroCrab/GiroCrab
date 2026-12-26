@@ -1767,27 +1767,15 @@ impl BankConnector for LoggedIn {
     }
 }
 
-/// Sends a transfer, polls `polls` times and cancels until `replies` are used up and
-/// twice more. Returns the cancel answers and the booking texts stored for the order.
+/// Sends a transfer, polls `polls` times, cancels four times and names the answers. Once
+/// `replies` are used up, a further question to bunq would end as "unknown".
 async fn cancel_answers(
     replies: Vec<Option<(u16, &'static str)>>,
     polls: usize,
-) -> (Vec<CancelOutcome>, Vec<String>) {
-    let expected = replies.len();
-    let (base, seen) = scripted_server(replies).await;
+) -> [&'static str; 4] {
+    let (base, _) = scripted_server(replies).await;
     let dir = crate::test_support::TempDir::new("girocrab-bunq-cancel");
     let path = dir.join("v.db").to_string_lossy().to_string();
-    let vault = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
-    let account_id = {
-        let db = vault.db().unwrap();
-        db.execute_batch(
-            "INSERT INTO account_groups(name, sf_symbol, sort_order) VALUES ('G', 'tray', 1);
-             INSERT INTO accounts(group_id, external_ref, name, kind)
-             VALUES ((SELECT min(id) FROM account_groups), 'a', 'a', 'checking');",
-        )
-        .unwrap();
-        db.last_insert_rowid()
-    };
     let job = TransferJob {
         source_iban: "DE02120300000000202051".into(),
         source_owner: "A".into(),
@@ -1801,64 +1789,56 @@ async fn cancel_answers(
         end_to_end_id: "GC1".into(),
     };
     let s = crate::connectors::TransferSession::new(
-        vault.clone(),
+        crate::vault::Vault::open(path, vec![7u8; 32]).unwrap(),
         Box::new(LoggedIn(connector_with_draft(base))),
         ConnectContext::default(),
         crate::connectors::OrderKind::Single(job),
-        account_id,
+        1,
     );
     s.start().await.unwrap();
     for _ in 0..polls {
         s.poll().await.unwrap();
     }
-    let mut answers = Vec::new();
-    while seen.lock().unwrap().len() < expected {
-        answers.push(s.cancel().await);
+    let mut answers = [""; 4];
+    for a in &mut answers {
+        *a = match s.cancel().await {
+            CancelOutcome::Cancelled => "cancelled",
+            CancelOutcome::CancellationPending { .. } => "pending",
+            CancelOutcome::CancellationUnknown { .. } => "unknown",
+            CancelOutcome::CancellationFailed { .. } => "failed",
+        };
     }
-    answers.extend([s.cancel().await, s.cancel().await]);
-    let db = vault.db().unwrap();
-    let mut q = db
-        .prepare("SELECT booking_text FROM transactions WHERE external_id = 'pending-GC1'")
-        .unwrap();
-    let texts = q.query_map([], |r| r.get(0)).unwrap();
-    (answers, texts.map(|t| t.unwrap()).collect())
+    answers
+}
+
+const REFUSED: Option<(u16, &str)> = Some((400, HTTP_ERR));
+
+#[tokio::test]
+async fn cancelling_an_approved_order_always_fails() {
+    let answers = cancel_answers(vec![REFUSED, Some((200, ACCEPTED))], 0).await;
+    assert_eq!(answers, ["failed"; 4]);
 }
 
 #[tokio::test]
-async fn an_order_approved_before_the_cancellation_never_counts_as_cancelled() {
-    let refused = Some((400, HTTP_ERR));
-    let accepted = Some((200, ACCEPTED));
-    let booked = "Überweisung (vorgemerkt)";
-    let unclear = "Überweisung (Status unklar)";
-    for (replies, polls, first, booking) in [
-        (vec![refused, accepted], 0, 0, booked),
-        // no answer to the first cancellation, the approval shows at the second
-        (vec![None, None, refused, accepted], 0, 1, booked),
-        // three polls without an answer: "Status unklar", which `finish` cannot settle either
-        (
-            vec![None, None, None, None, None, refused, accepted],
-            3,
-            0,
-            unclear,
-        ),
-    ] {
-        let (answers, bookings) = cancel_answers(replies, polls).await;
-        assert_eq!(answers.len(), first + 3);
-        for (i, a) in answers.iter().enumerate() {
-            let failed = matches!(a, CancelOutcome::CancellationFailed { .. });
-            assert_eq!(failed, i >= first, "{booking} {i}: {a:?}");
-            assert_ne!(*a, CancelOutcome::Cancelled);
-        }
-        assert_eq!(bookings, [booking]);
-    }
+async fn cancelling_fails_for_good_once_the_approval_shows_after_a_disturbance() {
+    let replies = vec![None, None, REFUSED, Some((200, ACCEPTED))];
+    let answers = cancel_answers(replies, 0).await;
+    assert_eq!(answers, ["unknown", "failed", "failed", "failed"]);
 }
 
 #[tokio::test]
-async fn an_order_bunq_withdrew_stays_cancelled_and_is_not_booked() {
-    let (answers, bookings) =
-        cancel_answers(vec![Some((200, "{}")), Some((200, REJECTED))], 0).await;
-    assert_eq!(answers, vec![CancelOutcome::Cancelled; 3]);
-    assert!(bookings.is_empty());
+async fn cancelling_an_unclear_order_fails_for_good_once_the_approval_shows() {
+    // three polls without an answer, then `finish` cannot withdraw it either
+    let mut replies = vec![None; 5];
+    replies.extend([REFUSED, Some((200, ACCEPTED))]);
+    assert_eq!(cancel_answers(replies, 3).await, ["failed"; 4]);
+}
+
+#[tokio::test]
+async fn cancelling_a_still_open_order_can_succeed_after_a_refusal() {
+    let (open, withdrawn) = (Some((200, PENDING)), Some((200, REJECTED)));
+    let answers = cancel_answers(vec![REFUSED, open, REFUSED, withdrawn], 0).await;
+    assert_eq!(answers, ["failed", "cancelled", "cancelled", "cancelled"]);
 }
 
 // ---- When a login registers a new device at bunq (#1060) ----
