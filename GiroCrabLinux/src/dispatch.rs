@@ -1265,6 +1265,10 @@ fn call(method: &str, a: &Value) -> R {
                 .attach_document_to_booking(arg(a, "booking_id")?, name, bytes)
                 .map_err(|e| e.to_string())?)
         }
+        // a receipt that stays outside the vault (#590): only its address and title are stored
+        "attach_document_link" => ok(vault()?
+            .attach_document_link(arg(a, "booking_id")?, arg(a, "url")?, arg(a, "title")?)
+            .map_err(|e| e.to_string())?),
         "auto_match_file" => {
             let path: String = arg(a, "path")?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -3930,6 +3934,54 @@ mod tests {
         assert_eq!(r["account_count"], json!(0));
         call_ok("lock", json!({}));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Linked receipts (#590): the call the inspector sends, what the lists get back, and the
+    /// refusal of a second or a non-web address.
+    #[test]
+    fn document_link_hangs_on_a_booking() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({ "fresh": true }));
+        let all = call_ok(
+            "list_all_documents",
+            json!({ "filter": { "account_id": null, "doc_type": null, "search": null,
+                                "unlinked_only": false, "connection_id": null } }),
+        );
+        let booking = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|d| d["booking_id"].as_i64())
+            .unwrap();
+        let url = "https://archiv.example/documents/42";
+        let args = json!({ "booking_id": booking, "url": url, "title": "" });
+        let id = call_ok("attach_document_link", args.clone())
+            .as_i64()
+            .unwrap();
+        assert!(id < 0);
+        let docs = call_ok(
+            "list_documents_for_booking",
+            json!({ "booking_id": booking }),
+        );
+        let link = docs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == json!(id))
+            .unwrap();
+        assert_eq!(link["link_url"], json!(url));
+        assert_ne!(link["title"], json!(""), "derived from the address");
+        for refused in [
+            args,
+            json!({ "booking_id": booking, "url": "file:///etc/passwd", "title": "" }),
+        ] {
+            let r: Value =
+                serde_json::from_str(&call_json("attach_document_link", &refused.to_string()))
+                    .unwrap();
+            assert!(r.get("err").is_some(), "{refused}");
+        }
+        call_ok("delete_document", json!({ "doc_id": id }));
+        call_ok("lock", json!({}));
     }
 
     /// Einstellungen › Sicherheit › „Tresor sichern …“ / „Tresor wiederherstellen …“ on the

@@ -319,6 +319,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-chart-period-chips.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
+      - name: Test the linked receipts of the Linux app (#590)
+        run: node --test GiroCrabLinux/scripts/test-document-links.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)

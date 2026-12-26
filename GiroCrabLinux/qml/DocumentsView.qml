@@ -169,17 +169,23 @@ Rectangle {
     // unlink, move to an account and delete work; the rest stays visible but off (#1968).
     property var menuDocs: []
     readonly property var menuDoc: menuDocs.length === 1 ? menuDocs[0] : null
+    /// The one document is only linked (#590): open in the browser and copy the address, no file actions.
+    readonly property bool menuLink: menuDoc !== null && AppModel.linkURL(menuDoc) !== ""
     readonly property var menuIDs: menuDocs.map(d => d.id)
     readonly property var menuLinked: menuDocs.filter(d => d.booking_id !== null && d.booking_id !== undefined).map(d => d.id)
     function allIn(accountID) { return menuDocs.length > 0 && menuDocs.every(d => (d.account_id === undefined ? null : d.account_id) === accountID) }
     AppMenu { id: docMenu
-        AppMenuItem { text: qsTr("Vorschau"); enabled: view.menuDoc !== null; onTriggered: AppModel.quickLook(view.menuDoc) }
+        AppMenuItem { text: view.menuLink ? qsTr("Im Browser öffnen") : qsTr("Vorschau"); enabled: view.menuDoc !== null; onTriggered: AppModel.quickLook(view.menuDoc) }
         AppMenuItem { text: view.menuDoc && !view.menuDoc.seen ? qsTr("Als gelesen markieren") : qsTr("Als ungelesen markieren")
                       enabled: view.menuDoc !== null
                       onTriggered: AppModel.markDocumentsSeen([view.menuDoc.id], !view.menuDoc.seen) }
         // „Im Finder anzeigen“ (#622)
-        AppMenuItem { text: qsTr("Im Dateimanager anzeigen"); enabled: view.menuDoc !== null; onTriggered: AppModel.showInFileManager(view.menuDoc) }
-        AppMenuItem { text: qsTr("Pfad kopieren"); enabled: view.menuDoc !== null; onTriggered: AppModel.copyDocumentPath(view.menuDoc) }
+        AppMenuItem { visible: view.menuLink; height: visible ? implicitHeight : 0; enabled: !AppModel.documentActionsOff
+                      text: qsTr("Link kopieren"); onTriggered: AppModel.copyDocumentLink(view.menuDoc) }
+        AppMenuItem { visible: !view.menuLink; height: visible ? implicitHeight : 0
+                      text: qsTr("Im Dateimanager anzeigen"); enabled: view.menuDoc !== null && !AppModel.documentActionsOff; onTriggered: AppModel.showInFileManager(view.menuDoc) }
+        AppMenuItem { visible: !view.menuLink; height: visible ? implicitHeight : 0
+                      text: qsTr("Pfad kopieren"); enabled: view.menuDoc !== null && !AppModel.documentActionsOff; onTriggered: AppModel.copyDocumentPath(view.menuDoc) }
         AppMenuItem { text: qsTr("Zuordnung aufheben")
                       enabled: view.menuLinked.length > 0
                       onTriggered: AppModel.unlinkDocuments(view.menuLinked) }

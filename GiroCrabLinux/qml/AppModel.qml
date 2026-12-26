@@ -4002,7 +4002,9 @@ QtObject {
         })
     }
     /// QuickLook: a private copy opened in the default viewer.
+    /// A linked receipt opens in the browser instead (it has no file).
     function quickLook(d) {
+        if (linkURL(d) !== "") { openDocumentLink(d); return }
         const path = run(() => core("document_temp_file", { doc_id: d.id, mime_type: d.mime_type }))
         if (path) Qt.openUrlExternally("file://" + path)
     }
@@ -4014,6 +4016,34 @@ QtObject {
         quickLook(d)
         return true
     }
+    /// An address GiroCrab links as a receipt (#590): `http` or `https` with a host, nothing else.
+    function isWebLink(address) { return /^https?:\/\/[^\s\/?#]+[^\s]*$/i.test(address) }
+    /// The address of a linked receipt, "" for a stored file (or an address that is not `http(s)`).
+    function linkURL(d) { return d && d.link_url && isWebLink(d.link_url) ? d.link_url : "" }
+    /// Where a linked receipt lives, without user name and port.
+    function linkHost(d) { return linkURL(d).replace(/^https?:\/\//i, "").split(/[\/?#]/)[0].replace(/^.*@/, "").replace(/:\d+$/, "") }
+    /// Opens a linked receipt in the default browser; GiroCrab never loads the address itself.
+    function openDocumentLink(d) { const url = linkURL(d); if (url !== "") Qt.openUrlExternally(url) }
+    function copyDocumentLink(d) {
+        const url = linkURL(d)
+        if (url === "" || documentActionsOff) return
+        copyToClipboard(url)
+        toast = qsTr("Link kopiert")
+    }
+    /// Links a receipt that stays in the user's own archive to booking `b` (#590): address, title
+    /// (empty: derived from the address) and the booking's date. "" or why the core refused it.
+    function attachLink(address, title, b) {
+        try {
+            core("attach_document_link", { booking_id: b.id, url: address.trim(), title: title })
+        } catch (e) {
+            return parseCoreError(e.message).message
+        }
+        toast = qsTr("Link an „%1“ angehängt").arg(b.merchant_name)
+        documentsChanged()
+        return ""
+    }
+    /// Privacy mode or a locked vault: no decrypted copy or link leaves the app (file manager, clipboard).
+    readonly property bool documentActionsOff: PrivacyMode.enabled || !isUnlocked
     function documentFileURL(d) {
         const path = run(() => core("document_temp_file", { doc_id: d.id, mime_type: d.mime_type }))
         return path ? "file://" + path : ""
@@ -4030,6 +4060,7 @@ QtObject {
     /// „Im Finder anzeigen“ (#622) → „Im Dateimanager anzeigen“: the private copy, selected in
     /// the desktop's file manager (org.freedesktop.FileManager1); without one, its folder.
     function showInFileManager(d) {
+        if (documentActionsOff) return
         const path = run(() => core("document_temp_file", { doc_id: d.id, mime_type: d.mime_type }))
         if (!path) return
         const folder = () => Qt.openUrlExternally("file://" + path.slice(0, path.lastIndexOf("/")))
@@ -4088,6 +4119,7 @@ QtObject {
     /// Writes the document to the temp directory and copies the file path to the clipboard
     /// (without opening the file manager or the document). The copy is deleted on lock and quit.
     function copyDocumentPath(d) {
+        if (documentActionsOff) return
         const path = run(() => core("document_temp_file", { doc_id: d.id, mime_type: d.mime_type }))
         if (!path) return
         copyToClipboard(path)
@@ -4236,6 +4268,7 @@ QtObject {
             : qsTr("%1 neue Postbox-Dokumente").arg(s.postbox_documents)
     }
     function docSymbol(d) {
+        if (d.link_url) return "link"   // only linked, no file (#590)
         switch (d.doc_type) {
         case "abrechnung": return "chart.line.uptrend.xyaxis.circle"
         case "kontoauszug": return "list.bullet.rectangle"
