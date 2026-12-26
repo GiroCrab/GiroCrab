@@ -250,19 +250,19 @@ struct BookingStreamView: View {
             ClickModifiers.install()
             #endif
         }
-        .onKeyPress(.downArrow) { model.moveSelection(1); return .handled }
-        .onKeyPress(.upArrow) { model.moveSelection(-1); return .handled }
+        .onKeyPress(.downArrow) { handleKey { model.moveSelection(1) } }
+        .onKeyPress(.upArrow) { handleKey { model.moveSelection(-1) } }
         // Bild↓/Bild↑ page through the list, Pos1/Ende jump to its ends (GitHub #1561; Ende
         // loads the pages not yet loaded, #2372); `SelectionScroller` keeps the selected row in
         // view, also when the target row is already selected (`keyboardScrollToken`).
-        .onKeyPress(.pageDown) { model.moveSelection(AppModel.keyboardPageStep); return .handled }
-        .onKeyPress(.pageUp) { model.moveSelection(-AppModel.keyboardPageStep); return .handled }
-        .onKeyPress(.home) { model.moveSelection(-Int.max); return .handled }
-        .onKeyPress(.end) { model.moveSelectionToEnd(); return .handled }
+        .onKeyPress(.pageDown) { handleKey { model.moveSelection(AppModel.keyboardPageStep) } }
+        .onKeyPress(.pageUp) { handleKey { model.moveSelection(-AppModel.keyboardPageStep) } }
+        .onKeyPress(.home) { handleKey { model.moveSelection(-Int.max) } }
+        .onKeyPress(.end) { handleKey { model.moveSelectionToEnd() } }
         .onKeyPress(.return) {
             // The balance chart sits inside the list: with keyboard focus there,
             // Return belongs to the chart (jump to the chosen day).
-            guard !model.chartHasKeyboardFocus else { return .ignored }
+            guard !model.chartHasKeyboardFocus, !Self.isTypingText() else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
             model.editNote(for: b)
             return .handled
@@ -270,6 +270,7 @@ struct BookingStreamView: View {
         .onChange(of: model.focusListToken) { _, _ in focused = true }
         .merchantLogoTipEligibility()
         .onKeyPress(.space) {
+            guard !Self.isTypingText() else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
             // Space is Quick Look only (as in the Finder); "Geprüft" is ⇧⌘U.
             guard let d = model.documents(for: b).first else { return .ignored }
@@ -286,6 +287,7 @@ struct BookingStreamView: View {
         }
         #endif
         .onKeyPress(characters: CharacterSet(charactersIn: "cCrR")) { press in
+            guard !Self.isTypingText() else { return .ignored }
             // leave ⌘C to the copy command above
             guard !press.modifiers.contains(.command) else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
@@ -314,6 +316,22 @@ struct BookingStreamView: View {
         .bookingOutputSheets()
     }
 
+
+    /// SwiftUI gives key presses in a popover of a row to the list first. While a text field has the cursor
+    /// (`BookingCategoryPicker`, amount filter), the list passes them on; not for text selected in a row (read-only).
+    #if os(macOS)
+    static func isTypingText(in responder: NSResponder? = NSApp.keyWindow?.firstResponder) -> Bool {
+        (responder as? NSText)?.isEditable == true
+    }
+    #else
+    static func isTypingText() -> Bool { false }
+    #endif
+
+    private func handleKey(_ action: () -> Void) -> KeyPress.Result {
+        guard !Self.isTypingText() else { return .ignored }
+        action()
+        return .handled
+    }
 
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
         VStack(spacing: ViewLayout.sectionSpacing) {
