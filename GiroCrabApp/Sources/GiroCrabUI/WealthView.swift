@@ -367,6 +367,9 @@ struct WealthView: View {
     @State private var tangiblesHistory: [DailyBalance]?
     /// The Gesamtverlauf per currency other than EUR (`Vault.wealthHistoryOtherCurrencies`).
     @State private var otherWealthHistory: [CurrencyWealthHistory] = []
+    /// The accounts and items the shown histories belong to: another owner or selection drops them
+    /// at once (a spinner), so the card never names the previous owner's figures.
+    @State private var wealthHistoryLoadedFor: String?
     @AppStorage(WealthHistoryStyle.defaultsKey) private var historyStyle = WealthHistoryStyle.total
     /// Value history of the depots shown in the securities tab (`Vault.depotValueHistory`).
     @State private var depotHistory: [DepotValuePoint] = []
@@ -542,8 +545,9 @@ struct WealthView: View {
             guard let id else { return true }
             return id == "rest" ? !named.contains(candidate) : id == candidate
         }
-        init(selected: String, slices: [WealthSlice]) {
-            guard slices.contains(where: { $0.id == selected }) else { return }
+        /// `alsoKept`: ids that filter without a slice of today (a series of the Gesamtverlauf whose class is 0 today).
+        init(selected: String, slices: [WealthSlice], alsoKept: Set<String> = []) {
+            guard alsoKept.contains(selected) || slices.contains(where: { $0.id == selected }) else { return }
             id = selected
             named = Set(slices.map(\.id)).subtracting(["rest"])
         }
@@ -562,7 +566,10 @@ struct WealthView: View {
         let distributions = showsDistributions ? distributionsPage(d) : nil
         // account view only: the grouped view filters its own cards
         // a hidden donut filters nothing
-        let slice = SliceFilter(selected: classMode || !showsDiagrams ? "all" : classFilter, slices: classMode ? [] : slices(s, d).slices)
+        let historySeries: Set<String> = scope == .all && historyStyle == .split
+            ? Set(WealthHistorySeries.allCases.filter { $0 != .liabilities }.map(\.rawValue)) : []
+        let slice = SliceFilter(selected: classMode || !showsDiagrams ? "all" : classFilter, slices: classMode ? [] : slices(s, d).slices,
+                                alsoKept: historySeries)
         return ScrollView {
             VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
@@ -724,7 +731,8 @@ struct WealthView: View {
             }
             // the "Zusätzlich" line under the Gesamtverlauf replaces it only where it names every such account
             let lineCovers = showsDiagrams && !d.historyIds.isEmpty
-                && WealthHistoryChoice.covers(s.foreignAccounts, ids: d.otherHistoryIds, amounts: otherCurrencies)
+                && WealthHistoryChoice.covers(s.foreignAccounts, ids: d.otherHistoryIds, histories: otherWealthHistory,
+                                              on: selectedDate, includeLiabilities: includeLiabilities)
             if scope == .all && s.foreignCurrencyCount > 0 && !lineCovers {
                 Text("\(s.foreignCurrencyCount) Konten in Fremdwährung sind nicht enthalten.")
                     .appFont(.caption).foregroundStyle(Theme.secondary)
@@ -2136,6 +2144,7 @@ struct WealthView: View {
                              selectAccessibilityHint: Self.stichtagAccessibilityHint, selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
                              onEscape: hasSelection ? { resetSnapshot() } : nil)
                     .frame(height: historyChartHeight)
+                    .sensitive(.amounts)
             }
             HeaderChartControls { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
         }
@@ -2152,6 +2161,10 @@ struct WealthView: View {
     /// A failed load shows "Keine Daten" instead of a spinner that never ends.
     private func loadWealthHistory(_ ids: WealthHistoryIds, other: WealthHistoryIds) async {
         let days = UInt32(historyDays)
+        let request = "\(scope)|\(ids)|\(other)"
+        if wealthHistoryLoadedFor != request {
+            wealthHistory = nil; otherWealthHistory = []; tangiblesHistory = nil
+        }
         if scope == .all {
             let loaded = ids.isEmpty ? [] : try? await model.vaultOffMain { vault in
                 try vault.wealthHistory(cashIds: ids.cash, depotIds: ids.depots, itemIds: ids.items, liabilityIds: ids.liabilities, days: days)
@@ -2161,10 +2174,10 @@ struct WealthView: View {
                 try vault.wealthHistoryOtherCurrencies(cashIds: other.cash, depotIds: other.depots, itemIds: other.items,
                                                        liabilityIds: other.liabilities, days: days)
             }
-            if !Task.isCancelled { wealthHistory = loaded ?? []; otherWealthHistory = others ?? [] }
+            if !Task.isCancelled { wealthHistory = loaded ?? []; otherWealthHistory = others ?? []; wealthHistoryLoadedFor = request }
         } else if scope == .tangibles {
             let loaded = ids.items.isEmpty ? [] : try? await model.vaultOffMain { try $0.assetItemsHistory(itemIds: ids.items, days: days) }
-            if !Task.isCancelled { tangiblesHistory = loaded ?? [] }
+            if !Task.isCancelled { tangiblesHistory = loaded ?? []; wealthHistoryLoadedFor = request }
         }
     }
 

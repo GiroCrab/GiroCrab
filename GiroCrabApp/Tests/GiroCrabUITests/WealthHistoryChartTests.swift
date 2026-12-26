@@ -50,10 +50,28 @@ final class WealthHistoryChartTests: XCTestCase {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
         account.id = 900; account.currency = "USD"
-        let amounts = WealthHistoryChoice.otherCurrencies([usd], on: nil, includeLiabilities: true)
-        XCTAssertTrue(WealthHistoryChoice.covers([account], ids: WealthHistoryIds(cash: [900]), amounts: amounts))
-        XCTAssertFalse(WealthHistoryChoice.covers([account], ids: WealthHistoryIds(), amounts: amounts), "not passed (not in the history)")
-        XCTAssertFalse(WealthHistoryChoice.covers([account], ids: WealthHistoryIds(cash: [900]), amounts: []), "no value on that day")
+        let covers = { (ids: WealthHistoryIds, histories: [CurrencyWealthHistory], day: String?) in
+            WealthHistoryChoice.covers([account], ids: ids, histories: histories, on: day, includeLiabilities: true)
+        }
+        let full = { (p: WealthHistoryPoint) in
+            var p = p; p.coveredDepots = 0; p.totalDepots = 0; return p
+        }
+        let usdCash = CurrencyWealthHistory(currency: "USD", points: usd.points.map(full))
+        XCTAssertTrue(covers(WealthHistoryIds(cash: [900]), [usdCash], nil))
+        XCTAssertFalse(covers(WealthHistoryIds(), [usdCash], nil), "not passed (not in the history)")
+        XCTAssertFalse(covers(WealthHistoryIds(cash: [900]), [], nil), "no value in that currency")
+        XCTAssertFalse(covers(WealthHistoryIds(cash: [900]), [usdCash], "2025-12-31"), "no value on that day")
+        // a USD cash amount does not stand for a USD depot without values on that day (1 of 2 depots)
+        XCTAssertFalse(covers(WealthHistoryIds(cash: [900]), [usd], nil))
+    }
+
+    /// A series of the Gesamtverlauf filters the lists although its class has no slice today.
+    func testHistorySeriesFiltersWithoutTodaysSlice() {
+        let cash = WealthSlice(id: "cash", label: "Cash", cents: 100, color: .blue)
+        XCTAssertFalse(WealthView.SliceFilter(selected: "securities", slices: [cash]).isActive)
+        let kept = WealthView.SliceFilter(selected: "securities", slices: [cash], alsoKept: ["securities"])
+        XCTAssertTrue(kept.keeps("securities"))
+        XCTAssertFalse(kept.keeps("cash"))
     }
 
     func testThinningKeepsLastPointAndCoverageChanges() {

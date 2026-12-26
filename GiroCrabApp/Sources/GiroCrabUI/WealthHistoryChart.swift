@@ -144,21 +144,31 @@ enum WealthHistoryChoice {
     /// last day), net or gross like the line. A currency without a value on that day or at 0 is left out.
     static func otherCurrencies(_ histories: [CurrencyWealthHistory], on day: String?, includeLiabilities: Bool) -> [CurrencyAmount] {
         histories.compactMap { history in
-            let point = day.map { d in history.points.last { $0.date <= d } } ?? history.points.last
-            guard let cents = point.map({ lineCents($0, includeLiabilities: includeLiabilities) }), cents != 0 else { return nil }
+            guard let cents = shownPoint(history, on: day).map({ lineCents($0, includeLiabilities: includeLiabilities) }), cents != 0 else { return nil }
             return CurrencyAmount(currency: history.currency, cents: cents)
         }
+    }
+
+    /// The point of a currency on `day` (the last one up to it; nil: the last day).
+    private static func shownPoint(_ history: CurrencyWealthHistory, on day: String?) -> WealthHistoryPoint? {
+        day.map { d in history.points.last { $0.date <= d } } ?? history.points.last
     }
 
     static func otherCurrencyText(_ amounts: [CurrencyAmount]) -> String? {
         amounts.isEmpty ? nil : amounts.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
     }
 
-    /// The line names every foreign-currency account of the summary: each one was passed and its
-    /// currency has a value. Otherwise the note "… Konten in Fremdwährung …" stays (#569).
-    static func covers(_ foreign: [Account], ids: WealthHistoryIds, amounts: [CurrencyAmount]) -> Bool {
-        let passed = Set(ids.cash + ids.depots + ids.liabilities), shown = Set(amounts.map(\.currency))
-        return foreign.allSatisfy { passed.contains($0.id) && shown.contains($0.currency) }
+    /// The line names every foreign-currency account of the summary: each one was passed, its
+    /// currency has a value on `day` and every depot of that currency has one there. Otherwise the
+    /// note "… Konten in Fremdwährung …" stays (#569): a cash amount does not stand for a depot without values.
+    static func covers(_ foreign: [Account], ids: WealthHistoryIds, histories: [CurrencyWealthHistory],
+                       on day: String?, includeLiabilities: Bool) -> Bool {
+        let passed = Set(ids.cash + ids.depots + ids.liabilities)
+        return foreign.allSatisfy { account in
+            guard passed.contains(account.id), let history = histories.first(where: { $0.currency == account.currency }),
+                  let point = shownPoint(history, on: day) else { return false }
+            return lineCents(point, includeLiabilities: includeLiabilities) != 0 && point.coveredDepots >= point.totalDepots
+        }
     }
 
     /// The depot coverage as the depot history knows it, for its notes (`DepotValueHistory.coverageNote`).
@@ -207,7 +217,8 @@ struct WealthHistoryChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             legend
-            chart.frame(maxWidth: .infinity).frame(height: chartAreaHeight)
+            // the plotted values are amounts too (as in the depot chart)
+            chart.frame(maxWidth: .infinity).frame(height: chartAreaHeight).sensitive(.amounts)
         }
         .accessibilityElement(children: .contain)
     }
@@ -339,6 +350,16 @@ struct WealthHistoryChart: View {
             }
         }
         .focusable(interactions: .edit)
+        #if os(macOS)
+        // as in `BalanceChart`: the arrows walk the days, Return opens the Stichtag
+        .onKeyPress(.leftArrow) { step(-1) }
+        .onKeyPress(.rightArrow) { step(1) }
+        .onKeyPress(.return) {
+            guard let onSelectDay, let day = hoveredDay ?? selectedDate, let date = DateText.parseISODay(day) else { return .ignored }
+            onSelectDay(date)
+            return .handled
+        }
+        #endif
         .onKeyPress(.escape) {
             guard let onEscape else { return .ignored }
             onEscape()
@@ -362,6 +383,15 @@ struct WealthHistoryChart: View {
         let iso = DateText.iso(date)
         guard let first = points.first?.date, let last = points.last?.date, iso >= first else { return nil }
         return min(iso, last)
+    }
+
+    /// The next or previous day from the marked one (else the Stichtag, else the last day).
+    private func step(_ offset: Int) -> KeyPress.Result {
+        guard !points.isEmpty else { return .ignored }
+        let from = (hoveredDay ?? selectedDate).flatMap { day in points.lastIndex { $0.date <= day } }
+        let index = from.map { $0 + offset } ?? points.count - 1
+        hoveredDay = points[min(max(index, 0), points.count - 1)].date
+        return .handled
     }
 
     private func pick(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy) {
