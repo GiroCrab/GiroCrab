@@ -281,7 +281,11 @@ fn account_rows(vault: &Vault, privacy: bool) -> Result<(Vec<AccountRow>, String
                 bank: a.bank_name.clone().into(),
                 iban: daily::mask(&mask_iban(&a.iban, &a.account_number), privacy).into(),
                 dot: hex_color(&a.color_hex).unwrap_or_else(|| dot_color(&a.bank_name)),
-                balance: daily::mask(&money(a.balance_cents, &a.currency), privacy).into(),
+                balance: daily::mask(&if a.balance_unknown {
+                    "—".to_string()
+                } else {
+                    money(a.balance_cents, &a.currency)
+                }, privacy).into(),
                 currency: a.currency.clone().into(),
                 negative: a.balance_cents < 0 && !privacy,
                 archived: a.archived_unix.is_some(),

@@ -188,6 +188,8 @@ data class Account(
     val openingBalanceCents: Long? = null,
     val openingBalanceDate: String = "",
     val balanceDerived: Boolean = false,
+    /** Kein Saldo gemeldet: `balanceCents` ist ein 0-Platzhalter und darf nicht als Geld erscheinen. */
+    val balanceUnknown: Boolean = false,
     /** Nutzergruppe des Kontos; `null` = „Ohne Gruppe“. */
     val userGroupUuid: String? = null,
 )
