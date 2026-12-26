@@ -270,6 +270,9 @@ struct BookingStreamView: View {
         .onChange(of: model.focusListToken) { _, _ in focused = true }
         .merchantLogoTipEligibility()
         .onKeyPress(.space) {
+            #if os(macOS)
+            guard !isTypingText else { return .ignored }
+            #endif
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
             // Space is Quick Look only (as in the Finder); "Geprüft" is ⇧⌘U.
             guard let d = model.documents(for: b).first else { return .ignored }
@@ -286,6 +289,9 @@ struct BookingStreamView: View {
         }
         #endif
         .onKeyPress(characters: CharacterSet(charactersIn: "cCrR")) { press in
+            #if os(macOS)
+            guard !isTypingText else { return .ignored }
+            #endif
             // leave ⌘C to the copy command above
             guard !press.modifiers.contains(.command) else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
@@ -314,6 +320,12 @@ struct BookingStreamView: View {
         .bookingOutputSheets()
     }
 
+
+    #if os(macOS)
+    /// Key presses in a popover of a row (`BookingCategoryPicker`) reach the list too:
+    /// letters and Space belong to its text field then.
+    private var isTypingText: Bool { NSApp.keyWindow?.firstResponder is NSText }
+    #endif
 
     private func header(isOverview: Bool, emptyVault: Bool, scope: Binding<BookingScope>) -> some View {
         VStack(spacing: ViewLayout.sectionSpacing) {

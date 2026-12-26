@@ -24,7 +24,7 @@ Der Detailgrad hat zwei Stufen. Ein kleiner Schiebeschalter ohne Text links in d
 
 Mit „Anpassen“ lassen sich Abschnitte verschieben, aus- und einblenden und auf die Standardreihenfolge zurücksetzen. Die Einstellung gilt pro Gerät. Bei Mehrfachauswahl zeigt der Inspektor Anzahl, Summen je Währung und Sammelaktionen.
 
-Auf dem Mac öffnet ein Klick auf die Kategorie in der Buchungszeile eine scrollbare Liste mit Haupt- und Unterkategorien. Gehört die angeklickte Buchung zur Mehrfachauswahl, gilt die Änderung für alle ausgewählten Buchungen. „Ohne Kategorie“ entfernt die Zuordnung. In der Kompaktansicht öffnet der Klick auf die Kategorie die Auswahl und lässt die Zeilendetails in ihrem aktuellen Zustand.
+Auf dem Mac öffnet ein Klick auf die Kategorie in der Buchungszeile eine scrollbare Liste mit Haupt- und Unterkategorien. Das Suchfeld darüber hat sofort den Fokus und findet zuweisbare Kategorien über einen zusammenhängenden Teil ihres Pfads, ohne Groß-/Kleinschreibung und Akzente. `↑`/`↓` bewegen die Markierung, `↩` weist die markierte Kategorie oder den ersten Treffer zu, `esc` leert erst das Feld und schließt dann. Gehört die angeklickte Buchung zur Mehrfachauswahl, gilt die Änderung für alle ausgewählten Buchungen. „Ohne Kategorie“ entfernt die Zuordnung. In der Kompaktansicht öffnet der Klick auf die Kategorie die Auswahl und lässt die Zeilendetails in ihrem aktuellen Zustand.
 
 ## Darstellung und Prüfung
 

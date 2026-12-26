@@ -116,15 +116,53 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(rows.map(\.isGroup), [true, true, false, false])
     }
 
-    func testInlinePickerTypeAheadMatchesCategoryNamesWithoutCaseOrDiacritics() throws {
+    /// Tree: Wohnen (header) › Strom, Möbel; Freizeit (no subcategories).
+    private func searchRows() throws -> [BookingCategoryPicker.Row] {
         let category = try XCTUnwrap(model.categories.first)
-        var food = category
-        food.name = "Lebensmittel"
-        let row = BookingCategoryPicker.Row(category: food, depth: 0, isGroup: false)
+        let entries: [(Int64, String, Int, Bool)] = [(1, "Wohnen", 0, true), (2, "Wohnen › Strom", 1, false), (3, "Wohnen › Möbel", 1, false),
+                (4, "Freizeit", 0, false)]
+        return entries.map { id, path, depth, isGroup in
+            var c = category
+            c.id = id
+            c.path = path
+            return BookingCategoryPicker.Row(category: c, depth: depth, isGroup: isGroup)
+        }
+    }
 
-        XCTAssertEqual(BookingCategoryPicker.matchingCategoryID(for: "leb", rows: [row]), food.id)
-        XCTAssertEqual(BookingCategoryPicker.matchingCategoryID(for: "LEB", rows: [row]), food.id)
-        XCTAssertNil(BookingCategoryPicker.matchingCategoryID(for: "xyz", rows: [row]))
+    func testInlinePickerSearchFindsAssignableCategoriesByPathInTreeOrder() throws {
+        let rows = try searchRows()
+        func hits(_ query: String) -> [Int64] { BookingCategorySearch(query: query).visible(rows).map(\.id) }
+
+        XCTAssertEqual(hits(""), [1, 2, 3, 4])
+        XCTAssertEqual(hits("  "), [1, 2, 3, 4])
+        XCTAssertEqual(hits("wohnen"), [2, 3], "the header itself is not a hit")
+        XCTAssertEqual(hits("MOBEL"), [3])
+        XCTAssertEqual(hits("xyz"), [])
+    }
+
+    func testInlinePickerReturnTakesTheHighlightedOrFirstHit() {
+        let none = BookingCategorySearch.uncategorized
+        var search = BookingCategorySearch()
+        XCTAssertNil(search.target(in: [none, 2, 3]), "Return in the untouched tree must not remove the category")
+        search.move(by: 1, in: [none, 2, 3, 4], assigned: 3)
+        XCTAssertEqual(search.target(in: [none, 2, 3, 4]), 4, "the arrows start at the assigned category")
+
+        search.query = "wohnen"
+        XCTAssertEqual(search.target(in: [2, 3]), 2, "typing drops the old highlight")
+        search.move(by: 1, in: [2, 3], assigned: nil)
+        XCTAssertEqual(search.target(in: [2, 3]), 3)
+        search.move(by: 1, in: [2, 3], assigned: nil)
+        XCTAssertEqual(search.target(in: [2, 3]), 3, "the last hit is the end")
+        search.query = "xyz"
+        search.move(by: 1, in: [], assigned: nil)
+        XCTAssertNil(search.target(in: []))
+    }
+
+    func testInlinePickerEscapeClearsTheTextBeforeItCloses() {
+        var search = BookingCategorySearch(query: "strom")
+        XCTAssertFalse(search.escape())
+        XCTAssertEqual(search.query, "")
+        XCTAssertTrue(search.escape())
     }
     #endif
 
