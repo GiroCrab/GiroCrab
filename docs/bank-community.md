@@ -54,3 +54,5 @@ The site generation is static and contains only aggregate coverage, no participa
 - [ ] Verify the existing AI invitation and community addition with a synthetic issue, then enable `BANK_COMMUNITY_ENABLED` only after review.
 - [ ] Ensure the website page exists and contains exactly one community marker pair before generating it.
 - [ ] Review website independently and publish via the normal process.
+
+For configuration and the pilot sequence, see the [rollout checklist](bank-community-rollout.md).
