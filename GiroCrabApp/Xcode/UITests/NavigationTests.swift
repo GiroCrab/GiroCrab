@@ -70,6 +70,28 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Belege & Postbox"].waitForExistence(timeout: 10))
     }
 
+    /// Die Rückfrage vor dem Ersetzen einer Aufteilung gehört zum Detailblatt: Als Rückfrage des
+    /// Hauptfensters schloss sie es (#1662).
+    func testSplitQuestionKeepsTheDetailSheet() throws {
+        try XCTSkipIf(isPad, "Das Detail steht auf dem iPad als Spalte neben der Liste")
+        let app = launchApp(extraArguments: ["--select", "musterbank", "--pick", "split"])
+        let done = app.buttons["Fertig"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "Detailblatt öffnet sich nicht")
+        app.swipeUp()
+        app.staticTexts["Kategorie"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Aufgeteilt in 2 Teile"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Alle Kategorien"].firstMatch.tap()
+        app.buttons["Umbuchungen"].firstMatch.tap()
+        for (answer, split) in [("Abbrechen", "Aufteilung bearbeiten …"), ("Aufteilung entfernen", "Aufteilen …")] {
+            app.buttons["Tagesgeld"].firstMatch.tap()
+            let question = app.alerts["Aufteilung entfernen?"]
+            XCTAssertTrue(question.waitForExistence(timeout: 5), "keine Rückfrage")
+            question.buttons[answer].tap()
+            XCTAssertTrue(app.buttons[split].firstMatch.waitForExistence(timeout: 5), "nach „\(answer)“ fehlt „\(split)“")
+            XCTAssertTrue(done.exists, "„\(answer)“ schließt das Detailblatt")
+        }
+    }
+
     func testSidebarOpens() {
         let app = launchApp(view: "alle")
         showSidebar(in: app)
