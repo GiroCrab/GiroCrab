@@ -81,7 +81,7 @@ Item {
                     spacing: 8
                     IconButton {
                         symbol: "key"; text: pane.keyCopied ? qsTr("Schlüssel kopiert (60 s)") : qsTr("Tresor-Schlüssel kopieren"); tint: Theme.accent
-                        enabled: AppModel.hasOwnVault && !AppModel.isDemo
+                        enabled: AppModel.hasOwnVault && !AppModel.isDemo && !AppModel.keyImportBusy
                         onClicked: AppModel.exportVaultKey(k => {
                             if (AppModel.vaultState !== "open") return   // locked while the keyring answered
                             AppModel.copySecret(k)

@@ -6129,18 +6129,58 @@ QtObject {
 
     // Vault key (VaultKeyManager): Secret Service instead of the Keychain.
     /// Base64 key for the backup; `done(key)`. The keyring may ask for its password.
-    function exportVaultKey(done) { coreAsync("export_key", {}, done) }
+    /// Refused during an import; a reply that an import overtook is dropped (it may be the old key).
+    function exportVaultKey(done) {
+        if (keyImportBusy) return
+        const imports = keyImports
+        coreAsync("export_key", {}, k => {
+            if (!keyImportBusy && imports === keyImports) done(k)
+        }, err => {
+            // like the import below: an alert already on screen keeps its text
+            if (!keyImportBusy && imports === keyImports) errorMessage = errorMessage ? errorMessage + "\n\n" + err : err
+        })
+    }
     /// Clipboard that forgets the key after 60 s (VaultKeyManager.copyToPasteboard).
     function copySecret(text) { run(() => core("copy_secret", { text: text })) }
+    /// A key import is running. Kept here, not in KeyPasteSheet: the sheet may close meanwhile.
+    property bool keyImportBusy: false
+    /// Error of the last import (e.g. "keep the pasted key"), shown again when the sheet reopens.
+    property string keyImportError: ""
+    /// Key of a failed import that the open vault now uses (the keyring may not hold it): the
+    /// sheet offers it again with the warning. Empty after a successful import.
+    property string keyImportPending: ""
+    /// KeyPasteSheet is open: it shows the error itself, else it goes to the app alert.
+    property bool keyPasteOpen: false
+    /// Counts started imports, so an export can tell that one ran in between.
+    property int keyImports: 0
     /// Restores / adopts a key: rekeys the open vault, or checks it against the locked vault file.
+    /// One at a time: a second one is refused while the first runs.
     function importVaultKey(text, done, failed) {
-        coreAsync("import_key", { text: text }, () => {
+        if (keyImportBusy) return
+        keyImportBusy = true
+        keyImports++
+        keyImportError = ""
+        // auto-unlock only what started as a restore of this locked vault, not after a later lock
+        const restore = !hasOwnVault && (vaultState === "locked" || vaultState === "failed")
+        const gen = vaultGeneration
+        // `restore` for the core is wider: also while unlocking, when a rekey must not slip in
+        coreAsync("import_key", { text: text, restore: !hasOwnVault }, () => {
+            keyImportBusy = false
+            keyImportPending = ""
             toast = qsTr("Tresor-Schlüssel übernommen")
             vaultInfo = core("vault_info")
-            if (done) done()
             // restored while locked: open the vault with it right away
-            if (!hasOwnVault && (vaultState === "locked" || vaultState === "failed")) { vaultState = "locked"; unlock() }
-        }, failed)
+            if (restore && gen === vaultGeneration && !hasOwnVault && (vaultState === "locked" || vaultState === "failed")) { vaultState = "locked"; unlock() }
+            // last: the sheet behind `done` may be gone (settings closed), then this throws
+            if (done) done()
+        }, err => {
+            keyImportBusy = false
+            keyImportError = err
+            if (core("key_opens_vault", { text: text }) === true) keyImportPending = text
+            if (failed) failed(err)
+            // an alert already on screen keeps its text, title and retry: the warning joins it
+            else if (!keyPasteOpen) errorMessage = errorMessage ? errorMessage + "\n\n" + err : err
+        })
     }
 
     // Recurring (RecurringUI.swift): series hidden with "Nicht wiederkehrend".

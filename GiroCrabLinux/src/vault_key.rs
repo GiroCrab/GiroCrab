@@ -16,6 +16,10 @@ fn env_flag(name: &str) -> bool {
 /// Developer switch (`GIROCRAB_NO_KEYCHAIN=1`, also with `GIROCRAB_DEMO_SEED`):
 /// fixed throw-away key and a separate vault file, the keyring is never touched.
 pub fn keychain_bypassed() -> bool {
+    #[cfg(test)]
+    if TEST_KEYRING.with(|k| k.borrow().is_some()) {
+        return false;
+    }
     env_flag("GIROCRAB_NO_KEYCHAIN") || env_flag("GIROCRAB_DEMO_SEED")
 }
 
@@ -32,6 +36,10 @@ pub struct Unlocked {
 }
 
 fn entry() -> Result<Entry, String> {
+    #[cfg(test)]
+    if let Some(e) = TEST_KEYRING.with(|k| k.borrow().as_ref().map(FakeKeyring::entry)) {
+        return Ok(e);
+    }
     Entry::new(SERVICE, ACCOUNT).map_err(describe)
 }
 
@@ -61,7 +69,10 @@ pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
     }
     let e = entry()?;
     match e.get_secret().map(decode_stored) {
-        Ok(Some(key)) => Ok(Unlocked { key, created: false }),
+        Ok(Some(key)) => Ok(Unlocked {
+            key,
+            created: false,
+        }),
         // No vault file yet (`allow_create`): a damaged entry belongs to no vault (#3114).
         Ok(None) | Err(KeyringError::NoEntry) if allow_create => {
             let key = zeroize::Zeroizing::new(girocrab_core::generate_master_key());
@@ -71,11 +82,10 @@ pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
         Ok(None) => Err(crate::i18n::tr(
             "Der Tresor-Schlüssel im Schlüsselbund ist beschädigt (erwartet 32 Byte).",
         )),
-        Err(KeyringError::NoEntry) => Err(
+        Err(KeyringError::NoEntry) => Err(crate::i18n::tr(
             "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
-             Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex)."
-                .into(),
-        ),
+             Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex).",
+        )),
         Err(e) => Err(describe(e)),
     }
 }
@@ -111,6 +121,33 @@ fn store_in(e: &Entry, key: &[u8]) -> Result<(), String> {
             "Der Schlüsselbund hat den Tresor-Schlüssel verändert zurückgegeben.",
         )),
         Err(e) => Err(describe(e)),
+    }
+}
+
+/// What the keyring holds after storing a new key failed (`import_key`).
+#[derive(Debug, PartialEq)]
+pub enum Held {
+    New,
+    /// Still or again (written back and read back unchanged).
+    Previous,
+    /// Neither could be confirmed: the vault keeps the key the user just pasted.
+    Unknown,
+}
+
+/// `import_key` after storing `new` failed: the write may have been rejected, or only the read-back
+/// check after it failed. Reads what the keyring holds; if it is neither key, writes `previous` back.
+pub fn held_after_failed_store(new: &[u8], previous: &[u8]) -> Held {
+    entry().map_or(Held::Unknown, |e| settle_failed_store(&e, new, previous))
+}
+
+fn settle_failed_store(e: &Entry, new: &[u8], previous: &[u8]) -> Held {
+    match e.get_secret().map(decode_stored) {
+        Ok(Some(held)) if *held == new => Held::New,
+        Ok(Some(held)) if *held == previous => Held::Previous,
+        _ => match store_in(e, previous) {
+            Ok(()) => Held::Previous,
+            Err(_) => Held::Unknown,
+        },
     }
 }
 
@@ -172,6 +209,147 @@ fn stored_key_encoding() {
     let mangled = String::from_utf8_lossy(&key).into_owned();
     assert_eq!(decode_stored(mangled.into_bytes()), None);
     assert_eq!(decode_stored(encode_stored(&[1u8; 16]).into_bytes()), None);
+}
+
+/// In-memory keyring for the failure paths: each `true` in `faults` makes the next call fail
+/// without changing what is stored.
+#[cfg(test)]
+#[derive(Debug, Default, Clone)]
+pub(crate) struct FakeKeyring {
+    stored: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    faults: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<bool>>>,
+    /// Runs at the start of every call, e.g. to check what the caller holds.
+    on_call: Option<fn()>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test: `entry()` and `keychain_bypassed()` on this thread use it.
+    static TEST_KEYRING: std::cell::RefCell<Option<FakeKeyring>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_keyring(kr: Option<FakeKeyring>) {
+    TEST_KEYRING.with(|k| *k.borrow_mut() = kr);
+}
+
+#[cfg(test)]
+impl FakeKeyring {
+    pub(crate) fn holding(key: &[u8]) -> Self {
+        let kr = Self::default();
+        *kr.stored.lock().unwrap() = Some(encode_stored(key).into_bytes());
+        kr
+    }
+    pub(crate) fn fail_next(&self, calls: &[bool]) {
+        self.faults.lock().unwrap().extend(calls);
+    }
+    pub(crate) fn on_call(mut self, f: fn()) -> Self {
+        self.on_call = Some(f);
+        self
+    }
+    fn fault(&self) -> keyring::Result<()> {
+        if let Some(f) = self.on_call {
+            f();
+        }
+        match self.faults.lock().unwrap().pop_front() {
+            Some(true) => Err(KeyringError::PlatformFailure("fake".into())),
+            _ => Ok(()),
+        }
+    }
+    fn entry(&self) -> Entry {
+        Entry::new_with_credential(Box::new(FakeKeyring {
+            stored: self.stored.clone(),
+            faults: self.faults.clone(),
+            on_call: self.on_call,
+        }))
+    }
+    pub(crate) fn held(&self) -> Option<Vec<u8>> {
+        self.stored
+            .lock()
+            .unwrap()
+            .clone()
+            .and_then(|s| decode_stored(s).map(|k| k.to_vec()))
+    }
+}
+
+#[cfg(test)]
+impl keyring::credential::CredentialApi for FakeKeyring {
+    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+        self.fault()?;
+        *self.stored.lock().unwrap() = Some(secret.to_vec());
+        Ok(())
+    }
+    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+        self.fault()?;
+        self.stored
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(KeyringError::NoEntry)
+    }
+    fn delete_credential(&self) -> keyring::Result<()> {
+        self.fault()?;
+        self.stored
+            .lock()
+            .unwrap()
+            .take()
+            .map(|_| ())
+            .ok_or(KeyringError::NoEntry)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// `import_key` after a failed store (#3114 review): vault and keyring end on the same key,
+/// whether the write was rejected or only the read-back check after it failed.
+#[cfg(test)]
+#[test]
+fn failed_store_leaves_vault_and_keyring_on_one_key() {
+    let (previous, new) = ([1u8; 32], [2u8; 32]);
+    let setup = || {
+        let kr = FakeKeyring::default();
+        store_in(&kr.entry(), &previous).unwrap();
+        kr
+    };
+    // the write is rejected: the keyring still holds the previous key, the vault goes back
+    let kr = setup();
+    kr.fail_next(&[true]);
+    assert!(store_in(&kr.entry(), &new).is_err());
+    assert_eq!(
+        settle_failed_store(&kr.entry(), &new, &previous),
+        Held::Previous
+    );
+    assert_eq!(kr.held().as_deref(), Some(&previous[..]));
+    // the write went through, only the read-back failed: the vault keeps the new key
+    let kr = setup();
+    kr.fail_next(&[false, true]);
+    assert!(store_in(&kr.entry(), &new).is_err());
+    assert_eq!(settle_failed_store(&kr.entry(), &new, &previous), Held::New);
+    assert_eq!(kr.held().as_deref(), Some(&new[..]));
+    // the keyring holds neither key: the previous one is written back and confirmed
+    let kr = setup();
+    *kr.stored.lock().unwrap() = Some(b"altered".to_vec());
+    assert_eq!(
+        settle_failed_store(&kr.entry(), &new, &previous),
+        Held::Previous
+    );
+    assert_eq!(kr.held().as_deref(), Some(&previous[..]));
+    // ... but its read-back check fails: unknown, the vault must keep the pasted key
+    let kr = setup();
+    *kr.stored.lock().unwrap() = Some(b"altered".to_vec());
+    kr.fail_next(&[false, false, true]);
+    assert_eq!(
+        settle_failed_store(&kr.entry(), &new, &previous),
+        Held::Unknown
+    );
+    // the keyring cannot be read at all and the write-back is rejected: unknown as well
+    let kr = setup();
+    kr.fail_next(&[true, true]);
+    assert_eq!(
+        settle_failed_store(&kr.entry(), &new, &previous),
+        Held::Unknown
+    );
 }
 
 /// Round trip through the real Secret Service with a throw-away entry
