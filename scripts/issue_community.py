@@ -28,7 +28,7 @@ class LabelHistoryUnavailable(RuntimeError):
     """Routing must be retried; outreach must remain suppressed."""
 
 
-def volunteer_application(issue):
+def volunteer_application(issue, *, allow_form=True):
     if issue.get('pull_request'):
         return False
     if (issue.get('title', '').startswith(VOLUNTEER_PREFIX)
@@ -36,8 +36,7 @@ def volunteer_application(issue):
         return True
     # Retain detection if a title was edited or the form label was unavailable.
     # This is only an outreach exclusion, never a proof of consent or membership.
-    lines = set((issue.get('body') or '').splitlines())
-    return VOLUNTEER_FIELDS <= lines
+    return allow_form and VOLUNTEER_FIELDS <= set(bc.visible_root_lines(issue.get('body')))
 
 
 def gh(*args, timeout=30):
@@ -160,7 +159,8 @@ def main():
     if (type(number) is not int or number < 1 or not bc.LOGIN.fullmatch(author)
             or issue['user'].get('type') == 'Bot' or issue.get('pull_request')):
         return
-    if volunteer_application(issue):
+    # Form-like text alone must never suppress the original bug-report welcome.
+    if volunteer_application(issue, allow_form=not issue.get('title', '').startswith('[BUG]')):
         return  # A volunteer application is not a request to implement an issue.
     repo = os.environ['GH_REPO']
     comments = pages(f'repos/{repo}/issues/{number}/comments?per_page=100')
@@ -178,9 +178,18 @@ def main():
         try:
             routes, data = bc.load()
             # The opened event may be stale after user edits or a delayed rerun.
-            current = api(f'repos/{repo}/issues/{number}')
+            try:
+                current = api(f'repos/{repo}/issues/{number}')
+                if (not isinstance(current, dict) or current.get('state') not in ('open', 'closed')
+                        or not isinstance(current.get('title'), str)):
+                    raise ValueError('invalid issue response')
+            except (ValueError, OSError, subprocess.SubprocessError):
+                routing_failed = True
+                current = {}
+                print('Current issue unavailable; rerun to retry routing.', file=sys.stderr)
             route = (bc.explicit_route(current.get('body'), routes)
-                     if current.get('state') == 'open' and current.get('title', '').startswith('[BUG]') else None)
+                     if current.get('state') == 'open' and current['title'].startswith('[BUG]')
+                     and not volunteer_application(current, allow_form=False) else None)
             try:
                 if not reconcile_route(repo, current, route):
                     route = None

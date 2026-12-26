@@ -200,15 +200,52 @@ def render_site(export, page):
     return new
 
 
-def explicit_route(body, routes):
-    """Read only an explicit visible Bank / Konnektor field (outside code fences).
-    Never infer a user's bank from their diagnostic connector inventory, logs,
-    title or previous issues. Ambiguous names must be clarified by triage.
+INLINE_TOKEN = re.compile(r'`+|<!--')
+BACKTICKS = re.compile(r'`+')
+
+
+def strip_html_comments(line, in_comment):
+    """Strip HTML comments, but leave same-line inline code spans literal."""
+    visible = []
+    pos = 0
+    while pos < len(line):
+        if in_comment:
+            end = line.find('-->', pos)
+            if end == -1:
+                break
+            pos, in_comment = end + 3, False
+            continue
+        token = INLINE_TOKEN.search(line, pos)
+        if token is None:
+            visible.append(line[pos:])
+            break
+        visible.append(line[pos:token.start()])
+        if token[0] == '<!--':
+            pos, in_comment = token.end(), True
+            continue
+        # An escaped opening backtick is literal, not a code delimiter.
+        prefix = line[:token.start()]
+        if (len(prefix) - len(prefix.rstrip('\\'))) % 2:
+            pos = token.end()
+            visible.append(token[0])
+            continue
+        # A code span closes only on a backtick run of the same length.
+        # An unmatched run remains literal; it must not hide a real comment.
+        closing = next((m for m in BACKTICKS.finditer(line, token.end())
+                        if len(m[0]) == len(token[0])), None)
+        pos = closing.end() if closing else token.end()
+        visible.append(line[token.start():pos])
+    return ''.join(visible), in_comment
+
+
+def visible_root_lines(body):
+    """Yield visible root-level lines; None marks a list/fence boundary.
+
+    A deliberately narrow field reader, not a general Markdown renderer.
     """
     if not isinstance(body, str) or len(body) > 65536:
-        return None
-    headings = {'bank / konnektor', 'bank / adapter', 'bank / connector'}
-    values, field, fence = [], False, None
+        return
+    fence = None
     in_comment, list_indents = False, []
     for line in body.splitlines():
         # CommonMark expands tabs to four-column tab stops, including lists.
@@ -233,33 +270,38 @@ def explicit_route(body, routes):
             if bullet:
                 base += bullet.end()
                 list_indents.append(base)
-                field = False
+                yield None
             if indent >= base + 4:
                 continue  # Indented code, not a visible field or HTML comment.
             opener = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
             if opener and (opener[1][0] == '~' or '`' not in opener[2]):
                 fence = (opener[1], base)
-                field = False
+                yield None
                 continue
-        # Outside code, strip HTML comments without interpreting their text.
-        visible = ''
-        while line:
-            if in_comment:
-                end = line.find('-->')
-                if end == -1:
-                    break
-                line, in_comment = line[end + 3:], False
-            else:
-                start = line.find('<!--')
-                if start == -1:
-                    visible += line
-                    break
-                visible += line[:start]
-                line, in_comment = line[start + 4:], True
-        line = visible
+        if not in_comment and line.lstrip().startswith('>'):
+            yield None
+            continue
+        line, in_comment = strip_html_comments(line, in_comment)
         if list_indents or len(line) - len(line.lstrip(' ')) >= 4:
             continue
-        line = line.strip()
+        if line.lstrip().startswith('>'):
+            yield None
+            continue
+        yield line.strip()
+
+
+def explicit_route(body, routes):
+    """Read only an explicit visible Bank / Konnektor field.
+
+    Never infer a user's bank from their diagnostic connector inventory, logs,
+    title or previous issues. Ambiguous names must be clarified by triage.
+    """
+    headings = {'bank / konnektor', 'bank / adapter', 'bank / connector'}
+    values, field = [], False
+    for line in visible_root_lines(body):
+        if line is None:
+            field = False
+            continue
         if line.startswith('### '):
             field = line[4:].strip().casefold() in headings
             continue

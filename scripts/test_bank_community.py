@@ -81,6 +81,15 @@ class BankCommunity(unittest.TestCase):
         ]:
             self.assertEqual(bc.explicit_route(body, self.routes)['id'], 'fints:12030000', body)
 
+    def test_inline_code_comment_delimiter_is_literal(self):
+        heading = '### Bank / Konnektor\nfints:12030000'
+        for prefix in ['An example: `<!--`\n', 'An example: ``a ` <!-- b``\n',
+                       'An example: `<!--` <!-- actual comment -->\n']:
+            self.assertEqual(bc.explicit_route(prefix + heading, self.routes)['id'], 'fints:12030000')
+        for prefix in ['An example: `unmatched <!--\n', 'An example: \\`<!--`\n',
+                       'An example: `<!--` then <!--\n']:
+            self.assertIsNone(bc.explicit_route(prefix + heading + '\n-->', self.routes))
+
     def test_directory_route_lookup(self):
         self.assertEqual(bc.explicit_route('### Bank / Konnektor\nfints:12030000', self.routes)['id'], 'fints:12030000')
         self.assertEqual(bc.explicit_route('### Bank / Konnektor\nDKB (Deutsche Kreditbank) | fints', self.routes)['id'], 'fints:12030000')
@@ -136,6 +145,33 @@ class BankCommunity(unittest.TestCase):
         self.assertIn('labels: ["' + ic.VOLUNTEER_LABEL + '"]', template)
         for field in ic.VOLUNTEER_FIELDS:
             self.assertIn('label: ' + field.removeprefix('### '), template)
+
+    def test_quoted_application_does_not_suppress_bug_welcome(self):
+        form = '### Rolle / Role\nBank Tester\n### Freiwillige Teilnahme / Voluntary participation\n- [x] Consent'
+        for body in ['```text\n' + form + '\n```', '<!--\n' + form + '\n-->',
+                     '\n'.join('    ' + line for line in form.splitlines()),
+                     '\n'.join('> ' + line for line in form.splitlines())]:
+            self.assertFalse(ic.volunteer_application({'title': 'Example', 'body': body}))
+        # A visible pasted form also cannot suppress the original bug welcome.
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            for body in ['```text\n' + form + '\n```', form]:
+                issue = {'number': 5, 'state': 'open', 'title': '[BUG] Example', 'body': body,
+                         'user': {'login': 'example-user', 'type': 'User'}, 'author_association': 'NONE'}
+                event.write_text(json.dumps({'issue': issue}))
+                env = {'GITHUB_EVENT_PATH': str(event), 'GH_REPO': 'owner/repo', 'BANK_COMMUNITY_ENABLED': 'false'}
+                with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(ic, 'gh', side_effect=['[{"number":5}]', '[]', '']) as gh:
+                    ic.main()
+                    self.assertEqual(gh.call_args.args[:4], ('issue', 'comment', '5', '--body'))
+                    self.assertIn('Interaktive Mitbau-Anleitung', gh.call_args.args[4])
+            issue['body'] = '```text\n' + form + '\n```\n### Bank / Konnektor\nfints:12030000'
+            event.write_text(json.dumps({'issue': issue}))
+            env['BANK_COMMUNITY_ENABLED'] = 'true'
+            with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(ic, 'api', return_value=issue), mock.patch.object(ic.bc, 'load', return_value=(self.routes, self.data())), mock.patch.object(ic, 'outreach_history', return_value=(False, False)), mock.patch.object(ic, 'gh', side_effect=['[{"number":5}]', '[]', '', '']) as gh:
+                ic.main()
+                self.assertEqual(gh.call_args_list[2].args, ('issue', 'edit', '5', '--add-label', 'bank-related'))
+                self.assertIn('Interaktive Mitbau-Anleitung', gh.call_args.args[4])
+                self.assertIn(ic.INVITE, gh.call_args.args[4])
 
     def test_routing_retry_after_welcome_does_not_duplicate_comment(self):
         issue = {'number': 5, 'state': 'open', 'title': '[BUG] Example', 'body': '### Bank / Konnektor\nfints:12030000',
@@ -214,6 +250,30 @@ class BankCommunity(unittest.TestCase):
                         self.assertNotIn(ic.INVITE, gh.call_args.args[4])
                 welcome = {'user': {'login': ic.BOT}, 'body': ic.MARKER}
                 with mock.patch.object(ic, 'pages', side_effect=[[welcome], []]), mock.patch.object(ic, 'gh', return_value='') as gh, mock.patch.object(ic, 'outreach_history') as history:
+                    ic.main()
+                    gh.assert_called_once_with('issue', 'edit', '5', '--add-label', 'bank-related')
+                    history.assert_not_called()
+
+    def test_current_issue_read_failure_is_retryable(self):
+        issue = {'number': 5, 'state': 'open', 'title': '[BUG] Example',
+                 'body': '### Bank / Konnektor\nfints:12030000',
+                 'user': {'login': 'example-user', 'type': 'User'}, 'author_association': 'NONE'}
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            event.write_text(json.dumps({'issue': issue}))
+            env = {'GITHUB_EVENT_PATH': str(event), 'GH_REPO': 'owner/repo', 'BANK_COMMUNITY_ENABLED': 'true'}
+            with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic.bc, 'load', return_value=(self.routes, self.data())):
+                for response in [subprocess.CalledProcessError(1, 'gh'), ValueError('bad JSON'), {}]:
+                    with mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(ic, 'api', side_effect=[response]), mock.patch.object(ic, 'outreach_history') as history, mock.patch.object(ic, 'gh', side_effect=['[{"number":5}]', '[]', '']) as gh:
+                        with self.assertRaisesRegex(SystemExit, 'routing incomplete'):
+                            ic.main()
+                        history.assert_not_called()
+                        self.assertEqual(gh.call_count, 3)
+                        self.assertEqual(gh.call_args.args[:4], ('issue', 'comment', '5', '--body'))
+                        self.assertIn('Interaktive Mitbau-Anleitung', gh.call_args.args[4])
+                        self.assertNotIn(ic.INVITE, gh.call_args.args[4])
+                welcome = {'user': {'login': ic.BOT}, 'body': ic.MARKER}
+                with mock.patch.object(ic, 'pages', side_effect=[[welcome], []]), mock.patch.object(ic, 'api', return_value=issue), mock.patch.object(ic, 'gh', return_value='') as gh, mock.patch.object(ic, 'outreach_history') as history:
                     ic.main()
                     gh.assert_called_once_with('issue', 'edit', '5', '--add-label', 'bank-related')
                     history.assert_not_called()
