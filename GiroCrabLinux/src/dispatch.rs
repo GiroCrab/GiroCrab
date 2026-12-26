@@ -346,6 +346,38 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     ok(())
 }
 
+/// The login another one was merged into, by what the merge compares. A key file login (RAH-10) of the
+/// same bank and name looks the same here but never merges with a PIN/TAN one: with several matches
+/// nothing says which one it was, so none is taken.
+fn merged_into<'a>(
+    connections: &'a [girocrab_core::BankConnection],
+    connector: girocrab_core::ConnectorKind,
+    bank_code: &str,
+    login: &str,
+) -> Result<&'a girocrab_core::BankConnection, String> {
+    let login = login.trim().to_lowercase();
+    let mut same = connections.iter().filter(|c| {
+        c.connector == connector && c.bank_code == bank_code && c.login_name.to_lowercase() == login
+    });
+    match (same.next(), same.next()) {
+        (Some(c), None) => Ok(c),
+        (None, _) => Err(crate::i18n::tr("Der Bankzugang ist nicht mehr vorhanden.")),
+        _ => Err(crate::i18n::tr(
+            "Die Kunden-ID ließ sich keinem Bankzugang eindeutig zuordnen. Bitte tragen Sie sie im passenden Bankzugang erneut ein.",
+        )),
+    }
+}
+
+/// Before a login is changed (it may be merged into another) or deleted, its customer ID goes with
+/// it: a log line from before must still be blacked out in the bug report.
+fn remember_customer_id_of(a: &Value) {
+    if let (Ok(v), Ok(id)) = (vault(), arg::<i64>(a, "connection_id"))
+        && let Ok(Some(customer)) = v.get_setting(crate::bug_report::customer_id_key(id))
+    {
+        crate::bug_report::remember_customer_id(customer);
+    }
+}
+
 /// Kunden-ID of a FinTS login (#3859), for banks that issue one besides the user ID; empty = the login
 /// name is sent. `login` as just saved: changing it can merge this connection into an older one, which
 /// then gets the ID.
@@ -355,17 +387,10 @@ fn set_fints_customer_id(v: &Vault, a: &Value) -> R {
         (arg(a, "connector")?, arg(a, "bank_code")?);
     let customer: String = arg(a, "customer_id")?;
     let connections = v.list_bank_connections().map_err(|e| e.to_string())?;
-    let target = connections
-        .iter()
-        .find(|c| c.id == id)
-        .or_else(|| {
-            connections.iter().find(|c| {
-                c.connector == connector
-                    && c.bank_code == bank_code
-                    && c.login_name.to_lowercase() == login.trim().to_lowercase()
-            })
-        })
-        .ok_or_else(|| crate::i18n::tr("Der Bankzugang ist nicht mehr vorhanden."))?;
+    let target = match connections.iter().find(|c| c.id == id) {
+        Some(c) => c,
+        None => merged_into(&connections, connector, &bank_code, &login)?,
+    };
     let key = crate::bug_report::customer_id_key(target.id);
     let former = v
         .get_setting(key.clone())
@@ -738,6 +763,9 @@ fn vault() -> Result<Arc<Vault>, String> {
 }
 
 fn call(method: &str, a: &Value) -> R {
+    if matches!(method, "update_bank_connection" | "delete_bank_connection") {
+        remember_customer_id_of(a);
+    }
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
@@ -7101,6 +7129,16 @@ mod tests {
         assert_eq!(stored(older), "KUNDE-3");
         assert_eq!(stored(newer), "");
         assert!(set(newer, "niemand", "KUNDE-4").is_err());
+        // a key file login of the same bank and name: never guessed which of the two it was
+        let two = v.list_bank_connections().unwrap();
+        let same = |c: &[girocrab_core::BankConnection]| {
+            super::merged_into(c, two[0].connector, "33020000", " Teilnehmer1 ").map(|c| c.id)
+        };
+        assert_eq!(same(&two), Ok(older));
+        let mut key_file = two[0].clone();
+        key_file.id = 0;
+        let both = [vec![key_file], two.clone()].concat();
+        assert!(same(&both).is_err());
         set(older, "teilnehmer1", "").unwrap();
         assert_eq!(stored(older), "");
         drop(v);

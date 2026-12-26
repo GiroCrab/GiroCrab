@@ -394,5 +394,6 @@
   "Nur Summe": "Total only",
   "Aufgeteilt": "Split",
   "Nur die Gesamtlinie": "Only the total line",
-  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter"
+  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter",
+  "Die Kunden-ID ließ sich keinem Bankzugang eindeutig zuordnen. Bitte tragen Sie sie im passenden Bankzugang erneut ein.": "The customer ID could not be matched to one bank login. Please enter it again in the right bank login."
 }

@@ -64,6 +64,8 @@ Sheet {
     /// ConnectionsUI.swift › „Kunden-ID“ (#3859): only for banks that issue one besides the user ID.
     property string customerID: ""
     property string initialCustomerID: ""
+    /// The login was merged into an older one: another try must not change the one that is gone.
+    property bool mergedAway: false
 
     readonly property string kind: connection ? connection.connector : ""
     readonly property var descriptor: connection ? AppModel.descriptor(kind) : null
@@ -159,6 +161,7 @@ Sheet {
         initialTanChoice = tanChoice
         customerID = isFinTs ? AppModel.finTsCustomerID(connection.id) : ""
         initialCustomerID = customerID.trim()
+        mergedAway = false
         revealed = ({})
         showAdvanced = false
         const v = {}
@@ -214,7 +217,11 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
-        AppModel.updateConnection(connection.id, name, l)
+        // nothing below may be stored for a login name the vault did not take
+        if (!mergedAway) {
+            if (!AppModel.updateConnection(connection.id, name, l)) return false
+            mergedAway = !AppModel.connectionExists(connection.id)
+        }
         // a secret the vault did not take: the sheet stays open with the draft for another try
         if (usesPin) {
             if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false

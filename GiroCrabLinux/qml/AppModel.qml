@@ -2697,7 +2697,14 @@ QtObject {
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
         return true
     }
-    function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
+    /// False when the vault did not take it (the error is shown).
+    function updateConnection(id, name, login) {
+        const ok = run(() => { core("update_bank_connection", { connection_id: id, display_name: name, login_name: login }); return true }) === true
+        reloadAccounts()
+        return ok
+    }
+    /// Whether the login still exists: a changed login name can merge it into an older one.
+    function connectionExists(id) { return (coreOrNull("list_bank_connections") || []).some(c => c.id === id) }
     /// Kunden-ID of a FinTS login (#3859). `login` as just saved: the login may have been merged into an
     /// older one, which then gets it (dispatch.rs). False when it was not stored (the error is shown).
     function setFinTsCustomerID(c, login, customerID) {
