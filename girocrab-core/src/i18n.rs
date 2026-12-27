@@ -1415,6 +1415,12 @@ fn english(de: &str) -> Option<&'static str> {
         "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen." => {
             "{0}: some of the transactions delivered could not be read. Bookings may be missing."
         }
+        "{0}: Die Bank hat Umsätze erst ab dem {1} geliefert, angefragt war ab dem {2}." => {
+            "{0}: the bank delivered transactions only from {1} on, requested were those from {2}."
+        }
+        "{0}: Die Bank hat für den Zeitraum ab dem {1} keine Umsätze geliefert." => {
+            "{0}: the bank delivered no transactions for the period from {1} on."
+        }
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen." => {
             "{0}: the bank refused the requested period. Only transactions from {1} on were fetched, older ones are missing."
         }

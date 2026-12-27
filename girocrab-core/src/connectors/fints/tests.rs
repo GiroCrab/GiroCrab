@@ -3583,6 +3583,59 @@ async fn unreadable_camt_of_an_empty_loan_is_still_reported_when_mt940_has_nothi
     );
 }
 
+/// #3707: the user asks for a year and the bank delivers yesterday only. That is no failure (a
+/// new account looks the same), so the sync stays complete and names the dates.
+#[tokio::test]
+async fn a_full_fetch_says_from_when_on_the_bank_delivered_bookings() {
+    let entry = |day: &str| {
+        format!(
+            "<Ntry><Amt Ccy=\"EUR\">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>{day}</Dt></BookgDt></Ntry>"
+        )
+    };
+    let camt = |days: &[i64]| {
+        let entries: String = days.iter().map(|n| entry(&days_ago(*n))).collect();
+        reply_with_binary(
+            "HICAZ:3:1:3+K+F+",
+            &format!("<Document>{entries}</Document>"),
+        )
+    };
+    let german = |n: i64| {
+        let d = crate::dates::parse_iso(&days_ago(n)).unwrap();
+        format!("{:02}.{:02}.{}", d.day(), d.month(), d.year())
+    };
+    let (asked, first) = (german(365), german(1));
+    let only_new = format!("erst ab dem {first} geliefert, angefragt war ab dem {asked}");
+    let nothing = format!("ab dem {asked} keine Umsätze geliefert");
+    // reply, full fetch, expected hint
+    for (reply, full_fetch, expected) in [
+        (camt(&[1]), true, Some(only_new)),
+        (ACCEPT, true, Some(nothing)),
+        // the period is covered but for a few quiet weeks
+        (camt(&[1, 345]), true, None),
+        // an ordinary sync says nothing
+        (ACCEPT, false, None),
+    ] {
+        let (url, _) = mock_bank(vec![reply, ACCEPT]);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKCAZ"])];
+        let ctx = ConnectContext {
+            full_fetch,
+            ..from_days_ago(365)
+        };
+        let r = c.fetch(&ctx).await.unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        match expected {
+            Some(text) => {
+                assert_eq!(r.hints.len(), 1, "{:?}", r.hints);
+                assert!(r.hints[0].starts_with(IBAN_A), "{:?}", r.hints);
+                assert!(r.hints[0].contains(&text), "{:?} / {text}", r.hints);
+            }
+            None => assert!(r.hints.is_empty(), "{:?}", r.hints),
+        }
+    }
+}
+
 #[test]
 fn the_period_hint_survives_the_log_scrubber_in_every_language() {
     // "TAN:" would be taken for a TAN value and blanked in the log row
