@@ -126,10 +126,10 @@ struct State {
 }
 /// Before a deleted login loses its state: its profile names the browser data store
 /// and the stored password the app keeps for it, so it goes on the list of stores
-/// the app removes.
+/// the app removes, unless another live login uses the same profile.
 pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<()> {
     let profile = profile_of(db, id)?;
-    if profile.is_empty() {
+    if profile.is_empty() || profile_in_use(db, &profile)? {
         return Ok(());
     }
     Vault::add_portal_store_removal(db, &profile)

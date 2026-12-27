@@ -147,6 +147,23 @@ final class AdvanziaCleanupTests: XCTestCase {
         XCTAssertEqual(try listed(), [])
     }
 
+    /// Locking while WebKit removes the data closes the vault file: an unlock right after it
+    /// finds the file's lock free.
+    func testALockDuringTheRemovalLetsGoOfTheVault() async throws {
+        _ = try deletedLogin()
+        let model = try XCTUnwrap(model)
+        weak var held = vault
+        vault = nil
+        var closed = false
+        await cleanUp(removeStore: { _ in
+            model.releaseVaultState()
+            for _ in 0..<200 where held != nil { try? await Task.sleep(for: .milliseconds(10)) }
+            closed = held == nil
+            return true
+        })
+        XCTAssertTrue(closed)
+    }
+
     /// The run has read its list when a restore brings the login back under the same profile:
     /// a password saved after it stays.
     func testARestoreDuringTheRunKeepsTheNewPassword() async throws {

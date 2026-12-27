@@ -658,6 +658,30 @@ fn a_folded_duplicate_lists_its_own_profile_only() {
     }
 }
 
+/// Two live logins on one profile: deleting one leaves what the other still uses, the last
+/// one hands it over.
+#[test]
+fn a_shared_profile_is_listed_with_its_last_login() {
+    let (v, id, _dir) = setup();
+    let other = v
+        .add_bank_connection(ConnectorKind::Advanzia, "Zweite".into(), "other".into())
+        .unwrap();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET state_json =
+                (SELECT state_json FROM bank_connections WHERE id = ?1) WHERE id = ?2",
+            [id, other],
+        )
+        .unwrap();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    v.delete_bank_connection(id).unwrap();
+    assert_eq!(v.get_setting(key()).unwrap(), None);
+    v.delete_bank_connection(other).unwrap();
+    assert_eq!(v.get_setting(key()).unwrap(), Some(profile));
+}
+
 /// A password written while its login disappeared is listed for removal again, also
 /// when the first clean-up is already through. A live login's is not.
 #[test]

@@ -500,8 +500,8 @@ extension AppModel {
                 let stillListed: @Sendable (Vault) throws -> Bool = { v in
                     try (v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).contains { $0 == id }
                 }
-                guard let pin = pinVault() else { return }
-                guard (try? await pin.run(stillListed)) == true else { continue }
+                // no pin here: it would hold the vault open across the WebKit call
+                guard (try? await vaultOffMain(stillListed)) == true else { continue }
                 guard vaultRevision == revision else { return }
                 let dataGone = await tools.removeStore(uuid)
                 guard vaultRevision == revision else { return }
@@ -512,6 +512,7 @@ extension AppModel {
                 // The entry leaves the list only once both are gone.
                 guard dataGone else { continue }
                 if let keychain = tools.keychain {
+                    guard let pin = pinVault() else { return }
                     let passwordGone = try? await pin.run { v in
                         guard try stillListed(v) else { return false }
                         try AdvanziaLocalSecrets.delete(id, using: keychain)
