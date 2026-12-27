@@ -277,6 +277,21 @@ fn a_fetch_after_a_merge_of_three_devices_stores_no_refund_twice() {
     }
 }
 
+/// `in01` is no number the app gives out: a refund of the same amount gets its own row.
+#[test]
+fn an_id_that_only_looks_numbered_takes_no_refund() {
+    for odd in ["ref-o\u{1f}in01", "ref-o\u{1f}in0", "ref-o\u{1f}in+5"] {
+        let (v, conn, _dir) = setup();
+        fetch(&v, conn, vec![booking("ref-x", 2_500)]);
+        let sql = "UPDATE transactions SET external_id = ?1 WHERE external_id = 'ref-x'";
+        v.db().unwrap().execute(sql, [odd]).unwrap();
+        let both = || vec![booking("ref-o", -4_000), booking("ref-o", 2_500)];
+        fetch(&v, conn, both());
+        fetch(&v, conn, both());
+        assert_eq!(amounts(&v), [-4_000, 2_500, 2_500], "{odd:?}");
+    }
+}
+
 /// Example 2 of #3705, then a full resync over a history that lacked the debit.
 #[test]
 fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {

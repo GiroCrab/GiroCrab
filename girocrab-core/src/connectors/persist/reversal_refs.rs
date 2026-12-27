@@ -57,10 +57,14 @@ fn slot(base: &str, id: &str) -> Option<(usize, usize)> {
         .enumerate()
         .find_map(|(series, suffix)| {
             let number = rest.strip_prefix(suffix)?;
-            let n = if number.is_empty() {
+            let n: usize = if number.is_empty() {
                 0
             } else {
-                number.parse().ok()?
+                // only the numbers given out below: `in01` is an id of the bank
+                number
+                    .parse()
+                    .ok()
+                    .filter(|n: &usize| *n > 0 && n.to_string() == number)?
             };
             Some((series + 1, n))
         })
