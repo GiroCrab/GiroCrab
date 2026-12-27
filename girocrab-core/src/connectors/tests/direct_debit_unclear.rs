@@ -20,15 +20,41 @@ enum Bank {
     Refuses,
     /// Asks for a TAN to type: without it the bank executes nothing.
     AsksTan,
+    /// Waits for the approval in its app, which only the bank sees.
+    AsksPush,
+    /// Wants the login approved in its app, then a typed TAN for the order.
+    LoginPush,
+}
+
+fn challenge(kind: ChallengeKind) -> Phase {
+    Phase::Challenge(Challenge {
+        kind,
+        title: String::new(),
+        message: "TAN".into(),
+        method_name: String::new(),
+        redirect_url: None,
+        image: None,
+        expires_in_seconds: None,
+        poll_interval_seconds: 0,
+    })
 }
 
 #[async_trait]
 impl BankConnector for Bank {
     async fn begin(&mut self, _: &ConnectContext) -> CoreResult<Phase> {
-        Ok(Phase::Ready)
+        match self {
+            Bank::LoginPush => Ok(challenge(ChallengeKind::DecoupledPush)),
+            _ => Ok(Phase::Ready),
+        }
     }
-    async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
-        Ok(Phase::Ready)
+    async fn respond(&mut self, _: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        match (self, r) {
+            // the answer to a typed TAN gets lost
+            (Bank::AsksTan, ChallengeResponse::Code(_)) => Err(CoreError::Network {
+                message: "connection lost".into(),
+            }),
+            _ => Ok(Phase::Ready),
+        }
     }
     async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
         Ok(FetchResult::default())
@@ -42,16 +68,8 @@ impl BankConnector for Bank {
                 code: "9010".into(),
                 message: "refused".into(),
             }),
-            Bank::AsksTan => Ok(Phase::Challenge(Challenge {
-                kind: ChallengeKind::Code,
-                title: String::new(),
-                message: "TAN".into(),
-                method_name: String::new(),
-                redirect_url: None,
-                image: None,
-                expires_in_seconds: None,
-                poll_interval_seconds: 0,
-            })),
+            Bank::AsksTan | Bank::LoginPush => Ok(challenge(ChallengeKind::Code)),
+            Bank::AsksPush => Ok(challenge(ChallengeKind::DecoupledPush)),
             _ => Ok(Phase::Ready),
         }
     }
@@ -219,6 +237,71 @@ async fn a_refused_or_cancelled_collection_is_not_unclear() {
     assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
     assert_eq!(unclear(&v, "M-1"), None);
     assert_eq!(unclear(&v, "M-2"), Some(day(5)));
+}
+
+fn unclear_cancel(outcome: CancelOutcome) -> String {
+    match outcome {
+        CancelOutcome::CancellationUnknown { reason } => reason,
+        other => panic!("not unclear: {other:?}"),
+    }
+}
+
+/// The user may have approved it in the bank's app before cancelling here.
+#[tokio::test]
+async fn a_collection_cancelled_while_the_app_approval_is_open_is_unclear() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::AsksPush);
+    s.start().await.unwrap();
+    assert_eq!(unclear(&v, "M-1"), None, "control: not before the cancel");
+    let reason = unclear_cancel(s.cancel().await);
+    assert!(reason.contains("Einzug") && !reason.contains("Überweisung"));
+    assert_eq!(unclear(&v, "M-1"), Some(day(5)));
+    assert_eq!(unclear(&v, "M-2"), None, "not part of that file");
+    assert_eq!(mandate(&v, "M-1").last_collected, None);
+    assert_eq!(unclear_cancel(s.cancel().await), reason, "asked again");
+    assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
+
+    // approved and answered: as before
+    let s = session(&v, "M-2", &day(5), Bank::AsksPush);
+    s.start().await.unwrap();
+    assert!(matches!(
+        s.poll().await.unwrap(),
+        TransferStep::Finished { .. }
+    ));
+    assert!(matches!(
+        s.cancel().await,
+        CancelOutcome::CancellationFailed { .. }
+    ));
+    assert_eq!(unclear(&v, "M-2"), None);
+}
+
+/// The approval of the login says nothing about the order.
+#[tokio::test]
+async fn an_app_approval_of_the_login_does_not_make_a_cancelled_collection_unclear() {
+    let (v, _dir) = vault();
+    for approved in [false, true] {
+        let s = session(&v, "M-1", &day(5), Bank::LoginPush);
+        s.start().await.unwrap();
+        if approved {
+            s.poll().await.unwrap();
+        }
+        assert_eq!(s.awaits_order_approval(), approved, "control");
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        assert_eq!(unclear(&v, "M-1"), None);
+    }
+}
+
+#[tokio::test]
+async fn a_typed_tan_whose_answer_is_lost_leaves_the_collection_unclear() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::AsksTan);
+    s.start().await.unwrap();
+    let step = s.submit_code("123456".into()).await.unwrap();
+    assert!(matches!(step, TransferStep::OutcomeUnknown { .. }));
+    let reason = unclear_cancel(s.cancel().await);
+    assert!(reason.contains("Einzug") && !reason.contains("Überweisung"));
+    assert_eq!(unclear(&v, "M-1"), Some(day(5)));
 }
 
 #[tokio::test]

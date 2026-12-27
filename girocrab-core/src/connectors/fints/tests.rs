@@ -5947,9 +5947,19 @@ fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
     assert!(sent.contains("+KUNDE42+"), "{sent}");
 }
 
+use crate::connectors::{CancelOutcome, TransferStep};
+
 /// A direct debit handed to the mock bank over a whole session; `answer` is its reply to the order.
-/// Returns whether the refusal reached the caller and the due date the mandate remembers as unclear.
-async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
+/// Returns how the session went on, what a cancel says then, the due date the mandate remembers as
+/// unclear and the segments of each message sent.
+async fn debit_then_cancel(
+    answer: &'static str,
+) -> (
+    CoreResult<TransferStep>,
+    CancelOutcome,
+    Option<String>,
+    Vec<Vec<String>>,
+) {
     use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
     let (url, seen) = mock_bank(vec![
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
@@ -5968,13 +5978,34 @@ async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
     }
     let (v, _dir) = vault();
     let bank = Box::new(FinTsConnector::new("50010517"));
-    let step = session_with(&v, "M-1", &day(10), bank, ctx).start().await;
+    let session = session_with(&v, "M-1", &day(10), bank, ctx);
+    let step = session.start().await;
+    let cancelled = session.cancel().await;
     let sent = seen.lock().unwrap().clone();
     assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
-    (
-        matches!(step, Err(CoreError::Bank { .. })),
-        unclear(&v, "M-1"),
-    )
+    (step, cancelled, unclear(&v, "M-1"), sent)
+}
+
+/// Whether the refusal reached the caller, and the unclear due date.
+async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
+    let (step, _, unclear, _) = debit_then_cancel(answer).await;
+    (matches!(step, Err(CoreError::Bank { .. })), unclear)
+}
+
+/// Cancelled while the bank's app waits for the approval: no further question to the bank, only the end of the dialog.
+#[tokio::test]
+async fn a_debit_cancelled_during_the_app_approval_is_unclear_and_only_ends_the_dialog() {
+    let day = crate::connectors::tests::direct_debit_unclear::day(10);
+    let (step, cancelled, unclear, sent) = debit_then_cancel("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3955::Bitte in der App freigeben.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'").await;
+    assert!(matches!(step, Ok(TransferStep::NeedsChallenge { .. })));
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert!(sent[3].iter().any(|id| id == "HKEND"), "{sent:?}");
+    assert!(!sent[3].iter().any(|id| id == "HKTAN"), "{sent:?}");
+    assert!(matches!(
+        cancelled,
+        CancelOutcome::CancellationUnknown { .. }
+    ));
+    assert_eq!(unclear, Some(day));
 }
 
 #[tokio::test]
