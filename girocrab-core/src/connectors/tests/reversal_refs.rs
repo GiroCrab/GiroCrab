@@ -740,7 +740,8 @@ fn an_empty_or_differently_written_currency_adds_no_second_booking() {
 }
 
 /// Two bookings of one amount, one of them without a currency, the second only in the next fetch:
-/// whatever the order, the stored one keeps its row and the new one is added with its own currency.
+/// whatever the order, the stored one keeps its row (and with it note and tags) and the new one is
+/// added with its own currency.
 #[test]
 fn a_booking_without_a_currency_does_not_take_the_row_of_another_currency() {
     let refund = |currency: &str, purpose: &str| {
@@ -753,17 +754,24 @@ fn a_booking_without_a_currency_does_not_take_the_row_of_another_currency() {
         for fetched in [["", "USD"], ["USD", ""]] {
             let (v, conn, _dir) = setup();
             fetch(&v, conn, vec![refund(stored, "alt")]);
+            set_note(&v, 10_000, "Notiz");
             fetch(&v, conn, fetched.map(|c| refund(c, "neu")).to_vec());
             let db = v.db().unwrap();
             let mut q = db
-                .prepare("SELECT currency FROM transactions WHERE deleted_ms IS NULL ORDER BY 1")
+                .prepare(
+                    "SELECT currency, note FROM transactions WHERE deleted_ms IS NULL ORDER BY 1",
+                )
                 .unwrap();
-            let kept: Vec<String> = q
-                .query_map([], |r| r.get(0))
+            let kept: Vec<(String, String)> = q
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .unwrap()
                 .collect::<Result<_, _>>()
                 .unwrap();
-            assert_eq!(kept, ["", "USD"], "{stored:?} then {fetched:?}");
+            let expected = ["", "USD"].map(|c| {
+                let note = if c == stored { "Notiz" } else { "" };
+                (c.to_string(), note.to_string())
+            });
+            assert_eq!(kept, expected, "{stored:?} then {fetched:?}");
         }
     }
 }
