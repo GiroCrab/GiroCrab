@@ -1628,8 +1628,8 @@ impl Vault {
 impl Vault {
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?3 WHERE id = ?2",
-            params![name, account_id, crate::dates::now_ms()],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+            params![name, account_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {

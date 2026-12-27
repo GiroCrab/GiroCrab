@@ -509,5 +509,23 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(expandedHeights[1000]), try XCTUnwrap(expandedHeights[360]),
                           "Wide details use fewer lines while preserving all fields")
     }
+
+    /// „Mehr Abstand zwischen den Zeilen“ adds space above and below and moves nothing else.
+    func testRoomyRowsOnlyAddSpaceAboveAndBelow() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        model.selectedBookingID = nil
+        for density in BookingDensity.allCases {
+            for size in [AppTextSize.standard, .larger] {
+                func height(_ roomy: Bool) throws -> CGFloat {
+                    let row = NSHostingView(rootView: BookingRow(booking: booking)
+                        .environment(model).environment(\.bookingDensity, density).environment(\.roomyBookingRows, roomy)
+                        .appTextSize(size).frame(width: 900))
+                    return row.fittingSize.height
+                }
+                XCTAssertEqual(try height(true) - height(false), 8 * size.scale, accuracy: 1, "\(density) \(size)")
+            }
+        }
+    }
     #endif
 }

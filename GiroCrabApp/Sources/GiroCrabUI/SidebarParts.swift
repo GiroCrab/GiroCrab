@@ -59,48 +59,20 @@ struct SidebarPartToggles: View {
 }
 
 #if os(macOS)
-/// Menu of the sidebar itself: button in the footer, Darstellung › Seitenleiste anpassen, right-click on free area, headings,
-/// footer and on rows without a menu of their own.
-struct SidebarOptionsMenu: View {
-    let model: AppModel
-    /// The setting of Einstellungen › Darstellung.
-    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-
-    var body: some View {
-        // not a `Section`: that adds a separator of its own, also as the first entry of the menu
-        Text("In der Seitenleiste anzeigen")
-        SidebarPartToggles(model: model)
-        Divider()
-        Picker("Konten anzeigen", selection: Binding(get: { model.accountView }, set: { model.accountView = $0 })) {
-            ForEach(AccountSidebarMode.allCases) { Text($0.title).tag($0) }
-        }
-        Picker("Dichte", selection: $density) {
-            ForEach(SidebarDensity.allCases) { Text($0.title).tag($0) }
-        }
-        // also beside „Konten“, while those buttons show
-        Toggle("Archivierte Konten anzeigen",
-               isOn: Binding(get: { model.showArchivedAccounts }, set: { model.showArchivedAccounts = $0 }))
-            .disabled(!model.hasArchivedAccounts)
-    }
-}
-
 /// Footer button beside „+“: a full sidebar has no free area to right-click. Not a gear, that stands for the app's
 /// settings and those of an account.
 struct SidebarOptionsButton: View {
-    static let symbol = "switch.2"
     let model: AppModel
 
     var body: some View {
-        Menu {
-            SidebarOptionsMenu(model: model)
-        } label: {
-            Image(systemName: Self.symbol).frame(width: 24, height: 18).contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Seitenleiste anpassen")
-        .accessibilityLabel("Seitenleiste anpassen")
+        CustomizeViewButton(model: model, tab: .sidebar, title: "Seitenleiste anpassen", systemImage: "switch.2")
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .font(.system(size: 13)) // size and colour of the menu „+“ beside it
+            .foregroundStyle(Color.primary)
+            .frame(width: 23, height: 14)
+            .contentShape(Rectangle())
+            .help("Seitenleiste anpassen")
     }
 }
 #else
@@ -173,11 +145,11 @@ struct SidebarOptionsButton: View {
 #endif
 
 extension View {
-    /// Mac: the sidebar's own menu on a heading, the footer or a row without its own menu, also beside the text.
+    /// Mac: „Ansicht anpassen …“ on a heading, the footer or a row without its own menu, also beside the text.
     @ViewBuilder
     func sidebarOptionsMenu(_ model: AppModel) -> some View {
         #if os(macOS)
-        contentShape(Rectangle()).contextMenu { SidebarOptionsMenu(model: model) }
+        contentShape(Rectangle()).contextMenu { CustomizeViewButton(model: model, tab: .sidebar) }
         #else
         self
         #endif
