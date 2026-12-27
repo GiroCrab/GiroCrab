@@ -595,6 +595,69 @@ fn a_login_a_merge_brings_back_keeps_its_profile() {
     );
 }
 
+/// A merge revives the login this device deleted, while its clean-up is still pending or has
+/// failed: the state went with the deletion, so the login gets a new profile. The old order
+/// stays for the old one and never reaches what the revived login uses.
+#[test]
+fn a_pending_clean_up_does_not_reach_a_login_a_merge_revives() {
+    let (v, id, _dir) = setup();
+    let old = v.advanzia_profile(id).unwrap().profile_id;
+    v.delete_bank_connection(id).unwrap();
+    let (peer, peer_id, _peer_dir) = setup();
+    peer.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET created_ms = ?1",
+            [crate::dates::now_ms() + 1_000],
+        )
+        .unwrap();
+    let removed = |v: &Vault| {
+        v.get_setting(crate::vault::accounts::PORTAL_STORES_REMOVED.into())
+            .unwrap()
+    };
+    for _ in 0..2 {
+        // the second time as after a clean-up that failed and runs again
+        v.merge_other_vault(peer.file_path(), vec![7; 32]).unwrap();
+        let revived = v.advanzia_profile(id).unwrap().profile_id;
+        assert_ne!(revived, old);
+        assert_ne!(revived, peer.advanzia_profile(peer_id).unwrap().profile_id);
+        assert_eq!(removed(&v).as_deref(), Some(old.as_str()));
+        assert!(!v.advanzia_password_written(revived).unwrap());
+    }
+    v.forget_portal_store_removals(vec![old]).unwrap();
+    assert_eq!(removed(&v), None);
+}
+
+/// Two rows of one login become one: what the app keeps for the removed row goes, unless the
+/// row that stays uses the same profile.
+#[test]
+fn a_folded_duplicate_lists_its_own_profile_only() {
+    for shared in [false, true] {
+        let (v, keep, _dir) = setup();
+        let duplicate = v
+            .add_bank_connection(ConnectorKind::Advanzia, "Zweite".into(), "other".into())
+            .unwrap();
+        let mut profile = v.advanzia_profile(duplicate).unwrap().profile_id;
+        if shared {
+            v.db()
+                .unwrap()
+                .execute(
+                    "UPDATE bank_connections SET state_json =
+                        (SELECT state_json FROM bank_connections WHERE id = ?1) WHERE id = ?2",
+                    [keep, duplicate],
+                )
+                .unwrap();
+            profile = String::new();
+        }
+        let fold = crate::vault::connections::fold_duplicate_connection;
+        fold(&v.db().unwrap(), keep, duplicate).unwrap();
+        let listed = v
+            .get_setting(crate::vault::accounts::PORTAL_STORES_REMOVED.into())
+            .unwrap();
+        assert_eq!(listed.unwrap_or_default(), profile, "shared: {shared}");
+    }
+}
+
 /// A password written while its login disappeared is listed for removal again, also
 /// when the first clean-up is already through. A live login's is not.
 #[test]

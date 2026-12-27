@@ -43,6 +43,10 @@ final class AdvanziaConnectionSettingsState {
         }
     }
 
+    static var loginDeleted: String {
+        String(localized: "Der Advanzia-Zugang wurde inzwischen gelöscht. Das Passwort wurde nicht gespeichert.")
+    }
+
     func save(connection: BankConnection, name: String, login: String, model: AppModel) async -> BankConnection? {
         guard loaded, !busy, let pin, let oldProfile = profile, model.isCurrent(pin) else { return nil }
         let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,7 +77,9 @@ final class AdvanziaConnectionSettingsState {
                 if !store || oldID != profileID { try AdvanziaLocalSecrets.delete(oldID, using: keychain) }
                 if !store, oldID != profileID { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }
             }.value
-            if store, !(await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+            if store, !(try await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+                password = ""; hasSavedPassword = false; storePassword = false
+                error = Self.loginDeleted
                 await model.advanziaSettingsDidSave(pin: pin)
                 return nil
             }

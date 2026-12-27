@@ -73,7 +73,10 @@ final class AdvanziaAddState {
                 if store { try AdvanziaLocalSecrets.save(password: secret, for: profileID, using: keychain) }
                 else { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }
             }.value
-            if store, !(await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) { return nil }
+            if store, !(try await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+                error = AdvanziaConnectionSettingsState.loginDeleted
+                return nil
+            }
             guard model.isCurrent(pin), generation == token, !Task.isCancelled else { return nil }
             await model.advanziaSettingsDidSave(pin: pin)
             guard model.isCurrent(pin), generation == token, !Task.isCancelled else { return nil }

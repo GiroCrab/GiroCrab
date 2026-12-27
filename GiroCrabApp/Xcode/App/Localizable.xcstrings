@@ -13529,6 +13529,17 @@
         }
       }
     },
+    "Der Advanzia-Zugang wurde inzwischen gelöscht. Das Passwort wurde nicht gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia login has been deleted in the meantime. The password was not saved."
+          }
+        }
+      }
+    },
     "Der Anbieter liefert Logos für Händler, Banken und Wertpapiere. Er erhält nur die Website-Domain. Ohne Anbieter nutzt GiroCrab eingebaute Logos, Initialen oder Symbole." : {
       "extractionState" : "manual",
       "localizations" : {

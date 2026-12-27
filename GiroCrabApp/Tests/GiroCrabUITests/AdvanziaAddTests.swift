@@ -75,6 +75,10 @@ final class AdvanziaAddTests: XCTestCase {
         let saved = await settings.save(connection: connection, name: "", login: "demo", model: model)
         XCTAssertNil(saved)
         XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: fake.client))
+        // the form says so and no longer claims a stored password
+        XCTAssertEqual(settings.error, AdvanziaConnectionSettingsState.loginDeleted)
+        XCTAssertFalse(settings.hasSavedPassword || settings.storePassword)
+        XCTAssertEqual(settings.password, "")
     }
     /// Closing the form cancels the save; the password of a login deleted meanwhile goes all the same.
     func testACancelledSaveStillRemovesThePasswordOfADeletedLogin() async throws {
@@ -86,9 +90,9 @@ final class AdvanziaAddTests: XCTestCase {
         try AdvanziaLocalSecrets.save(password: "late-password", for: profile.profileId, using: client)
         let check = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await model.keepsAdvanziaPassword(profile: profile.profileId, pin: pin, keychain: client)
+            return try await model.keepsAdvanziaPassword(profile: profile.profileId, pin: pin, keychain: client)
         }
-        let kept = await check.value
+        let kept = try await check.value
         XCTAssertFalse(kept)
         XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: client))
     }

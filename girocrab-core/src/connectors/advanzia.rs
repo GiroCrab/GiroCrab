@@ -128,6 +128,15 @@ struct State {
 /// and the stored password the app keeps for it, so it goes on the list of stores
 /// the app removes.
 pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<()> {
+    let profile = profile_of(db, id)?;
+    if profile.is_empty() {
+        return Ok(());
+    }
+    Vault::add_portal_store_removal(db, &profile)
+}
+
+/// The profile of login `id`, deleted or not; empty when it has none.
+pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
     let raw: Option<SecretJson> = db
         .query_row(
             "SELECT state_json FROM bank_connections WHERE id=?1 AND connector='advanzia'",
@@ -135,14 +144,10 @@ pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<(
             |r| r.get(0),
         )
         .optional()?;
-    let profile = raw
+    Ok(raw
         .and_then(|raw| raw.decode::<State>().ok())
         .map(|state| state.profile_id)
-        .unwrap_or_default();
-    if profile.is_empty() {
-        return Ok(());
-    }
-    Vault::add_portal_store_removal(db, &profile)
+        .unwrap_or_default())
 }
 
 /// Whether a live login keeps its browser data and password under `profile`.
