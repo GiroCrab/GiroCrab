@@ -473,6 +473,19 @@ class BankData(unittest.TestCase):
         src = (root / fp.BANKDATA_RUNNER["file"]).read_text(encoding="utf-8")
         self.assertIn(fp.BANKDATA_RUNNER["path"].rsplit("::", 1)[1], fp.rust_tests_in(src))
         self.assertIn('"bank data fixtures differ from expected.json: {failed:?}; ', src)
+        self.assertIn('"--- {name}/expected.json\\n+++ actual\\n{}"', src)
+
+    def test_the_stored_log_names_a_differing_case_without_its_data(self):
+        printed = '--- bank/a/expected.json\n+++ actual\n{\n  "bookings": [\n    {\n      "purpose": "Miete"\n    }\n  ]\n}\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "run.log"
+            rc, text = fp.run_logged(["printf", "%s", printed + printed.replace("bank/a", "bank/b") + "test x ... FAILED\n"],
+                                     d, None, path, 30)
+            stored = path.read_text(encoding="utf-8")
+        self.assertEqual((rc, stored), (0, text))
+        for kept in ("--- bank/a/expected.json", "--- bank/b/expected.json", "\ntest x ... FAILED\n", "exit=0"):
+            self.assertIn(kept, stored.partition("(cwd:")[2])
+        self.assertNotIn("Miete", stored.partition("(cwd:")[2])
 
 
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("git"), "needs cargo and git")

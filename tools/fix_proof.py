@@ -51,6 +51,8 @@ BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "gir
                    "path": "connectors::tests::bankdata::bank_data_fixtures_match_their_golden_files",
                    "file": "girocrab-core/src/connectors/tests/bankdata.rs"}
 BANKDATA_DIFF_RE = re.compile(r" panicked at [^\n]*\nbank data fixtures differ from expected\.json: \[(.*?)\];")
+# What the runner prints for a case that differs: the booked data, not needed for the proof.
+BANKDATA_ACTUAL_RE = re.compile(r"^(--- [^\n]+/expected\.json\n\+\+\+ actual\n)\{\n.*?^\}$", re.M | re.S)
 STRONG = ("proven",)
 WEAK = ("proven_build",)
 STATUSES = ("proven", "proven_build", "not_red", "base_error", "head_failed", "not_run")
@@ -812,7 +814,10 @@ def run_logged(cmd, cwd, env, log_path, timeout):
             p.wait()
             rc = None
         log.write(f"\n[fix-proof] exit={rc} after {time.time() - start:.0f}s\n")
-    return rc, Path(log_path).read_text(encoding="utf-8", errors="replace")
+    # CI keeps the logs for 30 days: the case names stay, the data of the fixtures does not.
+    text = BANKDATA_ACTUAL_RE.sub(r"\1[fix-proof] values left out", Path(log_path).read_text(encoding="utf-8", errors="replace"))
+    Path(log_path).write_text(text, encoding="utf-8")
+    return rc, text
 
 
 CARGO_RUNNING_RE = re.compile(r"^\s*Running \S")
