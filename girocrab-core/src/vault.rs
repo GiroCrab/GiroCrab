@@ -1475,3 +1475,92 @@ mod lock_tests {
         assert!(b.is_ok());
     }
 }
+
+#[cfg(test)]
+mod legacy_rah10_default_deny_tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn add_login(v: &Vault, blz: &str, login: &str) -> i64 {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+             VALUES ('fints:' || ?1, 'Bank', ?2, ?1)",
+            [blz, login],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
+    /// GCI-FD-2: `restore_backup` (the pre-existing API) must never adopt a
+    /// device-bound RAH-10 key from a legacy backup without explicit user
+    /// confirmation. Synthetic key material only.
+    #[test]
+    fn plain_restore_never_adopts_a_device_bound_legacy_rah10_key() {
+        let pw = "Krabbe am Strand 7";
+        let src_path = crate::test_support::thread_temp_path("gc-legacy-rah10-src.girocrab")
+            .to_string_lossy()
+            .into_owned();
+        let bak_path = crate::test_support::thread_temp_path("gc-legacy-rah10.bak");
+        let dst_path = crate::test_support::thread_temp_path("gc-legacy-rah10-dst.girocrab")
+            .to_string_lossy()
+            .into_owned();
+
+        let src = Vault::open(src_path, vec![1u8; 32]).unwrap();
+        src.seed_demo_data().unwrap();
+        src.set_setting("fints.product_id".into(), "LEGACY".into())
+            .unwrap();
+        src.set_setting("ui.note".into(), "from legacy".into())
+            .unwrap();
+        let there = add_login(&src, "28040000", "erika");
+        src.write_backup(bak_path.to_string_lossy().into_owned(), pw.into())
+            .unwrap();
+
+        // Inject a synthetic RAH-10 bundle as an older app would have written it.
+        {
+            let c = Connection::open(&bak_path).unwrap();
+            c.pragma_update(None, "key", pw).unwrap();
+            for (part, value, secret) in [
+                ("private", "SYNTHETIC-LEGACY-KEY-ERIKA", 1),
+                ("counter", "42", 0),
+                ("bank_keys", "SYNTHETIC-BANK-ERIKA", 0),
+            ] {
+                c.execute(
+                    "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![format!("fints.rah10.{part}.{there}"), value, secret],
+                )
+                .unwrap();
+            }
+        }
+        drop(src);
+
+        let dst = Vault::open(dst_path, vec![2u8; 32]).unwrap();
+        for n in 1..=3 {
+            add_login(&dst, &format!("9999999{n}"), "filler");
+        }
+        let here = add_login(&dst, "28040000", "erika");
+        for part in ["private", "counter", "bank_keys"] {
+            dst.set_setting(format!("fints.rah10.{part}.{here}"), String::new())
+                .unwrap();
+        }
+        dst.restore_backup(bak_path.to_string_lossy().into_owned(), pw.into())
+            .unwrap();
+
+        // No device-bound key adopted without confirmation, but other data restores.
+        for id in [there, here] {
+            for part in ["private", "bank_keys"] {
+                assert!(
+                    dst.get_setting(format!("fints.rah10.{part}.{id}"))
+                        .unwrap()
+                        .as_deref()
+                        .is_none_or(str::is_empty),
+                    "{part} of login {id} must not be adopted without confirmation"
+                );
+            }
+        }
+        assert_eq!(
+            dst.get_setting("ui.note".into()).unwrap().as_deref(),
+            Some("from legacy")
+        );
+    }
+}
