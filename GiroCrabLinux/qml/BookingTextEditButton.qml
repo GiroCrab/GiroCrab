@@ -13,12 +13,16 @@ IconButton {
     display: AbstractButton.TextBesideIcon; font.pixelSize: Theme.caption
     ToolTip.text: qsTr("Gegenpartei und Verwendungszweck korrigieren"); ToolTip.visible: hovered
     Accessible.name: qsTr("Text bearbeiten …")
-    onClicked: { nameField.text = booking.counterparty; purposeField.text = booking.purpose; editPopup.open() }
+    onClicked: { editPopup.target = booking; nameField.text = booking.counterparty; purposeField.text = booking.purpose; editPopup.open() }
+    // another booking is selected meanwhile (a search from the toolbar): its text is not the one in the fields
+    onBookingChanged: if (editPopup.target !== null && (booking === null || booking.id !== editPopup.target.id)) editPopup.close()
     Popup {
         id: editPopup
+        /// The booking whose text is edited: the selection can move on while the popup is open.
+        property var target: null
         // ReportDialogs.swift › capturablePopover (#384): drawn into the bug report picture
         onOpened: ReportDialogs.track(editPopup)
-        onClosed: ReportDialogs.untrack(editPopup)
+        onClosed: { ReportDialogs.untrack(editPopup); target = null }
         Component.onDestruction: ReportDialogs.untrack(editPopup)
         y: parent.height; x: parent.width - width
         margins: 8
@@ -33,7 +37,7 @@ IconButton {
                 Item { Layout.fillWidth: true }
                 Button { text: qsTr("Abbrechen"); onClicked: editPopup.close() }
                 Button { text: qsTr("Speichern"); highlighted: true
-                         onClicked: { AppModel.updateText(button.booking, nameField.text, purposeField.text); editPopup.close() } }
+                         onClicked: { if (editPopup.target !== null) AppModel.updateText(editPopup.target, nameField.text, purposeField.text); editPopup.close() } }
             }
         }
     }

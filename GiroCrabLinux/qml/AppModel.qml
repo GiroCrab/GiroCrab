@@ -488,7 +488,8 @@ QtObject {
         if (appWasReset) toast = qsTr("GiroCrab wurde zurückgesetzt")
         withFreshBankingPolicy(null)
         vaultInfo = core("vault_info")
-        InspectorDetail.migrate(vaultMayHoldRealData(), launchValue("--demo-inspector-detail"))
+        // the edit mode belongs to Erweitert
+        InspectorDetail.migrate(vaultMayHoldRealData(), launchArgs.indexOf("--demo-inspector-edit") >= 0 ? "advanced" : launchValue("--demo-inspector-detail"))
         if (optionDemoSeed) {
             openDemo()
             if (demoSheet === "account-selection" || demoSettings === "banks:select") {

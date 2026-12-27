@@ -23,8 +23,8 @@ Rectangle {
     /// `--demo-inspector-edit` (LaunchOptions.swift) opens the edit mode, for screenshots.
     property bool editingLayout: Qt.application.arguments.indexOf("--demo-inspector-edit") >= 0
 
-    // „Anpassen“ belongs to Erweitert: it ends when the level changes, here or in the settings (#3484)
-    Connections { target: InspectorDetail; function onLevelChanged() { inspector.editingLayout = false } }
+    // „Anpassen“ belongs to Erweitert: it ends with the change to Einfach, here or in the settings (#3484)
+    Connections { target: InspectorDetail; function onLevelChanged() { if (InspectorDetail.simple) inspector.editingLayout = false } }
     /// Scrolls `item` into view (a note that takes the focus stands last in „Einfach“).
     function reveal(item) {
         const flick = scroll.contentItem

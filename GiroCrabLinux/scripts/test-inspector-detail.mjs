@@ -53,3 +53,49 @@ test("opened rows stay for the same booking and close for another", () => {
     ctx.TagsModel.pendingTagFocus = 3; show(3); ctx.openForTagFocus();
     assert.equal(ctx.openRows.tags, true);
 });
+
+test("the edit mode ends with the change to Einfach, not when the launch option asks for it", () => {
+    const handler = read("InspectorView.qml").match(/function onLevelChanged\(\) (\{.+\}) \}/)[1];
+    for (const [isSimple, editing] of [[true, false], [false, true]]) {
+        const ctx = vm.createContext({ InspectorDetail: { simple: isSimple }, inspector: { editingLayout: true } });
+        vm.runInContext(handler, ctx);
+        assert.equal(ctx.inspector.editingLayout, editing);
+    }
+    const call = fn(read("AppModel.qml"), "function bootstrap()").match(/InspectorDetail\.migrate\(.+\)/)[0];
+    const level = args => {
+        const ctx = vm.createContext({ launchArgs: args, launchValue: f => args[args.indexOf(f) + 1] && args.includes(f) ? args[args.indexOf(f) + 1] : "",
+            vaultMayHoldRealData: () => false, InspectorDetail: { migrate(_, requested) { ctx.requested = requested; } } });
+        vm.runInContext(call, ctx);
+        return ctx.requested;
+    };
+    assert.equal(level(["--demo-inspector-edit"]), "advanced");
+    assert.equal(level(["--demo-inspector-detail", "simple"]), "simple");
+    assert.equal(level([]), "");
+});
+
+test("the text editor saves to the booking it was opened for", () => {
+    const source = read("BookingTextEditButton.qml");
+    const line = marker => { const at = source.indexOf(marker); assert.ok(at >= 0, marker); return source.slice(at + marker.length, source.indexOf("\n", at)); };
+    const saved = [];
+    const ctx = vm.createContext({ booking: null, nameField: { text: "" }, purposeField: { text: "" },
+        editPopup: { target: null, isOpen: false, open() { this.isOpen = true }, close() { if (this.isOpen) { this.isOpen = false; this.target = null } } },
+        AppModel: { updateText: (b, name) => saved.push([b.id, name]) } });
+    const select = id => { ctx.booking = id === null ? null : { id, counterparty: "K" + id, purpose: "" }; vm.runInContext(line("onBookingChanged: "), ctx); };
+    const open = () => vm.runInContext(source.match(/\n    onClicked: (\{.+\})\n/)[1], ctx);
+    const save = source.match(/onClicked: (\{ if \(editPopup\.target.+?close\(\) \})/)[1];
+    select(1); open();
+    ctx.nameField.text = "Neu";
+    select(1);
+    assert.equal(ctx.editPopup.isOpen, true, "a reload of the same booking keeps it open");
+    // the selection has moved on, its signal has not come yet
+    ctx.booking = { id: 2, counterparty: "K2", purpose: "" };
+    vm.runInContext(save, ctx);
+    assert.deepEqual(saved, [[1, "Neu"]]);
+    select(1); open();
+    select(2);
+    assert.equal(ctx.editPopup.isOpen, false, "another booking closes it");
+    vm.runInContext(save, ctx);
+    assert.equal(saved.length, 1, "and nothing is saved then");
+    open(); select(null);
+    assert.equal(ctx.editPopup.isOpen, false);
+});
