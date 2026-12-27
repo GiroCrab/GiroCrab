@@ -137,6 +137,11 @@ pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<(
 
 /// The profile of login `id`, deleted or not; empty when it has none.
 pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
+    // only the name: another field the app cannot read must not hide it
+    #[derive(Deserialize)]
+    struct Named {
+        profile_id: String,
+    }
     let raw: Option<SecretJson> = db
         .query_row(
             "SELECT state_json FROM bank_connections WHERE id=?1 AND connector='advanzia'",
@@ -145,26 +150,20 @@ pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
         )
         .optional()?;
     Ok(raw
-        .and_then(|raw| raw.decode::<State>().ok())
+        .and_then(|raw| raw.decode::<Named>().ok())
         .map(|state| state.profile_id)
         .unwrap_or_default())
 }
 
-/// Whether a live login keeps its browser data and password under `profile`.
+/// Whether a live login keeps its browser data and password under `profile`. Looks for the
+/// name in the stored text: a state that cannot be decoded still protects what it names.
 pub(crate) fn profile_in_use(db: &Connection, profile: &str) -> CoreResult<bool> {
-    let mut st = db.prepare(
-        "SELECT state_json FROM bank_connections WHERE connector='advanzia' AND deleted_ms IS NULL",
-    )?;
-    let states = st.query_map([], |r| r.get::<_, SecretJson>(0))?;
-    for raw in states {
-        if raw?
-            .decode::<State>()
-            .is_ok_and(|s| s.profile_id == profile)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bank_connections
+          WHERE connector='advanzia' AND deleted_ms IS NULL AND ?1 <> '' AND instr(state_json, ?1) > 0)",
+        [profile],
+        |r| r.get(0),
+    )?)
 }
 
 fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {

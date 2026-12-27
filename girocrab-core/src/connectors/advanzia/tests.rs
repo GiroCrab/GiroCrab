@@ -678,6 +678,38 @@ fn a_password_written_for_a_deleted_login_is_listed_again() {
     );
 }
 
+/// A stored state the app cannot read in full still names its profile: a live login keeps what
+/// is stored under it, a deleted one hands it to the clean-up, other entries stay listed.
+#[test]
+fn an_unreadable_state_still_names_its_profile() {
+    let (v, id, _dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let state = serde_json::json!({ "profile_id": profile, "bank_account_id": 5 }).to_string();
+    // of another type than expected, and cut off
+    for broken in [&state[..state.len() - 1], &state] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+                rusqlite::params![broken, id],
+            )
+            .unwrap();
+        assert!(v.advanzia_profile(id).is_err());
+        assert!(!v.advanzia_password_written(profile.clone()).unwrap());
+        v.set_setting(key(), format!("of-another-login\n{profile}"))
+            .unwrap();
+        Vault::keep_stores_in_use(&v.db().unwrap()).unwrap();
+        assert_eq!(
+            v.get_setting(key()).unwrap().as_deref(),
+            Some("of-another-login")
+        );
+    }
+    v.delete_bank_connection(id).unwrap();
+    let listed = v.get_setting(key()).unwrap().unwrap();
+    assert!(listed.lines().any(|l| l == profile));
+}
+
 fn matching_card_body(entries: &[(&str, &str, &str)]) -> String {
     let transactions: Vec<_> = entries
         .iter()
