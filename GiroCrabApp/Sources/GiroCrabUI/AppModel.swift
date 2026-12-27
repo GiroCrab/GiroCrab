@@ -2181,6 +2181,14 @@ public final class AppModel {
     }
 
 
+    /// Copying the vault key (`AppModel+KeyCopy`): one copy at a time, and when the copied
+    /// key leaves the clipboard; the buttons count down to it (#909).
+    var isCopyingVaultKey = false
+    var vaultKeyCopiedUntil: Date?
+    /// Tests replace both: no Keychain, no real clipboard.
+    @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
+    @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
+
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
     @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }

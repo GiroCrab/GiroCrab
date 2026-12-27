@@ -14,7 +14,7 @@ final class VaultKeyPasteboardTests: XCTestCase {
     func testKeyIsNeverOfferedAsPlainText() {
         let pb = scratchPasteboard()
         defer { pb.releaseGlobally() }
-        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        XCTAssertTrue(VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb), "reports that it worked")
         XCTAssertNil(pb.string(forType: .string), "the key must not be readable as text")
         XCTAssertEqual(VaultKeyManager.keyFromPasteboard(pb), key)
     }

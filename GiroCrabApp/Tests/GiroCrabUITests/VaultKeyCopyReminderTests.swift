@@ -1,0 +1,141 @@
+import XCTest
+@testable import GiroCrabUI
+
+/// „Tresor-Schlüssel kopieren“ (#3032): only from the own, open vault, also without the
+/// sync. No Keychain and no real clipboard in here.
+@MainActor
+final class VaultKeyCopyReminderTests: XCTestCase {
+    private let key = Data(repeating: 7, count: 32).base64EncodedString()
+    private var exports = 0
+    private var clipboard: [String] = []
+    /// The export waiting for „Touch ID“ (`startHeldCopy`).
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    /// An own, empty vault in a temporary file, or the demo.
+    private func makeModel(_ argument: String = "--fresh-vault") -> AppModel {
+        let model = AppModel(options: LaunchOptions(arguments: [argument], environment: [:]))
+        model.exportVaultKey = { [unowned self] in exports += 1; return key }
+        model.putVaultKeyOnClipboard = { [unowned self] in clipboard.append($0); return true }
+        return model
+    }
+
+    /// Starts a copy and returns once its export waits for the owner.
+    private func startHeldCopy(_ model: AppModel) async -> Task<String?, Never> {
+        let asked = expectation(description: "export asked")
+        model.exportVaultKey = { [unowned self] in
+            exports += 1
+            await withCheckedContinuation { waiting = $0; asked.fulfill() }
+            return key
+        }
+        let copy = Task { await model.copyVaultKey() }
+        await fulfillment(of: [asked], timeout: 5)
+        return copy
+    }
+
+    func testCopyKeepsTheButton() async {
+        let model = makeModel()
+        let error = await model.copyVaultKey()
+        XCTAssertNil(error)
+        XCTAssertEqual(exports, 1)
+        XCTAssertEqual(clipboard, [key])
+        XCTAssertNotNil(model.vaultKeyCopiedUntil)
+
+        XCTAssertTrue(model.canCopyVaultKey)
+        _ = await model.copyVaultKey()
+        XCTAssertEqual(clipboard, [key, key])
+    }
+
+    func testButtonDoesNotDependOnTheSync() {
+        let cloud = CloudSyncManager.shared
+        let before = cloud.isEnabled
+        defer { cloud.isEnabled = before }
+        let model = makeModel()
+        for on in [false, true] {
+            cloud.isEnabled = on
+            XCTAssertTrue(model.canCopyVaultKey)
+        }
+    }
+
+    func testCancelledOrFailedCopy() async {
+        let model = makeModel()
+        model.exportVaultKey = { throw VaultKeyManager.KeyError.cancelled }
+        let cancelled = await model.copyVaultKey()
+        XCTAssertNil(cancelled, "a cancelled prompt stays silent")
+
+        model.exportVaultKey = { throw VaultKeyManager.KeyError.keyMissing }
+        let missing = await model.copyVaultKey()
+        XCTAssertNotNil(missing)
+        XCTAssertTrue(clipboard.isEmpty)
+
+        model.exportVaultKey = { [key] in key }
+        model.putVaultKeyOnClipboard = { _ in false }
+        let refused = await model.copyVaultKey()
+        XCTAssertNotNil(refused)
+
+        XCTAssertNil(model.vaultKeyCopiedUntil)
+        XCTAssertFalse(model.isCopyingVaultKey)
+    }
+
+    func testDemoAndLockedVaultNeverExport() async {
+        let demo = makeModel("--demo-seed")
+        _ = await demo.copyVaultKey()
+
+        let locked = makeModel()
+        locked.lock()
+        _ = await locked.copyVaultKey()
+
+        XCTAssertEqual(exports, 0)
+    }
+
+    /// Privacy mode blocks copying every secret, also when it is switched on during the prompt.
+    func testPrivacyModeBlocksTheCopy() async {
+        defer { AppDefaults.store.removeObject(forKey: PrivacyMode.enabledKey) }
+        let model = makeModel()
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        XCTAssertFalse(model.canCopyVaultKey)
+        _ = await model.copyVaultKey()
+        XCTAssertEqual(exports, 0)
+
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        let copy = await startHeldCopy(model)
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        waiting?.resume()
+        _ = await copy.value
+        XCTAssertTrue(clipboard.isEmpty)
+    }
+
+    /// Lock or demo while Touch ID is asked: the key is not copied afterwards.
+    func testChangeDuringThePromptDropsTheCopy() async {
+        let changes: [(String, (AppModel) -> Void)] = [
+            ("lock", { $0.lock() }), ("demo", { $0.showDemo() }),
+        ]
+        for (name, change) in changes {
+            let model = makeModel()
+            let copy = await startHeldCopy(model)
+            change(model)
+            waiting?.resume()
+            let error = await copy.value
+            XCTAssertNil(error, name)
+            XCTAssertTrue(clipboard.isEmpty, name)
+        }
+    }
+
+    func testCancelledTaskDropsTheCopy() async {
+        let copy = await startHeldCopy(makeModel())
+        copy.cancel()
+        waiting?.resume()
+        _ = await copy.value
+        XCTAssertTrue(clipboard.isEmpty)
+    }
+
+    func testOnlyOneCopyAtATime() async {
+        let model = makeModel()
+        let copy = await startHeldCopy(model)
+        XCTAssertTrue(model.isCopyingVaultKey)
+        _ = await model.copyVaultKey()
+        XCTAssertEqual(exports, 1)
+        waiting?.resume()
+        _ = await copy.value
+        XCTAssertEqual(clipboard, [key])
+    }
+}

@@ -13805,6 +13805,17 @@
         }
       }
     },
+    "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key could not be copied to the clipboard. Please try again."
+          }
+        }
+      }
+    },
     "Der Schlüssel wird nicht angenommen. Erzeugen Sie einen neuen." : {
       "extractionState" : "manual",
       "localizations" : {
