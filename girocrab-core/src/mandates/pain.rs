@@ -18,7 +18,8 @@ impl Vault {
     /// account `account_id` (a known reference updates that mandate). The file's
     /// creditor IBAN must be the account's. A creditor ID the account lacks is
     /// taken from the file. `RCUR`/`FNAL` entries count as already collected
-    /// once, so their next collection is again a follow-up. Nobody knows whether
+    /// once, so their next collection is again a follow-up. An `OOFF` entry whose
+    /// due date has passed is used up. Nobody knows whether
     /// the bank already has a file that is not due yet: its collections are unclear.
     pub fn import_pain008(
         &self,
@@ -89,14 +90,18 @@ impl Vault {
                 match super::store_mandate(&tx, existing.as_ref().map(|m| m.0), &input) {
                     Ok(id) => {
                         known.insert(reference, (id, input.note.clone(), input.active));
-                        if matches!(
-                            block.sequence,
-                            SequenceType::Recurring | SequenceType::Final
-                        ) {
+                        let collected = match block.sequence {
+                            SequenceType::Recurring | SequenceType::Final => {
+                                past.as_ref().or(Some(&input.signed_date))
+                            }
+                            SequenceType::OneOff => past.as_ref(),
+                            SequenceType::First => None,
+                        };
+                        if let Some(collected) = collected {
                             tx.execute(
                                 "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
                                    AND (last_collected IS NULL OR last_collected < ?2)",
-                                rusqlite::params![id, past.as_ref().unwrap_or(&input.signed_date)],
+                                rusqlite::params![id, collected],
                             )?;
                         }
                         if let Some(due) = &open {

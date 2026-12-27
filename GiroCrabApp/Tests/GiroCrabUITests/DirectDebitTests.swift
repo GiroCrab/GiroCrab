@@ -170,7 +170,7 @@ final class DirectDebitTests: XCTestCase {
         model.collectionLines[i].amountText = "7,00"
         let id = model.collectionLines[i].id, due = day(5)
         // what the core stores for an unclear outcome
-        _ = try await model.vaultOffMain { try $0.setSetting(key: "mandate.unclear.\(id)", value: "\(due)|1|0") }
+        _ = try await model.vaultOffMain { try $0.setSetting(key: "mandate.unclear.\(id)", value: "\(due) 1 open") }
         model.debitOutcomeUnknown(reason: "")
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertNil(model.collectionLines[i].mandate.openCollectionHint, "control: not loaded yet")

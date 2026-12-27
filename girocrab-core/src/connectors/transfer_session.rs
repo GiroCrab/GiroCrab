@@ -226,7 +226,11 @@ impl TransferSession {
                     if unknown {
                         return Ok(self.outcome_unknown(st, e.to_string()));
                     }
-                    // still a refusal (the run keeps its files), but the mandates remember it
+                    // still a refusal (the run keeps its files), but the mandates remember it, and a
+                    // cancel that waited for this answer must not say "cancelled"
+                    if maybe_open.is_none() {
+                        st.stage = Stage::Closed;
+                    }
                     if let Some(recorded) = maybe_open {
                         // the run offers the file again: say it before the user submits it twice
                         if let CoreError::Bank { message, .. } = &mut e {
@@ -242,7 +246,6 @@ impl TransferSession {
                             eprintln!("transfer: unclear direct debit, not recorded: {e}");
                         }
                     }
-                    st.stage = Stage::Closed;
                     return Err(e);
                 }
                 Ok(Phase::Challenge(c)) => {

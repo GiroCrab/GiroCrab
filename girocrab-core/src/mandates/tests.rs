@@ -335,7 +335,7 @@ fn an_imported_file_that_is_due_later_makes_its_mandates_unclear() {
             let got = after_import(sequence, &[Some(due)], None);
             assert_eq!(got, [next, last, &due.to_string()], "{sequence}, due {due}");
         }
-        let past = if last == "-" { "-" } else { "-30" };
+        let past = if sequence == "FRST" { "-" } else { "-30" };
         let got = after_import(sequence, &[Some(-30)], None);
         assert_eq!(got, [next, past, "-"], "{sequence}, past");
         let got = after_import(sequence, &[None], None);
