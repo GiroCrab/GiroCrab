@@ -749,10 +749,11 @@ extension AppModel {
 
     /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), or the
     /// bank dialog of a login given up still closes. `connection` is fetched after it; a PIN typed
-    /// for it is not kept, but asked for again.
+    /// for it is not kept, but asked for again. Outside a run only the last one asked for waits: a
+    /// login with a flow of its own (browser window) does not go on with the queue.
     private func waitsForBankDialog(_ connection: BankConnection) -> Bool {
         guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
-        syncQueue.append(connection)
+        syncQueue = syncRunActive ? syncQueue + [connection] : [connection]
         return true
     }
 

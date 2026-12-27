@@ -129,15 +129,20 @@ final class FinishedSyncWindowTests: XCTestCase {
         }
     }
 
-    /// The reported case (#1997): portal logins whose browser window was closed without a fetch
-    /// are skipped, and the window stays open with "Alle Bankzugänge sind durch."
-    func testAWindowKeptOpenByClosedBrowserLoginsLetsScheduledFetchesRun() async throws {
+    /// Logins fetched in a browser window; none of them is opened here.
+    private func addPortalLogins() throws -> [BankConnection] {
         let vault = try XCTUnwrap(model.vault)
         let ids = try [ConnectorKind.americanExpress, .amazonVisa, .schwaebischHall].map {
             try vault.addBankConnection(connector: $0, displayName: "", loginName: "test-user")
         }
         model.reloadAll()
-        let portals = try ids.map { id in try XCTUnwrap(model.connections.first { $0.id == id }) }
+        return try ids.map { id in try XCTUnwrap(model.connections.first { $0.id == id }) }
+    }
+
+    /// The reported case (#1997): portal logins whose browser window was closed without a fetch
+    /// are skipped, and the window stays open with "Alle Bankzugänge sind durch."
+    func testAWindowKeptOpenByClosedBrowserLoginsLetsScheduledFetchesRun() async throws {
+        let portals = try addPortalLogins()
         model.syncRun = SyncRun(logins: portals.map { ($0.id, $0.displayName) })
         model.syncQueue = Array(portals.dropFirst())
         model.requestSync(portals[0])
@@ -149,7 +154,7 @@ final class FinishedSyncWindowTests: XCTestCase {
         }
         try await waitUntil("run over") { model.syncRun?.isFinished == true }
         let result = model.syncRun
-        for id in ids { XCTAssertEqual(result?.status(of: id), .skipped(reason: AppModel.browserClosed)) }
+        for portal in portals { XCTAssertEqual(result?.status(of: portal.id), .skipped(reason: AppModel.browserClosed)) }
         XCTAssertEqual(result?.closesItself, false)
 
         model.autoSyncTick(now: now)
@@ -237,6 +242,23 @@ final class FinishedSyncWindowTests: XCTestCase {
         end(.error)
         XCTAssertEqual(model.pendingLogin?.connection.id, login.id)
         model.cancelPendingLogin()
+    }
+
+    /// "Jetzt abrufen" of several logins in the settings, without the window: the last one clicked
+    /// follows the scheduled fetch. None is left waiting, which would block all further scheduled fetches.
+    func testOnlyTheLastLoginAskedForOutsideARunFollowsTheScheduledFetch() async throws {
+        let portals = try addPortalLogins()
+        _ = startScheduledFetch()
+        for portal in portals { model.requestFullSync(portal) }
+        XCTAssertNil(model.webLoginConnection)
+
+        end(.error)
+        XCTAssertEqual(model.webLoginConnection?.id, portals.last?.id)
+        model.webLoginConnection = nil
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        model.autoSyncTick(now: now)
+        XCTAssertEqual(model.quietSyncConnectionID, scheduled.id)
+        try await waitUntil("scheduled fetch over") { model.syncingConnectionID == nil }
     }
 
     /// The bank wants an approval, so the scheduled fetch gives up; until its dialog is closed nothing
