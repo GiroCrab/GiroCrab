@@ -442,12 +442,68 @@ fn what_a_merge_brought_does_not_change_which_booking_takes_over() {
     }
 }
 
+/// Hold S is booked, the booking of R is not listed yet: another payment of their amount gets
+/// nothing, as with two holds that name no reference.
+#[test]
+fn another_payment_does_not_get_the_entries_of_a_hold_without_its_booking() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let other = booking("T", "2026-05-20", -50_00);
+    s.fetch(vec![booking("S", "2026-05-19", -50_00), other]);
+    for id in ["S", "T"] {
+        assert_eq!(s.entries(id), (None, String::new()), "{id}");
+    }
+}
+
+/// Hold and booking `R` stored by one fetch: the order is not known, so the amount decides.
+#[test]
+fn of_a_booking_first_listed_beside_its_hold_only_the_same_amount_counts() {
+    for (cents, note) in [(-50_00, "Hotel"), (-12_00, "")] {
+        for reversed in [false, true] {
+            let s = Sync::enable_banking();
+            let mut list = vec![eb("R", -50_00), booking("R", "2026-05-18", cents)];
+            if reversed {
+                list.reverse();
+            }
+            s.fetch(list);
+            s.categorise("pending-hold-eb-R", "Hotel");
+            s.wait();
+            s.fetch(vec![booking("R", "2026-05-18", cents)]);
+            assert_eq!(s.entries("R").1, note, "{cents}, {reversed}");
+        }
+    }
+}
+
+/// Storing may take longer than a second: the time is the fetch's, not the row's.
+#[test]
+fn a_fetch_stores_all_its_bookings_under_one_time() {
+    let s = Sync::enable_banking();
+    let sql = "CREATE TEMP TABLE slow(n);
+        CREATE TEMP TRIGGER slow AFTER INSERT ON transactions BEGIN
+            INSERT INTO slow WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000000)
+                SELECT count(*) FROM c;
+        END";
+    s.v.db().unwrap().execute_batch(sql).unwrap();
+    let list = (0..8).map(|i| booking(&format!("N{i}"), "2026-05-18", -1_00 - i));
+    s.fetch(list.collect());
+    let times = "SELECT count(DISTINCT imported_unix) FROM transactions";
+    let times: i64 =
+        s.v.db()
+            .unwrap()
+            .query_row(times, [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(times, 1);
+}
+
 /// Rules took a category back from the booking: that is no choice of the user's.
 #[test]
 fn a_booking_a_rule_left_without_category_takes_over() {
     let s = Sync::enable_banking();
     s.fetch(vec![eb("R", -50_00)]);
     s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
     let posted = || booking("R", "2026-05-19", -47_30);
     s.fetch(vec![eb("R", -50_00), posted()]);
     let sql = "UPDATE transactions SET category_id = NULL, category_source = 'none', category_ms = 2 WHERE external_id = 'R'";

@@ -2220,6 +2220,8 @@ pub(crate) fn store_fetch_with_portal_context(
         let mut renewed_ids = HashSet::new();
         // FinTS holds this fetch stored for the first time (#3056)
         let mut new_holds: Vec<NewHold> = Vec::new();
+        // One time for all of them, however long storing takes: `booking_of_hold` compares it.
+        let fetched_unix = crate::dates::now_ms() / 1000;
         let mut changed_document_ids = HashSet::new();
         let mut imported = 0u32;
         let mut skipped_archived = 0u32;
@@ -2227,8 +2229,8 @@ pub(crate) fn store_fetch_with_portal_context(
             let mut ins = tx.prepare(
                 "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
                          counterparty, counterparty_iban, purpose, booking_text, purpose_code, gvc,
-                         end_to_end_id, mandate_id, creditor_id, item_refs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                         end_to_end_id, mandate_id, creditor_id, item_refs, imported_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?;
             // (account, id) pairs this fetch delivers: a stored row under such an
             // id stays with its own booking. Per account, as content ids do not
@@ -2439,7 +2441,8 @@ pub(crate) fn store_fetch_with_portal_context(
                                 t.end_to_end_id,
                                 t.mandate_id,
                                 t.creditor_id,
-                                t.item_refs
+                                t.item_refs,
+                                fetched_unix
                             ])?;
                             let new_id = tx.last_insert_rowid();
                             if advanzia_hold {
@@ -4988,8 +4991,8 @@ fn take_over_hold_entries(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // First what the reference settles, also for holds without entries: neither such a hold
-    // nor its booking takes part in the guess by amount below.
+    // First what the reference settles, also for holds without entries: such a booking takes no
+    // part in the guess by amount below. Such a hold does: it leaves doubt which one is meant.
     let mut linked: HashMap<i64, i64> = HashMap::new();
     if let Some(prefix) = reference_prefix {
         for &hold in vanished {
@@ -5006,10 +5009,7 @@ fn take_over_hold_entries(
             copy_hold_entries(tx, *hold, booking)?;
             continue;
         }
-        let same = |h: &&(i64, i64, (i64, String), String, bool)| {
-            h.2 == *amount && !linked.contains_key(&h.0)
-        };
-        if holds.iter().filter(same).count() != 1 {
+        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
             continue;
         }
         let booked: Vec<i64> = tx
@@ -5036,9 +5036,10 @@ fn take_over_hold_entries(
 }
 
 /// The booking with the bank reference of a hold, in the same direction and at most a week
-/// older than the hold. A booking stored before the hold is another payment (banks reuse references),
-/// unless this fetch gave it the id. The row id does not tell: a vault merge gives out new ones. `None` when the id holds no reference of the bank or several holds
-/// or bookings share it.
+/// older than the hold. A booking stored before the hold is another payment (banks reuse
+/// references), unless this fetch gave it the id; so is one stored in the same fetch with
+/// another amount. The row id does not tell the order: a vault merge gives out new ones.
+/// `None` when the id holds no reference of the bank or several holds or bookings share it.
 fn booking_of_hold(
     tx: &rusqlite::Connection,
     hold: i64,
@@ -5061,7 +5062,7 @@ fn booking_of_hold(
     // `separate_reversals`
     Ok(tx
         .prepare_cached(
-            "SELECT b.id, b.imported_unix < h.imported_unix FROM transactions h JOIN transactions b
+            "SELECT b.id, b.imported_unix < h.imported_unix + (b.amount_cents <> h.amount_cents) FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
               WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= date(h.booking_date, '-7 days')
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
