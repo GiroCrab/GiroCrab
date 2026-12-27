@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     CustomEntry, CustomSpec, MerchantInfo, MerchantKind, MerchantRules, MerchantSettings,
-    custom_key, entries, entry_by_key, normalise_words, to_info,
+    custom_key, entries, entry_by_key, normalise_words, to_info, without_sepa_uber_boilerplate,
 };
 use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
@@ -190,7 +190,7 @@ pub(crate) fn clean_needles(needles: &[String]) -> CoreResult<Vec<String>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for needle in needles {
-        let needle = normalise_words(needle).trim().to_string();
+        let needle = without_sepa_uber_boilerplate(&normalise_words(needle).trim().to_string());
         if needle.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             continue;
         }

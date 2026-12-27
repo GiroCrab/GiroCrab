@@ -1283,7 +1283,11 @@ impl MerchantRules {
             .map(|c| CustomEntry {
                 key: custom_key(&c.uuid),
                 name: c.name.clone(),
-                needles: c.needles.clone(),
+                needles: c
+                    .needles
+                    .iter()
+                    .map(|n| without_sepa_uber_boilerplate(n))
+                    .collect(),
                 base: entry_by_key(&c.based_on),
             })
             .collect();
@@ -1604,7 +1608,7 @@ struct Texts {
 /// `"uber "` needle and a user's own `uber` merchant from claiming a payment
 /// service's standard wording (#4053). Raw bookings keep their original text;
 /// only the texts used for matching are normalised here.
-fn without_sepa_uber_boilerplate(s: &str) -> String {
+pub(crate) fn without_sepa_uber_boilerplate(s: &str) -> String {
     s.replace("zahlung uber lastschrift", "zahlung ueber lastschrift")
         .replace("zahlunguberlastschrift", "zahlungueberlastschrift")
         .replace("uberlastschrift", "ueberlastschrift")
@@ -2358,6 +2362,34 @@ mod tests {
         );
         let custom = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
         assert_eq!(custom.resolve("UBER *TRIP", "").key, "u:u1");
+
+        // A user's own search word naming the boilerplate keeps matching after
+        // the rewrite, both in the counterparty and in the purpose (CodeRabbit).
+        let boilerplate_word = rules(
+            &[(
+                "p1",
+                "PayPal Direct Debit",
+                &["zahlung uber lastschrift"],
+                "",
+            )],
+            &[],
+            true,
+        );
+        assert_eq!(
+            boilerplate_word
+                .resolve("ZAHLUNG UBER LASTSCHRIFT", "ZAHLUNG UBER LASTSCHRIFT")
+                .key,
+            "u:p1"
+        );
+        assert_eq!(
+            boilerplate_word
+                .resolve(
+                    cp,
+                    "12345/.PAYPAL-ZAHLUNG UBER LASTSCHRIFT an example-issuing.paypal.com"
+                )
+                .key,
+            "u:p1"
+        );
     }
 
     #[test]
