@@ -66,7 +66,7 @@ struct CategoryManagerEditor: View {
             .onAppear { if selection == nil { selection = model.categories.first?.id } }
             .onChange(of: model.categories.map(\.id)) { old, new in
                 // select a category just created here; leave a deleted one
-                if let added = new.first(where: { !old.contains($0) }) {
+                if let added = Self.added(old: old, new: new, created: created) {
                     selection = added
                 } else if let s = selection, !new.contains(s) {
                     selection = new.first
@@ -93,11 +93,14 @@ struct CategoryManagerEditor: View {
         }
     }
 
-    /// Runs a creating call (synchronous) and remembers what it added.
-    private func createHere(_ create: () -> Void) {
-        let before = Set(model.categories.map(\.id))
-        create()
-        created = model.categories.first { !before.contains($0.id) }?.id
+    /// Runs a creating call (synchronous) and remembers the category it returns.
+    private func createHere(_ create: () -> Int64?) { created = create() }
+
+    /// The category to select after the list changed: the one created here, also when the same
+    /// reload brings others from a sync, else the first new one.
+    static func added(old: [Int64], new: [Int64], created: Int64?) -> Int64? {
+        let added = new.filter { !old.contains($0) }
+        return added.first { $0 == created } ?? added.first
     }
 
     private var footer: LocalizedStringKey {
@@ -293,7 +296,7 @@ struct CategoryDetailEditor: View {
     let id: Int64
     var focusesName = false
     /// Wraps the buttons that create a category, so that the list knows it came from here.
-    var createHere: (() -> Void) -> Void = { $0() }
+    var createHere: (() -> Int64?) -> Void = { _ = $0() }
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var budget = ""

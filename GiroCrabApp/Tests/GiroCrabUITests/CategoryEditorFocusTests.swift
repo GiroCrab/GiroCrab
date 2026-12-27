@@ -88,5 +88,19 @@ final class CategoryEditorFocusTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300)) // the focus moves an update later
         XCTAssertNotNil(field.currentEditor(), "\(String(describing: window.firstResponder))")
     }
+
+    /// A sync added a category that the reload of the creating call brings along, listed before the new one.
+    func testTheCategoryCreatedHereWinsOverOneFromASync() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault), root = try XCTUnwrap(model.categories.first { $0.parentId == nil })
+        let old = model.categories.map(\.id)
+        let synced = try vault.createCategory(name: "Fremd", parentId: root.id, sfSymbol: "tag", colorHex: "#7A808A")
+        let created = try XCTUnwrap(model.createCategory(name: "Eigene", parent: nil, symbol: "tag", color: "#7A808A"))
+        let new = model.categories.map(\.id)
+        XCTAssertEqual(new.first { !old.contains($0) }, synced, "precondition: the synced one comes first")
+        XCTAssertEqual(CategoryManagerEditor.added(old: old, new: new, created: created), created)
+        XCTAssertEqual(CategoryManagerEditor.added(old: old, new: new, created: nil), synced)
+        XCTAssertNil(CategoryManagerEditor.added(old: new, new: new, created: created))
+    }
 }
 #endif
