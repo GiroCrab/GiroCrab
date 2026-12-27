@@ -5173,7 +5173,7 @@ impl Vault {
                    AND (last_collected IS NULL OR last_collected < ?2)",
                 params![id, job.collection_date],
             )?;
-            crate::mandates::settle_unclear(&tx, *id, Some(d))?;
+            crate::mandates::settle_unclear(&tx, *id, &d.job.collection_date, d.known.get(id))?;
             if job.sequence == SequenceType::Final {
                 // the switch-off is an edit: the stamp lets a vault merge carry it over
                 tx.execute(

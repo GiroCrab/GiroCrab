@@ -35,6 +35,7 @@ final class CreditorReloadTests: XCTestCase {
 
     func testAnOlderReloadThatEndsLaterKeepsTheNewerList() async {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        guard model.effectiveMandateAccount != nil else { return XCTFail("demo vault has no creditor account") }
         var older: Task<Bool, Never>
         repeat {
             let before = model.mandatesLoad
