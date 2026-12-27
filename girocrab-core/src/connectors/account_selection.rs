@@ -547,8 +547,8 @@ impl Vault {
         })
     }
 
-    /// Save a UI draft only if the DAB access and the displayed inventory still
-    /// match. A new product must not be switched off by omission from an old draft.
+    /// Save a UI draft only if the DAB access, displayed inventory and selection
+    /// state still match. An old draft must not overwrite a newer decision.
     pub fn set_connection_account_choices_from_snapshot(
         self: Arc<Self>,
         connection_id: i64,
@@ -598,11 +598,14 @@ impl Vault {
                 let current = dab_selection_incarnation(&tx, connection_id)?;
                 if (current.is_some() || snapshot.dab_incarnation.is_some())
                     && (current != snapshot.dab_incarnation
-                        || rows.iter().map(|c| &c.account_ref).collect::<HashSet<_>>()
+                        || rows
+                            .iter()
+                            .map(|c| (&c.account_ref, c.enabled, c.pending))
+                            .collect::<HashSet<_>>()
                             != snapshot
                                 .choices
                                 .iter()
-                                .map(|c| &c.account_ref)
+                                .map(|c| (&c.account_ref, c.enabled, c.pending))
                                 .collect::<HashSet<_>>())
                 {
                     return Err(CoreError::invalid(crate::i18n::tr(

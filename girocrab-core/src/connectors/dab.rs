@@ -970,6 +970,82 @@ mod tests {
     }
 
     #[test]
+    fn dab_review_stale_selection_preserves_newer_archive_decision() {
+        let dir = crate::test_support::TempDir::new("dab_stale_archive");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        for number in ["1234567890", "2345678901"] {
+            v.clone()
+                .import_dab_snapshot_inner(id, token, cash_capture(number, "10,00"))
+                .unwrap();
+        }
+        let draft = v.connection_account_selection_snapshot(id).unwrap();
+        assert_eq!(draft.choices.len(), 2);
+        assert!(draft.choices.iter().all(|c| c.enabled));
+        let accounts = v.list_accounts().unwrap();
+        let a = accounts
+            .iter()
+            .find(|a| a.account_number == "1234567890")
+            .unwrap()
+            .id;
+        let b = accounts
+            .iter()
+            .find(|a| a.account_number == "2345678901")
+            .unwrap()
+            .id;
+        // A separate action archives A while the draft is open. The user
+        // changes only B in that draft; its old enabled value of A is stale.
+        v.set_account_archived(a, true).unwrap();
+        let stale_save = v.clone().set_connection_account_choices_from_snapshot(
+            id,
+            draft,
+            vec!["cash:1234567890".into()],
+        );
+        assert!(stale_save.is_err());
+        let accounts = v.list_accounts().unwrap();
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == a)
+                .unwrap()
+                .archived_unix
+                .is_some()
+        );
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == b)
+                .unwrap()
+                .archived_unix
+                .is_none()
+        );
+
+        // A fresh draft may intentionally restore A and archive B.
+        let fresh = v.connection_account_selection_snapshot(id).unwrap();
+        v.clone()
+            .set_connection_account_choices_from_snapshot(id, fresh, vec!["cash:1234567890".into()])
+            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == a)
+                .unwrap()
+                .archived_unix
+                .is_none()
+        );
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == b)
+                .unwrap()
+                .archived_unix
+                .is_some()
+        );
+    }
+
+    #[test]
     fn dab_review_snapshot_rejects_replaced_login_with_same_refs() {
         let dir = crate::test_support::TempDir::new("dab_snapshot_replaced");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
