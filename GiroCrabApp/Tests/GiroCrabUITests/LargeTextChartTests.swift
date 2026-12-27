@@ -28,6 +28,7 @@ final class LargeTextChartTests: XCTestCase {
         XCTAssertEqual(BalanceChart.periodEnds(from: day(2026, 12, 1), to: day(2026, 12, 1), locale: german).count, 1)
     }
 
+    #if os(macOS)
     /// Stands for the type buttons and the bar-width menu, which never shrink.
     private func row(wraps: Bool) -> some View {
         ChartControlsRow(wraps: wraps) {
@@ -46,4 +47,5 @@ final class LargeTextChartTests: XCTestCase {
         let wide = NSHostingController(rootView: row(wraps: true)).sizeThatFits(in: CGSize(width: 500, height: 1000))
         XCTAssertEqual(wide.height, 44, accuracy: 1)
     }
+    #endif
 }

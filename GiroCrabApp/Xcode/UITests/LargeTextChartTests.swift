@@ -12,7 +12,8 @@ final class LargeTextChartTests: XCTestCase {
         let menu = app.buttons["Balken je"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         XCTAssertLessThanOrEqual(menu.frame.maxX, width)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label MATCHES '20[0-9]{2}'"))
-            .firstMatch.waitForExistence(timeout: 10), "keine Jahreszahl unter dem Diagramm")
+        let years = app.staticTexts.matching(NSPredicate(format: "label MATCHES '20[0-9]{2}'"))
+        XCTAssertTrue(years.element(boundBy: 1).waitForExistence(timeout: 10),
+                      "erstes und letztes Jahr fehlen unter dem Diagramm")
     }
 }
