@@ -165,6 +165,70 @@ fn devices_that_first_saw_opposite_directions_converge_on_two_bookings() {
     }
 }
 
+fn on(day: &str, reference: &str, cents: i64) -> RemoteTransaction {
+    RemoteTransaction {
+        booking_date: format!("2026-05-{day}"),
+        value_date: format!("2026-05-{day}"),
+        ..booking(reference, cents)
+    }
+}
+
+/// The amounts on both devices after each has fetched one booking of `reference` and they have synced
+/// twice, in either order. A later fetch of both bookings must not change them.
+fn after_a_sync(reference: &str, on_a: (&str, i64), on_b: (&str, i64)) -> Vec<i64> {
+    let mut results = Vec::new();
+    for a_merges_first in [true, false] {
+        let (a, conn_a, _da) = setup();
+        let (b, conn_b, _db) = setup();
+        fetch(&a, conn_a, vec![on(on_a.0, reference, on_a.1)]);
+        fetch(&b, conn_b, vec![on(on_b.0, reference, on_b.1)]);
+        let (first, second) = if a_merges_first { (&a, &b) } else { (&b, &a) };
+        for (into, from) in [(first, second), (second, first), (first, second)] {
+            into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                .unwrap();
+        }
+        assert_eq!(amounts(&a).len(), amounts(&b).len());
+        if amounts(&a).len() == 2 {
+            let before = rows(&a);
+            assert_eq!(before, rows(&b));
+            for v in [(&a, conn_a), (&b, conn_b)] {
+                fetch(v.0, v.1, vec![on(on_b.0, reference, on_b.1)]);
+                fetch(
+                    v.0,
+                    v.1,
+                    vec![on(on_a.0, reference, on_a.1), on(on_b.0, reference, on_b.1)],
+                );
+                assert_eq!(rows(v.0), before);
+            }
+        }
+        results.push(amounts(&a));
+    }
+    assert_eq!(results[0].len(), results[1].len());
+    results.remove(0)
+}
+
+#[test]
+fn devices_that_each_know_another_partial_refund_converge_on_both() {
+    assert_eq!(
+        after_a_sync("ref-p", ("11", 4_000), ("14", 2_500)),
+        [2_500, 4_000]
+    );
+}
+
+/// The bank corrected the booking between the fetches of the two devices.
+#[test]
+fn devices_that_know_one_booking_in_two_versions_keep_one() {
+    for (reference, a, b) in [
+        ("ref-q", ("11", 4_000), ("11", 2_500)),
+        ("ref-q", ("11", 4_000), ("14", 4_000)),
+        ("ref-q", ("11", -4_000), ("14", -4_100)),
+        ("pending-hold-eb-ref-q", ("11", 4_000), ("14", 2_500)),
+    ] {
+        let got = after_a_sync(reference, a, b);
+        assert_eq!(got.len(), 1, "{reference} {a:?} {b:?}: {got:?}");
+    }
+}
+
 /// Example 2 of #3705, then a full resync over a history that lacked the debit.
 #[test]
 fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {
