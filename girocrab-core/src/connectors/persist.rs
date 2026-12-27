@@ -2152,20 +2152,17 @@ fn store_fetch_inner(
         }
         // PSD2 (#1788): an account the consent does not cover was not fetched. Every
         // fetch says so, not only the one that found it out.
-        let mut without_access: Vec<String> = Vec::new();
+        let mut without_access = 0u32;
         if kind == ConnectorKind::EnableBanking {
             let mut q = tx.prepare(
-                "SELECT external_ref, name FROM accounts WHERE connection_id = ?1
-                 AND access_revoked != 0 AND archived_unix IS NULL AND deleted_ms IS NULL ORDER BY id",
+                "SELECT external_ref FROM accounts WHERE connection_id = ?1
+                 AND access_revoked != 0 AND archived_unix IS NULL AND deleted_ms IS NULL",
             )?;
-            let rows = q.query_map([connection_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (r, name) = row?;
+            for r in q.query_map([connection_id], |r| r.get::<_, String>(0))? {
+                let r = r?;
                 if !blocked_refs.contains(&r) && data.only_account.as_ref().is_none_or(|o| *o == r)
                 {
-                    without_access.push(name);
+                    without_access += 1;
                 }
             }
         }
@@ -3139,12 +3136,13 @@ fn store_fetch_inner(
                 }
             }
         }
-        if !without_access.is_empty() {
-            warnings.extend(
-                without_access
-                    .iter()
-                    .map(|name| trf("{0}: kein Zugriff, nicht abgerufen", &[name])),
-            );
+        if without_access > 0 {
+            // A number, no names: this lands in the sync log on every fetch, and a name the
+            // account no longer carries would get past the redaction of a problem report.
+            warnings.push(trf(
+                "Konten ohne Zugriff, nicht abgerufen: {0}",
+                &[&without_access],
+            ));
             let advice = tr(
                 "Konto ohne Zugriff: Zugang neu verbinden und das Konto bei der Bank auswählen. Bietet die Bank es dort nicht an, ist es so nicht abrufbar; archiviert wird es nicht mehr gemeldet.",
             );

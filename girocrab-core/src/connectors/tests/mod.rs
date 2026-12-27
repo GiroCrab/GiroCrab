@@ -2633,7 +2633,7 @@ fn revoked_accounts_are_marked_and_new_ones_named() {
 
 /// #1788: a consent that covers only some accounts must not look like a full success.
 #[test]
-fn every_fetch_names_the_accounts_without_access() {
+fn every_fetch_counts_the_accounts_without_access() {
     let (v, path) = demo_vault();
     let conn = v
         .add_bank_connection(
@@ -2671,11 +2671,18 @@ fn every_fetch_names_the_accounts_without_access() {
     for _ in 0..2 {
         let s = store(main_only());
         assert_eq!(s.accounts_updated, 1);
-        assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings);
-        assert!(s.warnings[0].contains("Tagesgeld") && s.warnings[1].contains("Karte"));
-        assert_eq!(s.hints.len(), 1);
+        assert_eq!(
+            (s.warnings.len(), s.hints.len()),
+            (1, 1),
+            "{:?}",
+            s.warnings
+        );
+        assert!(s.warnings[0].ends_with(": 2"), "{:?}", s.warnings);
+        // logged on every fetch, so without account names
+        let logged = format!("{:?}{:?}", s.warnings, s.hints);
+        assert!(!logged.contains("Tagesgeld") && !logged.contains("Karte"));
     }
-    // one account without access: only that one is named
+    // one account without access: only that one counts
     let mut one = main_only();
     one.keep_only("C");
     let s = store(one);
@@ -2685,7 +2692,7 @@ fn every_fetch_names_the_accounts_without_access() {
         "{:?}",
         s.warnings
     );
-    assert!(s.warnings[0].contains("Karte"));
+    assert!(s.warnings[0].ends_with(": 1"), "{:?}", s.warnings);
     // one accessible account: a success
     let mut one = main_only();
     one.keep_only("A");

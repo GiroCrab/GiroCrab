@@ -92,11 +92,11 @@ class SyncLogUiTest {
     fun aPartialSyncLogsItsReasonAndTheAdvice() {
         val summary = SyncSummary(
             transactionsImported = 2,
-            warnings = listOf("Karte: kein Zugriff, nicht abgerufen"),
+            warnings = listOf("Konten ohne Zugriff, nicht abgerufen: 1"),
             hints = listOf("Zugang neu verbinden"),
         )
         assertEquals(
-            "2 neue Buchungen · Karte: kein Zugriff, nicht abgerufen · Zugang neu verbinden",
+            "2 neue Buchungen · Konten ohne Zugriff, nicht abgerufen: 1 · Zugang neu verbinden",
             summary.logMessage(),
         )
         assertEquals("2 neue Buchungen", SyncSummary(transactionsImported = 2).logMessage())
