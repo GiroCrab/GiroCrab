@@ -1598,13 +1598,31 @@ struct Texts {
     wctx: String,
 }
 
+/// German „Zahlung über Lastschrift“ is written without the umlaut in SEPA
+/// direct debits (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`).
+/// Spelling that boilerplate as `ueber` before matching keeps the bundled
+/// `"uber "` needle and a user's own `uber` merchant from claiming a payment
+/// service's standard wording (#4053). Raw bookings keep their original text;
+/// only the texts used for matching are normalised here.
+fn without_sepa_uber_boilerplate(s: &str) -> String {
+    s.replace("zahlung uber lastschrift", "zahlung ueber lastschrift")
+        .replace("zahlunguberlastschrift", "zahlungueberlastschrift")
+        .replace("uberlastschrift", "ueberlastschrift")
+}
+
 impl Texts {
     fn new(counterparty: &str, purpose: &str, own: bool) -> Self {
         let counterparty = without_mail_local_parts(counterparty);
         let purpose = without_mail_local_parts(purpose);
-        let (cp, pu) = (normalise(&counterparty), normalise(&purpose));
+        let (cp, pu) = (
+            without_sepa_uber_boilerplate(&normalise(&counterparty)),
+            without_sepa_uber_boilerplate(&normalise(&purpose)),
+        );
         let (wcp, wpu) = if own {
-            (normalise_words(&counterparty), normalise_words(&purpose))
+            (
+                without_sepa_uber_boilerplate(&normalise_words(&counterparty)),
+                without_sepa_uber_boilerplate(&normalise_words(&purpose)),
+            )
         } else {
             (String::new(), String::new())
         };
@@ -2306,6 +2324,40 @@ mod tests {
         assert!(!u.known);
         assert_eq!(u.name, "Mustermann Bau");
         assert_eq!(u.monogram, "MB");
+    }
+
+    #[test]
+    fn sepa_zahlung_ueber_lastschrift_never_matches_uber_brand() {
+        // #4053: the German SEPA boilerplate "Zahlung über Lastschrift" is written
+        // without the umlaut ("UBER"). With a space it matched the bundled
+        // "uber " needle, and a custom "uber" merchant matched both spellings.
+        // All strings here are invented examples.
+        let cp = "PayPal Test S.a.r.l.";
+        for purpose in [
+            "12345/.PAYPAL-ZAHLUNG UBER LASTSCHRIFT an example-issuing.paypal.com",
+            "12345/.PAYPAL-ZAHLUNGUBERLASTSCHRIFT an example-issuing.paypal.com",
+            "12345/.PAYPAL-ZAHLUNG ÜBER LASTSCHRIFT an example-issuing.paypal.com",
+            "ZAHLUNG UBER LASTSCHRIFT",
+        ] {
+            let m = resolve_merchant(cp.into(), purpose.into());
+            assert_eq!(m.key, "paypal", "bundled: {purpose}");
+            assert_ne!(m.domain, "uber.com", "bundled: {purpose}");
+            let custom = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
+            let m = custom.resolve(cp, purpose);
+            assert_eq!(m.key, "paypal", "custom: {purpose}");
+            assert_ne!(m.domain, "uber.com", "custom: {purpose}");
+        }
+        // A real ride still resolves to Uber, bundled and custom.
+        assert_eq!(
+            resolve_merchant("UBER *TRIP".into(), String::new()).key,
+            "uber"
+        );
+        assert_eq!(
+            resolve_merchant("PAYPAL *UBER".into(), String::new()).key,
+            "uber"
+        );
+        let custom = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
+        assert_eq!(custom.resolve("UBER *TRIP", "").key, "u:u1");
     }
 
     #[test]
