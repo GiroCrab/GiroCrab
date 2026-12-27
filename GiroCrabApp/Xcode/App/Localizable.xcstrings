@@ -45197,13 +45197,13 @@
         }
       }
     },
-    "Verwende für verschiedene DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden." : {
+    "Verwende für echte DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden. „demo“ ist der simulierte Testzugang und wird wiederverwendet." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use different labels for different DAB logins. An existing label cannot be added again."
+            "value" : "Use different labels for real DAB logins. An existing label cannot be added again. “demo” is the simulated test login and is reused."
           }
         }
       }

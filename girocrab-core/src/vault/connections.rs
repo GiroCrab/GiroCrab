@@ -435,7 +435,7 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
         };
         // A DAB access label can coincide with another independent access
         // after vault sync. Never fold those rows using this display label.
-        if kind == ConnectorKind::Dab && !crate::demo::is_magic_demo_login(&login) {
+        if kind == ConnectorKind::Dab {
             continue;
         }
         let norm = normalize_login(kind, &login);

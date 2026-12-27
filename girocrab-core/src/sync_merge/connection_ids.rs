@@ -45,7 +45,7 @@ fn read(conn: &Connection, schema: &str) -> CoreResult<Vec<Identity>> {
             id: row.get(0)?,
             key,
             has_login: current != scope,
-            label_only: connector == "dab" && !crate::demo::is_magic_demo_login(&login),
+            label_only: connector == "dab",
             current,
             scope,
             login_ms: row.get(5)?,
