@@ -137,13 +137,14 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
     }
 
-    /// With „Mehr Abstand zwischen den Zeilen“, past the last re-aim of `SelectionScroller`.
+    /// With „Mehr Abstand zwischen den Zeilen“, past the last re-aim of `SelectionScroller`. The layout is as tall as
+    /// four rows need, whatever the screen allows the window (CI: too low).
     func testCompactArrowKeysLeaveTheListInPlaceWithRoomyRows() async throws {
         window.setContentSize(NSSize(width: 1440, height: 850))
         for size in [AppTextSize.standard, .larger] {
             window.contentView = nil
             visibleIDs = []
-            try await openStream(density: .compact, roomy: true, textSize: size)
+            try await openStream(density: .compact, roomy: true, textSize: size, layoutHeight: 1000)
             try await show(.allAccounts)
             let ids = model.visibleBookings.map(\.id)
             model.moveSelection(-.max)
@@ -162,6 +163,28 @@ final class BookingListScrollTests: XCTestCase {
             }
             model.moveSelection(-.max)
             try await wait(for: "first row") { self.visibleIDs.contains(ids[0]) }
+        }
+    }
+
+    /// In a window opened again the expanded row was taken for hidden, and every key press swung the list.
+    func testCompactArrowKeysDoNotSwingAListOpenedAgain() async throws {
+        for (height, roomy) in [(520, true), (674, true), (674, false)] as [(CGFloat, Bool)] {
+            window.setContentSize(NSSize(width: 1024, height: height))
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact, roomy: roomy, layoutHeight: 850) // four rows fit
+            try await show(.allAccounts)
+            model.moveSelection(-.max)
+            for step in [0, 1, 1, 1, -1] {
+                if step != 0 { model.moveSelection(step) }
+                var path = [try offset()]
+                for _ in 0..<70 { // longer than all tries together
+                    try await Task.sleep(for: .milliseconds(10))
+                    let now = try offset()
+                    if now != path.last { path.append(now) }
+                }
+                XCTAssertEqual(path, [0], "height \(height), roomy \(roomy), step \(step)")
+            }
         }
     }
 
