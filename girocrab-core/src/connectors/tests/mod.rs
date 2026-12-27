@@ -4351,6 +4351,7 @@ mod body_limit;
 mod content_id;
 mod direct_debit;
 mod distribution_credits;
+mod document_contract;
 mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
