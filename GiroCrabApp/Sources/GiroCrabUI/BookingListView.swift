@@ -1707,7 +1707,7 @@ struct BookingRow: View {
                     Color.clear.preference(
                         key: ExpandedBookingReport.self,
                         value: ExpandedBookingReport(oversized: row.size.height > height ? booking.id : nil,
-                                                     visible: inView > row.size.height / 10 ? booking.id : nil))
+                                                     visible: inView > min(row.size.height, height) / 10 ? booking.id : nil))
                 }
             }
         }
@@ -1998,9 +1998,9 @@ private struct RowSelectionTraits: ViewModifier {
 }
 
 #if os(macOS)
-/// What the expanded row of the compact stream reports (only it does; scrolling alone never changes this):
-/// whether it is taller than the viewport, and whether at least a tenth of it is in view. A row that is
-/// not built reports nothing.
+/// What the expanded row of the compact stream reports (only it does): whether it is taller than the
+/// viewport, and whether a tenth of it (of the viewport, if the row is taller) is in view. Scrolling changes
+/// this only where the row enters or leaves the view. A row that is not built reports nothing.
 private struct ExpandedBookingReport: PreferenceKey, Equatable {
     var oversized: Booking.ID?
     var visible: Booking.ID?
