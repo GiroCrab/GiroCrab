@@ -741,7 +741,7 @@ async fn a_collection_settles_nothing_its_device_did_not_know() {
                 assert_eq!(mandate(v, "M-1").last_collected, Some(day(certain)));
             }
             // now b knows
-            b.mark_collected(vec![mandate(&b, "M-1").id], day(certain))
+            b.mark_collected(vec![mandate(&b, "M-1").id], due.clone())
                 .unwrap();
             merge(&a, &b);
             merge(&b, &a);
@@ -761,7 +761,7 @@ async fn collect(v: &Arc<Vault>, due: i64, by_hand: bool) {
 }
 
 #[tokio::test]
-async fn a_certain_collection_settles_every_open_due_date() {
+async fn a_certain_collection_settles_every_open_due_date_one_marked_by_hand_only_its_own() {
     for by_hand in [false, true] {
         let (v, _dir) = vault();
         for due in [5, 20] {
@@ -769,7 +769,10 @@ async fn a_certain_collection_settles_every_open_due_date() {
         }
         assert_eq!(unclear(&v, "M-1"), Some(day(20)));
         collect(&v, 3, by_hand).await;
-        assert_eq!(unclear(&v, "M-1"), None, "by hand: {by_hand}");
+        let left = |due| by_hand.then(|| day(due));
+        assert_eq!(unclear(&v, "M-1"), left(20), "by hand: {by_hand}");
+        collect(&v, 20, by_hand).await;
+        assert_eq!(unclear(&v, "M-1"), left(5), "by hand: {by_hand}");
     }
 }
 
@@ -781,7 +784,7 @@ async fn an_unclear_collection_learned_of_during_an_order_stays_open() {
         ("new", Some(day(20))),
         // known before, and submitted once more since
         ("noted anew", Some(day(20))),
-        ("marked by hand", None),
+        ("marked by hand", Some(day(20))),
     ] {
         let (a, _da) = vault();
         let (b, _db) = vault();

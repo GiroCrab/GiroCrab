@@ -172,20 +172,17 @@ impl Vault {
     }
 }
 
-/// The mandate was collected for certain by `order`: settles what was known to be unclear when it began
-/// and has not been noted anew since, and the order's own due date, which the session itself may have
-/// noted before a late answer. `None` (marked by hand): there is no beginning, everything known now is
-/// settled, also what arrived while the user was at the bank.
+/// The mandate was collected for certain with the due date `collected`: settles that date, which the
+/// session itself may have noted before a late answer, and what was `known` to be unclear when the order
+/// began and has not been noted anew since. Marked by hand (`None`), only the date of that file.
 pub(crate) fn settle(
     db: &Connection,
     mandate_id: i64,
-    order: Option<&DebitSubmission>,
+    collected: &str,
+    known: Option<&CollectionStatus>,
 ) -> CoreResult<()> {
     let settles = |due: &String, entry: &(i64, bool)| {
-        order.is_none_or(|d| {
-            let known = d.known.get(&mandate_id);
-            *due == d.job.collection_date || known.is_some_and(|k| k.open.get(due) == Some(entry))
-        })
+        due == collected || known.is_some_and(|k| k.open.get(due) == Some(entry))
     };
     forget_sending(db, mandate_id)?;
     let mut marker = read(db, mandate_id)?;
