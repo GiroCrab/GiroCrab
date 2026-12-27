@@ -273,7 +273,7 @@ public struct GiroCrabRootView: View {
         }
         .onChange(of: scenePhase) { _, phase in CloudSyncManager.shared.sceneChanged(phase) }
         .onChange(of: CloudSyncManager.shared.clockNote) { old, note in
-            if old == nil, let note { model.toast = note }
+            if old == nil, let note { model.showToast(note, notice: true) }
         }
     }
 }
