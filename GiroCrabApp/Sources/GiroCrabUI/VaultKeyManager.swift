@@ -437,12 +437,11 @@ public final class VaultKeyManager: @unchecked Sendable {
         let custom = NSPasteboard.PasteboardType(keyPasteboardType)
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         pb.clearContents()
-        pb.declareTypes([custom, concealed], owner: nil)
+        let count = pb.declareTypes([custom, concealed], owner: nil)
         guard pb.setData(Data(text.utf8), forType: custom), pb.setData(Data(), forType: concealed) else {
-            pb.clearContents()
+            if pb.changeCount == count { pb.clearContents() } // else another app has copied something meanwhile
             return false
         }
-        let count = pb.changeCount
         // the timer below dies with the app: quitting earlier removes the key as well
         nonisolated(unsafe) let board = pb // the notification arrives on the main thread
         let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
