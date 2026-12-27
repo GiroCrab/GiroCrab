@@ -335,7 +335,7 @@ fn an_imported_file_that_is_due_later_makes_its_mandates_unclear() {
             let got = after_import(sequence, &[Some(due)], None);
             assert_eq!(got, [next, last, &due.to_string()], "{sequence}, due {due}");
         }
-        let past = if last == "-" { "-" } else { "-30" };
+        let past = if sequence == "FRST" { "-" } else { "-30" };
         let got = after_import(sequence, &[Some(-30)], None);
         assert_eq!(got, [next, past, "-"], "{sequence}, past");
         let got = after_import(sequence, &[None], None);
@@ -349,6 +349,11 @@ fn an_import_does_not_touch_what_is_known_for_certain() {
     assert_eq!(
         after_import("RCUR", &[Some(5), Some(5)], Some(5)),
         ["RCUR", "5", "-"]
+    );
+    // the file of one before the last
+    assert_eq!(
+        after_import("RCUR", &[Some(5), Some(5)], Some(9)),
+        ["RCUR", "9", "-"]
     );
     // the file of the next one
     assert_eq!(

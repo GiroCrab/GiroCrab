@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::connectors::fints::pain008::{DebitScheme, SequenceType, validate_creditor_id};
 use crate::connectors::fints::sepa::{is_sepa_identifier, validate_bic};
-use crate::dates::{now_ms, today_iso};
+use crate::dates::now_ms;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::iban::{normalize_iban, validate_iban};
@@ -224,10 +224,10 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
         next_sequence: next_sequence(one_off != 0, last.as_deref())
             .code()
             .to_string(),
-        last_collected: last,
         unclear_due: r
             .get::<_, Option<String>>(14)?
-            .filter(|due| *due >= today_iso()),
+            .and_then(|marker| unclear::due(&marker, last.as_deref())),
+        last_collected: last,
     })
 }
 
@@ -238,7 +238,7 @@ impl Vault {
             .query_row(
                 &format!(
                     "SELECT {COLUMNS}, {} FROM mandates WHERE id = ?1",
-                    unclear::DUE_COLUMN
+                    unclear::MARKER_COLUMN
                 ),
                 [id],
                 row,
@@ -256,7 +256,7 @@ impl Vault {
         let mut stmt = db.prepare(&format!(
             "SELECT {COLUMNS}, {} FROM mandates WHERE (?1 IS NULL OR account_id = ?1)
              ORDER BY active DESC, debtor_name COLLATE NOCASE, id",
-            unclear::DUE_COLUMN
+            unclear::MARKER_COLUMN
         ))?;
         let rows = stmt.query_map([account_id], row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
