@@ -669,13 +669,18 @@ pub(crate) fn merge_attached(
              WHERE id = ?1 AND (?5 OR placement_ms < ?4)",
             params![id, uuid, order, placed, fresh],
         )? as u32;
-        // counted like the other fields: a merge that only renames reloads the app
+        // counted like the other fields: a merge that only renames reloads the app.
+        // Name, colour and symbol: two edits after the same stamp get the same one
+        // (`next_version_stamp`); then the larger value wins, so every device ends up alike.
         changed += tx.execute(
-            "UPDATE accounts SET name = ?2, name_ms = ?3 WHERE id = ?1 AND (?4 OR name_ms < ?3)",
+            "UPDATE accounts SET name = ?2, name_ms = ?3
+              WHERE id = ?1 AND (?4 OR name_ms < ?3 OR (name_ms = ?3 AND ?3 > 0 AND name < ?2))",
             params![id, name, named, fresh],
         )? as u32;
         changed += tx.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1 AND (?4 OR color_ms < ?3)",
+            "UPDATE accounts SET color_hex = ?2, color_ms = ?3
+              WHERE id = ?1 AND (?4 OR color_ms < ?3
+                    OR (color_ms = ?3 AND ?3 > 0 AND IFNULL(color_hex, '') < IFNULL(?2, '')))",
             params![id, color, colored, fresh],
         )? as u32;
         // the #998 mark "state unknown" (`archive_unknown`) is part of the archive state and
@@ -725,7 +730,8 @@ pub(crate) fn merge_attached(
         }
         // only a user's choice travels; the type's default stays local
         changed += tx.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1 AND symbol_ms < ?3",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3
+              WHERE id = ?1 AND (symbol_ms < ?3 OR (symbol_ms = ?3 AND ?3 > 0 AND sf_symbol < ?2))",
             params![id, symbol, symbol_ms],
         )? as u32;
         let note_rows = merge_note_from(
@@ -1565,8 +1571,8 @@ impl Vault {
             return Err(CoreError::invalid(tr("Kein Symbol angegeben")));
         }
         let n = self.db()?.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
-            params![account_id, symbol, now_ms()],
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
+            params![account_id, symbol],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1593,11 +1599,10 @@ impl Vault {
             });
         };
         db.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
             params![
                 account_id,
-                crate::models::AccountKind::from_str(&kind).sf_symbol(),
-                now_ms()
+                crate::models::AccountKind::from_str(&kind).sf_symbol()
             ],
         )?;
         Ok(())
@@ -1631,8 +1636,8 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let hex = valid_color(color_hex)?;
         let n = self.db()?.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1",
-            params![account_id, hex, now_ms()],
+            "UPDATE accounts SET color_hex = ?2, color_ms = next_version_stamp(color_ms) WHERE id = ?1",
+            params![account_id, hex],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {

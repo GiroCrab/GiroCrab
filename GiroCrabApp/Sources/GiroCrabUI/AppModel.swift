@@ -164,9 +164,9 @@ public final class AppModel {
     @ObservationIgnored var bookingIndexByID: [Booking.ID: Int] = [:]
     var page: BookingPage?
     /// Balance after each loaded booking and per loaded day (#577); empty unless
-    /// Ansicht › Saldo anzeigen and the selection is accounts (`listHasBalances`).
+    /// „Saldo anzeigen“ and the selection is accounts (`listHasBalances`).
     var listBalances = ListBalances()
-    /// Watches Ansicht › Saldo anzeigen, which the settings window can change too.
+    /// Watches „Saldo anzeigen“, which the settings window can change too.
     @ObservationIgnored private var runningBalanceObserver: NSKeyValueObservation?
     /// Order evidence of the current selection, one entry per booking currency
     /// (never added up), primary currency first (#337); the tiles and the
@@ -763,8 +763,6 @@ public final class AppModel {
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
             SidebarPart.saveHidden(hiddenSidebarParts)
-            // without its field a search would keep accounts out of the list unseen
-            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
         }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
@@ -784,9 +782,17 @@ public final class AppModel {
         }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
-    var accountViewChoice: AccountSidebarMode? = AppDefaults.store.string(forKey: "sidebar.accountView").flatMap(AccountSidebarMode.init) {
-        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: "sidebar.accountView") }
+    var accountViewChoice: AccountSidebarMode? = AccountSidebarMode.loadChoice() {
+        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: AccountSidebarMode.defaultsKey) }
     }
+    #if os(macOS)
+    /// „Einfach“ or „Erweitert“; changed by `switchView(to:)`.
+    var viewMode: ViewMode = .advanced
+    /// The tab „Ansicht anpassen“ shows.
+    var viewTab: ViewTab = .sidebar
+    /// Counted up by „Abschnitte ordnen …“ there: the inspector starts its edit mode.
+    var inspectorLayoutRequest = 0
+    #endif
     /// Settings tab on screen (set to `.groups` by "Gruppen bearbeiten …").
     var settingsTab: SettingsTab = .general
     /// macOS: the main window opens Settings when this is set (see `openSettings(_:)`).
@@ -1366,6 +1372,9 @@ public final class AppModel {
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
@@ -1522,10 +1531,6 @@ public final class AppModel {
                     if name == "collection-files" { self.buildCollection(dueDate: Date().addingTimeInterval(5 * 86_400)) }
                 }
             }
-        #if os(macOS)
-        case "toolbar":
-            ToolbarLayoutStore.shared.isCustomizing = true // Ansicht › Symbolleiste anpassen … (#2049)
-        #endif
         case "tags", "tags-accounts":
             // Konten › Tags verwalten … (#228); `tags-accounts`: the first tag's bookings per account
             showTagManager = true

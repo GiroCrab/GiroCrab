@@ -90,11 +90,13 @@ struct GeneralSettings: View {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
                     }
                 }
+                #if os(iOS)
                 SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
                     Picker("Detailgrad", selection: $inspectorDetail) {
                         ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
                     }
                 }
+                #endif
                 if NaturalSearch.isAvailable {
                     SettingsInfoRow("Suche in natürlicher Sprache", help: Text("Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen.")) {
                         Toggle("Suche in natürlicher Sprache", isOn: $naturalSearch)
@@ -137,10 +139,6 @@ struct GeneralSettings: View {
 
 struct AppearanceSettings: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
@@ -149,11 +147,15 @@ struct AppearanceSettings: View {
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
     @AppStorage(HeaderBandEmphasis.defaultsKey) private var headerStyle: HeaderBandEmphasis = .defaultValue
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
+
+    #if os(iOS)
+    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
+    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
     @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
-
-    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var stackSurfaceStyle: Bool { sizeClass == .compact }
     #else
@@ -168,6 +170,11 @@ struct AppearanceSettings: View {
     var body: some View {
         Form {
             Section {
+                #if os(macOS)
+                SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt.")) {
+                    CustomizeViewButton(model: model)
+                }
+                #endif
                 Picker("Erscheinungsbild", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
@@ -183,8 +190,11 @@ struct AppearanceSettings: View {
                         ForEach(AppTextSize.allCases) { Text($0.title).tag($0) }
                     }
                 }
+                negativeAmounts
                 #endif
             } header: { Text("Erscheinungsbild").appSectionHeader() }
+            #if os(iOS)
+            // Mac: „Ansicht anpassen“
             Section {
                 SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
                     Picker("Buchungsdichte", selection: $bookingDensity) {
@@ -200,11 +210,7 @@ struct AppearanceSettings: View {
                         ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                     }
                 }
-                SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
-                    Picker("Negative Beträge", selection: $negativeAmountStyle) {
-                        ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                }
+                negativeAmounts
             } header: { Text("Buchungen").appSectionHeader() }
             Section {
                 SettingsInfoRow("Auswertungen in der Übersicht anzeigen", help: Text("Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter.")) {
@@ -216,6 +222,7 @@ struct AppearanceSettings: View {
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
             } header: { Text("Übersicht").appSectionHeader() }
+            #endif
             BalanceChartSettingsSection()
             LogoSettingsSection()
             Section {
@@ -228,6 +235,14 @@ struct AppearanceSettings: View {
             } header: { Text("Privatmodus").appSectionHeader() }
         }
         .formStyle(.grouped)
+    }
+
+    private var negativeAmounts: some View {
+        SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
+            Picker("Negative Beträge", selection: $negativeAmountStyle) {
+                ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
+            }
+        }
     }
 }
 

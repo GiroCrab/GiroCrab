@@ -899,6 +899,7 @@ impl Vault {
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
+        crate::dates::register_next_version_stamp(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
             dab_capture_lock: Mutex::new(()),

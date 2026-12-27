@@ -33,6 +33,9 @@ extension AppModel {
             return
         }
         forgetVaultKeyCopy()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         demoDismissedLock = false
         lockPreview = false
         restartAfterReset()
