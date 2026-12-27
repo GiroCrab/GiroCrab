@@ -6986,6 +6986,17 @@
         }
       }
     },
+    "Ansicht „%@“ ist aktiv. Klicken zeigt „%@“ (⌥⌘E)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The “%@” view is active. Click for “%@” (⌥⌘E)."
+          }
+        }
+      }
+    },
     "Ansichtsfilter (Buchungen)" : {
       "extractionState" : "manual",
       "localizations" : {

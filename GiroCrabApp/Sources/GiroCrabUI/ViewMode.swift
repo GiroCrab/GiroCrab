@@ -23,6 +23,11 @@ enum ViewMode: String, CaseIterable, Identifiable {
 
     var menuTitle: String { String(localized: "Ansicht „\(title)“") }
 
+    var switchHelp: String {
+        let other: ViewMode = self == .simple ? .advanced : .simple
+        return String(localized: "Ansicht „\(title)“ ist aktiv. Klicken zeigt „\(other.title)“ (⌥⌘E).")
+    }
+
     var template: ViewTemplate {
         switch self {
         case .simple: .simple

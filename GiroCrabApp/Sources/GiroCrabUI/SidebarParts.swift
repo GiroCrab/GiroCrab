@@ -66,24 +66,7 @@ struct SidebarPartToggles: View {
     }
 }
 
-#if os(macOS)
-/// Footer button beside „+“: a full sidebar has no free area to right-click. Not a gear, that stands for the app's
-/// settings and those of an account.
-struct SidebarOptionsButton: View {
-    let model: AppModel
-
-    var body: some View {
-        CustomizeViewButton(model: model, tab: .sidebar, title: "Seitenleiste anpassen", systemImage: "switch.2")
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .font(.system(size: 13)) // size and colour of the menu „+“ beside it
-            .foregroundStyle(Color.primary)
-            .frame(width: 23, height: 14)
-            .contentShape(Rectangle())
-            .help("Seitenleiste anpassen")
-    }
-}
-#else
+#if os(iOS)
 extension SidebarPart {
     /// The pages behind the part's rows; the other parts hold no page of their own.
     var pages: [SidebarItem] {
@@ -97,7 +80,7 @@ extension SidebarPart {
     }
 }
 
-/// Footer button as on the Mac. A menu of its own: a submenu of ⋯ closes after every check mark.
+/// Footer button. A menu of its own: a submenu of ⋯ closes after every check mark.
 struct SidebarOptionsButton: View {
     @Environment(\.sidebarPicked) private var sidebarPicked
     @Bindable var model: AppModel
