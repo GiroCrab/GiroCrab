@@ -54,6 +54,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,9 +70,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.girocrab.app.model.Account
@@ -280,9 +285,14 @@ fun BookingStreamScreen(
             }
         }
         item {
-            FilterBar(
+            BookingDensityBar(
                 compact = compact,
                 onCompact = { compact = it; onClearSelection() },
+                count = shown.size,
+            )
+        }
+        item {
+            FilterBar(
                 search = state.search,
                 onSearch = onSearch,
                 range = range,
@@ -315,7 +325,6 @@ fun BookingStreamScreen(
                 onDocs = { docsOnly = it; onClearSelection() },
                 analytics = analytics,
                 onAnalytics = { analytics = it; onClearSelection() },
-                count = shown.size,
             )
         }
         item {
@@ -590,10 +599,52 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
 private fun maskIban(iban: String, masked: Boolean): String =
     if (masked) "•••• •••• ${iban.takeLast(4)}" else iban.chunked(4).joinToString(" ")
 
+/** Local presentation preference, not a booking filter (iOS: BookingDensity.swift). */
 @Composable
-private fun FilterBar(
+private fun BookingDensityBar(
     compact: Boolean,
     onCompact: (Boolean) -> Unit,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    val options = listOf(false to "Standard", true to "Kompakt")
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Buchungsdichte",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "$count Buchungen",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        // 48 dp row height gives each segment a full MD3 touch target without shrinking chips.
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(48.dp)) {
+            options.forEachIndexed { index, (isCompact, label) ->
+                SegmentedButton(
+                    selected = compact == isCompact,
+                    onClick = { onCompact(isCompact) },
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    modifier = Modifier.testTag("booking-density-${if (isCompact) "compact" else "standard"}"),
+                ) {
+                    Text(label, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterBar(
     search: String,
     onSearch: (String) -> Unit,
     range: TimeRange,
@@ -610,7 +661,6 @@ private fun FilterBar(
     onDocs: (Boolean) -> Unit,
     analytics: Boolean,
     onAnalytics: (Boolean) -> Unit,
-    count: Int,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         androidx.compose.foundation.text.BasicTextField(
@@ -662,9 +712,6 @@ private fun FilterBar(
                     modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
                 )
-            }
-            item {
-                FilterChip(selected = compact, onClick = { onCompact(!compact) }, label = { Text("Kompakt", Modifier.padding(horizontal = 6.dp)) }, modifier = Modifier.height(30.dp))
             }
             items(tags, key = { it.id }) { t ->
                 FilterChip(
@@ -824,12 +871,12 @@ private fun BookingRow(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 else Color.Transparent,
             )
-            .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 10.dp, end = 12.dp, top = bookingRowVerticalPadding(compact), bottom = bookingRowVerticalPadding(compact)),
         verticalAlignment = Alignment.Top,
     ) {
         Box(Modifier.padding(end = 8.dp).clickable(onClick = if (selectionActive) onClick else onToggleChecked)) {
             Surface(
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(bookingRowAvatarSize(compact)),
                 shape = CircleShape,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
             ) {
@@ -900,7 +947,7 @@ private fun BookingRow(
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (purposeLine.isNotBlank()) {
+                if (bookingRowShowsPurpose(compact, purposeLine)) {
                     Text(
                         if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
@@ -1024,3 +1071,15 @@ internal enum class BookingRowTapAction {
 internal fun bookingRowTapAction(selectionActive: Boolean): BookingRowTapAction =
     if (selectionActive) BookingRowTapAction.ToggleSelection
     else BookingRowTapAction.OpenDetail
+
+/**
+ * Local presentation density of the booking stream (iOS: `BookingDensity.swift`):
+ * never changes the vault or the booking filter, only how each row is rendered.
+ */
+internal fun bookingRowVerticalPadding(compact: Boolean): Dp = if (compact) 2.dp else 4.dp
+
+internal fun bookingRowAvatarSize(compact: Boolean): Dp = if (compact) 28.dp else 32.dp
+
+internal fun bookingRowShowsPurpose(compact: Boolean, purposeLine: String?): Boolean =
+    !compact && !purposeLine.isNullOrBlank()
+
