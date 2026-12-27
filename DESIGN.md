@@ -234,6 +234,28 @@ Bei einer dauerhaften Zeilenauswahl wie in Buchungsliste und Seitenleiste bleibe
 ihrem Platz. Prüfe Kontraste auch auf den Flächen innerhalb der Zeile. Auswahl, Tastaturfokus und
 fachliche Merkmale wie „Geprüft“ bleiben unterscheidbar.
 
+### Eingabefelder
+
+Wähle nach dem **Inhalt**, nicht nach Pixeln. Die Größe folgt aus der Rolle und wächst mit der Schriftgröße.
+
+| Inhalt | Größe | macOS / iOS | Linux |
+|---|---|---|---|
+| Kurzer Code (TAN, Anzahl) | 8 Zeichen | `TextField` + `.frame(width: 90 * textScale)` | `AppTextField { role: "code" }` |
+| BIC | 11 Zeichen | `TextField` + `.frame(maxWidth: 160 * textScale)` | `AppTextField { role: "bic" }` |
+| Betrag | 12 Zeichen, rechtsbündig, Ziffern gleich breit | `TextField` + `.frame(width: 120 * textScale)` | `AppTextField { role: "amount" }` |
+| IBAN | 28 Zeichen (deutsche IBAN mit Leerzeichen; längere ausländische scrollen) | `TextField` + `.frame(width: 260 * textScale)` | `AppTextField { role: "id" }` |
+| Name, freier Text in einer Zeile | volle Zeilenbreite | `TextField` | `AppTextField {}` |
+| Verwendungszweck, Empfänger (geht einzeilig an die Bank) | 2–4 Zeilen | `LinesEditor(lines:…, typed:…)` | `LinesField`, Wert über `edited` |
+| Notiz (Zeilenumbrüche bleiben erhalten) | 4 Zeilen | `LinesEditor(lines: 4)` ohne `typed` | `LinesField { lines: 4 }`, Wert über `text`, nie über `edited` |
+| Suche | volle Breite der Liste | `PillSearchField` | `AppTextField {}`; sucht es nichts Persönliches (Banken), mit `personal: false` |
+| Auswahl aus einer Liste | – | `Picker` | `AppComboBox` |
+
+- **Ein Feld ist zu klein?** Prüfe zuerst, ob es die richtige Rolle hat. Mehr Text heißt andere Rolle, nie eine
+  eigene Höhe in Punkten. Passt die Rolle und das Feld ist trotzdem zu klein, ändere die Zahl in dieser Tabelle und
+  an allen Feldern der Rolle im selben PR. Eine einzelne Ausnahme braucht einen Satz in der PR-Beschreibung.
+- Dieselbe Angabe hat auf jeder Plattform dieselbe Rolle.
+- Kein `TextEditor`, `TextArea` oder `TextField` mit eigener Höhe, eigenem Rahmen oder eigenem Radius.
+
 ### Flat Sections
 
 `.flatSection()` (`Formatting.swift`): kein Hintergrund, kein Rahmen, `sectionInset` / `sectionPadding` als
