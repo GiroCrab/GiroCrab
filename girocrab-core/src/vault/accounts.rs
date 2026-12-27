@@ -1557,7 +1557,7 @@ impl Vault {
                     }
             })
             .collect();
-        let single = depots.len() == 1;
+        let single = has_scope && depots.len() == 1;
         let ids: Vec<i64> = depots
             .iter()
             .filter(|a| single || a.currency == currency)

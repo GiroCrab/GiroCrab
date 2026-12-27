@@ -1211,5 +1211,11 @@ mod tests {
         assert_eq!(points.last().unwrap().value_cents, 12_000);
         assert_eq!(points.last().unwrap().covered_depots, 1);
         assert_eq!(points.last().unwrap().total_depots, 1);
+        // An unscoped (Scope.All) aggregate still asks for EUR and must keep its
+        // EUR filter even when only one non-EUR depot is in history.
+        let all =
+            crate::vault::Vault::depot_value_history_of(&db, &accounts, "EUR", vec![], 5, true)
+                .unwrap();
+        assert!(all.is_empty());
     }
 }
