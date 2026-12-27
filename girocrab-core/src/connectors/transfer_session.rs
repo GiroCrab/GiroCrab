@@ -381,8 +381,12 @@ impl TransferSession {
         match st.stage {
             Stage::Cancelled => return CancelOutcome::Cancelled,
             Stage::Executed => {
+                let reason = match st.order {
+                    OrderKind::Debit(_) => tr("Die Bank hat den Einzug bereits angenommen."),
+                    _ => tr("Die Überweisung wurde bereits ausgeführt."),
+                };
                 return CancelOutcome::CancellationFailed {
-                    reason: tr("Die Überweisung wurde bereits ausgeführt.").into(),
+                    reason: reason.into(),
                 };
             }
             Stage::OutcomeUnknown if !st.connector.has_open_order() => {

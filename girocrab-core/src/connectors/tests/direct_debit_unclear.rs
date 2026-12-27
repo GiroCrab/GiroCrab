@@ -22,6 +22,8 @@ enum Bank {
     AsksTan,
     /// Waits for the approval in its app, which only the bank sees.
     AsksPush,
+    /// The same, and it never answers the end of the dialog.
+    HangsAtTheEnd,
     /// Wants the login approved in its app, then a typed TAN for the order.
     LoginPush,
 }
@@ -63,8 +65,13 @@ impl BankConnector for Bank {
                 message: "refused".into(),
             }),
             Bank::AsksTan | Bank::LoginPush => Ok(challenge(ChallengeKind::Code)),
-            Bank::AsksPush => Ok(challenge(ChallengeKind::DecoupledPush)),
+            Bank::AsksPush | Bank::HangsAtTheEnd => Ok(challenge(ChallengeKind::DecoupledPush)),
             _ => Ok(Phase::Ready),
+        }
+    }
+    async fn finish(&mut self, _: &ConnectContext) {
+        if *self == Bank::HangsAtTheEnd {
+            std::future::pending().await
         }
     }
     fn transfer_result(&self) -> TransferResult {
@@ -257,6 +264,36 @@ async fn a_collection_cancelled_while_the_app_approval_is_open_is_unclear() {
     let s = session(&v, "M-2", &day(5), Bank::Drops);
     s.start().await.unwrap();
     assert_eq!(unclear_cancel(s.cancel().await), reason, "no answer");
+}
+
+/// The end of the dialog waits for the network, and the caller may give up meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_dropped_while_the_dialog_ends_is_remembered_all_the_same() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::HangsAtTheEnd);
+    s.start().await.unwrap();
+    let limit = std::time::Duration::from_secs(1);
+    let ended = tokio::time::timeout(limit, s.cancel()).await;
+    assert!(ended.is_err(), "control: dropped");
+    assert_eq!(unclear(&v, "M-1"), Some(day(5)));
+    unclear_cancel(s.cancel().await);
+}
+
+/// The bank executed it before the cancel got there.
+#[tokio::test]
+async fn a_collection_executed_before_the_cancel_is_named_as_one() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::Accepts);
+    s.start().await.unwrap();
+    let CancelOutcome::CancellationFailed { reason } = s.cancel().await else {
+        panic!("not executed")
+    };
+    assert!(
+        reason.contains("Einzug") && !reason.contains("Überweisung"),
+        "{reason}"
+    );
+    assert_eq!(mandate(&v, "M-1").last_collected, Some(day(5)));
+    assert_eq!(unclear(&v, "M-1"), None, "certain");
 }
 
 /// The approval of the login says nothing about the order.
