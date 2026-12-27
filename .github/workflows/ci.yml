@@ -701,7 +701,10 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Not for arm64 (1.5 GB): only main builds it, and it evicted the caches that PRs read.
+      # Not even restored, as that would keep it from being evicted itself.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: matrix.arch == 'amd64'
         with:
           workspaces: GiroCrabLinux
           key: debian-ccache-${{ matrix.arch }}
@@ -798,12 +801,11 @@ jobs:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
           arch: ${{ matrix.arch }}
-          cache: true
+          cache: ${{ matrix.arch == 'x86_64' }}
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          # x86_64: linux-cache.yml fills it; without that key the action takes the newest one
-          # with the prefix `flatpak-builder-<arch>`. PRs never save: over 500 MB that no other
-          # PR can read.
-          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.arch != 'x86_64' }}
+          # Only linux-cache.yml saves it; without that key the action takes the newest one with
+          # the prefix `flatpak-builder-<arch>`. None for aarch64, as for arm64 in `debian`.
+          save-cache: false
           upload-artifact: true
       - name: Flatpak bauen (zweiter Versuch)
         if: steps.build.outcome == 'failure'
@@ -812,7 +814,7 @@ jobs:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
           arch: ${{ matrix.arch }}
-          cache: true
+          cache: ${{ matrix.arch == 'x86_64' }}
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.arch != 'x86_64' }}
+          save-cache: false
           upload-artifact: true
