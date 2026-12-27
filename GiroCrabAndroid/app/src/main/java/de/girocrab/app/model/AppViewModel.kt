@@ -859,7 +859,7 @@ class AppViewModel(
      */
     @Volatile private var flowTotalsGen = 0
     @Volatile private var streamTotalsGen = 0
-    private var streamTotalsLoad: Job? = null
+    var streamTotalsLoad: Job? = null
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
@@ -3115,7 +3115,9 @@ class AppViewModel(
      * gewechselt haben —iOS hält die Flow einer Ansicht ebenfalls an deren Kontext.
      */
     fun reloadFlowTotals() {
-        // Monatskopf und Top-Kategorien hängen an denselben Hook-Punkten wie die Panel-Summen.
+        // Monatskopf und Top-Kategorien hängen an denselben Hook-Punkten wie die Panel-Summen:
+        // Tresorübernahme, Filter-/Kontoauswahl und Buchungsänderungen (Write/Import) müssen alle
+        // die Kernwerte nachziehen, damit kein veralteter Monatskopf neben neuen Zeilen steht.
         reloadStreamTotals()
         val vault = ownVault
         val state = _state.value

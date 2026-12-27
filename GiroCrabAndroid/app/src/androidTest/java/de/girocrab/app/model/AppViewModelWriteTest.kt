@@ -25,6 +25,7 @@ import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
@@ -110,6 +111,8 @@ class AppViewModelWriteTest {
         val calls = mutableListOf<String>()
         /** selection_flow is a read on the IO dispatcher; keep it out of write-only assertions. */
         val flowCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        /** Kern-Reads für Auswertung und Monatskopf/Top-Kategorien; `calls` bleibt write-only. */
+        val coreReadCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
         var reloads = 0
             private set
         private var stored = VaultSnapshot()
@@ -558,6 +561,8 @@ class AppViewModelWriteTest {
         // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
         var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
         var analyticsUncategorized: List<CoreCategory> = emptyList()
+        /** Simuliert einen Kern-Lesefehler für Auswertung/Monatskopf, ohne einen Write zu beeinflussen. */
+        var failCoreRead: String? = null
 
         var flowResult: FlowTotals? = null
         override fun selectionFlow(
@@ -587,7 +592,8 @@ class AppViewModelWriteTest {
             accountIds: List<Long>?,
             respectInTotal: Boolean,
         ): List<CorePeriodCashflow> {
-            calls += "cashflowByPeriod($granularity, $count, $accountIds, $respectInTotal)"
+            coreReadCalls += "cashflowByPeriod($granularity, $count, $accountIds, $respectInTotal)"
+            if (failCoreRead == "cashflowByPeriod") throw IllegalStateException("Kern-Lesefehler im Test")
             return analyticsCashflow
         }
 
@@ -602,7 +608,8 @@ class AppViewModelWriteTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> {
-            calls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction, untaggedOnly=$untaggedOnly)"
+            coreReadCalls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction, untaggedOnly=$untaggedOnly)"
+            if (failCoreRead == "listCategoriesFilteredAmount") throw IllegalStateException("Kern-Lesefehler im Test")
             if (untaggedOnly) return analyticsUncategorized
             // Die Monats-Query beginnt am ersten des laufenden Monats (# CodeRabbit #3189 review).
             val monthList = dateFrom != null && dateFrom == LocalDate.now().withDayOfMonth(1).toString()
@@ -2699,12 +2706,12 @@ class AppViewModelWriteTest {
         assertEquals(1, vm.state.value.analyticsBudgetProgress.size)
         assertEquals(5_000L, vm.state.value.analyticsBudgetProgress.single().spentCents)
         assertTrue("kein lokales Monatsaggregat im Own-Modus", vm.state.value.analyticsBudgetUsage.isEmpty())
-        assertTrue(vault.calls.any { it.startsWith("cashflowByPeriod(") })
-        // „Ohne Kategorie" kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
+        assertTrue(vault.coreReadCalls.any { it.startsWith("cashflowByPeriod(") })
+        // „Ohne Kategorie“ kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
         // wie die Kategorie-Summen) und nicht als Differenz zum Cashflow (# CodeRabbit #3189 review).
-        assertEquals(2, vault.calls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        assertEquals(2, vault.coreReadCalls.count { it.startsWith("listCategoriesFilteredAmount(") })
         assertEquals(1, vault.budgetProgressCalls.size)
-        assertTrue(vault.calls.any { it.contains("untaggedOnly=true") })
+        assertTrue(vault.coreReadCalls.any { it.contains("untaggedOnly=true") })
     }
 
     /** „Ohne Kategorie" folgt den Kernregeln: eine Erstattung im Cashflow verfälscht die Differenz. */
@@ -3066,7 +3073,7 @@ class AppViewModelWriteTest {
         )
         assertEquals(progress, vm.state.value.analyticsBudgetProgress)
         // Die Kategoriesummen nutzen die Kontoauswahl weiterhin.
-        assertTrue(vault.calls.any { it.startsWith("listCategoriesFilteredAmount(") && it.contains("[1]") })
+        assertTrue(vault.coreReadCalls.any { it.startsWith("listCategoriesFilteredAmount(") && it.contains("[1]") })
     }
 
     /** 3.4 (#3148): der KPI-Loader fragt exakt die genannten Ids und meldet unvollständige Antworten. */
@@ -3152,7 +3159,13 @@ class AppViewModelWriteTest {
         vm.selectAccount("2")
         vm.reloadAnalytics(3)
         val pending = dispatcher.takeAll()
-        assertEquals("Analytics(6), Flow-Auswahl(2), Analytics(3)", 3, pending.size)
+        // Zwei Auswertungen, plus Kontoauswahl: Monatskopf/Top-Kategorien und Panel-Summen
+        // laufen als eigene IO-Aufträge mit je eigener Generation.
+        assertEquals(
+            "Analytics(6), Stream-Auswahl(2), Flow-Auswahl(2), Analytics(3)",
+            4,
+            pending.size,
+        )
         pending.asReversed().forEach { it.run() }
 
         assertEquals(
@@ -3162,12 +3175,17 @@ class AppViewModelWriteTest {
         )
         assertTrue(
             "die alte Abfrage behält die Konto-Ids ihres Aufrufs",
-            vault.calls.any { it == "cashflowByPeriod(MONTH, 6, [1], false)" },
+            vault.coreReadCalls.any { it == "cashflowByPeriod(MONTH, 6, [1], false)" },
         )
         assertTrue(
             "die neue Abfrage nutzt den neuen Konto-Scope",
-            vault.calls.any { it == "cashflowByPeriod(MONTH, 3, [2], false)" },
+            vault.coreReadCalls.any { it == "cashflowByPeriod(MONTH, 3, [2], false)" },
         )
+        assertTrue(
+            "auch der Monatskopf fragt den neuen Konto-Scope",
+            vault.coreReadCalls.any { it == "cashflowByPeriod(MONTH, 1, [2], false)" },
+        )
+        assertFalse(vm.state.value.streamCoreTotalsLoading)
     }
 
     /**
@@ -3535,4 +3553,114 @@ class AppViewModelWriteTest {
         )
     }
 
+    private fun coreCategory(id: Long, name: String, ownTotalCents: Long) = CoreCategory(
+        id = id, parentId = null, name = name, editName = name, sfSymbol = "",
+        colorHex = "#FF9500", sortOrder = 0, depth = 0u, path = name,
+        ownTotalCents = ownTotalCents, totalCents = ownTotalCents, transactionCount = 1u,
+        budgetCents = 10_000L, role = null,
+        effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+        inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
+    )
+
+    /** #3148: Monatskopf und Top-Kategorien kommen aus dem Kern, nicht aus Rohsummen. */
+    @Test
+    fun streamTotalsUseCoreForMonthHeaderAndTopCategories() {
+        val month = YearMonth.now()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        val entry = booking(id = "7", accountId = "1").copy(bookingDate = month.atDay(1), amountCents = -4_20)
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            analyticsCashflow = listOf(
+                CorePeriodCashflow(key = month.toString(), incomeCents = 100L, expenseCents = 420L),
+            )
+            analyticsCategories = listOf(coreCategory(3L, "Wohnen", -320L))
+            analyticsUncategorized = listOf(coreCategory(0L, "Ohne Kategorie", -100L))
+        }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        assertFalse(vm.state.value.streamCoreTotalsLoading)
+        val totals = vm.state.value.streamCoreTotals!!
+        assertEquals(FlowTotals(100L, 420L), totals.monthlyFlows[month])
+        assertEquals(listOf("3", ""), totals.topCategories.map { it.id })
+        assertEquals(listOf(320L, 100L), totals.topCategories.map { it.amountCents })
+        assertTrue(
+            "Monatssummen aus dem Kern für den Konto-Scope",
+            "cashflowByPeriod(MONTH, 1, [1], false)" in vault.coreReadCalls,
+        )
+        assertTrue(
+            "Kategoriebeträge aus dem Kern",
+            vault.coreReadCalls.any {
+                it.startsWith("listCategoriesFilteredAmount(") && "[1]" in it && it.endsWith("untaggedOnly=false")
+            },
+        )
+        assertTrue(
+            "„Ohne Kategorie“ direkt aus dem Kern",
+            vault.coreReadCalls.any {
+                it.startsWith("listCategoriesFilteredAmount(") && "[1]" in it && it.endsWith("untaggedOnly=true")
+            },
+        )
+    }
+
+    /** #3148: eine gescheiterte Kernabfrage lässt die Summen „fehlen“, nie eine Rohsumme. */
+    @Test
+    fun aFailedStreamTotalsReadLeavesTheTotalsMissingNotZero() {
+        val month = YearMonth.now()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        val entry = booking(id = "7", accountId = "1").copy(bookingDate = month.atDay(1), amountCents = -4_20)
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            failCoreRead = "cashflowByPeriod"
+            analyticsCashflow = listOf(
+                CorePeriodCashflow(key = month.toString(), incomeCents = 100L, expenseCents = 420L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        assertFalse(vm.state.value.streamCoreTotalsLoading)
+        assertNull("kein stiller Ersatz aus Rohbeträgen", vm.state.value.streamCoreTotals)
+        assertNull("der Lesefehler wird nicht als Fehlerbanner gezeigt", vm.state.value.error)
+    }
+
+    /** #3148: nach einem Write zieht der Monatskopf die neuen Kernsummen nach. */
+    @Test
+    fun aWriteRefreshesStreamTotalsFromTheCore() {
+        val month = YearMonth.now()
+        val account = offlineAccount()
+        val entry = booking(id = "7", accountId = "7").copy(bookingDate = month.atDay(1), amountCents = -1_00)
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = { VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)) },
+        ).apply {
+            offlineIds = listOf(7)
+            analyticsCashflow = listOf(
+                CorePeriodCashflow(key = month.toString(), incomeCents = 0L, expenseCents = 100L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
+        runBlocking { vm.streamTotalsLoad?.join() }
+        assertEquals(FlowTotals(0L, 100L), vm.state.value.streamCoreTotals!!.monthlyFlows[month])
+        val readsBefore = vault.coreReadCalls.size
+
+        vault.analyticsCashflow = listOf(
+            CorePeriodCashflow(key = month.toString(), incomeCents = 0L, expenseCents = 900L),
+        )
+        vm.saveManualBooking("7", null, month.atDay(2).toString(), -8_00, "Bäcker", "Brötchen", null, "")
+        await(vm)
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        assertEquals(FlowTotals(0L, 900L), vm.state.value.streamCoreTotals!!.monthlyFlows[month])
+        assertTrue("der Write löst eine neue Kernabfrage aus", vault.coreReadCalls.size > readsBefore)
+        assertEquals(
+            listOf("saveManualBooking(7, null, ${month.atDay(2)}, -800, Bäcker, Brötchen, null, )"),
+            vault.calls,
+        )
+    }
 }

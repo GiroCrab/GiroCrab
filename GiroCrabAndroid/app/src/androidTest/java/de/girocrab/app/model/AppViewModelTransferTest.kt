@@ -787,12 +787,14 @@ class AppViewModelTransferTest {
         override fun deleteCategory(categoryId: Long) = unused("deleteCategory")
 
         // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        // Die Tresorübernahme lädt jedoch auch Monatskopf/Top-Kategorien; harmlos leer statt
+        // Exception, damit der Test nicht vom Abfangen einer nicht verdrahteten Methode abhängt.
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
             count: Int,
             accountIds: List<Long>?,
             respectInTotal: Boolean,
-        ): List<CorePeriodCashflow> = unused("cashflowByPeriod")
+        ): List<CorePeriodCashflow> = emptyList()
 
         override fun listCategoriesFilteredAmount(
             dateFrom: String?,
@@ -804,7 +806,7 @@ class AppViewModelTransferTest {
             amountMaxCents: Long?,
             tagIds: List<Long>,
             untaggedOnly: Boolean,
-        ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
+        ): List<CoreCategory> = emptyList()
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
 
@@ -994,6 +996,8 @@ class AppViewModelTransferTest {
                 recurringEpoch = before.recurringEpoch + 1,
                 vaultSession = before.vaultSession + 1,
                 flowTotalsLoading = true,
+                // #3148: die Übernahme startet auch die Kernabfrage für Monatskopf/Top-Kategorien.
+                streamCoreTotalsLoading = true,
             ),
             vm.state.value,
         )
