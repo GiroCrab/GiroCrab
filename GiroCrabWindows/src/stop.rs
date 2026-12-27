@@ -1,0 +1,154 @@
+//! Stops a manual fetch (#3992): "Abbrechen" ends the running connection, locking the vault ends
+//! the whole run. The UI thread raises the signal, the worker's running bank step is dropped at
+//! once, so it sends and stores nothing more.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use girocrab_core::{ConnectorKind, CoreError, SyncStep};
+use tokio::sync::watch;
+
+use crate::sync_flow::Stepper;
+
+#[derive(Clone, Copy, Default)]
+struct Signal {
+    cancelled: bool,
+    locked: bool,
+}
+
+/// One per manual sync run, shared by the UI thread and the worker.
+#[derive(Clone)]
+pub struct Stop(Arc<watch::Sender<Signal>>);
+
+impl Default for Stop {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(Signal::default())))
+    }
+}
+
+impl Stop {
+    /// "Abbrechen": the running connection ends, the next one still starts.
+    pub fn cancel(&self) {
+        self.0.send_modify(|s| s.cancelled = true);
+    }
+
+    /// The vault was locked: nothing of this run goes on.
+    pub fn lock(&self) {
+        self.0.send_modify(|s| {
+            s.cancelled = true;
+            s.locked = true;
+        });
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.0.borrow().cancelled
+    }
+
+    pub fn locked(&self) -> bool {
+        self.0.borrow().locked
+    }
+
+    /// Before each connection: forgets a cancel of the one before. `false` once locked.
+    pub fn next_connection(&self) -> bool {
+        let mut go = false;
+        self.0.send_modify(|s| {
+            go = !s.locked;
+            s.cancelled = s.locked;
+        });
+        go
+    }
+
+    /// Runs `call` until it ends or the signal is raised. `None` = stopped: `call` is dropped, or
+    /// was never started.
+    async fn run<T>(&self, call: impl Future<Output = T>) -> Option<T> {
+        let mut signal = self.0.subscribe();
+        tokio::select! {
+            biased;
+            _ = signal.wait_for(|s| s.cancelled) => None,
+            out = call => Some(out),
+        }
+    }
+}
+
+/// The async side of `SyncSession` (a fake in tests).
+pub trait AsyncSession {
+    async fn start(&self) -> Result<SyncStep, CoreError>;
+    async fn submit_code(&self, code: String) -> Result<SyncStep, CoreError>;
+    async fn poll(&self) -> Result<SyncStep, CoreError>;
+    async fn cancel(&self);
+    fn is_fetching(&self) -> bool;
+}
+
+impl AsyncSession for Arc<girocrab_core::SyncSession> {
+    async fn start(&self) -> Result<SyncStep, CoreError> {
+        girocrab_core::SyncSession::start(self).await
+    }
+    async fn submit_code(&self, code: String) -> Result<SyncStep, CoreError> {
+        girocrab_core::SyncSession::submit_code(self, code).await
+    }
+    async fn poll(&self) -> Result<SyncStep, CoreError> {
+        girocrab_core::SyncSession::poll(self).await
+    }
+    async fn cancel(&self) {
+        girocrab_core::SyncSession::cancel(self).await
+    }
+    fn is_fetching(&self) -> bool {
+        girocrab_core::SyncSession::is_fetching(self)
+    }
+}
+
+/// `SyncSession::cancel` lets a running fetch run to its end with the core's flag set. FinTS
+/// checks the flag before every order and then only ends the dialog; other connectors (e.g.
+/// comdirect, PSD2) would go on asking the bank, so their fetch is dropped instead.
+pub fn ends_dialog_on_cancel(kind: ConnectorKind) -> bool {
+    matches!(
+        kind,
+        ConnectorKind::FinTsGeneric
+            | ConnectorKind::VolksbankKasselGoettingen
+            | ConnectorKind::Direkt1822
+    )
+}
+
+/// `SyncSession` driven synchronously (the worker thread owns a small tokio runtime). Field
+/// order: the session, and with it a dropped fetch, goes before the runtime.
+pub struct BlockingSession<S> {
+    pub session: S,
+    pub rt: tokio::runtime::Runtime,
+    pub stop: Stop,
+    pub ends_dialog: bool,
+}
+
+impl<S> BlockingSession<S> {
+    fn step(
+        &self,
+        call: impl Future<Output = Result<SyncStep, CoreError>>,
+    ) -> Result<SyncStep, CoreError> {
+        self.rt
+            .block_on(self.stop.run(call))
+            .unwrap_or(Err(CoreError::SessionClosed))
+    }
+}
+
+impl<S: AsyncSession> Stepper for BlockingSession<S> {
+    fn start(&self) -> Result<SyncStep, CoreError> {
+        self.step(self.session.start())
+    }
+    fn submit_code(&self, code: String) -> Result<SyncStep, CoreError> {
+        self.step(self.session.submit_code(code))
+    }
+    fn poll(&self) -> Result<SyncStep, CoreError> {
+        self.step(self.session.poll())
+    }
+    fn is_fetching(&self) -> bool {
+        self.session.is_fetching()
+    }
+    fn cancel(&self) {
+        // during the login, cancel only ends the bank dialog
+        if self.ends_dialog || !self.session.is_fetching() {
+            self.rt.block_on(self.session.cancel());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
