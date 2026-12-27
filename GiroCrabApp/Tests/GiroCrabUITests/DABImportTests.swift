@@ -289,15 +289,32 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(content.frame, main.bounds)
     }
 
+    @MainActor
+    func testCompactApprovalDoesNotHideRestoredFullPage() {
+        let session = DABSession()
+        let main = NSView(), approval = NSView()
+        session.browserHost = main
+        session.securePlusHost = approval
+        DABWindowHost.mount(session.web, in: approval)
+        session.updateCompactLayout(true)
+        session.updateCompactLayout(false)
+        XCTAssertEqual(session.web.alphaValue, 0)
+        DABWindowHost.mount(session.web, in: main)
+        session.restoreFullPageVisibility()
+        XCTAssertEqual(session.web.alphaValue, 1)
+    }
+
     func testCompactSecurePlus() {
         let layoutContext = JSContext()!
         layoutContext.evaluateScript("""
         const window=globalThis;window.top=window;
         const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/",href:"https://b2b.dab-bank.de/Tradingcenter/"};
         class URL {constructor(s){this.origin=s.split('/').slice(0,3).join('/');this.pathname=s.slice(this.origin.length)}}
-        class MutationObserver {observe(){} disconnect(){}}
+        let mutation, observesAttributes=false;
+        class MutationObserver {constructor(cb){mutation=cb} observe(_,opts){observesAttributes=opts.attributes} disconnect(){}}
         const getComputedStyle=el=>({visibility:"visible",order:el.mark==="item1"?"2":"0"});
         const element=(parentElement=null)=>({parentElement,isConnected:true,getClientRects:()=>[1],
+         listeners:{},addEventListener(k,f){this.listeners[k]=f},removeEventListener(k){delete this.listeners[k]},
          setAttribute(k,v){this.mark=v},removeAttribute(){delete this.mark},hasAttribute(){return false},getAttribute(){return null}});
         let compact=true,warning=false;
         const note={...element(),innerText:"Fehler",contains:()=>false,matches:()=>false,querySelector:()=>null};
@@ -343,7 +360,18 @@ final class DABImportTests: XCTestCase {
         checkLayout("body.innerText='SecurePlus';warning=false",true)
         checkLayout("compact=false",false)
         XCTAssertTrue(layoutContext.evaluateScript("!field.mark && !qr.mark && !body.mark")!.toBool())
-        checkLayout("compact=true;location.origin='https://invalid.example'",false)
+        checkLayout("compact=true",true)
+        XCTAssertTrue(layoutContext.evaluateScript("observesAttributes")!.toBool())
+        // A post-validation mutation removes compact styling and latches full-page mode.
+        checkLayout("form.action=location.href+'changed';mutation([{type:'attributes'}])",false)
+        XCTAssertTrue(layoutContext.evaluateScript("!field.mark && !qr.mark && !body.mark")!.toBool())
+        checkLayout("form.action=location.href",false)
+        // Model a new document and a mutation before observer delivery.
+        checkLayout("delete globalThis.gcSecureLayoutInvalidated",true)
+        layoutContext.evaluateScript("let prevented=false;form.method='get';form.listeners.submit({preventDefault(){prevented=true},stopImmediatePropagation(){}})")
+        XCTAssertTrue(layoutContext.evaluateScript("prevented && !field.mark && !body.mark")!.toBool())
+        checkLayout("form.method='post'",false)
+        checkLayout("delete globalThis.gcSecureLayoutInvalidated;location.origin='https://invalid.example'",false)
     }
 
     func testLoginGuard() throws {
@@ -440,6 +468,18 @@ final class DABImportTests: XCTestCase {
         try DABSecrets.delete(testID,using:fake)
         XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))
         XCTAssertTrue(fakeStore.isEmpty)
+        // Both add and update must report cleanup failure rather than pretend
+        // the alternate protection class was removed successfully.
+        var cannotClean = fake
+        cannotClean.delete = { _ in errSecAuthFailed }
+        for addFirst in [false, true] {
+            if !addFirst { try DABSecrets.save(first, testID, using: fake) }
+            fakeStore[testID.uuidString + ":false"] = try JSONEncoder().encode(first)
+            XCTAssertThrowsError(try DABSecrets.save(first, testID, using: cannotClean)) {
+                guard case .cleanupRequired? = $0 as? DABSecrets.Failure else { return XCTFail("Expected retirement") }
+            }
+            try DABSecrets.delete(testID, using: fake)
+        }
     }
 
 }

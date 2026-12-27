@@ -8,6 +8,7 @@ extension AppModel {
     /// Starts a sync (or the login it needs) once the banking policy is fresh
     /// and allows this login; otherwise explains why not.
     func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
+        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return }
         guard !dabConflictsWithActiveSync(connection) else {
             refuseDABConflict(connection)
             return
@@ -108,6 +109,7 @@ extension AppModel {
 
     /// Direct browser buttons in settings must respect the same DAB interlock.
     func requestBrowserLogin(_ connection: BankConnection) {
+        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return }
         guard !dabConflictsWithActiveSync(connection) else {
             refuseDABConflict(connection)
             return
@@ -122,11 +124,10 @@ extension AppModel {
         if syncRunActive, syncRun?.status(of: connection.id) == .waiting,
            !syncQueue.contains(where: { $0.id == connection.id }) {
             syncRun?.skip(connection.id, reason: reason)
-            if syncRun?.running == nil {
-                // There is an unrelated prompt, not a running entry of this batch.
-                // Do not advance to another login and replace that prompt.
-                syncRun?.skipRemaining(reason: reason)
-                syncQueue = []
+            if syncRun?.running == nil, !syncRunPromptShown,
+               webLoginConnection == nil, syncingConnectionID == nil {
+                // No prompt or running dialog owns the queue. Otherwise its
+                // normal completion/cancellation path resumes the remaining logins.
                 syncNextInQueue()
             }
         }
@@ -134,6 +135,7 @@ extension AppModel {
     }
 
     private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
+        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return }
         guard !dabConflictsWithActiveSync(connection) else {
             refuseDABConflict(connection)
             return
@@ -751,8 +753,25 @@ extension AppModel {
     /// import the window reported (`webLoginImportedInSyncRun`) counts as fetched; any other
     /// close leaves the login out.
     func webLoginClosedInSyncRun(_ connection: BankConnection) {
+        guard syncRunActive else { return }
+        // A conflicting, unrelated browser prompt may have paused the queue
+        // after its dequeued entry was skipped. Resume only if the same next
+        // entry is still waiting when that prompt closes; an explicit DAB
+        // finish or sheet-dismiss continuation may already have advanced it.
+        if syncRun?.running == nil, let next = syncQueue.first?.id, afterWebLoginDismiss == nil {
+            let generation = syncGeneration
+            let batchGeneration = syncBatchGeneration
+            Task { @MainActor [weak self] in
+                guard let self, self.syncGeneration == generation, self.syncBatchGeneration == batchGeneration,
+                      self.syncRunActive, self.syncRun?.running == nil, self.syncQueue.first?.id == next,
+                      self.syncingConnectionID == nil, !self.syncRunPromptShown,
+                      self.webLoginConnection == nil, self.afterWebLoginDismiss == nil else { return }
+                self.syncNextInQueue()
+            }
+            return
+        }
         // Explicit DAB failure/skip already made its row terminal before closing.
-        guard syncRunActive, syncRun?.running?.connectionID == connection.id else { return }
+        guard syncRun?.running?.connectionID == connection.id else { return }
         let generation = syncGeneration
         Task { @MainActor [weak self] in
             // a skip, a sync started from the browser session or a cancel acts first

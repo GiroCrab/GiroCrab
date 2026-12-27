@@ -17,7 +17,7 @@ enum DABLogin {
         delete globalThis.gcSecureLayout;
         return false;
       };
-      if (!compact || document.readyState !== "complete") return restore();
+      if (!compact || document.readyState !== "complete" || globalThis.gcSecureLayoutInvalidated) return restore();
       const shown = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
       const warning = '[role=alert], [aria-invalid=true], .error, .errorMessage, .warning, [role=dialog]';
       // An alert role can also be the bank's ordinary SecurePlus instructions.
@@ -31,6 +31,10 @@ enum DABLogin {
       });
       const critical = messages.some(el => invalid(el) || problem(el.innerText));
       if (previous) {
+        if (!previous.validSubmission()) {
+          globalThis.gcSecureLayoutInvalidated = true;
+          return restore();
+        }
         if (!critical && messages.every(el => previous.messages.includes(el) || !el.innerText?.trim()) &&
             previous.nodes.every(n => n.isConnected && shown(n))) return true;
         return restore();
@@ -67,7 +71,8 @@ enum DABLogin {
       const buttons = Array.from(form.querySelectorAll("button,a,input[type=button],input[type=submit],input[type=image],[role=button]"))
         .filter(el => {
           if (!shown(el) || (el.target && el.target !== "_self") || el.hasAttribute("formaction") ||
-              el.hasAttribute("formtarget") || (el.form && el.form !== form)) return false;
+              el.hasAttribute("formtarget") || el.hasAttribute("formmethod") ||
+              (el.form && el.form !== form)) return false;
           const label = (el.innerText?.trim() || el.alt || el.getAttribute("aria-label") || el.title ||
             (el.tagName === "INPUT" ? el.getAttribute("value") : "") || "").trim();
           return /^(?:(?:SecurePlus[- ]?)?TAN\s+)?(?:weiter|ok|log[ -]?in|anmelden|bestätigen|senden|absenden|prüfen|freigeben|einloggen|abschicken|übernehmen|fortfahren|authentifizieren|freigabe|zur anmeldung|anmeldung bestätigen|anmeldung abschließen)[\s›»>→❯❱▶]*$/i.test(label);
@@ -111,8 +116,32 @@ enum DABLogin {
         [data-gc-secure=item2] {order:3!important;min-height:32px!important;cursor:pointer!important}
       `;
       document.head.append(style);
+      // Attribute changes can alter the already validated submission target.
+      // Return to the unmodified bank page for the remainder of this document.
+      const originalAction = form.action;
+      const button = buttons[0];
+      const validSubmission = () => form.isConnected && field.form === form &&
+        form.action === originalAction && form.method.toLowerCase() === "post" &&
+        (!form.target || form.target === "_self") && button.isConnected &&
+        (!button.form || button.form === form) &&
+        (!button.target || button.target === "_self") &&
+        !["formaction","formtarget","formmethod"].some(name => button.hasAttribute(name));
+      const invalidate = () => {
+        globalThis.gcSecureLayoutInvalidated = true;
+        remove();
+        delete globalThis.gcSecureLayout;
+      };
+      const beforeSubmit = event => {
+        if (!validSubmission() || (event.submitter && event.submitter !== button)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          invalidate();
+        }
+      };
       const observer = new MutationObserver(changes => {
-        if (changes.some(change => change.type === "characterData" || change.addedNodes.length ||
+        if (changes.some(change => change.type === "attributes")) {
+          invalidate();
+        } else if (changes.some(change => change.type === "characterData" || change.addedNodes.length ||
             change.removedNodes.length)) {
           remove();
           delete globalThis.gcSecureLayout;
@@ -120,13 +149,17 @@ enum DABLogin {
       });
       const remove = () => {
         observer.disconnect();
+        form.removeEventListener("submit", beforeSubmit, true);
+        button.removeEventListener("click", beforeSubmit, true);
         style.remove();
         document.body.removeAttribute(attr);
         for (const el of marks.keys()) el.removeAttribute(attr);
       };
       if (getComputedStyle(field).order !== "2" || !nodes.every(shown)) { remove(); return "Q05"; }
-      observer.observe(form, {childList:true,subtree:true,characterData:true});
-      globalThis.gcSecureLayout = {nodes,remove,messages};
+      form.addEventListener("submit", beforeSubmit, true);
+      button.addEventListener("click", beforeSubmit, true);
+      observer.observe(form, {childList:true,subtree:true,characterData:true,attributes:true});
+      globalThis.gcSecureLayout = {nodes,remove,messages,validSubmission};
       return true;
     })()
     """#
@@ -600,7 +633,10 @@ enum DABSecrets {
             query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             let status = client.add(query)
             if status == errSecSuccess {
-                _ = client.delete(key(profile, !protected))
+                let cleanup = client.delete(key(profile, !protected))
+                guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
+                    throw Failure.cleanupRequired
+                }
                 return
             }
             if status == errSecDuplicateItem {
@@ -608,7 +644,10 @@ enum DABSecrets {
                 guard client.update(key(profile, protected), changes) == errSecSuccess else {
                     throw Failure.unavailable
                 }
-                _ = client.delete(key(profile, !protected))
+                let cleanup = client.delete(key(profile, !protected))
+                guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
+                    throw Failure.cleanupRequired
+                }
                 return
             }
             if status != errSecMissingEntitlement { throw Failure.unavailable }
@@ -625,14 +664,26 @@ enum DABSecrets {
         }
     }
 
-    enum Failure: Error { case unavailable }
+    enum Failure: Error { case unavailable, cleanupRequired }
 }
 
 @MainActor
 final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
     let web: WKWebView
     weak var browserHost: NSView?
+    weak var securePlusHost: NSView?
     var compactActive = false
+
+    func updateCompactLayout(_ active: Bool) {
+        compactActive = active
+        web.alphaValue = active || securePlusHost == nil || web.superview !== securePlusHost ? 1 : 0
+    }
+
+    func restoreFullPageVisibility() {
+        if !compactActive, securePlusHost == nil || web.superview !== securePlusHost {
+            web.alphaValue = 1
+        }
+    }
     var submittedFromCompact = false
     @Published var holdings: [[String]] = []
     @Published var total = ""
@@ -674,6 +725,10 @@ final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
         holdings = []
         total = ""
         failed = false
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === web { restoreFullPageVisibility() }
     }
 
     func readDepot() {
@@ -737,6 +792,13 @@ final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
             decisionHandler(DABTable.allowed(url) ? .allow : .cancel)
         }
     }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        let url = response.response.url
+        let blank = url?.absoluteString == "about:blank"
+        decisionHandler(webView === web && (blank || (permitted && DABTable.allowed(url))) ? .allow : .cancel)
+    }
 }
 
 // Keep one WebKit session and move it between two native window hosts.
@@ -756,16 +818,20 @@ enum DABWindowHost {
 private struct DABBrowser: NSViewRepresentable {
     let session: DABSession
     var approval = false
+    var securePlus = false
     func makeCoordinator() -> DABSession { session }
 
     func makeNSView(context: Context) -> NSView {
         let host = NSView(frame: NSRect(x: 0, y: 0, width: approval ? 410 : 900, height: 460))
         if !approval { session.browserHost = host }
+        if securePlus { session.securePlusHost = host }
         DABWindowHost.mount(session.web, in: host)
+        if securePlus { session.updateCompactLayout(session.compactActive) }
         return host
     }
     func updateNSView(_ view: NSView, context: Context) {}
     static func dismantleNSView(_ view: NSView, coordinator session: DABSession) {
+        if view === session.securePlusHost { session.securePlusHost = nil }
         if view === session.browserHost {
             session.browserHost = nil
             session.web.stopLoading()
@@ -894,6 +960,25 @@ struct DABImportSheet: View {
         }
     }
 
+    private func retireUncleanProfile(_ uuid: UUID, _ id: Int64, _ pin: VaultPin) async {
+        guard let incarnation else { return }
+        let next = UUID()
+        do {
+            try await pin.run {
+                try $0.dabRotateCredentialProfile(connectionId: id, incarnation: incarnation,
+                                                  previous: uuid.uuidString, candidate: next.uuidString)
+            }
+            if model.isCurrent(pin), profile == uuid {
+                profile = next
+                remembered = false
+                rememberedAccessSuffix = nil
+            }
+            // The UUID is durably retired; a failed deletion remains queued.
+            try await Task.detached { try DABSecrets.delete(uuid) }.value
+            try await pin.run { try $0.acknowledgeRemovedPortalStores(dabKeychain: true, removed: [uuid.uuidString]) }
+        } catch { }
+    }
+
     private func forgetQuick() {
         guard let uuid = profile, let id = connection?.id, let incarnation, let pin = model.pinVault() else { return }
         quickTask?.cancel()
@@ -975,6 +1060,10 @@ struct DABImportSheet: View {
                             })
                         }
                     } catch {
+                        if case .cleanupRequired? = error as? DABSecrets.Failure {
+                            await retireUncleanProfile(uuid, c.id, pin)
+                        }
+                        guard model.isCurrent(pin), !Task.isCancelled else { return }
                         phase = .setup
                         keyHint = String(localized: "Automatische Anmeldung gestoppt. Bitte Zugangsdaten erneut eingeben.")
                         return
@@ -1023,6 +1112,9 @@ struct DABImportSheet: View {
             rememberedAccessSuffix = pending.access.count > 4 ? String(pending.access.suffix(4)) : nil
             keyHint = String(localized: "Schnellabruf für diesen Zugang aktiviert.")
         } catch {
+            if case .cleanupRequired? = error as? DABSecrets.Failure {
+                await retireUncleanProfile(uuid, id, pin)
+            }
             guard model.isCurrent(pin), session.permitted else { return }
             keyHint = String(localized: "Anmeldung erfolgreich. Der Schlüsselbund konnte die Daten nicht speichern.")
         }
@@ -1089,14 +1181,19 @@ struct DABImportSheet: View {
 
     private func showSecurePlus(_ enabled: Bool) async -> Bool {
         let web = session.web
-        guard session.permitted, !web.isLoading, DABTable.allowed(web.url) else { return false }
+        guard session.permitted, !web.isLoading, DABTable.allowed(web.url) else {
+            session.updateCompactLayout(false)
+            return false
+        }
         let result = try? await web.callAsyncJavaScript("return " + DABLogin.compactScript,
             arguments: ["compact":enabled], in: nil, contentWorld: .defaultClient)
         guard session.permitted, !Task.isCancelled else { return false }
         if let code = result as? String, ["Q01a","Q01b","Q01c","Q02","Q03","Q04","Q05"].contains(code) {
             layoutHint = code + String(localized: " · Bitte die Anmeldung direkt auf der DAB-Seite abschließen.")
         } else { layoutHint = "" }
-        return result as? Bool == true
+        let active = result as? Bool == true
+        session.updateCompactLayout(active)
+        return active
     }
 
     // Manual login can reach the challenge before "Alle synchronisieren".
@@ -1233,7 +1330,7 @@ struct DABImportSheet: View {
                 if navigating { phase = .result }
                 if phase == .challenge { fullPage = true; phase = .browser }
                 layoutHint = ""
-                session.compactActive = false
+                session.updateCompactLayout(false)
                 session.submittedFromCompact = false
                 if compact {
                     compact = false
@@ -1266,11 +1363,9 @@ struct DABImportSheet: View {
                         // A layout probe never submits the bank form or reads the QR payload or TAN.
                         let active = await showSecurePlus(!fullPage)
                         try checkSession(pin)
-                        session.compactActive = active
                         if compact && !active && !fullPage { awaitingBank = true }
                         compact = active
                         if active {
-                            session.web.alphaValue = 1
                             awaitingBank = false
                             session.submittedFromCompact = false
                             checkApproval = false
@@ -1571,7 +1666,7 @@ struct DABImportSheet: View {
                 Label("DAB SecurePlus", systemImage: "lock.shield").appFont(.headline)
                 Text("b2b.dab-bank.de").foregroundStyle(.secondary)
                 Text("QR-Code scannen und die TAN im Feld darunter bestätigen.")
-                DABBrowser(session: session, approval: true)
+                DABBrowser(session: session, approval: true, securePlus: true)
                     .frame(width: 420, height: 470)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .sensitive([.personal, .amounts])
@@ -1615,8 +1710,7 @@ struct DABImportSheet: View {
             quickTask?.cancel()
             batch?.cancel()
             session.stop()
-            allExcluded = false
-            accountProgress.finishBatch(success: false)
+            if !synced && !allExcluded { accountProgress.finishBatch(success: false) }
             finish()
         }
         .task(id: phase) { await watchManualLogin() }

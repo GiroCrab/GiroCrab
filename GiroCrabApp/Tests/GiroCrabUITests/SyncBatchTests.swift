@@ -362,12 +362,35 @@ final class SyncBatchTests: XCTestCase {
         let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
         model.webLoginConnection = dab
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        model.toast = nil
+        model.requestBrowserLogin(dab)
+        model.requestSync(dab)
+        XCTAssertNil(model.toast, "same access is an idempotent request")
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
         model.requestBrowserLogin(other)
         model.requestSync(other)
         model.requestSyncAll()
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
         XCTAssertNil(model.syncRun)
         XCTAssertNil(model.syncingConnectionID)
+    }
+
+    func testDABConflictSkipsOnlyDequeuedEntry() throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        let first = logins[0], next = logins[1]
+        model.syncRun = SyncRun(logins: [(first.id, first.displayName), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.webLoginConnection = dab
+        model.requestSync(first)
+        guard case .skipped? = model.syncRun?.status(of: first.id) else { return XCTFail("conflicting entry not skipped") }
+        XCTAssertEqual(model.syncRun?.status(of: next.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
     }
 
     func testDABFailureDoesNotAdvanceAnotherRunningLogin() throws {
