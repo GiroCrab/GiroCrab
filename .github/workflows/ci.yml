@@ -241,6 +241,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Test FinTS release guards and Debian package verification
         run: python3 -m unittest scripts.test_fints_registrierung.GuardTests scripts.test_fints_registrierung.DebianTests
+      - name: Test that Linux-Cache deletes old caches only after the new one is saved
+        run: python3 -m unittest scripts/test_linux_cache.py
       - name: No FinTS product ID in the repo
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies

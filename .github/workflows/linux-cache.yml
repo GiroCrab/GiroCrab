@@ -136,9 +136,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SAVED: flatpak-builder-x86_64-${{ github.run_id }}-x86_64
         run: |
-          # The action only logs an error when it cannot save.
-          gh cache list --ref refs/heads/main --key "$SAVED" --json key --jq '.[].key' | grep -qxF "$SAVED" ||
-            { echo "::error::$SAVED was not saved, nothing deleted"; exit 1; }
+          # The action only logs an error when it cannot save. A new cache may take a moment to be listed.
+          for try in 1 2 3 4 5; do
+            [ "$try" = 1 ] || sleep 10
+            problem="$SAVED was not saved"
+            keys=$(gh cache list --ref refs/heads/main --key "$SAVED" --json key --jq '.[].key') ||
+              { problem="The list of caches could not be read"; continue; }
+            if grep -qxF "$SAVED" <<<"$keys"; then problem=; break; fi
+          done
+          [ -z "$problem" ] || { echo "::error::$problem, nothing deleted"; exit 1; }
           gh cache list --ref refs/heads/main --key flatpak-builder-x86_64- --limit 100 --json id,key --jq '
               map(. + {run: ([.key | capture("x86_64-(?<run>[0-9]+)-x86_64$").run | tonumber] | first // 0)})
               | sort_by(.run) | .[:-1][] | "\(.id) \(.key)"' > old
