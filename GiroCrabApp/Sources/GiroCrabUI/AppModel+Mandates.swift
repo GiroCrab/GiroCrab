@@ -54,7 +54,7 @@ extension AppModel {
         var unticked = false
         for i in collectionLines.indices {
             guard let m = current[collectionLines[i].id] else { continue }
-            if collectionLines[i].included, let hint = m.openCollectionHint, hint != collectionLines[i].mandate.openCollectionHint {
+            if collectionLines[i].included, m.hasCollectionUnknown(to: collectionLines[i].mandate) {
                 collectionLines[i].included = false
                 unticked = true
             }
@@ -63,7 +63,13 @@ extension AppModel {
         guard unticked, showCollectionSheet, debitRun == nil else { return }
         dropOutdatedFiles()
         collectionBuild &+= 1  // files still being built have the old selection
-        if mandateError == nil { mandateError = Self.collectionStatusChanged }
+        tellStatusChanged()
+    }
+
+    /// Next to what the form already says, e.g. that the order was cancelled.
+    private func tellStatusChanged() {
+        if mandateError?.contains(Self.collectionStatusChanged) == true { return }
+        mandateError = [mandateError, Self.collectionStatusChanged].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     func isTicked(_ file: DebitFile) -> Bool {
@@ -71,7 +77,9 @@ extension AppModel {
     }
 
     private func dropOutdatedFiles() {
-        if !collectionFiles.allSatisfy(isTicked) { collectionFiles = [] }
+        if collectionFiles.allSatisfy(isTicked) { return }
+        collectionFiles = []
+        tellStatusChanged()
     }
 
     /// Open returns of one mandate, newest first.

@@ -118,6 +118,7 @@ async fn run(batch_booking: bool, last: bool, unknown: bool) -> (i64, i64, i64, 
         OrderKind::Debit(DebitSubmission {
             job,
             mandate_ids: ids,
+            known: Vec::new(),
         }),
         account_id,
     );

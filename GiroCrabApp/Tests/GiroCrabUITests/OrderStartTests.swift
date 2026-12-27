@@ -451,6 +451,59 @@ final class OrderStartTests: XCTestCase {
         }
     }
 
+    /// What the row says stays the same, or is nothing: the tick goes all the same.
+    func testACollectionTheHintDoesNotShowUnticksToo() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let day = { (n: Int) in DateText.iso(Calendar.current.date(byAdding: .day, value: n, to: Date())!) }
+        // the bank had one that was due yesterday
+        var due = try await prepareCollection()
+        var id = try XCTUnwrap(model.collectionLines.first { $0.included && $0.mandate.openCollectionHint == nil }).id
+        model.mandateError = "Eine ältere Meldung."
+        try XCTUnwrap(model.vault).markCollected(mandateIds: [id], dueDate: day(-1))
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the answer") { model.mandateError == AppModel.collectionStatusChanged || model.activeTransfer != nil }
+        XCTAssertNil(model.activeTransfer)
+        let line = try XCTUnwrap(model.collectionLines.first { $0.id == id })
+        XCTAssertFalse(line.included)
+        XCTAssertNil(line.mandate.openCollectionHint, "control")
+        model.showCollectionSheet = false
+
+        // ticked although unclear, and then another one is certain
+        due = try await prepareCollection()
+        let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.included && $0.mandate.openCollectionHint == nil })
+        id = model.collectionLines[i].id
+        for j in model.collectionLines.indices { model.collectionLines[j].included = j == i }
+        model.collectionLines[i].mandate.unclearDue = day(20)
+        let hint = model.collectionLines[i].mandate.openCollectionHint
+        XCTAssertNotNil(hint, "control")
+        var elsewhere = model.collectionLines[i].mandate
+        elsewhere.lastCollected = day(5)
+        XCTAssertEqual(elsewhere.openCollectionHint, hint, "control")
+        model.mandateError = "Eine ältere Meldung."
+        model.refreshCollectionLines(from: [elsewhere])
+        XCTAssertFalse(model.collectionLines[i].included)
+        XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged)
+        model.refreshCollectionLines(from: [elsewhere])
+        XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged, "once")
+    }
+
+    /// The change arrives while the files are being built.
+    func testFilesBuiltFromTheOldSelectionAreNotOffered() async throws {
+        _ = await model.reloadMandates()
+        model.openCollection()
+        let line = try XCTUnwrap(model.collectionLines.first { $0.included })
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 5, to: Date()))
+        model.buildCollection(dueDate: due)
+        var elsewhere = line.mandate
+        elsewhere.lastCollected = DateText.iso(due)
+        model.refreshCollectionLines(from: [elsewhere])
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        model.buildCollection(dueDate: due)
+        try await waitUntil("control: the new selection") { !model.collectionFiles.isEmpty }
+    }
+
     /// The same while the first file waits for its TAN: `end` ends that file. The form must not offer the others as
     /// they are.
     private func collectElsewhereDuringARun(_ end: (BankConnection) -> Void) async throws -> (files: [DebitFile], ticked: Set<Int64>) {
@@ -482,6 +535,8 @@ final class OrderStartTests: XCTestCase {
     func testAMandateCollectedElsewhereIsNotOfferedAfterACancel() async throws {
         let r = try await collectElsewhereDuringARun { _ in model.cancelSync() }
         XCTAssertEqual(r.ticked.intersection(r.files[1].mandateIds), [])
+        let message = try XCTUnwrap(model.mandateError)
+        XCTAssertTrue(message.hasPrefix("Einzug abgebrochen") && message.hasSuffix(AppModel.collectionStatusChanged), message)
         XCTAssertTrue(r.ticked.isSuperset(of: r.files[2].mandateIds))
     }
 

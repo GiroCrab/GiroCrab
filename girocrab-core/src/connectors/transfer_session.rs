@@ -19,6 +19,8 @@ pub(crate) const UNCLEAR_STATUS: &str = "(Status unklar)";
 pub(crate) struct DebitSubmission {
     pub job: DebitJob,
     pub mandate_ids: Vec<i64>,
+    /// What was known of these mandates when the order was started.
+    pub known: Vec<crate::mandates::CollectionStatus>,
 }
 
 /// What the session sends to the bank.
@@ -260,6 +262,13 @@ impl TransferSession {
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
                 Ok(Phase::Ready) if st.stage == Stage::LoggingIn => {
+                    // The login may have waited for minutes: another device may have collected since.
+                    if let OrderKind::Debit(d) = &st.order
+                        && let Err(e) = self.vault.ensure_collections_unchanged(d)
+                    {
+                        phase = Err(e);
+                        continue;
+                    }
                     st.stage = Stage::Submitted;
                     self.mark_in_flight(st);
                     phase = match &st.order {

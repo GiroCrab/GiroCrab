@@ -347,6 +347,11 @@ extension Mandate {
         return pendingDueDate().map { String(localized: "bereits eingereicht, fällig am \(DateText.medium($0))") }
     }
 
+    /// Whether the bank has, or may have, a collection that `known`, an earlier state of this mandate, does not show.
+    func hasCollectionUnknown(to known: Mandate) -> Bool {
+        (lastCollected ?? "") > (known.lastCollected ?? "") || (unclearDue != nil && unclearDue != known.unclearDue)
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {

@@ -4738,6 +4738,7 @@ impl Vault {
         demo: bool,
     ) -> Result<Arc<TransferSession>, CoreError> {
         use crate::connectors::fints::pain008::DebitScheme;
+        let known = self.collection_status(request.items.iter().map(|i| i.mandate_id))?;
         let plan =
             self.plan_collection(request.account_id, &request.items, &request.collection_date)?;
         // the items are one file's mandates: exactly one group, with the sequence
@@ -4789,6 +4790,7 @@ impl Vault {
             OrderKind::Debit(DebitSubmission {
                 job,
                 mandate_ids: ids,
+                known,
             }),
             request.account_id,
         )))

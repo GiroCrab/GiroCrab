@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::connectors::DebitSubmission;
 use crate::dates::{now_ms, today_iso};
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
 use crate::vault::Vault;
 
 /// The marker of a row of `mandates`, for [`due`].
@@ -132,7 +133,48 @@ pub(crate) fn recover_sending(db: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// What is known of the collections of one mandate.
+pub(crate) struct CollectionStatus {
+    mandate_id: i64,
+    last_collected: Option<String>,
+    unclear_due: Option<String>,
+}
+
 impl Vault {
+    pub(crate) fn collection_status(
+        &self,
+        mandate_ids: impl IntoIterator<Item = i64>,
+    ) -> CoreResult<Vec<CollectionStatus>> {
+        let mut known = Vec::new();
+        for mandate_id in mandate_ids {
+            if let Some(m) = self.mandate(mandate_id)? {
+                known.push(CollectionStatus {
+                    mandate_id,
+                    last_collected: m.last_collected,
+                    unclear_due: m.unclear_due,
+                });
+            }
+        }
+        Ok(known)
+    }
+
+    /// Right before `d` leaves for the bank: refuses if a mandate is gone or has a collection, certain
+    /// or unclear, that was not known when the order was started.
+    pub(crate) fn ensure_collections_unchanged(&self, d: &DebitSubmission) -> CoreResult<()> {
+        let now = self.collection_status(d.known.iter().map(|k| k.mandate_id))?;
+        let same = now.len() == d.known.len()
+            && now.iter().zip(&d.known).all(|(now, known)| {
+                now.last_collected == known.last_collected
+                    && (now.unclear_due.is_none() || now.unclear_due == known.unclear_due)
+            });
+        if same {
+            return Ok(());
+        }
+        Err(CoreError::invalid(tr(
+            "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.",
+        )))
+    }
+
     /// Before `d`, or its TAN, leaves for the bank.
     pub(crate) fn record_sending_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;

@@ -203,6 +203,7 @@ pub(in crate::connectors) fn session_with(
         purpose: String::new(),
         last_collection: false,
     };
+    let known = v.collection_status([item.mandate_id]).unwrap();
     let plan = v.plan_collection(account_id, &[item], due).unwrap();
     let group = plan.groups.into_iter().next().unwrap();
     let (mandate_ids, collections) = group.rows.into_iter().unzip();
@@ -216,7 +217,11 @@ pub(in crate::connectors) fn session_with(
         collections,
         batch_booking: true,
     };
-    let order = OrderKind::Debit(DebitSubmission { job, mandate_ids });
+    let order = OrderKind::Debit(DebitSubmission {
+        job,
+        mandate_ids,
+        known,
+    });
     TransferSession::new(Arc::clone(v), bank, ctx, order, account_id)
 }
 
@@ -869,4 +874,49 @@ async fn an_import_does_not_forget_the_collection_that_is_at_the_bank() {
     import(&v, 2);
     assert_eq!(unclear(&v, "M-1"), Some(day(2)));
     assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(9)));
+}
+
+/// Another device's collection arrives while the login waits for its approval.
+#[tokio::test]
+async fn a_collection_learned_of_during_the_login_stops_the_order() {
+    for (what, stops) in [
+        ("nothing", false),
+        ("the date passed", false),
+        ("collected", true),
+        ("collected, due yesterday", true),
+        ("unclear", true),
+        ("deleted", true),
+    ] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let id = mandate(&a, "M-1").id;
+        let key = format!("mandate.unclear.{id}");
+        // the user knows of this one and submits all the same
+        a.set_setting(key.clone(), format!("{} 1 open", day(20)))
+            .unwrap();
+        let s = session(&a, "M-1", &day(9), Bank::LoginPush);
+        s.start().await.unwrap();
+        match what {
+            "the date passed" => a.set_setting(key, String::new()).unwrap(),
+            "collected" => b
+                .mark_collected(vec![mandate(&b, "M-1").id], day(5))
+                .unwrap(),
+            "collected, due yesterday" => b
+                .mark_collected(vec![mandate(&b, "M-1").id], day(-1))
+                .unwrap(),
+            "unclear" => {
+                submit(&b, "M-1", &day(25), Bank::Drops).await.unwrap();
+            }
+            "deleted" => a.delete_mandate(id).unwrap(),
+            _ => {}
+        }
+        merge(&a, &b);
+        let step = s.poll().await;
+        assert_eq!(s.awaits_order_approval(), !stops, "{what}");
+        assert_eq!(step.is_err(), stops, "{what}");
+        if let Err(e) = step {
+            assert!(e.to_string().contains("Status eines Mandats"), "{e}");
+            assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{what}");
+        }
+    }
 }
