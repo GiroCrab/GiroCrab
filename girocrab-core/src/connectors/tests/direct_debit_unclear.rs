@@ -32,6 +32,8 @@ enum Bank {
     HangsOnTan,
     /// Asks for a TAN to type and says it is wrong.
     RefusesTan,
+    /// Never answers a question that comes before the order.
+    HangsBeforeOrder,
     /// The connection drops before the order left.
     DropsBeforeOrder,
 }
@@ -84,7 +86,7 @@ impl BankConnector for Bank {
                 code: "9010".into(),
                 message: "refused".into(),
             }),
-            Bank::HangsOnOrder => std::future::pending().await,
+            Bank::HangsOnOrder | Bank::HangsBeforeOrder => std::future::pending().await,
             Bank::AsksTan | Bank::LoginPush | Bank::HangsOnTan | Bank::RefusesTan => {
                 Ok(challenge(ChallengeKind::Code))
             }
@@ -104,7 +106,10 @@ impl BankConnector for Bank {
         }
     }
     fn order_submitted(&self) -> bool {
-        !matches!(self, Bank::Refuses | Bank::DropsBeforeOrder)
+        !matches!(
+            self,
+            Bank::Refuses | Bank::DropsBeforeOrder | Bank::HangsBeforeOrder
+        )
     }
 }
 
@@ -570,6 +575,21 @@ async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
     cut(s.submit_code("123456".into())).await;
     unclear_cancel(s.cancel().await);
     assert_eq!(unclear(&v, "M-1"), Some(day(5)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_given_up_before_the_order_left_leaves_no_trace() {
+    for cancelled in [false, true] {
+        let (v, _dir) = vault();
+        let s = session(&v, "M-1", &day(5), Bank::HangsBeforeOrder);
+        cut(s.start()).await;
+        if cancelled {
+            assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+            assert_eq!(stored(&v), []);
+        }
+        drop(s);
+        assert_eq!(stored(&v), []);
+    }
 }
 
 /// Everything the vault keeps about open collections.

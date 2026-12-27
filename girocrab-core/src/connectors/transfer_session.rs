@@ -381,10 +381,15 @@ impl Drop for TransferSession {
         let st = self.state.get_mut();
         if let OrderKind::Debit(d) = &st.order
             && st.in_flight
-            && st.connector.order_submitted()
-            && let Err(e) = self.vault.record_unclear_debit(d)
         {
-            eprintln!("transfer: direct debit given up, not recorded: {e}");
+            let stored = if st.connector.order_submitted() {
+                self.vault.record_unclear_debit(d)
+            } else {
+                self.vault.withdraw_sending_debit(d)
+            };
+            if let Err(e) = stored {
+                eprintln!("transfer: direct debit given up, not recorded: {e}");
+            }
         }
     }
 }
