@@ -56,7 +56,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use girocrab_core::connectors::bank_directory::{BankAccessMode, BankSearchResult};
 use girocrab_core::connectors::{CancelOutcome, PayeeCheck};
@@ -1291,12 +1291,57 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
 /// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
     win: slint::Weak<MainWindow>,
-    replies: Mutex<Receiver<Option<String>>>,
+    replies: Arc<Mutex<Receiver<Option<String>>>>,
+    /// The payment order these dialogs belong to; `None` for syncs and imports.
+    order: Option<order_guard::Locked>,
 }
 
 impl DialogBridge {
-    fn show(&self, mode: &'static str, title: String, message: String, image: Option<Vec<u8>>) {
+    /// The same window for one order: locking the vault ends its dialogs (#4048).
+    fn for_order(&self, locked: &order_guard::Locked) -> Self {
+        Self {
+            win: self.win.clone(),
+            replies: self.replies.clone(),
+            order: Some(locked.clone()),
+        }
+    }
+
+    /// Updates the window, unless the order was locked by the time the event runs: no prompt
+    /// may open over the locked screen, and an old order must not close a newer dialog.
+    fn post(&self, update: impl FnOnce(MainWindow) + Send + 'static) {
+        let order = self.order.clone();
         let _ = self.win.upgrade_in_event_loop(move |w| {
+            if !order.is_some_and(|o| o.is_set()) {
+                update(w);
+            }
+        });
+    }
+
+    /// Waits for an answer, at most `limit`. A locked order stops waiting: `Ok(None)`. The
+    /// lock is looked up again and again, so no prompt waits on behind the lock screen.
+    fn wait_reply(&self, limit: Option<Duration>) -> Result<Option<String>, RecvTimeoutError> {
+        const STEP: Duration = Duration::from_millis(100);
+        let deadline = limit.map(|l| Instant::now() + l);
+        let replies = self.replies.lock().unwrap();
+        loop {
+            if self.order.as_ref().is_some_and(order_guard::Locked::is_set) {
+                return Ok(None);
+            }
+            let left = deadline.map_or(STEP, |d| d.saturating_duration_since(Instant::now()));
+            match replies.recv_timeout(left.min(STEP)) {
+                Err(RecvTimeoutError::Timeout) if deadline.is_none() || left > STEP => {}
+                reply => return reply,
+            }
+        }
+    }
+
+    /// The next answer of the user; `None` = cancelled.
+    fn reply(&self) -> Option<String> {
+        self.wait_reply(None).ok().flatten()
+    }
+
+    fn show(&self, mode: &'static str, title: String, message: String, image: Option<Vec<u8>>) {
+        self.post(move |w| {
             let img = image.as_deref().and_then(decode_image);
             w.set_tan_has_image(img.is_some());
             w.set_tan_image(img.unwrap_or_default());
@@ -1310,7 +1355,7 @@ impl DialogBridge {
 
     /// Order comparison (#949); queued after `show`, so it lands on the same dialog.
     fn show_comparison(&self, cmp: tan_comparison_ui::TanComparison) {
-        let _ = self.win.upgrade_in_event_loop(move |w| {
+        self.post(move |w| {
             // a queued event may land after the vault was locked: no amounts then
             if !w.get_unlocked() {
                 return;
@@ -1323,7 +1368,7 @@ impl DialogBridge {
     }
 
     fn hide(&self) {
-        let _ = self.win.upgrade_in_event_loop(|w| {
+        self.post(|w| {
             w.set_tan_open(false);
             w.set_tan_image(Default::default());
             w.set_tan_has_image(false);
@@ -1339,14 +1384,7 @@ impl DialogBridge {
             "Das Passwort wird nur für diesen Import im Speicher gehalten.".into(),
             None,
         );
-        self.replies
-            .lock()
-            .unwrap()
-            .recv()
-            .ok()
-            .flatten()
-            .filter(|p| !p.is_empty())
-            .map(Zeroizing::new)
+        self.reply().filter(|p| !p.is_empty()).map(Zeroizing::new)
     }
 
     fn drain(&self) {
@@ -1358,13 +1396,7 @@ impl DialogBridge {
     fn ask_masked(&self, title: &str, message: String) -> Option<Zeroizing<String>> {
         self.drain();
         self.show("pin", title.into(), message, None);
-        self.replies
-            .lock()
-            .unwrap()
-            .recv()
-            .ok()
-            .flatten()
-            .map(Zeroizing::new)
+        self.reply().map(Zeroizing::new)
     }
 
     fn ask(&self, mode: &'static str, c: &Challenge) -> Option<Zeroizing<String>> {
@@ -1379,13 +1411,7 @@ impl DialogBridge {
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
         }
-        self.replies
-            .lock()
-            .unwrap()
-            .recv()
-            .ok()
-            .flatten()
-            .map(Zeroizing::new)
+        self.reply().map(Zeroizing::new)
     }
 }
 
@@ -1425,13 +1451,7 @@ impl sync_flow::Ui for DialogBridge {
             ),
             None,
         );
-        self.replies
-            .lock()
-            .unwrap()
-            .recv()
-            .ok()
-            .flatten()
-            .map(Zeroizing::new)
+        self.reply().map(Zeroizing::new)
     }
 
     fn ask_code(&self, c: &Challenge) -> Option<Zeroizing<String>> {
@@ -1453,7 +1473,7 @@ impl sync_flow::Ui for DialogBridge {
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
         }
-        match self.replies.lock().unwrap().recv_timeout(interval) {
+        match self.wait_reply(Some(interval)) {
             Ok(None) | Err(RecvTimeoutError::Disconnected) => false,
             Ok(Some(_)) | Err(RecvTimeoutError::Timeout) => true,
         }
@@ -2565,7 +2585,7 @@ impl transfer_flow::TransferUi for DialogBridge {
             transfer_flow::payee_text(check),
             None,
         );
-        matches!(self.replies.lock().unwrap().recv(), Ok(Some(_)))
+        self.reply().is_some()
     }
 }
 
@@ -2578,6 +2598,7 @@ fn run_transfer(
     ui: &DialogBridge,
     locked: &order_guard::Locked,
 ) -> Result<String, String> {
+    let ui = &ui.for_order(locked);
     // a click left over from before must not answer this order
     ui.drain();
     let guarded = order_guard::LockAware { ui, locked };
@@ -2861,7 +2882,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let (reply_tx, reply_rx): (Sender<Option<String>>, _) = std::sync::mpsc::channel();
     let bridge = Arc::new(DialogBridge {
         win: win.as_weak(),
-        replies: Mutex::new(reply_rx),
+        replies: Arc::new(Mutex::new(reply_rx)),
+        order: None,
     });
     // The payment order that is running, if any (#4048).
     let orders: Arc<Mutex<order_guard::Orders>> = Arc::default();
@@ -3522,8 +3544,8 @@ fn main() -> Result<(), slint::PlatformError> {
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
             // Give a running payment order up (#4048): no PIN or TAN window stays or follows.
+            // Its worker notices the lock by itself (`DialogBridge::wait_reply`).
             if orders.lock().unwrap().lock() {
-                let _ = reply_tx.send(None);
                 win.set_tan_open(false);
                 win.set_tan_text(Default::default());
                 win.set_tan_image(Default::default());
@@ -3846,7 +3868,7 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             let bank = source.map(|s| s.2).unwrap_or_default();
             let demo = *demo_active.lock().unwrap();
-            let locked = match orders.lock().unwrap().begin() {
+            let locked = match orders.lock().unwrap().begin(demo) {
                 Ok(locked) => locked,
                 Err(e) => {
                     win.set_transfer_status(e.into());
@@ -3868,9 +3890,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     &locked,
                 );
                 // after a lock the window is closed already, and a newer dialog may be open
-                if !locked.is_set() {
-                    bridge.hide();
-                }
+                bridge.for_order(&locked).hide();
                 let _ = weak.upgrade_in_event_loop(move |win| {
                     // after a lock only the outcome is shown: `busy` may belong to a newer run
                     if !orders.lock().unwrap().end(&result) {
@@ -4341,7 +4361,8 @@ mod tests {
         tx.send(None).unwrap();
         let bridge = DialogBridge {
             win: Default::default(),
-            replies: Mutex::new(rx),
+            replies: Arc::new(Mutex::new(rx)),
+            order: None,
         };
         (tx, bridge)
     }
@@ -4412,6 +4433,26 @@ mod tests {
         assert!(result.unwrap().starts_with("Überweisung gesendet"));
     }
 
+    /// #4048: the lock ends a prompt that already waits, even when its "cancel" was drained.
+    #[test]
+    fn a_locked_order_stops_waiting_for_an_answer() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = DialogBridge {
+            win: Default::default(),
+            replies: Arc::new(Mutex::new(rx)),
+            order: None,
+        };
+        let mut orders = order_guard::Orders::default();
+        let bridge = shared.for_order(&orders.begin(true).unwrap());
+        let waiting = std::thread::spawn(move || bridge.reply());
+        std::thread::sleep(Duration::from_millis(20));
+        orders.lock();
+        assert_eq!(waiting.join().unwrap(), None);
+        // syncs have no order and keep waiting for their answer
+        tx.send(Some("123".into())).unwrap();
+        assert_eq!(shared.reply().as_deref(), Some("123"));
+    }
+
     /// #4048: once locked, the order is not sent.
     #[test]
     fn a_demo_order_locked_before_sending_is_not_sent() {
@@ -4420,7 +4461,7 @@ mod tests {
         let request = demo_request(&vault);
         let before = booked(&vault);
         let mut orders = order_guard::Orders::default();
-        let locked = orders.begin().unwrap();
+        let locked = orders.begin(true).unwrap();
         orders.lock();
         let (_tx, bridge) = bridge_with_a_click();
         let result = run_transfer(vault.clone(), true, request, None, "", &bridge, &locked);

@@ -16,7 +16,7 @@ pub const STILL_RUNNING: &str =
     "Der vorige Auftrag wird noch beendet. Bitte warten; dieser Auftrag wurde nicht gesendet.";
 
 /// Set once the vault was locked while the order ran.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Locked(Arc<AtomicBool>);
 
 impl Locked {
@@ -31,41 +31,45 @@ impl Locked {
 
 #[derive(Default)]
 pub struct Orders {
-    running: Option<Locked>,
-    /// Outcome of an order that ended after a lock, for the next send.
-    notice: Option<String>,
+    /// With the vault it was sent from (`true` = demo).
+    running: Option<(Locked, bool)>,
+    /// Outcomes of orders that ended after a lock, for the next send from the same vault:
+    /// own vault and demo.
+    notices: [Option<String>; 2],
 }
 
 impl Orders {
     /// Before an order is sent. `Err`: it is not sent, the text says why.
-    pub fn begin(&mut self) -> Result<Locked, String> {
+    pub fn begin(&mut self, demo: bool) -> Result<Locked, String> {
         if self.running.is_some() {
             return Err(STILL_RUNNING.into());
         }
         // told once: the user has to confirm again to send this order
-        if let Some(previous) = self.notice.take() {
+        if let Some(previous) = self.notices[usize::from(demo)].take() {
             return Err(format!(
                 "Noch nicht gesendet. Zum vorigen Auftrag: {previous}\nZum Senden erneut bestätigen."
             ));
         }
         let locked = Locked::default();
-        self.running = Some(locked.clone());
+        self.running = Some((locked.clone(), demo));
         Ok(locked)
     }
 
     /// The vault was locked. `true` if an order is running.
     pub fn lock(&mut self) -> bool {
-        self.running.as_ref().map(Locked::set).is_some()
+        self.running.as_ref().map(|(l, _)| l.set()).is_some()
     }
 
     /// The running order ended. `true` if the vault was locked meanwhile.
     pub fn end(&mut self, result: &Result<String, String>) -> bool {
-        let locked = self.running.take().is_some_and(|l| l.is_set());
+        let Some((locked, demo)) = self.running.take() else {
+            return false;
+        };
         let text = result.as_ref().unwrap_or_else(|e| e);
-        if locked && text != CANCELLED_TRANSFER {
-            self.notice = Some(text.clone());
+        if locked.is_set() && text != CANCELLED_TRANSFER {
+            self.notices[usize::from(demo)] = Some(text.clone());
         }
-        locked
+        locked.is_set()
     }
 }
 
@@ -122,12 +126,12 @@ mod tests {
     #[test]
     fn a_second_order_is_not_sent_while_one_runs() {
         let mut orders = Orders::default();
-        let locked = orders.begin().unwrap();
-        assert_eq!(orders.begin().err().unwrap(), STILL_RUNNING);
+        let locked = orders.begin(false).unwrap();
+        assert_eq!(orders.begin(false).err().unwrap(), STILL_RUNNING);
         assert!(orders.lock());
         assert!(locked.is_set());
         // still running after the lock: the bank has not answered yet
-        assert_eq!(orders.begin().err().unwrap(), STILL_RUNNING);
+        assert_eq!(orders.begin(false).err().unwrap(), STILL_RUNNING);
     }
 
     #[test]
@@ -137,27 +141,39 @@ mod tests {
             Err("Ergebnis unklar: NICHT erneut senden.".to_string()),
         ] {
             let mut orders = Orders::default();
-            orders.begin().unwrap();
+            orders.begin(false).unwrap();
             orders.lock();
             assert!(orders.end(&result));
             let text = result.unwrap_or_else(|e| e);
-            let told = orders.begin().err().unwrap();
+            let told = orders.begin(false).err().unwrap();
             assert!(told.starts_with("Noch nicht gesendet."), "{told}");
             assert!(told.contains(&text), "{told}");
             // the next confirmation sends, and the next order starts clean
-            assert!(!orders.begin().unwrap().is_set());
+            assert!(!orders.begin(false).unwrap().is_set());
         }
+    }
+
+    #[test]
+    fn the_outcome_stays_with_the_vault_it_was_sent_from() {
+        let mut orders = Orders::default();
+        orders.begin(false).unwrap();
+        orders.lock();
+        orders.end(&Ok("Referenz: GC1".into()));
+        // the demo is told nothing and does not use the notice up
+        orders.begin(true).unwrap();
+        orders.end(&Ok("Demo".into()));
+        assert!(orders.begin(false).unwrap_err().contains("GC1"));
     }
 
     #[test]
     fn nothing_to_tell_without_a_lock_or_after_a_safe_cancel() {
         let mut orders = Orders::default();
-        orders.begin().unwrap();
+        orders.begin(false).unwrap();
         assert!(!orders.end(&Err("Ergebnis unklar.".into())));
-        orders.begin().unwrap();
+        orders.begin(false).unwrap();
         orders.lock();
         assert!(orders.end(&Err(CANCELLED_TRANSFER.into())));
-        orders.begin().unwrap();
+        orders.begin(false).unwrap();
         assert!(!Orders::default().lock(), "no order, nothing to stop");
     }
 
