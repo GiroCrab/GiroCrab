@@ -40,8 +40,12 @@ extension AppModel {
                 try await Self.offMain { () throws -> String? in
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    try FileManager.default.copyItem(at: url, to: copy)
-                    try v.restoreBackup(backupPath: copy.path, password: password)
+                    try AppLog.recordingRestoreFailure {
+                        try FileManager.default.copyItem(at: url, to: copy)
+                        try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
+                            try v.restoreBackup(backupPath: copy.path, password: password)
+                        }
+                    }
                     return AppLog.clearShared()
                 }
             }
@@ -49,8 +53,9 @@ extension AppModel {
             toast = describe(error)
             return false
         }
-        // Restoring can reuse numeric account IDs for different cards.
-        AppDefaults.store.removeObject(forKey: ViewLayout.advanziaUsedCreditKey)
+        // Discard any changes made while the restore was in progress.
+        AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
+        AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other

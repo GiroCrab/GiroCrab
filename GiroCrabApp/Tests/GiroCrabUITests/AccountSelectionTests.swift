@@ -43,4 +43,24 @@ final class AccountSelectionTests: XCTestCase {
         draft.enabled.insert("KIND")
         XCTAssertTrue(draft.hasChanges)
     }
+
+    @MainActor
+    func testADraftCanBeSavedTwice() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        // Only a DAB login checks a draft against what is stored; the demo seed copies the first login.
+        for connection in try vault.listBankConnections() { try vault.deleteBankConnection(connectionId: connection.id) }
+        _ = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        let id = try vault.seedDemoAccountSelection()
+        XCTAssertNotNil(try vault.connectionAccountSelectionSnapshot(connectionId: id).dabIncarnation)
+        let draft = AccountSelectionDraft()
+        await draft.load(model: model, connectionId: id)
+        let ref = try XCTUnwrap(draft.choices.first).accountRef
+        draft.enabled.formSymmetricDifference([ref])
+        let first = await draft.save(model: model, connectionId: id)
+        XCTAssertTrue(first, draft.error ?? "")
+        draft.enabled.formSymmetricDifference([ref])
+        let second = await draft.save(model: model, connectionId: id)
+        XCTAssertTrue(second, draft.error ?? "")
+    }
 }

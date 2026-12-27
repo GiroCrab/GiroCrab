@@ -17,6 +17,12 @@ final class DistributionsState {
     var pickedMonth: String?
 }
 
+/// Year (nil: every year) and month (`YYYY-MM`) chosen in the distributions.
+struct DistributionPick: Equatable {
+    var year: Int?
+    var month: String?
+}
+
 /// "Ausschüttungen": the booked distributions of depots over time, by year, month and security.
 /// The same view in Vermögen › Wertpapiere › Ausschüttungen (all shown depots) and in a depot's
 /// "Ausschüttungen" tab (that depot). Its period is its own (a year or every year), not the depot period.
@@ -25,6 +31,8 @@ struct DistributionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The sidebar entry this page belongs to: another page's „Zurück“ is not picked here.
+    let page: SidebarItem
     /// The depots shown (empty: nothing to show).
     let depots: [Account]
     /// Changes when the caller's data does (`DistributionData.revision`): load again.
@@ -63,6 +71,8 @@ struct DistributionsView: View {
     @AppStorage("distributions.table") private var tablePick: Bool?
     /// Width of the month tiles card, for its number of columns.
     @State private var tilesWidth: CGFloat = 0
+    /// Width of the payments table: the context menu covers the gaps between its cells too.
+    @State private var paymentsWidth: CGFloat = 0
 
     /// The day the page shows: everything is counted up to it.
     private var today: Date { until.flatMap(DateText.date) ?? Date() }
@@ -114,10 +124,21 @@ struct DistributionsView: View {
         }
         // the chart part loads (it is shown first); the details only read
         .task(id: part == .details ? "" : "\(loadKey)|\(state.retries)") { if part != .details { await load() } }
-        // a picked month stays only while it belongs to the chosen year (the grid picks month and year at once)
-        .onChange(of: year) { _, y in
-            if let m = pickedMonth, let y, m.hasPrefix("\(y)-") { return }
+        // a picked month stays only while it belongs to the chosen year (the grid and „Zurück“ pick both at once)
+        .onChange(of: DistributionPick(year: year, month: pickedMonth)) { old, new in
+            guard old.year != new.year else { return }
+            if let m = new.month, new.year.map({ m.hasPrefix("\($0)-") }) ?? (m != old.month) { return }
             pickedMonth = nil
+        }
+        .onChange(of: DistributionPick(year: yearPick, month: pickedMonth)) { _, pick in
+            if model.viewLocation?.item == page { model.navigationHistory.repick(pick) }
+        }
+        // „Zurück“ after a jump from a payment: the year and month it started from
+        .onChange(of: model.arrival?.view.item == page ? model.arrival?.pick : nil, initial: true) { _, pick in
+            guard let pick else { return }
+            model.arrival = nil
+            yearPick = pick.year
+            pickedMonth = pick.month
         }
         .onChange(of: until) { pickedMonth = nil }
         // another owner: its month of the same name may hold nothing
@@ -223,7 +244,27 @@ struct DistributionsView: View {
                     .appFont(.caption, weight: .medium, monospacedDigit: true).foregroundStyle(Theme.text)
             }
             otherCurrencyNote
+            if hasNetOnly {
+                Text("Bei einzelnen Zahlungen nennt die Bank nur den Nettobetrag. Er zählt hier auch als Brutto; die Steuern fehlen.")
+                    .appFont(.caption).foregroundStyle(Theme.secondary)
+            } else if summaryYield != nil, yieldHasNetOnly {
+                // another year is shown than the one the yield is for
+                Text("Die Rendite enthält Zahlungen, von denen die Bank nur den Nettobetrag nennt.")
+                    .appFont(.caption).foregroundStyle(Theme.secondary)
+            }
         }
+    }
+
+    /// The shown period has a payment whose gross amount and taxes are unknown.
+    private var hasNetOnly: Bool {
+        let (from, to) = DistributionRange.bounds(year: year, today: today)
+        return DistributionData.hasNetOnly(transactions, from: from, to: to)
+    }
+
+    /// So have the twelve months the yields are for, in the yields' own currency.
+    private var yieldHasNetOnly: Bool {
+        let (from, to) = DistributionRange.lastTwelveMonths(today: today)
+        return DistributionData.hasNetOnly(transactions, from: from, to: to, currency: currency)
     }
 
     /// "+10,7 % zum Vorjahr" (a closed year) or "+10,7 % zum Vorjahreszeitraum" (the running year up to
@@ -725,6 +766,7 @@ struct DistributionsView: View {
                 if payments.contains(where: { $0.transaction.feesCents != 0 }) { Text("Gebühren") }
                 Text("Netto")
                 Text("Je Stück zum Vorjahr")
+                Text(verbatim: "")
             }
             .appFont(.caption, weight: .medium).foregroundStyle(Theme.secondary)
             ForEach(payments) { p in
@@ -734,11 +776,16 @@ struct DistributionsView: View {
                         PaymentLogoIcon(isin: t.isin, wkn: t.wkn, name: t.name, classification: classes[DistributionPayment.key(t)], size: 22)
                         Text(p.title).sensitive(.labels).lineLimit(1)
                     }
+                    // the menu opens anywhere on the row, also between the cells
+                    .background(alignment: .leading) {
+                        Color.clear.frame(width: paymentsWidth).contentShape(Rectangle())
+                            .contextMenu { paymentMenu(t) }.padding(.vertical, -3)
+                    }
                     Text(DateText.medium(t.bookingDate)).monospacedDigit()
                     Text(t.quantity > 0 ? t.quantity.formatted(.number.precision(.fractionLength(0...4))) : "–").sensitive(.amounts).monospacedDigit()
                     Text(p.perShareCents.map { Money.format($0, currency: t.currency) } ?? "–").sensitive(.amounts).monospacedDigit()
-                    Text(Money.format(t.valueCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
-                    Text(Money.format(t.taxesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
+                    Text(t.netOnly ? "–" : Money.format(t.valueCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
+                    Text(t.netOnly ? "–" : Money.format(t.taxesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
                         .foregroundStyle(Theme.secondary)
                     if payments.contains(where: { $0.transaction.feesCents != 0 }) {
                         Text(Money.format(t.feesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
@@ -746,15 +793,53 @@ struct DistributionsView: View {
                     }
                     Text(Money.format(p.netCents, currency: t.currency)).sensitive(.amounts).monospacedDigit().fontWeight(.semibold)
                     changeText(p.changePercent)
+                    activityJump(t)
                 }
                 .appFont(.callout)
+                .contextMenu { paymentMenu(t) }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paymentsWidth = $0 }
+    }
+
+    /// The only way out of a payment by a click: the row itself does nothing.
+    @ViewBuilder
+    private func activityJump(_ t: SecurityTransaction) -> some View {
+        if model.depotKind(of: t.accountId) == .securities {
+            Button { leave { model.revealActivity(t) } } label: {
+                Image(systemName: "arrow.right.circle").appFont(.body)
+                    #if os(iOS)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                    #endif
+            }
+            .buttonStyle(.borderless)
+            .help("Zur Aktivität im Depot")
+            .accessibilityLabel("Zur Aktivität im Depot springen")
+        } else {
+            Text(verbatim: "")
+        }
+    }
+
+    @ViewBuilder
+    private func paymentMenu(_ t: SecurityTransaction) -> some View {
+        if model.depotKind(of: t.accountId) == .securities {
+            Button("Aktivität im Depot zeigen", systemImage: "list.bullet.rectangle") { leave { model.revealActivity(t) } }
+        }
+        if let id = t.cashTransactionId {
+            Button("Buchung zeigen", systemImage: "arrow.right.circle") { leave { model.revealBooking(id) } }
+        }
+    }
+
+    /// A jump away from here: „Zurück“ finds the same year and month again.
+    private func leave(_ jump: () -> Void) {
+        model.navigationHistory.leavingPick = DistributionPick(year: yearPick, month: pickedMonth)
+        jump()
+        model.navigationHistory.leavingPick = nil
     }
 
     private func narrowPayment(_ p: DistributionPayment) -> some View {
         let t = p.transaction
-        return VStack(alignment: .leading, spacing: 2) {
+        let details = VStack(alignment: .leading, spacing: 2) {
             HStack {
                 PaymentLogoIcon(isin: t.isin, wkn: t.wkn, name: t.name, classification: classes[DistributionPayment.key(t)], size: 22)
                 Text(p.title).sensitive(.labels).lineLimit(2)
@@ -769,16 +854,24 @@ struct DistributionsView: View {
                 if let share = p.perShareCents {
                     Text("Je Stück \(Money.format(share, currency: t.currency))").sensitive(.amounts)
                 }
-                Text("Brutto \(Money.format(t.valueCents, currency: t.currency))").sensitive(.amounts)
-                Text("Steuern \(Money.format(t.taxesCents, currency: t.currency))").sensitive(.amounts)
+                if !t.netOnly {
+                    Text("Brutto \(Money.format(t.valueCents, currency: t.currency))").sensitive(.amounts)
+                    Text("Steuern \(Money.format(t.taxesCents, currency: t.currency))").sensitive(.amounts)
+                }
                 if t.feesCents != 0 { Text("Gebühren \(Money.format(t.feesCents, currency: t.currency))").sensitive(.amounts) }
                 changeText(p.changePercent)
             }
             .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
         }
+        return HStack(spacing: 10) {
+            details
+            activityJump(t)
+        }
         .padding(.vertical, 8).padding(.horizontal, 10)
         .frame(minHeight: 44)
         .background(Theme.rowAlternate, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
+        .contextMenu { paymentMenu(t) }
     }
 
     /// The iPhone lists payments also in landscape: the table's columns do not fit beside long names.
@@ -1017,7 +1110,8 @@ struct DistributionsView: View {
                 Spacer()
                 Text("Zeitraum: \(periodTitle)").appFont(.caption).foregroundStyle(Theme.secondary)
             }
-            Text("Positionsrendite: Brutto der letzten zwölf Monate.")
+            Text(yieldHasNetOnly ? "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto."
+                : "Positionsrendite: Brutto der letzten zwölf Monate.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
             Divider()
             if data.period.isEmpty {

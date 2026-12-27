@@ -496,6 +496,7 @@ pub fn display_name(id: &str) -> String {
         "goandgrow" => "Go & Grow",
         "ayvens" => "Ayvens Bank",
         "bwbank" => "BW-Bank Kreditkarte",
+        "lbssued" => "LBS Süd",
         "bitpanda" => "Bitpanda",
         "ethereum" => "Ethereum-Adressen",
         other => other,

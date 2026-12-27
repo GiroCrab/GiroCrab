@@ -38,7 +38,7 @@ Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installatione
 | Element | Inhalt |
 | --- | --- |
 | Band | Hellblau wie die Filterzeile (`Theme.accent` mit 10 % Deckkraft), oben und unten eine Trennlinie |
-| Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary` |
+| Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary`. Auf dem iPhone mit Saldenanzeige das kurze Datum ohne Wochentag (VoiceOver liest das lange); bei Bedienungshilfen-Schriftgrößen steht der Tagessaldo dann darunter. Das iPhone hat in „Standard“ außerdem weniger Abstand in Zeile und Tageskopf sowie zwischen den Tagen |
 | Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit Ansicht › Saldo anzeigen und einer Kontoauswahl, #577) |
 | Markierter Tag | Der Tag, auf den der Marker im Saldo-Diagramm zeigt: Punkt und Akzentfarbe statt Grau (#593) |
 
@@ -52,6 +52,7 @@ Die Kategorie der Buchung steht in der Zeile, solange **Einstellungen › Darste
 | Betrag | Rechtsbündig. Die Spalte reserviert bei Standardschrift 136 pt und wächst mit der Schriftgröße. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. Passt in Kompakt selbst das Kategoriesymbol nicht mehr, belegen Betrag, Notiz und Vormerkung nur ihre tatsächliche Breite. So bleibt mehr Platz für den Händlernamen. |
 | Kategorie | In Standard und Großzügig unter dem Händler. Bei Aufteilungen steht „Aufgeteilt“ mit der Anzahl der Teile im Kategoriefeld. In Kompakt folgen Symbol und Kategoriename einzeilig auf den Händler. Lange Kategorienamen nutzen den Platz des Verwendungszwecks. Dieser wird zuerst gekürzt und entfällt, wenn weniger als 80 pt bei Standardschrift bleiben. Passt der Kategoriename auch dann nicht, bleibt das Symbol. Der Chip mit Symbol bleibt gleich hoch. Erst wenn auch dafür der Platz fehlt, entfällt er. |
 | Symbole | Der Prüfstatus steht ganz links, in Kompakt vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Notiz und Vormerkung stehen beim Betrag. Bei ausgeblendeter Kategoriespalte steht das Aufteilungssymbol beim Händler. |
+| Aktionen | Nur in Standard: „•••“ unter dem Betrag der ausgewählten Zeile und der Zeile unter dem Zeiger: die häufigen Befehle des Kontextmenüs, darunter Kategorie und Tags. Gehört die Zeile zur Mehrfachauswahl, gelten beide für alle ausgewählten Buchungen. |
 | Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 
 ### Aufgeklappte Details

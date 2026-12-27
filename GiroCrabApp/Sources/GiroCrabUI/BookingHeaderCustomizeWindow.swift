@@ -109,6 +109,7 @@ private extension BookingHeaderLayout.Item {
         switch self {
         case .categorySums: "Kategoriesummen"
         case .period: "Zeitraum"
+        case .direction: "Eingänge / Ausgänge"
         case .filters: "Filter"
         case .tags: "Tags"
         case .accounts: "Konten"

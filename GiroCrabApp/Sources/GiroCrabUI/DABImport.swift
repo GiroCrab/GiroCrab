@@ -409,13 +409,13 @@ enum DABTable {
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = calendar.timeZone
         format.dateFormat = "dd.MM.yyyy"
-        return [0,-30].compactMap { offset in
+        return [0,-30,-29].compactMap { offset in
             calendar.date(byAdding: .day, value: offset, to: now).map { format.string(from: $0) }
         }
     }
 
     static func coversPeriod(_ rows: [[String]], _ dates: [String]) -> Bool {
-        guard dates.count == 2, let first = rows.first?.first, let last = rows.last?.first,
+        guard dates.count == 3, let first = rows.first?.first, let last = rows.last?.first,
               let end = first.split(whereSeparator: { $0.isWhitespace }).last,
               let start = last.split(whereSeparator: { $0.isWhitespace }).last else { return false }
         return String(end) == dates[0] && dates.dropFirst().contains(String(start))
@@ -835,6 +835,8 @@ struct DABImportSheet: View {
     }
     @State private var saving = false
     @State private var notice = ""
+    @State private var confirmManual = false
+    @State private var manualSelectionOnly = false
 
     private enum Phase { case checking, setup, signingIn, challenge, browser, running, result }
     @State private var phase: Phase = .checking
@@ -935,7 +937,12 @@ struct DABImportSheet: View {
                     arguments: ["submit":false], in:nil, contentWorld:.defaultClient)
                 guard !Task.isCancelled else { return }
                 if probe as? String == "loading" { continue }
-                if probe as? String == "signedIn" { phase = .challenge; syncAll(); return }
+                if probe as? String == "signedIn" {
+                    // A session that was already signed in is not proof that
+                    // these credentials were used. Require manual confirmation.
+                    phase = .browser
+                    return
+                }
                 if probe as? String == "form" { code = "L02" }
                 if probe as? String == "manual" { code = "L04" }
                 guard session.permitted, probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
@@ -1006,6 +1013,7 @@ struct DABImportSheet: View {
             if phase == .setup {
                 Image(systemName: "lock.shield").appFont(.largeTitle)
                 Text("DAB-Schnellabruf einrichten").appFont(.headline)
+                if let connection { Text(verbatim: connection.loginName.isEmpty ? connection.displayName : connection.loginName).sensitive() }
                 Text("Optional. Nach erfolgreicher Anmeldung speichert GiroCrab die Zugangsdaten im lokalen macOS-Schlüsselbund. SecurePlus bleibt bei der DAB.")
                     .multilineTextAlignment(.center)
                 SecureField("Zugangsnummer", text: $access)
@@ -1201,7 +1209,8 @@ struct DABImportSheet: View {
                 navigating = false
                 batch = nil
                 if current {
-                    if done > 0 { model.reloadAll(); model.checkPendingAccountSelection() }
+                    model.reloadAll()
+                    model.checkPendingAccountSelection()
                     if inline && !details && model.webLoginConnection?.id == connection.id {
                         model.toast = completed
                             ? String(localized: "DAB-Abruf abgeschlossen.")
@@ -1297,7 +1306,7 @@ struct DABImportSheet: View {
                             let dates = product == "cash" ? DABTable.periodDates(Date()) : []
                             if product == "cash" {
                                 notice += String(localized: " · Letzte 30 Tage")
-                                guard dates.count == 2 else { failures.append(item + " Z04"); continue }
+                                guard dates.count == 3 else { failures.append(item + " Z04"); continue }
                                 if let issue = try await setPeriod(number, dates) {
                                     failures.append(item + " " + issue)
                                     continue
@@ -1305,9 +1314,17 @@ struct DABImportSheet: View {
                             }
                             try checkSession(pin)
                             let captured = await capture(connection.id, incarnation, pin, product, number, dates)
+                            // A successful write remains committed even if cancellation arrives
+                            // while its checkpoint is running.
+                            switch captured {
+                            case .stored(let reference):
+                                capturedRefs.append(reference); done += 1; reopen = false
+                            case .excluded:
+                                reopen = false
+                            case .incomplete:
+                                failures.append(item + " " + String(notice.prefix(3)))
+                            }
                             try checkSession(pin)
-                            if let captured { capturedRefs.append(captured); done += 1; reopen = false }
-                            else { failures.append(item + " " + String(notice.prefix(3))) }
                         } catch is CancellationError { throw CancellationError() }
                         catch {
                             try checkSession(pin)
@@ -1330,7 +1347,7 @@ struct DABImportSheet: View {
                 }
                 accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 completed = synced
-                notice = String(done) + String(localized: " erfolgreich · ") + String(imported - before) + String(localized: " neue Buchungen")
+                notice = String(done) + String(localized: " erfolgreich · ") + String(localized: "\(imported - before) neue Buchungen")
                 if emptyPeriods > 0 { notice += " · " + String(emptyPeriods) + String(localized: " ohne Umsätze im Zeitraum") }
                 if !failures.isEmpty { notice += String(localized: " · Bitte prüfen: ") + failures.joined(separator: ", ") }
             } catch {
@@ -1370,13 +1387,18 @@ struct DABImportSheet: View {
         notice = String(localized: "Auswahl wird geprüft …")
         Task { @MainActor in
             defer { saving = false }
-            let success = await capture(id, incarnation, pin) != nil
+            let result = await capture(id, incarnation, pin)
             guard model.isCurrent(pin), session.permitted else { return }
-            accountProgress.finishSelection(success: success)
+            if case .stored = result { accountProgress.finishSelection(success: true) }
+            else { accountProgress.finishSelection(success: false) }
         }
     }
 
-    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> String? {
+    private enum DABCaptureOutcome {
+        case stored(String), excluded, incomplete
+    }
+
+    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> DABCaptureOutcome {
         let web = session.web
         let source = web.url
         do {
@@ -1386,16 +1408,16 @@ struct DABImportSheet: View {
             guard web.url == source, !web.isLoading, let info = value as? [String:Any],
                   let number = info["number"] as? String else {
                 notice = String(localized: "N01 · Kein eindeutiges Konto ausgewählt. Bitte Konto- oder Depotübersicht öffnen.")
-                return nil
+                return .incomplete
             }
             guard expected == nil || (expected == number && (product == "depot" ? info["depot"] != nil : info["cash"] != nil)) else {
                 notice = String(localized: "A09 · Auswahl geändert.")
-                return nil
+                return .incomplete
             }
             session.depotHint = nil
             if let depot = info["depot"] as? [String:Any], let code = depot["error"] as? String {
                 notice = DABTable.depotMessage(code, depot)
-                return nil
+                return .incomplete
             }
             let payload: [String:Any]
             if let depot = info["depot"] as? [String:Any],
@@ -1405,41 +1427,44 @@ struct DABImportSheet: View {
                       let start = table.last, let end = table.first, let date = end[0].split(whereSeparator: { $0.isWhitespace }).last {
                 guard expected == nil || DABTable.coversPeriod(table, dates) else {
                     notice = String(localized: "Z04 · Zeitraum nicht mehr bestätigt.")
-                    return nil
+                    return .incomplete
                 }
                 payload = ["product":"cash","currency":currency,"number":number,"balance":end[1],"date":String(date),"opening":start[1],"rows":rows]
             } else {
                 notice = String(localized: "N02 · Bitte gebuchte Umsätze bis heute öffnen. Währung und Salden müssen zur Umsatzliste passen.")
-                return nil
+                return .incomplete
             }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
             try Task.checkCancellation()
             let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, incarnation: incarnation, snapshotJson: json) }
             await pin.checkpoint()
-            guard model.isCurrent(pin), session.permitted else { return nil }
+            guard model.isCurrent(pin), session.permitted else { return .incomplete }
+            let partial = !summary.warnings.isEmpty || summary.historyIncomplete || summary.approvalSkipped
+            if expected == nil || partial || summary.accountsUpdated == 0 {
+                model.reloadAll()
+                model.checkPendingAccountSelection()
+            }
             guard summary.accountsUpdated > 0 else {
                 notice = String(localized: "DAB: Konto oder Depot übersprungen.")
-                return nil
+                return !partial && summary.accountsExcluded > 0 ? .excluded : .incomplete
             }
             imported += Int(summary.transactionsImported)
-            let partial = !summary.warnings.isEmpty || summary.historyIncomplete || summary.approvalSkipped
-            if expected == nil || partial { model.reloadAll(); model.checkPendingAccountSelection() }
             guard !partial else {
                 notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
-                return nil
+                return .incomplete
             }
-            notice = String(localized: "Aktualisiert · Endziffern ") + String(number.suffix(4)) + " · " + (payload["currency"] as? String ?? "EUR") + " · " + String(summary.transactionsImported) + String(localized: " neue Buchungen")
+            notice = String(localized: "Aktualisiert · Endziffern ") + String(number.suffix(4)) + " · " + (payload["currency"] as? String ?? "EUR") + " · " + String(localized: "\(Int(summary.transactionsImported)) neue Buchungen")
             if product != "depot", payload["product"] as? String == "cash", (payload["rows"] as? [[String]])?.isEmpty == true {
                 emptyPeriods += 1
                 notice += String(localized: " · Keine Umsätze im Zeitraum")
             }
             let kind = payload["product"] as? String ?? "cash"
             let currency = payload["currency"] as? String ?? "EUR"
-            return currency == "EUR" ? "\(kind):\(number)" : "cash:\(currency):\(number)"
+            return .stored(currency == "EUR" ? "\(kind):\(number)" : "cash:\(currency):\(number)")
         } catch {
-            guard model.isCurrent(pin), session.permitted else { return nil }
+            guard model.isCurrent(pin), session.permitted else { return .incomplete }
             notice = String(localized: "N03 · Übernahme nicht bestätigt. Bitte Konto, Datumsformat und Salden prüfen.")
-            return nil
+            return .incomplete
         }
     }
 
@@ -1554,6 +1579,10 @@ struct DABImportSheet: View {
     private var panel: some View {
         VStack {
             Text("DAB BNP Paribas · b2b.dab-bank.de")
+            if let connection {
+                Text(verbatim: connection.loginName.isEmpty ? connection.displayName : connection.loginName)
+                    .appFont(.headline).sensitive()
+            }
             if compact {
                 Text("Warte auf die Freigabe im SecurePlus-Fenster …").appFont(.headline)
             } else {
@@ -1622,10 +1651,10 @@ struct DABImportSheet: View {
                 Button("Depotvorschau prüfen") { session.readDepot() }
                     .disabled(session.reading)
                 if connection != nil {
-                    Button("Alle synchronisieren") { syncAll() }
+                    Button("Alle synchronisieren") { manualSelectionOnly = false; confirmManual = true }
                         .disabled(saving || session.reading)
                         .buttonStyle(.borderedProminent)
-                    Button("Auswahl synchronisieren") { syncVisible() }
+                    Button("Auswahl synchronisieren") { manualSelectionOnly = true; confirmManual = true }
                         .disabled(saving || session.reading)
                 } else {
                 Button("Sichtbare Umsätze prüfen") {
@@ -1647,6 +1676,15 @@ struct DABImportSheet: View {
             }
         }.padding().frame(minWidth: 900, minHeight: 620)
         .interactiveDismissDisabled(saving)
+        .confirmationDialog("DAB-Zugang bestätigen", isPresented: $confirmManual, titleVisibility: .visible) {
+            Button("Zugang bestätigen und abrufen") {
+                if manualSelectionOnly { syncVisible() }
+                else { syncAll(manualLogin: true) }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Bitte bestätige, dass du bei der DAB den hier ausgewählten Zugang verwendest. GiroCrab kann den Bankbenutzer bei einer manuellen Anmeldung nicht automatisch prüfen.")
+        }
     }
 }
 #endif

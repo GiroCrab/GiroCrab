@@ -39,6 +39,25 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 
 Über **Rechtsklick auf das Menüleistensymbol › GiroCrab beenden** lässt sich GiroCrab auch bei geschlossenem Fenster beenden.
 
+## Seitenleiste auf dem Mac
+
+Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu sehen (`SidebarParts.swift`). Sein Menü enthält sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. Zu Beginn sind alle Häkchen an, die Konten selbst bleiben immer sichtbar.
+
+| Häkchen | Blendet aus |
+| --- | --- |
+| Neue Umsätze | „Neue Umsätze“ samt Zähler. Die Zähler an den Konten und am Dock-Symbol bleiben. |
+| Vermögen | „Vermögen“ |
+| Knöpfe und Suche bei „Konten“ | Kontenansicht, Archiv, „Neue Gruppe“, „Gruppen bearbeiten“ und das Suchfeld |
+| Zahlungen | „Geplant“, „Lastschriften“, „Abos & Verträge“ |
+| Dokumente | „Belege & Postbox“ |
+| Kategorien | „Ohne Kategorie“ und alle Kategorien |
+
+Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) öffnet dasselbe Menü, ebenso **Darstellung › Seitenleiste anpassen** in der Menüleiste. Die Dichte steht weiter auch unter **Einstellungen › Darstellung › Buchungen › Seitenleiste**.
+
+Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
+
+Auf iPhone und iPad sitzt **Seitenleiste anpassen** ebenfalls rechts in der Fußzeile. Das Menü enthält dieselben sechs Häkchen, die Kontenansicht und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. Beim Setzen der Häkchen bleibt es offen. Über **Ausgeblendete Seite öffnen** im selben Menü sind die Seiten erreichbar, deren Zeile fehlt, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
+
 ## Bankabruf und Dokumente
 
 **Banken › Erster Abruf** bestimmt, wie weit GiroCrab beim ersten Abruf eines neuen Bankzugangs zurückgeht. Die Bank kann den Zeitraum begrenzen.

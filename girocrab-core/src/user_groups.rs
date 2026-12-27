@@ -1553,12 +1553,8 @@ impl Vault {
     /// rule runs skip their bookings and they leave the overall total. The
     /// state syncs like the account's name (newest change wins).
     pub fn set_account_archived(&self, account_id: i64, archived: bool) -> Result<(), CoreError> {
-        if set_archived_inner(&*self.db()?, account_id, archived)? == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Konto {0}", &[&account_id]),
-            });
-        }
-        Ok(())
+        let db = self.db()?;
+        set_account_archived_checked(&db, account_id, archived)
     }
 
     /// Sets an account's SF Symbol (chosen by the user instead of the one
@@ -1693,6 +1689,23 @@ fn renumber(tx: &Connection, ids: &[i64]) -> CoreResult<()> {
             "UPDATE accounts SET user_sort_order = ?2, placement_ms = ?3 WHERE id = ?1",
             params![id, i as i64, now],
         )?;
+    }
+    Ok(())
+}
+
+/// The user-facing archive check on an already held connection or transaction.
+pub(crate) fn set_account_archived_checked(
+    conn: &Connection,
+    account_id: i64,
+    archived: bool,
+) -> CoreResult<()> {
+    if !archived {
+        crate::connectors::dab::check_archived_restore(conn, account_id)?;
+    }
+    if set_archived_inner(conn, account_id, archived)? == 0 {
+        return Err(CoreError::NotFound {
+            what: trf("Konto {0}", &[&account_id]),
+        });
     }
     Ok(())
 }

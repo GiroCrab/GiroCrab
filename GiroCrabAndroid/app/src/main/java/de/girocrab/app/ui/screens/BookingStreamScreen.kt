@@ -260,9 +260,9 @@ fun BookingStreamScreen(
                 onBackToAccounts = onBackToAccounts,
             )
         }
-        // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
-        // BookingsPaging: saying so is the point, because a silently cut list looks like the
-        // vault holds no more than this.
+        // Keyset paging reads every page at unlock (#1429, 3.3). A mismatch can still happen if
+        // the core's count moved during the read; saying so is the point, because a silently cut
+        // list looks like the vault holds no more than this.
         if (data.bookingsTotal > data.bookings.size) {
             item {
                 Surface(

@@ -4,7 +4,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Serialises as the plain string, for connector state that is persisted in the
 /// encrypted vault.
@@ -22,6 +22,23 @@ impl SecretString {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+}
+
+/// `key` in hex between `before` and `after`: SQLCipher's raw key syntax `x'…'`, alone
+/// or inside a `PRAGMA`. Written digit by digit into a buffer that never grows;
+/// `format!` with `hex::encode` leaves unwiped copies of the key behind.
+pub(crate) fn raw_key_sql(before: &str, key: &[u8], after: &str) -> Zeroizing<String> {
+    let mut sql = Zeroizing::new(String::with_capacity(
+        before.len() + key.len() * 2 + after.len(),
+    ));
+    sql.push_str(before);
+    for byte in key {
+        for nibble in [byte >> 4, byte & 0x0f] {
+            sql.push(char::from(b"0123456789abcdef"[usize::from(nibble)]));
+        }
+    }
+    sql.push_str(after);
+    sql
 }
 
 impl std::fmt::Debug for SecretString {
@@ -153,6 +170,17 @@ impl SecretBytes {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn raw_key_sql_writes_the_key_once_into_a_buffer_that_never_grows() {
+        let key: Vec<u8> = (0..32).map(|i| i * 8 + 7).collect();
+        for (before, after) in [("x'", "'"), ("PRAGMA key = \"x'", "'\";")] {
+            let sql = raw_key_sql(before, &key, after);
+            assert_eq!(*sql, format!("{before}{}{after}", hex::encode(&key)));
+            // A grown buffer leaves the old one, with part of the key, unwiped.
+            assert_eq!(sql.capacity(), String::with_capacity(sql.len()).capacity());
+        }
+    }
 
     #[test]
     fn secret_json_round_trips_and_hides_its_text() {

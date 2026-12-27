@@ -814,3 +814,65 @@ fn set_splits_validates_params_and_hides_unshared_bookings() {
         "invalid_params"
     );
 }
+
+#[test]
+fn explicit_part_tags_require_both_permissions_and_replace_atomically() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    share(&v, &[giro], true);
+    let (id, _, _) = uncategorized(&v, giro);
+    ok(
+        &v,
+        "set_tags",
+        json!({"transaction_ids":[id], "add":["Reise123"]}),
+    );
+    let before = booking(&v, id);
+    let amount = before["amount_cents"].as_i64().unwrap();
+    let mut request = json!({"transaction_id": id, "parts":[
+        {"amount_cents": amount/2, "tags":[]},
+        {"amount_cents": amount-amount/2, "tags":["reise123","Reise123"]}
+    ]});
+    let allow = |edits| {
+        v.set_local_api_scope(ShareScope {
+            enabled: true,
+            account_ids: vec![giro],
+            allow_split_edits: true,
+            allow_edits: edits,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    assert_eq!(err_code(&v, "set_splits", request.clone()), "read_only");
+    allow(false);
+    assert_eq!(err_code(&v, "set_splits", request.clone()), "read_only");
+    allow(true);
+    // Simulate inconsistent legacy data. Never choose an arbitrary matching tag.
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO tags(uuid, name) VALUES ('first-tag', 'Bus'), ('second-tag', 'BUS')",
+            [],
+        )
+        .unwrap();
+    let tags_before = ok(&v, "tags", Value::Null);
+    for invalid in [Value::Null, json!(["missing-tag"]), json!(["bus"])] {
+        let mut bad = request.clone();
+        bad["parts"][1]["tags"] = invalid;
+        assert_eq!(err_code(&v, "set_splits", bad), "invalid_params");
+        assert_eq!(booking(&v, id), before);
+        assert_eq!(ok(&v, "tags", Value::Null), tags_before);
+    }
+    let split = ok(&v, "set_splits", request.clone());
+    assert_eq!(split["parts"][0]["tags"], json!([]));
+    assert_eq!(split["parts"][1]["tags"], json!(["Reise123"]));
+    for n in 0..2 {
+        request["parts"][n]["uuid"] = split["parts"][n]["uuid"].clone();
+    }
+    request["parts"][1].as_object_mut().unwrap().remove("tags");
+    request["parts"].as_array_mut().unwrap().reverse();
+    let updated = ok(&v, "set_splits", request.clone());
+    assert_eq!(updated["parts"][0]["tags"], json!(["Reise123"]));
+    request["parts"][0]["tags"] = json!([]);
+    ok(&v, "set_splits", request);
+    assert_eq!(booking(&v, id)["tags"], json!([]));
+}

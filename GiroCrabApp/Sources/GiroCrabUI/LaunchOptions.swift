@@ -22,8 +22,8 @@ import Foundation
 ///  --demo-sheet account-selection|transfer|moneymoney|moneymoney-db|moneymoney-db:categories|moneymoney-db:done|recurring|print|export|rules|palette|sidebar|
 ///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|rule-edit:<name>|icon-color|category|icon-color-category|
 ///               asset|asset-edit|asset-values|asset-quantities|mandate|collection|collection-files|mandate-select|
-///               tags|tags-accounts|tag-filter|rule-tags|position-history|price-import|stored-prices|split|sync-run|sync-run-done|
-///               delete-bookings
+///               tags|tags-accounts|tag-filter|rule-tags|position-history|price-import|stored-prices|loaded-prices|split|sync-run|sync-run-done|
+///               delete-bookings|duplicates
 ///                         (demo) open that sheet pre-filled with fictional data,
 ///                         for README / PR screenshots
 ///  --demo-settings general|appearance|banks|merchants|groups|documents|security|external|updates

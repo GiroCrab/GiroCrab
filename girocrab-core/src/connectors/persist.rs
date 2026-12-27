@@ -1270,13 +1270,14 @@ impl Stored {
 /// A booking the bank delivers again: fills bank fields an older version did
 /// not store yet (codes, SEPA references, product ids, an empty counterparty) and heals corrupted text
 /// (U+FFFD / mojibake) with the freshly decoded one. Writes only when a column
-/// changes, since most bookings of every fetch are already stored.
+/// changes, since most bookings of every fetch are already stored. True when the
+/// counterparty, purpose or booking text changed: the texts rules read.
 fn refresh_existing(
     tx: &rusqlite::Connection,
     s: &Stored,
     t: &RemoteTransaction,
     tr_transfer_reference: bool,
-) -> CoreResult<()> {
+) -> CoreResult<bool> {
     // A group is filled only while all of it is empty, so a row never mixes
     // codes or references of two deliveries.
     fn fill<'a, const N: usize>(stored: [&str; N], fresh: [&'a String; N]) -> [Option<&'a str>; N] {
@@ -1333,7 +1334,7 @@ fn refresh_existing(
         text,
     ];
     if set == [None; 9] {
-        return Ok(());
+        return Ok(false);
     }
     let [
         counterparty,
@@ -1366,7 +1367,7 @@ fn refresh_existing(
         items,
         text
     ])?;
-    Ok(())
+    Ok(counterparty.is_some() || purpose.is_some() || text.is_some())
 }
 
 /// Persists accounts, bookings and documents of one fetch (shared by bank
@@ -1395,9 +1396,11 @@ fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
 }
 
 use crate::importers::moneymoney_import::{
-    TwinOutcome, adopt_import_or_original, merge_synced_twin_or_original,
+    TwinOutcome, adopt_import_or_original, adopt_planned, merge_planned,
+    merge_synced_twin_or_original,
+    twin_plan::{Fetched, plan_twins},
 };
-use crate::sync_log::{SyncLogOutcome, SyncLogSource};
+use crate::sync_log::{KEEP_MS, MAX_BYTES, SyncLogOutcome, SyncLogSource};
 
 /// An import into a connection whose outcome will be in the Abrufprotokoll. Only
 /// [`Vault::logged_import`] makes one, and an import that stores through it cannot
@@ -1440,6 +1443,28 @@ impl Vault {
         connection_id: i64,
         import: impl FnOnce(&ImportRun<'_>) -> CoreResult<SyncSummary>,
     ) -> CoreResult<SyncSummary> {
+        self.logged_import_with_outcome(connection_id, import, |s| {
+            if s.warnings.is_empty() {
+                (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
+            } else {
+                (
+                    SyncLogOutcome::Partial,
+                    s.warnings.join(" / "),
+                    s.transactions_imported,
+                )
+            }
+        })
+        .0
+    }
+
+    /// Like `logged_import`, but lets a staged import choose its success outcome
+    /// and retain the exact log row for later finalisation.
+    pub(crate) fn logged_import_with_outcome<T>(
+        &self,
+        connection_id: i64,
+        import: impl FnOnce(&ImportRun<'_>) -> CoreResult<T>,
+        success: impl FnOnce(&T) -> (SyncLogOutcome, String, u32),
+    ) -> (CoreResult<T>, Option<i64>) {
         let run = ImportRun {
             vault: self,
             connection_id,
@@ -1447,30 +1472,30 @@ impl Vault {
         };
         let result = import(&run);
         let (outcome, message, imported) = match &result {
-            Ok(s) if s.warnings.is_empty() => {
-                (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
-            }
-            Ok(s) => (
-                SyncLogOutcome::Partial,
-                s.warnings.join(" / "),
-                s.transactions_imported,
-            ),
+            Ok(s) => success(s),
             // a step after storing failed: the bookings are in the vault all the same
             Err(e) => match run.stored.get() {
                 Some(imported) => (SyncLogOutcome::Partial, e.to_string(), imported),
                 None => (SyncLogOutcome::Error, e.to_string(), 0),
             },
         };
-        let _ = self.log_sync(
-            Some(connection_id),
-            SyncLogSource::Manual,
-            outcome,
-            message,
-            imported,
-        );
+        let log_id = self
+            .log_sync_at(
+                (
+                    Some(connection_id),
+                    SyncLogSource::Manual,
+                    outcome,
+                    &message,
+                    imported,
+                ),
+                crate::dates::now_ms(),
+                KEEP_MS,
+                MAX_BYTES,
+            )
+            .ok();
         // Fold the import into the main file; best effort, it is committed.
         let _ = self.checkpoint();
-        result
+        (result, log_id)
     }
 }
 
@@ -1503,6 +1528,22 @@ pub(crate) fn store_dab_fetch(
     incarnation: i64,
     data: FetchResult,
 ) -> CoreResult<SyncSummary> {
+    let _capture = vault
+        .dab_capture_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    store_dab_fetch_locked(vault, connection_id, incarnation, data)
+}
+
+/// Caller holds `dab_capture_lock`, including throughout approval replay.
+pub(super) fn store_dab_fetch_locked(
+    vault: &Vault,
+    connection_id: i64,
+    incarnation: i64,
+    data: FetchResult,
+) -> CoreResult<SyncSummary> {
+    // The banking policy may have changed while waiting for the capture lock.
+    crate::banking_gate::check_connector("dab")?;
     store_fetch_inner(
         vault,
         ConnectorKind::Dab,
@@ -1527,6 +1568,10 @@ fn store_fetch_inner(
         let documents_enabled = documents_fetch_on(&db, connection_id)?;
         if !documents_enabled {
             data.documents.clear();
+            // what is not stored is not done either: the PostBox stays due
+            data.postbox_fetched = false;
+            data.postbox_partial = false;
+            data.postbox_failed.clear();
         }
         if let Some(rules) =
             super::document_matching::rules_for_connection(&db, connection_id, kind)?
@@ -1699,7 +1744,7 @@ fn store_fetch_inner(
             let existing = match stored {
                 Some(id) => Some(id),
                 None if kind == ConnectorKind::Dab => {
-                    super::dab::adopt_exact(&tx, connection_id, &bank_name, acc)?
+                    super::dab::adopt_exact(&tx, connection_id, &bank_name, acc, None)?
                 }
                 None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
@@ -1776,7 +1821,17 @@ fn store_fetch_inner(
                         [id],
                         |r| r.get(0),
                     )?;
-                    existing = if unkeyed_capture
+                    existing = if kind == ConnectorKind::Dab && stored == Some(id) {
+                        // The canonical reference is now free. A uniquely matching
+                        // offline import takes its place without reviving the deleted row.
+                        super::dab::adopt_exact(
+                            &tx,
+                            connection_id,
+                            &bank_name,
+                            acc,
+                            Some(retired_after),
+                        )?
+                    } else if unkeyed_capture
                         && stored == Some(id)
                         && acc.kind == AccountKind::CreditCard
                         && acc.iban.is_empty()
@@ -2240,6 +2295,10 @@ fn store_fetch_inner(
         // every booking this fetch inserted or adopted from an import (settles planned
         // payments, #1881)
         let mut inserted_ids = HashSet::new();
+        // Stored bookings that are as good as new to the rules (#2957): this fetch brings them
+        // back, gives them another text (the recipient of a comdirect direct debit comes later)
+        // or puts them in the place of a duplicate.
+        let mut renewed_ids = HashSet::new();
         // FinTS holds this fetch stored for the first time (#3056)
         let mut new_holds: Vec<NewHold> = Vec::new();
         let mut changed_document_ids = HashSet::new();
@@ -2276,6 +2335,36 @@ fn store_fetch_inner(
                 &fetched,
                 &mt940_accounts,
             )?;
+            // Equal amounts that compete for imported rows are matched together (#2884).
+            let transfer_reference = |t: &RemoteTransaction| {
+                kind == ConnectorKind::TradeRepublic
+                    && t.account_ref == "tr:cash"
+                    && super::trade_republic::is_transfer_status(&t.booking_text)
+                    && !t.purpose.is_empty()
+                    && t.purpose != t.booking_text
+                    && crate::text::is_clean(&t.purpose)
+            };
+            let planned_twins = plan_twins(
+                &tx,
+                data.transactions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, booking)| {
+                        let id = &booking.external_id;
+                        let renamed = switched.get(&index);
+                        // holds, and a booking whose camt row stays, take no imported row
+                        let out = id.starts_with("pending-")
+                            || super::advanzia::is_advanzia_hold(id)
+                            || renamed.is_some_and(|(_, old)| old.starts_with(CAMT_ID_PREFIX));
+                        (!out).then_some(Fetched {
+                            index,
+                            account: *account_ids.get(&booking.account_ref)?,
+                            booking,
+                            renamed: renamed.map(|(row, _)| *row),
+                            keeps_edited_text: transfer_reference(booking),
+                        })
+                    }),
+            )?;
             let observed_ms = crate::dates::now_ms();
             for (i, t) in data.transactions.iter().enumerate() {
                 let Some(acc_id) = account_ids.get(&t.account_ref) else {
@@ -2309,6 +2398,10 @@ fn store_fetch_inner(
                 let advanzia_hold = kind == ConnectorKind::Advanzia
                     && is_advanzia_hold
                     && !data.holds_incomplete.contains(&t.account_ref);
+                let plan = match planned_twins.get(&i) {
+                    Some(p) if p.holds(&tx)? => Some(p),
+                    _ => None,
+                };
                 match stored {
                     // Known: an untouched duplicate of an imported row gives way to
                     // it, anything else is refreshed.
@@ -2329,14 +2422,18 @@ fn store_fetch_inner(
                         {
                             continue;
                         }
-                        let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
-                            && t.account_ref == "tr:cash"
-                            && super::trade_republic::is_transfer_status(&t.booking_text)
-                            && !t.purpose.is_empty()
-                            && t.purpose != t.booking_text
-                            && crate::text::is_clean(&t.purpose);
+                        if stored.deleted {
+                            renewed_ids.insert(stored.id);
+                        }
+                        let tr_transfer_reference = transfer_reference(t);
                         let mut merged = false;
-                        if !(hold || (tr_transfer_reference && stored.text_ms != 0)) {
+                        let plan = plan.filter(|p| p.stored == Some(stored.id));
+                        let may_merge = !(hold || (tr_transfer_reference && stored.text_ms != 0));
+                        if let Some(plan) = plan {
+                            if may_merge && let Some(import) = plan.import {
+                                merged = merge_planned(&tx, stored.id, import)?;
+                            }
+                        } else if may_merge {
                             for date in match_days(t) {
                                 match merge_synced_twin_or_original(
                                     &tx,
@@ -2357,16 +2454,29 @@ fn store_fetch_inner(
                             }
                         }
                         if !merged {
-                            refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
+                            if refresh_existing(&tx, &stored, t, tr_transfer_reference)? {
+                                renewed_ids.insert(stored.id);
+                            }
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
+                            // the duplicate took its rule result with it
+                            if let Some(kept) = Stored::read(&tx, *acc_id, &t.external_id)? {
+                                renewed_ids.insert(kept.id);
+                            }
                         }
                     }
                     // New: adopt the row imported from MoneyMoney (keeps category +
                     // note), else insert it.
                     None => {
                         let mut adopted = false;
-                        if !hold {
+                        let plan = plan.filter(|p| p.stored.is_none());
+                        // holds are never planned
+                        if let Some(plan) = plan {
+                            if let Some(import) = plan.import {
+                                adopt_planned(&tx, import, t)?;
+                                adopted = true;
+                            }
+                        } else if !hold {
                             for date in match_days(t) {
                                 match adopt_import_or_original(
                                     &tx,
@@ -2454,11 +2564,16 @@ fn store_fetch_inner(
                 if t.booking_text
                     .starts_with(&format!("{CARD_BOOKING_TEXT}{CARD_SEPARATOR}"))
                 {
-                    tx.execute(
-                        "UPDATE transactions SET booking_text = ?1
-                          WHERE account_id = ?2 AND external_id = ?3 AND booking_text = ?4",
-                        params![t.booking_text, acc_id, t.external_id, CARD_BOOKING_TEXT],
-                    )?;
+                    let named: Option<i64> = tx
+                        .query_row(
+                            "UPDATE transactions SET booking_text = ?1
+                              WHERE account_id = ?2 AND external_id = ?3 AND booking_text = ?4
+                              RETURNING id",
+                            params![t.booking_text, acc_id, t.external_id, CARD_BOOKING_TEXT],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    renewed_ids.extend(named);
                 }
             }
         }
@@ -2468,7 +2583,9 @@ fn store_fetch_inner(
             ConnectorKind::FordMoney | ConnectorKind::OpelDirektbank
         ) {
             for id in account_ids.values() {
-                crate::importers::moneymoney_import::merge_synced_tax_twins(&tx, *id)?;
+                renewed_ids.extend(crate::importers::moneymoney_import::merge_synced_tax_twins(
+                    &tx, *id,
+                )?);
             }
         }
         // Securities transactions (#314): beside the cash bookings, then matched to them.
@@ -2723,6 +2840,7 @@ fn store_fetch_inner(
         }
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
+        let mut same_file = 0u32;
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2795,8 +2913,13 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
+            let stored_already = match acc_id {
+                Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
+                None => false,
+            };
+            same_file += u32::from(stored_already);
             // without bytes (download failed) only a stored copy gets its account
-            let added = if d.bytes.is_empty() {
+            let added = if d.bytes.is_empty() || stored_already {
                 Ok(None)
             } else {
                 crate::documents::insert_delivered_doc(
@@ -2823,7 +2946,8 @@ fn store_fetch_inner(
                 (Ok(Some(_)), _)
                     if d.source_url.starts_with("comdirect:postbox:")
                         || d.source_url
-                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX) =>
+                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
+                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -2845,8 +2969,28 @@ fn store_fetch_inner(
                 _ => {}
             }
         }
-        let postbox_documents = data.postbox_fetched.then_some(postbox_added);
-        if data.postbox_fetched {
+        if data
+            .documents
+            .iter()
+            .any(|d| d.source_url.starts_with(fints::mailbox::SOURCE_PREFIX))
+        {
+            crate::depot_debug::log(&format!(
+                "mailbox: stored={documents_stored} of {} same_file={same_file}",
+                data.documents.len()
+            ));
+        }
+        // listed, even when single documents did not come (those are in the warnings)
+        let postbox_listed =
+            data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
+        let postbox_documents = postbox_listed.then_some(postbox_added);
+        if postbox_listed
+            && Vault::postbox_done(
+                &tx,
+                connection_id,
+                &data.postbox_failed,
+                data.postbox_partial,
+            )?
+        {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2905,6 +3049,8 @@ fn store_fetch_inner(
                 observed_ms,
             )?;
         }
+        // after the positions of this fetch are on record: they tell which depot was paid
+        super::derive_activities(&tx, connection_id, kind)?;
         // Repeated deliveries alone cannot re-create a link that the user removed.
         if let Some(rules) = match_rules
             && (!changed_document_ids.is_empty() || !new_booking_ids.is_empty())
@@ -2923,9 +3069,13 @@ fn store_fetch_inner(
         if kind == ConnectorKind::TradeRepublic
             && let Some(&cash_id) = account_ids.get("tr:cash")
         {
-            imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+            let credits = super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+            imported += credits.len() as u32;
+            inserted_ids.extend(credits);
         }
-        let categorized = Vault::apply_rules_inner(&tx, true)?;
+        // any other stored booking keeps its category, or none (#2957)
+        inserted_ids.extend(renewed_ids);
+        let categorized = Vault::apply_rules_to_new(&tx, &inserted_ids)?;
         if let Some(state) = &mut data.state {
             fints::drop_tan_medium_emptied_meanwhile(
                 &tx,
@@ -3033,6 +3183,15 @@ fn store_fetch_inner(
         }
         Ok(SyncSummary {
             accounts_updated,
+            accounts_excluded: data
+                .accounts
+                .iter()
+                .filter(|a| {
+                    archived_ids.contains_key(&a.external_ref)
+                        || (blocked_refs.contains(&a.external_ref)
+                            && !pending_refs.contains(&a.external_ref))
+                })
+                .count() as u32,
             transactions_imported: imported,
             transactions_categorized: categorized,
             transactions_skipped_archived: skipped_archived,
@@ -3164,6 +3323,16 @@ pub(crate) fn postbox_last_key(connection_id: i64) -> String {
     format!("comdirect.postbox.last.{connection_id}")
 }
 
+/// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
+fn postbox_failed_key(connection_id: i64) -> String {
+    format!("comdirect.postbox.failed.{connection_id}")
+}
+
+/// So many fetches wait for a PostBox document that does not download. After that the
+/// PostBox counts as fetched without it: otherwise it stayed due forever, and every
+/// fetch asked for another approval.
+pub(super) const POSTBOX_TRIES: u32 = 3;
+
 /// Days between two PostBox fetches during regular syncs: each needs its own
 /// approval in the photoTAN app.
 const POSTBOX_DAYS: i64 = 7;
@@ -3272,7 +3441,8 @@ impl Vault {
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
     /// comdirect FinTS login (#838). Needs the API's client id and secret.
     /// For a Consorsbank FinTS login it switches the Online-Archiv (#1024),
-    /// which logs in with the login's own account number and PIN.
+    /// which logs in with the login's own account number and PIN, and for an ING
+    /// FinTS login the Post-Box of the online banking (#1465, access number and PIN).
     pub fn set_comdirect_postbox(
         &self,
         connection_id: i64,
@@ -3281,8 +3451,12 @@ impl Vault {
         let db = self.db()?;
         if !enabled {
             db.execute(
-                "DELETE FROM settings WHERE key IN (?1, ?2)",
-                params![postbox_key(connection_id), postbox_last_key(connection_id)],
+                "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+                params![
+                    postbox_key(connection_id),
+                    postbox_last_key(connection_id),
+                    postbox_failed_key(connection_id)
+                ],
             )?;
             return Ok(());
         }
@@ -3296,7 +3470,7 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) {
+        if is_consorsbank_fints(&key) || is_ing_fints(&key) {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -3691,10 +3865,20 @@ impl Vault {
             for key in [
                 format!("fints.tan_medium.{connection_id}"),
                 fints::tan_function_key(connection_id),
+                fints::customer_id_key(connection_id),
             ] {
                 if let Some(v) = Vault::setting_inner(&db, &key)?
                     && !v.trim().is_empty()
                 {
+                    if key == fints::customer_id_key(connection_id) {
+                        let mut used = self
+                            .used_customer_ids
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if !used.iter().any(|(c, id)| *c == connection_id && **id == v) {
+                            used.push((connection_id, zeroize::Zeroizing::new(v.clone())));
+                        }
+                    }
                     settings.insert(key, SecretString::new(v));
                 }
             }
@@ -3824,9 +4008,16 @@ impl Vault {
         }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
-                connector = Box::new(super::comdirect_postbox::FintsWithPostbox::new(
-                    connector, since,
-                ));
+                let known = self.comdirect_known_documents()?;
+                let stored_bytes = self.comdirect_unassigned_bytes()?;
+                connector = Box::new(
+                    super::comdirect_postbox::FintsWithPostbox::with_comdirect_known(
+                        connector,
+                        since,
+                        known,
+                        stored_bytes,
+                    ),
+                );
             }
         } else if !demo
             && is_consorsbank_fints(&key_str)
@@ -3836,6 +4027,16 @@ impl Vault {
             connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
                 connector,
                 Box::new(super::consorsbank_archive::ConsorsbankArchive::new(known)),
+                since,
+            ));
+        } else if !demo
+            && is_ing_fints(&key_str)
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let known = self.ing_known_documents()?;
+            connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
+                connector,
+                Box::new(super::ing_postbox::IngPostbox::new(known)),
                 since,
             ));
         }
@@ -3900,6 +4101,11 @@ fn is_consorsbank_fints(key: &str) -> bool {
     ConnectorKind::fints_blz(key) == Some("76030080")
 }
 
+/// Is `key` an ING login via FinTS (Post-Box of the online banking, #1465)?
+fn is_ing_fints(key: &str) -> bool {
+    ConnectorKind::fints_blz(key) == Some(super::ing_postbox::ING_BLZ)
+}
+
 impl Vault {
     /// Stable ids (`_id<n>` of the bank's file name) of the Consorsbank
     /// archive documents already stored for this login: fetched before, or
@@ -3955,6 +4161,105 @@ impl Vault {
         Ok(out)
     }
 
+    /// Counts another try for each document in `failed` and tells whether the PostBox is
+    /// done, i.e. no document is worth waiting for: a copy is stored already, or it
+    /// failed [`POSTBOX_TRIES`] times. A `partial` listing is never done, and the tries of
+    /// documents it may have left out are kept.
+    fn postbox_done(
+        db: &rusqlite::Connection,
+        connection_id: i64,
+        failed: &[String],
+        partial: bool,
+    ) -> CoreResult<bool> {
+        let key = postbox_failed_key(connection_id);
+        let before: HashMap<String, u32> = Vault::setting_inner(db, &key)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut tries: HashMap<&str, u32> = HashMap::new();
+        let left_out = before.keys().filter(|url| partial && !failed.contains(url));
+        for url in failed.iter().chain(left_out) {
+            let stored: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
+                [url],
+                |r| r.get(0),
+            )?;
+            if !stored {
+                let now = u32::from(failed.contains(url));
+                tries.insert(
+                    url,
+                    before.get(url).copied().unwrap_or(0).saturating_add(now),
+                );
+            }
+        }
+        if tries.is_empty() {
+            db.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+            return Ok(!partial);
+        }
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, serde_json::json!(tries).to_string()],
+        )?;
+        Ok(!partial && tries.values().all(|n| *n >= POSTBOX_TRIES))
+    }
+
+    /// Keys of the ING Post-Box documents already stored (from `source_url`,
+    /// #1465). They are not downloaded again, which would mark them read.
+    /// A joint account's document is the same in every owner's login, so the
+    /// keys of all logins count.
+    pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::ing_postbox::SOURCE_PREFIX;
+        // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
+    }
+
+    /// `source_url` of the comdirect PostBox documents already stored.
+    /// A failed download that keeps the time window open must not download them
+    /// again; their stubs still let a stored copy receive its account.
+    pub(crate) fn comdirect_known_documents(
+        &self,
+    ) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Stored PDF bytes of comdirect PostBox documents without an account or
+    /// booking: used to identify their account without downloading them again.
+    pub(crate) fn comdirect_unassigned_bytes(&self) -> CoreResult<HashMap<String, Vec<u8>>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url, pdf_bytes FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
+                AND account_id IS NULL AND booking_id IS NULL",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
     pub(crate) fn consorsbank_known_documents(
         &self,
         connection_id: i64,
@@ -3996,6 +4301,13 @@ pub(crate) fn postbox_window(
     }
 }
 
+/// The apps' recipient and purpose fields take line breaks, SEPA texts are one line:
+/// breaks become spaces.
+pub(super) fn one_line_text(text: &str) -> String {
+    let joined = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    joined.trim().to_string()
+}
+
 #[uniffi::export]
 impl Vault {
     /// Prepares a SEPA transfer from a FinTS account. `secret` = PIN (empty =
@@ -4026,10 +4338,12 @@ impl Vault {
         {
             return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
         }
-        if request.recipient_name.trim().is_empty() {
+        let name = one_line_text(&request.recipient_name);
+        if name.is_empty() {
             return Err(CoreError::invalid(tr("Der Empfängername fehlt.")));
         }
-        if request.purpose.chars().count() > 140 {
+        let purpose = one_line_text(&request.purpose);
+        if purpose.chars().count() > 140 {
             return Err(CoreError::invalid(tr(
                 "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
             )));
@@ -4069,14 +4383,14 @@ impl Vault {
         let job = TransferJob {
             source_iban: iban,
             source_owner: owner,
-            recipient_name: request.recipient_name.trim().to_string(),
+            recipient_name: name,
             recipient_iban: normalize_iban(&request.recipient_iban),
             recipient_bic: request
                 .recipient_bic
                 .filter(|b| !b.trim().is_empty())
                 .map(|b| normalize_iban(&b)),
             amount_cents: request.amount_cents,
-            purpose: request.purpose.trim().to_string(),
+            purpose,
             instant: request.instant,
             execution_date: exec_date,
             end_to_end_id: new_end_to_end_id(),
@@ -4107,7 +4421,7 @@ impl Vault {
         let mut payments = Vec::with_capacity(request.payments.len());
         for (i, p) in request.payments.iter().enumerate() {
             let payment = sepa::BatchPayment {
-                name: p.name.trim().to_string(),
+                name: one_line_text(&p.name),
                 iban: normalize_iban(&p.iban),
                 bic: p
                     .bic
@@ -4116,7 +4430,7 @@ impl Vault {
                     .filter(|b| !b.is_empty())
                     .map(normalize_iban),
                 amount_cents: p.amount_cents,
-                purpose: p.purpose.trim().to_string(),
+                purpose: one_line_text(&p.purpose),
                 end_to_end_id: new_end_to_end_id(),
             };
             sepa::validate_batch_payment(i + 1, &payment)?;
@@ -4225,13 +4539,13 @@ impl Vault {
         }
         let order = match request.action {
             Action::Create | Action::Change => {
-                let name = request.recipient_name.trim().to_string();
+                let name = one_line_text(&request.recipient_name);
                 if name.is_empty() || name.chars().count() > 70 {
                     return Err(CoreError::invalid(tr(
                         "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
                     )));
                 }
-                let purpose = request.purpose.trim().to_string();
+                let purpose = one_line_text(&request.purpose);
                 if purpose.chars().count() > 140 {
                     return Err(CoreError::invalid(tr(
                         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
@@ -4402,7 +4716,7 @@ impl Vault {
             )));
         }
         // the id of an order read from the bank is made up here, not the bank's
-        let end_to_end_id = if stored_e2e.starts_with("bank-") {
+        let end_to_end_id = if crate::planned::is_made_up(&stored_e2e) {
             String::new()
         } else {
             stored_e2e
@@ -4455,13 +4769,13 @@ impl Vault {
                 {
                     return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
                 }
-                let name = request.recipient_name.trim().to_string();
+                let name = one_line_text(&request.recipient_name);
                 if name.is_empty() || name.chars().count() > 70 {
                     return Err(CoreError::invalid(tr(
                         "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
                     )));
                 }
-                let purpose = request.purpose.trim().to_string();
+                let purpose = one_line_text(&request.purpose);
                 if purpose.chars().count() > 140 {
                     return Err(CoreError::invalid(tr(
                         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",

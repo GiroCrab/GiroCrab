@@ -38,7 +38,7 @@ struct PlannedPaymentsView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, ViewLayout.listInset)
                         .padding(.bottom, 18)
                     }
                     // Keyboard like the booking list: ↑/↓ move the selection, which
@@ -92,7 +92,7 @@ struct PlannedPaymentsView: View {
             #if os(iOS)
             Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind.")
                 .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, ViewLayout.controlInset)
             #endif
             let filterLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -121,7 +121,7 @@ struct PlannedPaymentsView: View {
                 newStandingOrderButton
                 #endif
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, ViewLayout.controlInset)
         }
     }
 
@@ -160,7 +160,7 @@ struct PlannedPaymentsView: View {
                     .foregroundStyle(sum > 0 ? Theme.inflow : Theme.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ViewLayout.listHeadingPadding)
             .padding(.vertical, 10)
             Rectangle().fill(Theme.border).frame(height: 1)
         }
@@ -239,7 +239,7 @@ private struct PlannedRow: View {
                 HStack(spacing: 12) {
                     row.icon(p.kindSymbol)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(p.counterparty).appFont(.body, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
+                        Text(p.counterparty).appFont(.body, weight: ViewLayout.rowTitleWeight).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
                         Text(p.purpose.isEmpty ? account : "\(p.purpose) · \(account)")
                             .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
                         Text(p.kindText).appFont(.caption).foregroundStyle(RowText.tertiary)
@@ -252,7 +252,7 @@ private struct PlannedRow: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ViewLayout.listRowPadding)
             .padding(.vertical, 5)
             .modifier(row)
             .contentShape(Rectangle())

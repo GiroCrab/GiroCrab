@@ -277,7 +277,7 @@ struct HelpView: View {
                 Section {
                     ForEach(HelpCatalog.shortcuts, id: \.keys) { s in
                         LabeledContent {
-                            Text(verbatim: s.keys).appFont(.body, design: .monospaced)
+                            Text(verbatim: s.keys).appFont(.body)
                         } label: {
                             Text(verbatim: language == "en" ? s.en : s.de)
                         }

@@ -133,6 +133,9 @@ fn tools_are_listed_with_object_schemas_and_only_four_write() {
             assert_eq!(t["annotations"]["idempotentHint"], true);
         }
         if split_edit {
+            let tags = &t["inputSchema"]["properties"]["parts"]["items"]["properties"]["tags"];
+            assert_eq!(tags["type"], "array");
+            assert_eq!(tags["items"]["type"], "string");
             assert_eq!(t["annotations"]["destructiveHint"], true);
             assert_eq!(t["annotations"]["idempotentHint"], false);
         }

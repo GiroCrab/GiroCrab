@@ -156,6 +156,39 @@ fn total_cents(o: &Order) -> Option<i64> {
         })
 }
 
+/// What the order cost: the grand total plus the gift card balance Amazon took
+/// off it. That balance (gift cards, refunds of earlier returns) is money;
+/// promotions and discounts are not and stay deducted. Amazon's own "Summe"
+/// row has to confirm the result. Without one, only "Gesamtsumme" / "Grand
+/// Total" are known to come after the deduction. Otherwise the total stands.
+fn order_cents(o: &Order) -> Option<i64> {
+    let total = total_cents(o)?;
+    let last = |labels: &[&str]| {
+        o.rows.iter().rev().find(|r| {
+            let label = r.label.trim().trim_end_matches(':').trim_end();
+            labels.contains(&label.to_lowercase().as_str())
+        })
+    };
+    let balance = last(&[
+        "geschenkgutschein",
+        "geschenkgutscheine",
+        "geschenkgutschein(e)",
+        "gift card amount",
+    ])
+    // only a deduction: a positive amount is a gift card that was bought
+    .filter(|r| r.value.contains(['-', '\u{2212}']))
+    .and_then(|r| price_cents(&r.value));
+    let Some(balance) = balance else {
+        return Some(total);
+    };
+    let value = total + balance.abs();
+    let confirmed = match last(&["summe"]).and_then(|r| price_cents(&r.value)) {
+        Some(sum) => sum == value,
+        None => last(&["gesamtsumme", "grand total"]).is_some(),
+    };
+    Some(if confirmed { value } else { total })
+}
+
 /// ASINs of the items that appear in the purpose (same filter, same order),
 /// comma separated; "" if none is known. Only plain ASINs are kept.
 fn item_refs(o: &Order) -> String {
@@ -215,7 +248,7 @@ pub fn bookings(orders: &[Order]) -> Vec<Booking> {
         }
         let purpose = purpose(o);
         // 0,00 € orders (Audible credits, fully promo-covered) stay visible as 0 € bookings
-        if let Some(total) = total_cents(o).filter(|t| *t >= 0) {
+        if let Some(total) = order_cents(o).filter(|t| *t >= 0) {
             out.push(Booking {
                 id: format!("amazon:{code}"),
                 date: date.clone(),
@@ -606,6 +639,129 @@ mod tests {
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].cents, 0);
         assert!(b[0].purpose.contains("Hörbuch"));
+    }
+
+    /// Order summary of amazon.de with a gift card row, as `bookings` cents.
+    fn summary_cents(rows: &[(&str, &str)]) -> Vec<i64> {
+        let rows = rows
+            .iter()
+            .map(|&(label, value)| Row {
+                label: label.into(),
+                value: value.into(),
+                bold: false,
+            })
+            .collect();
+        let o = Order {
+            code: "302-1".into(),
+            date: "1. Mai 2025".into(),
+            rows,
+            ..Default::default()
+        };
+        bookings(&[o]).iter().map(|b| b.cents).collect()
+    }
+
+    #[test]
+    fn order_paid_with_gift_card_balance_keeps_its_value() {
+        let full = [
+            ("Zwischensumme:", "40,00 €"),
+            ("Verpackung & Versand:", "0,00 €"),
+            ("Gesamt vor USt.:", "40,00 €"),
+            ("Geschätzte USt.:", "7,60 €"),
+            ("Summe:", "47,60 €"),
+            ("Geschenkgutschein(e):", "-47,60 €"),
+            ("Gesamtsumme:", "0,00 €"),
+        ];
+        assert_eq!(summary_cents(&full), [-4760]);
+        // the rest was paid by card; the page may use a real minus sign
+        let part = [
+            ("Summe:", "47,60 €"),
+            ("Geschenkgutschein(e):", "\u{2212}20,00 €"),
+            ("Gesamtsumme:", "27,60 €"),
+        ];
+        assert_eq!(summary_cents(&part), [-4760]);
+        let english = [("Gift Card Amount:", "-€20.00"), ("Grand Total:", "€27.60")];
+        assert_eq!(summary_cents(&english), [-4760]);
+    }
+
+    #[test]
+    fn return_of_an_order_paid_with_gift_card_balance_nets_out() {
+        let order = |refund| {
+            summary_cents(&[
+                ("Summe:", "47,60 €"),
+                ("Geschenkgutschein(e):", "-47,60 €"),
+                ("Gesamtsumme:", "0,00 €"),
+                ("Summe der Erstattung", refund),
+            ])
+        };
+        assert_eq!(order("47,60 €"), [-4760, 4760]);
+        assert_eq!(order("10,00 €"), [-4760, 1000]);
+    }
+
+    #[test]
+    fn discounts_and_unclear_rows_do_not_raise_the_total() {
+        for label in [
+            "Aktionsgutschein:",
+            "Gutschein eingelöst:",
+            "Rabatt:",
+            "Geschenkverpackung:",
+            "Gift Wrap:",
+            "Promotion Applied:",
+        ] {
+            let rows = [(label, "-5,00 €"), ("Gesamtsumme:", "0,00 €")];
+            assert_eq!(summary_cents(&rows), [0], "{label}");
+        }
+        // a gift card that was bought, not redeemed
+        let bought = [
+            ("Geschenkgutschein:", "25,00 €"),
+            ("Gesamtsumme:", "25,00 €"),
+        ];
+        assert_eq!(summary_cents(&bought), [-2500]);
+        // "Summe" contradicts the sum: the total stays as Amazon shows it
+        let odd = [
+            ("Summe:", "30,00 €"),
+            ("Geschenkgutschein(e):", "-20,00 €"),
+            ("Gesamtsumme:", "5,00 €"),
+        ];
+        assert_eq!(summary_cents(&odd), [-500]);
+        // digital orders: unknown whether this total is before the deduction
+        let digital = [
+            ("Geschenkgutschein:", "-9,99 €"),
+            ("Gesamtbetrag für diese Bestellung:", "9,99 €"),
+        ];
+        assert_eq!(summary_cents(&digital), [-999]);
+    }
+
+    #[test]
+    fn reimport_corrects_a_stored_zero_total_paid_with_gift_card_balance() {
+        let (_dir, v, conn) = amazon_vault("girocrab-amazon-gift");
+        // stored by a version that only saw the grand total
+        let old = r#"{"orders":[{"code":"302-1","date":"1. Mai 2025","rows":[
+            {"label":"Gesamtsumme:","value":"0,00 €"}]}]}"#;
+        Arc::clone(&v)
+            .import_amazon_orders(conn, old.into())
+            .unwrap();
+        let amount_and_balance = || -> (i64, i64) {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT t.amount_cents, a.balance_cents FROM transactions t
+                       JOIN accounts a ON a.id = t.account_id",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(amount_and_balance(), (0, 0));
+        let json = r#"{"orders":[{"code":"302-1","date":"1. Mai 2025","rows":[
+            {"label":"Summe:","value":"47,60 €"},
+            {"label":"Geschenkgutschein(e):","value":"-47,60 €"},
+            {"label":"Gesamtsumme:","value":"0,00 €"}]}]}"#;
+        for _ in 0..2 {
+            Arc::clone(&v)
+                .import_amazon_orders(conn, json.into())
+                .unwrap();
+            assert_eq!(amount_and_balance(), (-4760, -4760));
+        }
     }
 
     #[test]

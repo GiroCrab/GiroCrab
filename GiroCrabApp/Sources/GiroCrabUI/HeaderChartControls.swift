@@ -2,16 +2,25 @@ import SwiftUI
 import Charts
 import GiroCrabCore
 
+extension BalanceChartStyle {
+    /// The types of a value history: nothing there to split into shares, so no pie (#4039).
+    static let historyStyles: [BalanceChartStyle] = [.line, .bars]
+
+    /// The type drawn where only `styles` are offered: a stored type that is not among them shows
+    /// as the line, without changing the app-wide setting.
+    func shown(in styles: [BalanceChartStyle]) -> BalanceChartStyle { styles.contains(self) ? self : .line }
+}
+
 /// Chart controls in the row below the header chart (#634): line, bars or pie in one group, then the
 /// bar width. The toolbar's „Diagramm“ hides the chart together with this row.
 struct HeaderChartControls<Unit: View>: View {
-    /// The types offered here: a folder of only depots has no pie (no expenses to split). A stored
-    /// type that is not offered shows as the line; the setting itself stays for the other views.
+    /// The types offered here: a folder of only depots and the value histories in Vermögen have no
+    /// pie. A stored type that is not offered shows as the line; the setting itself stays for the other views.
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
 
-    private var shownStyle: BalanceChartStyle { styles.contains(style) ? style : .line }
+    private var shownStyle: BalanceChartStyle { style.shown(in: styles) }
 
     private var shownSelection: Binding<BalanceChartStyle> {
         Binding(get: { shownStyle }, set: { style = $0 })
@@ -96,7 +105,7 @@ struct ChartStyleInlinePicker: View {
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
 
     var body: some View {
-        Picker("Darstellung", selection: Binding(get: { styles.contains(style) ? style : .line }, set: { style = $0 })) {
+        Picker("Darstellung", selection: Binding(get: { style.shown(in: styles) }, set: { style = $0 })) {
             ForEach(styles) { Text($0.title).tag($0) }
         }
         .pickerStyle(.inline)

@@ -70,6 +70,10 @@ WebLoginFlow {
     property bool accountConflict: false
     property bool openedTransactions: false
     property int stablePortalTicks: 0
+    /// Card discoveries in a row that a page load cut off.
+    property int interrupted: 0
+    /// „Erneut versuchen“ needs the page again: it did not load, or the session has ended.
+    property bool reloadOnRetry: false
     /// AdvanziaAuthentication: loading | credentials | method | sms | app | rejected | unknown
     property string authentication: "loading"
 
@@ -348,6 +352,7 @@ return 'unknown';`
             if (gen !== generation) return
             browser.runAsync(discover, {}, browser.mainWorld).then(ids => {
                 if (gen !== generation) return
+                interrupted = 0
                 if (!Array.isArray(ids)) { fail(errorMessage("SCHEMA")); done(); return }
                 const found = {}
                 for (const i of ids) { const a = account(i); if (a) found[a] = true }
@@ -376,7 +381,13 @@ return 'unknown';`
                         next()
                     }, () => { if (gen === generation) next() })
                 } else next()
-            }, () => { if (gen === generation) fail(errorMessage("SCHEMA")); done() })
+            }, reason => {
+                if (gen !== generation) return
+                // null: the page loaded again meanwhile, the next tick asks the new document
+                stablePortalTicks = 0
+                if (reason !== null || ++interrupted >= 10) fail(errorMessage("SCHEMA"))
+                done()
+            })
         })
     }
 
@@ -391,7 +402,7 @@ return 'unknown';`
         browser.runAsync(collect, { account: bank }, browser.mainWorld).then(fields => {
             if (gen !== generation) return
             if (!fields || typeof fields !== "object") { fail(errorMessage("SCHEMA")); return }
-            if (typeof fields.error === "string") { fail(errorMessage(fields.error)); return }
+            if (typeof fields.error === "string") { reloadOnRetry = fields.error === "AUTH"; fail(errorMessage(fields.error)); return }
             if (!Array.isArray(fields.bodies) || typeof fields.balance !== "string") { fail(errorMessage("SCHEMA")); return }
             const selected = !profile.has_account && target > 0 ? target : null
             // coreAsync, not corePromise: the rejection keeps the error kind (InvalidInput: the core's own text)
@@ -465,19 +476,27 @@ return 'unknown';`
             close(true)
         })
     }
+    function pageFailed() {
+        if (phase !== "signingIn") return
+        generation++   // a poll of the page before is void
+        ticking = false
+        reloadOnRetry = true
+        fail(qsTr("Die Advanzia-Seite ist nicht erreichbar. Bitte die Internetverbindung prüfen und den Abruf erneut versuchen."))
+    }
     function fail(message) {
         phase = "failed"; error = message; ready = false
         if (automatic === "running") automatic = "failed"
     }
-    /// „Erneut versuchen“ (AdvanziaWorkflow.restart): a fresh attempt on the same page.
+    /// „Erneut versuchen“ (AdvanziaWorkflow.restart): a fresh attempt, on the same page if it still works.
     function retry() {
         generation++
         ticking = false
         error = ""; notice = ""
-        accountConflict = false; accountID = ""; stablePortalTicks = 0; openedTransactions = false; ready = false
+        accountConflict = false; accountID = ""; stablePortalTicks = 0; interrupted = 0; openedTransactions = false; ready = false
         automatic = "waiting"
         phase = profile ? "signingIn" : "preparing"
         if (!profile) loadProfile()
+        if (reloadOnRetry) { reloadOnRetry = false; browser.load(startURL) }
     }
 
     function close(success) {

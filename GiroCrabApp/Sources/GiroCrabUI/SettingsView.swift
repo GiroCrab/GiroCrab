@@ -141,7 +141,6 @@ struct AppearanceSettings: View {
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
@@ -216,9 +215,6 @@ struct AppearanceSettings: View {
                     Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
-                    Toggle("Amazon Visa: Verbraucht statt Kontostand anzeigen", isOn: $showVisaUsedCredit)
-                }
             } header: { Text("Übersicht").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()
@@ -451,7 +447,7 @@ struct BankConnectionsSettings: View {
                             monogramTile
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(c.displayName).fontWeight(.medium).sensitive()
+                            Text(c.displayName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
                             #if os(iOS)
@@ -740,6 +736,8 @@ struct SecuritySettings: View {
         }
         .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
+        // the choice is stored with the key and known only after the first unlock
+        .onChange(of: model.isUnlocked) { requireBiometrics = VaultKeyManager.shared.requireBiometrics }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
@@ -970,6 +968,9 @@ struct SyncFolderSection: View {
                         .appFont(.callout).foregroundStyle(Theme.warning)
                 }
                 if sync.location == .folder {
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
                     HStack {
                         Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                         #if os(macOS)
@@ -984,9 +985,12 @@ struct SyncFolderSection: View {
                 } else {
                     // The app's own container is invisible in iCloud Drive: a device
                     // without one (e.g. a Mac) syncs via the folder "GiroCrab" instead (#484).
-                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     Text("Nutzt ein anderes Gerät (etwa die Mac-App) den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner, damit beide denselben Tresor sehen.")
                         .appFont(.caption).foregroundStyle(.secondary)
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
+                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                 }
                 Button(sync.isSyncing ? LocalizedStringKey("Synchronisiere …") : LocalizedStringKey("Jetzt synchronisieren"), systemImage: "arrow.triangle.2.circlepath") {
                     model.syncNow()
@@ -1144,6 +1148,18 @@ struct SyncFolderSection: View {
     #endif
 }
 
+#if os(iOS)
+/// How to pick the sync folder: the picker takes folders only and greys out the vault files
+/// in it, which looks as if nothing could be chosen (#3957).
+private struct FolderPickHint: View {
+    var body: some View {
+        Text("In der Ordnerauswahl: Öffnen Sie den Ordner (meist „\(AppVariant.folderName)“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal.")
+            .appFont(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+#endif
+
 /// Fallback when the iCloud snapshot uses another key: paste the vault key
 /// copied from the first device ("Tresor-Schlüssel kopieren").
 struct KeyPasteSheet: View {
@@ -1186,6 +1202,9 @@ struct KeyPasteSheet: View {
                 }
             }
             if model.keyAdoption.offersFolderPick {
+                #if os(iOS)
+                FolderPickHint()
+                #endif
                 Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     .disabled(!valid)
             }

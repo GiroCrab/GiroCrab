@@ -7936,6 +7936,127 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
     );
 }
 
+/// Queueing and forgetting app-removed stores are single core calls on the same
+/// list the purge writes, so neither path overwrites an entry of the other.
+#[test]
+fn portal_store_removals_are_appended_and_forgotten_without_losing_others() {
+    let dir = temp_dir("portalstore_queue");
+    let v = open(&dir, "a.db");
+    let removed = || v.get_setting("web.portal_store.removed".into()).unwrap();
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    v.queue_portal_store_removal("store-b".into()).unwrap();
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    assert_eq!(removed().as_deref(), Some("store-a\nstore-b"));
+
+    v.forget_portal_store_removals(vec!["store-b".into()])
+        .unwrap();
+    assert_eq!(removed().as_deref(), Some("store-a"));
+    v.queue_portal_store_removal("store-c".into()).unwrap();
+    v.forget_portal_store_removals(vec!["store-a".into()])
+        .unwrap();
+    assert_eq!(removed().as_deref(), Some("store-c"));
+
+    v.forget_portal_store_removals(vec!["store-c".into()])
+        .unwrap();
+    assert_eq!(removed(), None, "an empty list removes the setting");
+}
+
+/// Claiming and confirming a portal store couple liveness and the mapping in one
+/// transaction: a live login keeps its UUID, a different store is queued, and a
+/// deleted login never gets a new store.
+#[test]
+fn portal_store_claim_and_confirm_stay_bound_to_the_live_login() {
+    let dir = temp_dir("portalstore_claim");
+    let v = open(&dir, "a.db");
+    let (c, _, _, _) = bank_fixture(&v);
+    let first = "11111111-1111-4111-8111-111111111111";
+    let second = "22222222-2222-4222-8222-222222222222";
+    let other = "33333333-3333-4333-8333-333333333333";
+    let store_key = format!("web.portal_store.{c}");
+    let removed = || v.get_setting("web.portal_store.removed".into()).unwrap();
+
+    assert_eq!(
+        v.claim_portal_store(c, first.into()).unwrap().as_deref(),
+        Some(first)
+    );
+    assert_eq!(
+        v.claim_portal_store(c, second.into()).unwrap().as_deref(),
+        Some(first),
+        "an existing mapping is reused"
+    );
+    assert!(v.confirm_portal_store(c, first.into()).unwrap());
+
+    // A different store for a live login is not mapped: queue it, keep the mapping.
+    assert!(!v.confirm_portal_store(c, other.into()).unwrap());
+    assert_eq!(
+        v.get_setting(store_key.clone()).unwrap().as_deref(),
+        Some(first)
+    );
+    assert_eq!(removed().as_deref(), Some(other));
+
+    v.delete_bank_connection(c).unwrap();
+    assert_eq!(v.claim_portal_store(c, second.into()).unwrap(), None);
+    assert_eq!(v.get_setting(store_key.clone()).unwrap(), None);
+    // A restored/leftover mapping on a deleted login is retired instead of reused.
+    v.set_setting(store_key.clone(), first.into()).unwrap();
+    assert_eq!(v.claim_portal_store(c, second.into()).unwrap(), None);
+    assert_eq!(v.get_setting(store_key).unwrap(), None);
+    let listed = removed().unwrap_or_default();
+    assert!(listed.lines().any(|l| l == first));
+    assert!(listed.lines().any(|l| l == other));
+}
+
+#[test]
+fn dab_independent_accesses_with_same_label_stay_separate() {
+    // Includes legacy experimental rows with identical label-derived keys,
+    // and both blank and nonempty labels. A copied origin still matches.
+    for (tag, label) in [("named", "Same label"), ("blank", "")] {
+        let dir = temp_dir(&format!("dab-label-{tag}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let add = |v: &Vault, reference: &str| {
+            let db = v.db().unwrap();
+            let key = key_of_connection("dab", label, "70120400");
+            db.execute(
+                "INSERT INTO bank_connections(connector,display_name,login_name,bank_code,created_ms,sync_key,sync_origins)
+                 VALUES ('dab','DAB',?1,'70120400',1,?2,json_array(lower(hex(randomblob(16)))))",
+                params![label,key],
+            ).unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(id,name) VALUES (1,'G')",
+                [],
+            )
+            .unwrap();
+            db.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name) VALUES (?1,1,?2,?2)", params![id,reference]).unwrap();
+        };
+        add(&a, "cash:1234567890");
+        add(&b, "cash:2345678901");
+        both_ways(&a, &b);
+        let count = |v: &Vault| {
+            n(
+                v,
+                "SELECT COUNT(*) FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL",
+            )
+        };
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+        assert_eq!(
+            n(
+                &a,
+                "SELECT COUNT(DISTINCT connection_id) FROM accounts WHERE deleted_ms IS NULL"
+            ),
+            2
+        );
+        assert_eq!(
+            crate::vault::connections::deduplicate(&a.db().unwrap()).unwrap(),
+            0
+        );
+        both_ways(&a, &b);
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+    }
+}
+
 #[test]
 fn deleting_dab_login_queues_its_keychain_separately() {
     let dir = temp_dir("dab_keychain_cleanup");

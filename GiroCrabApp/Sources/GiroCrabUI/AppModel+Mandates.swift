@@ -206,7 +206,7 @@ extension AppModel {
 
     func openCollection() {
         let active = mandates.filter(\.active)
-        guard !active.isEmpty else { return }
+        guard !active.isEmpty, !orderEnding else { return }
         collectionLines = active.map {
             CollectionLine(mandate: $0, included: true,
                            amountText: $0.defaultAmountCents > 0 ? Money.plain($0.defaultAmountCents) : "",

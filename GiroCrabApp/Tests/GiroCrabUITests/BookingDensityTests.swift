@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 import SwiftUI
 #if os(macOS)
@@ -46,6 +45,32 @@ final class BookingDensityTests: XCTestCase {
         defaults.set("unknown-future-value", forKey: BookingDensity.defaultsKey)
         let fallback = AppStorage(wrappedValue: BookingDensity.standard, BookingDensity.defaultsKey, store: defaults)
         XCTAssertEqual(fallback.wrappedValue, .standard)
+    }
+
+    /// #3062: only the iPhone is tighter, and only with the default density.
+    func testOnlyThePhoneTightensTheStandardList() {
+        XCTAssertEqual(BookingDensity.standard.verticalPadding(phone: true), 2)
+        XCTAssertEqual(BookingDensity.standard.verticalPadding(phone: false), 4)
+        for density in [BookingDensity.compact, .spacious] {
+            XCTAssertEqual(density.verticalPadding(phone: true), density.verticalPadding(phone: false))
+        }
+        XCTAssertEqual(ViewLayout.dayHeaderPadding(.standard, phone: true), 3)
+        XCTAssertEqual(ViewLayout.dayHeaderPadding(.standard, phone: false), 6)
+        XCTAssertEqual(ViewLayout.dayHeaderPadding(.compact, phone: false), 3)
+    }
+
+    /// The short day header drops the weekday and abbreviates the month, in the device's locale.
+    func testShortDayHeaderDropsTheWeekday() throws {
+        let day = "2020-09-16"
+        let date = try XCTUnwrap(DateText.date(day))
+        let template = DateFormatter()
+        template.locale = .autoupdatingCurrent
+        template.setLocalizedDateFormatFromTemplate("dMMMyyyy")
+        XCTAssertEqual(DateText.dayHeader(day, short: true), template.string(from: date))
+        template.setLocalizedDateFormatFromTemplate("EEEE")
+        let weekday = template.string(from: date)
+        XCTAssertTrue(DateText.dayHeader(day).contains(weekday))
+        XCTAssertFalse(DateText.dayHeader(day, short: true).contains(weekday))
     }
 
     func testPurposeOmitsEmptyTextAndDuplicateTitle() throws {
@@ -266,9 +291,7 @@ final class BookingDensityTests: XCTestCase {
     }
 
     func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
-        let domain = testDefaultsSuite("CompactBookingBalance")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = InMemoryDefaults() // a suite on disk lost writes on CI runners
         defaults.set(BookingDensity.compact.rawValue, forKey: BookingDensity.defaultsKey)
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
@@ -419,9 +442,7 @@ final class BookingDensityTests: XCTestCase {
     /// Exercises real SwiftUI layout with narrow widths, long text and large type.
     /// Optional local QA images contain only the fictional fixture below.
     func testNarrowRowsGrowForDetailsAndLargeText() throws {
-        let domain = testDefaultsSuite("BookingDensityRendering")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = InMemoryDefaults() // a suite on disk lost writes on CI runners
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
         model.selectedBookingID = nil

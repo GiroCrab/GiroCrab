@@ -19,6 +19,32 @@ pub struct ConnectionAccountChoice {
     pub pending: bool,
     pub existing_connection: String,
 }
+
+/// Choices displayed by a draft and, for DAB, the login generation that owns them.
+#[derive(Clone, Debug, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectionAccountSelectionSnapshot {
+    pub choices: Vec<ConnectionAccountChoice>,
+    pub dab_incarnation: Option<i64>,
+    /// Restoring an archived account leaves its stored choice off.
+    pub archived_refs: Vec<String>,
+}
+
+fn dab_selection_incarnation(db: &Connection, connection_id: i64) -> CoreResult<Option<i64>> {
+    Ok(db.query_row(
+        "SELECT created_ms FROM bank_connections WHERE id=?1 AND connector='dab' AND deleted_ms IS NULL",
+        [connection_id], |r| r.get(0),
+    ).optional()?)
+}
+fn archived_refs(db: &Connection, connection_id: i64) -> CoreResult<Vec<String>> {
+    Ok(db
+        .prepare(
+            "SELECT external_ref FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL
+             AND archived_unix IS NOT NULL ORDER BY external_ref",
+        )?
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
+}
 pub(crate) fn key(db: &Connection, id: i64) -> CoreResult<String> {
     Ok(format!(
         "account_selection:{}",
@@ -426,6 +452,29 @@ pub(super) fn skipped_refs(db: &Connection, connection_id: i64) -> CoreResult<Ve
     Ok(refs)
 }
 
+/// Whether the selection of a login leaves out a depot (switched off, not chosen yet or deleted)
+/// that is no account in the vault. Only its reference and name tell that it is one: the selection
+/// does not keep the kind of an account.
+pub(super) fn hides_depot(db: &Connection, connection_id: i64) -> CoreResult<bool> {
+    let mut stored = db.prepare(
+        "SELECT EXISTS(SELECT 1 FROM accounts
+                        WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL)",
+    )?;
+    for c in load(db, connection_id)? {
+        let depot = [&c.account_ref, &c.name]
+            .iter()
+            .map(|s| s.to_lowercase())
+            .any(|s| s.contains("depot") || s.contains("wertpapier"));
+        if (!c.enabled || c.pending)
+            && depot
+            && !stored.query_row(params![connection_id, c.account_ref], |r| r.get(0))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Deferred browser captures retain the identity of the login that produced them.
 pub(crate) struct DeferredAccountFetch {
     pub kind: ConnectorKind,
@@ -446,6 +495,49 @@ pub(super) fn deferred(data: &FetchResult, pending: &HashSet<String>) -> FetchRe
     copy
 }
 
+fn choices_on(db: &Connection, connection_id: i64) -> CoreResult<Vec<ConnectionAccountChoice>> {
+    // Backfill existing connections, so settings work before their next sync.
+    let mut rows = load(db, connection_id)?;
+    let mut q=db.prepare("SELECT external_ref,name,account_number,owner FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL ORDER BY name,id")?;
+    for a in q.query_map([connection_id], |r| {
+        Ok(ConnectionAccountChoice {
+            account_ref: r.get(0)?,
+            name: r.get(1)?,
+            number: r.get(2)?,
+            owner: r.get(3)?,
+            enabled: true,
+            pending: false,
+            existing_connection: String::new(),
+        })
+    })? {
+        let a = a?;
+        if !rows.iter().any(|c| c.account_ref == a.account_ref) {
+            rows.push(a);
+        }
+    }
+    // An archived account is not fetched, so the list shows it as switched off.
+    let mut archived = db.prepare(
+        "SELECT external_ref FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND archived_unix IS NOT NULL",
+    )?;
+    let archived: HashSet<String> = archived
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut stmt = db.prepare(
+        "SELECT external_ref, deleted_ms FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NOT NULL",
+    )?;
+    let deleted: std::collections::HashMap<String, i64> = stmt
+        .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for c in &mut rows {
+        if let Some(stamp) = deleted.get(&c.account_ref) {
+            c.enabled = reopen_stamp(db, connection_id, &c.account_ref)? == Some(*stamp);
+        } else if archived.contains(&c.account_ref) {
+            c.enabled = false;
+        }
+    }
+    Ok(rows)
+}
+
 #[uniffi::export]
 impl Vault {
     pub fn connection_account_choices(
@@ -453,65 +545,95 @@ impl Vault {
         connection_id: i64,
     ) -> CoreResult<Vec<ConnectionAccountChoice>> {
         let db = self.db()?;
-        // Backfill existing connections, so settings work before their next sync.
-        let mut rows = load(&db, connection_id)?;
-        let mut q=db.prepare("SELECT external_ref,name,account_number,owner FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL ORDER BY name,id")?;
-        for a in q.query_map([connection_id], |r| {
-            Ok(ConnectionAccountChoice {
-                account_ref: r.get(0)?,
-                name: r.get(1)?,
-                number: r.get(2)?,
-                owner: r.get(3)?,
-                enabled: true,
-                pending: false,
-                existing_connection: String::new(),
-            })
-        })? {
-            let a = a?;
-            if !rows.iter().any(|c| c.account_ref == a.account_ref) {
-                rows.push(a);
-            }
-        }
-        // An archived account is not fetched, so the list shows it as switched off.
-        let mut archived = db.prepare(
-            "SELECT external_ref FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL AND archived_unix IS NOT NULL",
-        )?;
-        let archived: HashSet<String> = archived
-            .query_map([connection_id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        let mut stmt = db.prepare(
-            "SELECT external_ref, deleted_ms FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NOT NULL",
-        )?;
-        let deleted: std::collections::HashMap<String, i64> = stmt
-            .query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        for c in &mut rows {
-            if let Some(stamp) = deleted.get(&c.account_ref) {
-                c.enabled = reopen_stamp(&db, connection_id, &c.account_ref)? == Some(*stamp);
-            } else if archived.contains(&c.account_ref) {
-                c.enabled = false;
-            }
-        }
-        Ok(rows)
+        choices_on(&db, connection_id)
     }
+    pub fn connection_account_selection_snapshot(
+        &self,
+        connection_id: i64,
+    ) -> CoreResult<ConnectionAccountSelectionSnapshot> {
+        let db = self.db()?;
+        Ok(ConnectionAccountSelectionSnapshot {
+            choices: choices_on(&db, connection_id)?,
+            dab_incarnation: dab_selection_incarnation(&db, connection_id)?,
+            archived_refs: archived_refs(&db, connection_id)?,
+        })
+    }
+
+    /// Save a UI draft only if the DAB access, displayed inventory and selection
+    /// state still match. An old draft must not overwrite a newer decision.
+    pub fn set_connection_account_choices_from_snapshot(
+        self: Arc<Self>,
+        connection_id: i64,
+        snapshot: ConnectionAccountSelectionSnapshot,
+        enabled_refs: Vec<String>,
+    ) -> CoreResult<()> {
+        self.set_connection_account_choices_inner(connection_id, enabled_refs, Some(snapshot))
+    }
+
     pub fn set_connection_account_choices(
         self: Arc<Self>,
         connection_id: i64,
         enabled_refs: Vec<String>,
     ) -> CoreResult<()> {
-        let mut rows = self.connection_account_choices(connection_id)?;
-        if enabled_refs
-            .iter()
-            .any(|r| !rows.iter().any(|c| &c.account_ref == r))
+        self.set_connection_account_choices_inner(connection_id, enabled_refs, None)
+    }
+}
+
+impl Vault {
+    fn set_connection_account_choices_inner(
+        self: Arc<Self>,
+        connection_id: i64,
+        enabled_refs: Vec<String>,
+        snapshot: Option<ConnectionAccountSelectionSnapshot>,
+    ) -> CoreResult<()> {
+        // The lock precedes both vault and cache locks. A fresh DAB capture
+        // cannot commit between removing and replaying an older capture.
+        let _capture = self
+            .dab_capture_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Keep the choice read, validation, settings write and archive changes
+        // under one vault transaction. A delete/re-add cannot reuse the ID or
+        // sync key between reading one incarnation and writing another.
         {
-            return Err(CoreError::invalid("Unknown account selection"));
-        }
-        // Switching an account off archives it (dimmed, not fetched, not in the total, rules skip
-        // it; the sidebar can hide archived accounts); switching it on reactivates it. All data
-        // stays. Accounts that are not stored yet (held back for a choice) have no row to archive.
-        let changes: Vec<(i64, bool)> = {
             let db = self.db()?;
             let tx = db.unchecked_transaction()?;
+            let deleted_dab: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id=?1 AND connector='dab' AND deleted_ms IS NOT NULL)",
+                [connection_id], |r| r.get(0),
+            )?;
+            if deleted_dab {
+                return Err(super::dab::invalid());
+            }
+            let mut rows = choices_on(&tx, connection_id)?;
+            if let Some(snapshot) = snapshot {
+                let current = dab_selection_incarnation(&tx, connection_id)?;
+                if (current.is_some() || snapshot.dab_incarnation.is_some())
+                    && (current != snapshot.dab_incarnation
+                        || archived_refs(&tx, connection_id)? != snapshot.archived_refs
+                        || rows
+                            .iter()
+                            .map(|c| (&c.account_ref, c.enabled, c.pending))
+                            .collect::<HashSet<_>>()
+                            != snapshot
+                                .choices
+                                .iter()
+                                .map(|c| (&c.account_ref, c.enabled, c.pending))
+                                .collect::<HashSet<_>>())
+                {
+                    return Err(CoreError::invalid(crate::i18n::tr(
+                        "DAB: Die Kontenauswahl hat sich geändert. Bitte schließen und erneut öffnen.",
+                    )));
+                }
+            }
+            if enabled_refs
+                .iter()
+                .any(|r| !rows.iter().any(|c| &c.account_ref == r))
+            {
+                return Err(CoreError::invalid("Unknown account selection"));
+            }
+            // Switching an account off archives it; switching it on reactivates
+            // it. Pending products do not yet have an account row to archive.
             for c in &mut rows {
                 let enabled = enabled_refs.contains(&c.account_ref);
                 if c.enabled != enabled {
@@ -537,8 +659,7 @@ impl Vault {
                 c.pending = false;
             }
             save(&tx, connection_id, &rows)?;
-            tx.commit()?;
-            let mut q = db.prepare(
+            let mut q = tx.prepare(
                 "SELECT id, external_ref, archived_unix IS NOT NULL FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL",
             )?;
             let stored = q
@@ -550,19 +671,18 @@ impl Vault {
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            stored
-                .into_iter()
-                .filter_map(|(id, account_ref, archived)| {
-                    let wanted = rows
-                        .iter()
-                        .find(|c| c.account_ref == account_ref)
-                        .map(|c| !c.enabled)?;
-                    (wanted != archived).then_some((id, wanted))
-                })
-                .collect()
-        };
-        for (id, archive) in changes {
-            self.set_account_archived(id, archive)?;
+            drop(q);
+            for (id, account_ref, archived) in stored {
+                if let Some(wanted) = rows
+                    .iter()
+                    .find(|c| c.account_ref == account_ref)
+                    .map(|c| !c.enabled)
+                    && wanted != archived
+                {
+                    crate::user_groups::set_account_archived_checked(&tx, id, wanted)?;
+                }
+            }
+            tx.commit()?;
         }
         // Never hold the cache lock while importing (store_fetch also uses it).
         let deferred = self
@@ -570,22 +690,55 @@ impl Vault {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&connection_id);
-        for DeferredAccountFetch {
-            kind,
-            incarnation,
-            data,
-        } in deferred.into_iter().flatten()
-        {
-            if let Some(incarnation) = incarnation {
-                crate::banking_gate::check_connector("dab")?;
-                super::store_dab_fetch(&self, connection_id, incarnation, data)?;
+        let mut entries = deferred.into_iter().flatten();
+        while let Some(entry) = entries.next() {
+            if let Some(incarnation) = entry.incarnation {
+                let result = super::persist::store_dab_fetch_locked(
+                    &self,
+                    connection_id,
+                    incarnation,
+                    entry.data.clone(),
+                );
+                if let Err(error) = result {
+                    // Replay succeeded for the earlier entries, so keep only
+                    // the failed and unattempted captures of the live login.
+                    // If the vault cannot be read, keep the captures for a later
+                    // attempt; replay still checks policy and the live incarnation.
+                    let db = self.db();
+                    let remaining: Vec<_> = std::iter::once(entry)
+                        .chain(entries)
+                        .filter(|entry| {
+                            entry.incarnation.is_some_and(|token| {
+                                db.as_ref()
+                                    .map(|db| {
+                                        super::dab::live_incarnation(db, connection_id, token)
+                                            .unwrap_or(true)
+                                    })
+                                    .unwrap_or(true)
+                            })
+                        })
+                        .collect();
+                    if !remaining.is_empty() {
+                        self.pending_account_fetches
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(connection_id)
+                            .or_default()
+                            .extend(remaining);
+                    }
+                    return Err(error);
+                }
             } else {
-                super::store_fetch(&self, kind, connection_id, data)?;
+                super::store_fetch(&self, entry.kind, connection_id, entry.data)?;
             }
         }
         self.checkpoint()?;
         Ok(())
     }
+}
+
+#[uniffi::export]
+impl Vault {
     /// Demo only (`--demo-sheet account-selection`, screenshots): a second login of the
     /// demo bank that also reaches the shared joint account. Returns its connection id.
     pub fn seed_demo_account_selection(&self) -> CoreResult<i64> {
