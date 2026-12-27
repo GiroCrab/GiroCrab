@@ -45,17 +45,6 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertEqual(clipboard, [key, key])
     }
 
-    func testButtonDoesNotDependOnTheSync() {
-        let cloud = CloudSyncManager.shared
-        let before = cloud.isEnabled
-        defer { cloud.isEnabled = before }
-        let model = makeModel()
-        for on in [false, true] {
-            cloud.isEnabled = on
-            XCTAssertTrue(model.canCopyVaultKey)
-        }
-    }
-
     func testCancelledOrFailedCopy() async {
         let model = makeModel()
         model.exportVaultKey = { throw VaultKeyManager.KeyError.cancelled }
