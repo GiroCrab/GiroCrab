@@ -10,10 +10,13 @@ struct TagFlow: Layout {
     /// Wraps at this width even when the container offers more (or nothing, as a
     /// popover does); the flow is only as wide as its longest row.
     var maxLineWidth: CGFloat = .infinity
+    /// Rows are never broken narrower than this: a split view measures its column at
+    /// width 0 during animations, which would stack every item (#1131).
+    var minLineWidth: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = min(proposal.width ?? .infinity, maxLineWidth)
-        let rows = arrange(width: maxWidth, subviews)
+        let rows = arrange(width: max(maxWidth, minLineWidth), subviews)
         let width = rows.map { $0.width }.max() ?? 0
         let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(rows.count - 1, 0))
         return CGSize(width: min(width, maxWidth), height: height)
@@ -21,12 +24,13 @@ struct TagFlow: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
-        let width = min(bounds.width, maxLineWidth)
+        let width = max(min(bounds.width, maxLineWidth), minLineWidth)
         for row in arrange(width: width, subviews) {
             var x = bounds.minX
             for i in row.items {
                 let size = Self.size(of: subviews[i], maxWidth: width)
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                // centred in its row: icon buttons and separators are lower than pills
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
             y += row.height + spacing

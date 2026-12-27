@@ -552,6 +552,17 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
         .map(|e| e.domain)
 }
 
+/// Short forms in which banks deliver ETF names (#3774), as in the Xetra instrument list. They
+/// count only at the start of a position's name and never for a booking text.
+const SECURITY_NAME_PREFIXES: &[(&str, &[&str])] = &[
+    ("ishares.com", &["ishsiii-", "ishsiv-", "ishsv-"]),
+    ("deutsche-am.com", &["x(ie)", "x(i)-"]),
+    ("amundi.com", &["ais-a", "mul amu", "mul-amu", "ame-m"]),
+    ("de.vanguard", &["vang.ftse"]),
+    ("franklintempleton.de", &["ft icav-"]),
+    ("ubs.com", &["ubs(i)etf-", "ubs(lux)", "ubsmsci"]),
+];
+
 /// Domain of the ETF or issuer a position is named after, matched like a booking text
 /// ("iShares Core MSCI World UCITS ETF (Acc)" finds the ETF row, "Xtrackers …" the issuer). A
 /// more exact ETF row stands before its issuer. `None` when the dictionary does not know it:
@@ -559,6 +570,14 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
 /// word, so a short issuer abbreviation would also hit longer words: only long, clear names
 /// belong in the issuer rows.
 pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
+    let lower = name.trim_start().to_lowercase();
+    // first: "AIS-… MSCI World USD" must not take the logo of an ETF row of another issuer
+    if let Some((domain, _)) = SECURITY_NAME_PREFIXES
+        .iter()
+        .find(|(_, prefixes)| prefixes.iter().any(|p| lower.starts_with(p)))
+    {
+        return Some(domain);
+    }
     let text = normalise(name);
     security_entries()
         .find(|e| e.needles.iter().any(|n| needle_in(&text, n)))
