@@ -1136,6 +1136,57 @@ fn bank_balance_fetch(v: &Vault, cents: i64, reported: bool) {
 }
 
 #[test]
+fn merge_reconciles_unknown_balance_on_matched_accounts() {
+    for reported_zero in [false, true] {
+        let dir = temp_dir(if reported_zero {
+            "unknown-merge-zero"
+        } else {
+            "unknown-merge-amount"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        for (v, unknown) in [(&a, 1), (&b, 0)] {
+            v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+            let db = v.db().unwrap();
+            let (group, sym, order) =
+                crate::connectors::group_for(crate::models::AccountKind::Checking);
+            let gid = crate::vault::Vault::ensure_group(&db, group, sym, order).unwrap();
+            let cents = if unknown == 1 {
+                0
+            } else if reported_zero {
+                0
+            } else {
+                4_200
+            };
+            let date = if unknown == 1 { "" } else { "2026-11-10" };
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency,
+                        balance_cents, balance_date, balance_unknown)
+                 SELECT id, ?1, 'shared', 'Giro', 'checking', 'EUR', ?2, ?3, ?4
+                   FROM bank_connections LIMIT 1",
+                params![gid, cents, date, unknown],
+            )
+            .unwrap();
+        }
+        // No bank_balance_observations row: this is the plain account merge path.
+        both_ways(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(n(v, "SELECT balance_unknown FROM accounts"), 0);
+            assert_eq!(
+                n(v, "SELECT balance_cents FROM accounts"),
+                if reported_zero { 0 } else { 4_200 }
+            );
+            assert_eq!(text(v, "SELECT balance_date FROM accounts"), "2026-11-10");
+            // A reported zero produces a dated known balance, not an unknown placeholder.
+            let listed = v.list_accounts().unwrap();
+            assert_eq!(listed.len(), 1);
+            assert!(!listed[0].balance_unknown);
+            assert_eq!(listed[0].balance_date, "2026-11-10");
+        }
+    }
+}
+
+#[test]
 fn bank_balance_sync_same_day_both_orders() {
     for newer_first in [false, true] {
         let dir = temp_dir(if newer_first {

@@ -59,6 +59,27 @@ final class BandTests: XCTestCase {
         XCTAssertEqual(figure.value, Money.format(chosen[0].balanceCents + chosen[1].balanceCents, currency: "EUR"))
     }
 
+    func testEmptyAccountFilterStillMarksScopeWithUnknownBalanceIncomplete() throws {
+        let model = demoModel()
+        model.sidebarSelection = .allAccounts
+        XCTAssertTrue(model.categoryAccountIDs.isEmpty)
+        var unknown = try XCTUnwrap(model.liquidAccounts.first { $0.currency == "EUR" })
+        let group = try XCTUnwrap(model.groups.firstIndex { $0.accounts.contains { $0.id == unknown.id } })
+        let index = try XCTUnwrap(model.groups[group].accounts.firstIndex { $0.id == unknown.id })
+        unknown.balanceUnknown = true
+        unknown.balanceCents = 0
+        model.groups[group].accounts[index] = unknown
+        model.accountsByID[unknown.id] = unknown
+        XCTAssertEqual(model.bookingBandFigure?.value, "—")
+        XCTAssertEqual(model.bookingBandFigure?.caption, String(localized: "Saldo unbekannt"))
+
+        // An explicitly reported zero is a known balance, not an unknown one.
+        unknown.balanceUnknown = false
+        model.groups[group].accounts[index] = unknown
+        model.accountsByID[unknown.id] = unknown
+        XCTAssertNotEqual(model.bookingBandFigure?.value, "—")
+    }
+
     func testFoldedChartStaysHiddenAfterTheUpdate() {
         let defaults = UserDefaults(suiteName: testDefaultsSuite("BandTests"))!
         defaults.set(true, forKey: ViewLayout.headerChartCollapsedKey)

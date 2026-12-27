@@ -7,12 +7,13 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.VaultSnapshot
 import java.time.LocalDate
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WealthUnknownBalanceTest {
-    private fun account(id: String, kind: AccountKind = AccountKind.Giro, currency: String = "EUR", balanceCents: Long = 0, balanceUnknown: Boolean = false) = Account(
+    private fun account(id: String, kind: AccountKind = AccountKind.Giro, currency: String = "EUR", balanceCents: Long = 0, balanceUnknown: Boolean = false, archived: Boolean = false) = Account(
         id = id,
         groupId = "g",
         bankName = "Bank",
@@ -22,6 +23,7 @@ class WealthUnknownBalanceTest {
         balanceCents = balanceCents,
         currency = currency,
         balanceUnknown = balanceUnknown,
+        archived = archived,
     )
 
     @Test
@@ -55,5 +57,26 @@ class WealthUnknownBalanceTest {
             account("depot", kind = AccountKind.Depot, balanceUnknown = true),
         )))
         assertTrue(wealthBreakdown(s).hasUnknownBalances)
+    }
+
+    @Test
+    fun `reported zero is known while an undated zero placeholder marks sums incomplete`() {
+        val knownZero = account("zero", balanceCents = 0, balanceUnknown = false)
+        val s = AppUiState(data = VaultSnapshot(accounts = listOf(knownZero)))
+        assertFalse(wealthBreakdown(s).hasUnknownBalances)
+        assertFalse(groupBalanceUnknown(listOf(knownZero)))
+
+        val unknownZero = account("unknown", balanceCents = 0, balanceUnknown = true)
+        assertTrue(wealthBreakdown(AppUiState(data = VaultSnapshot(accounts = listOf(unknownZero)))).hasUnknownBalances)
+        assertTrue(groupBalanceUnknown(listOf(knownZero, unknownZero)))
+        assertEquals(0L, groupBalanceCents(listOf(knownZero, unknownZero)))
+    }
+
+    @Test
+    fun `archived unknown balances do not mark an active group total incomplete`() {
+        val active = account("1", balanceCents = 50_000)
+        val archivedUnknown = account("old", balanceUnknown = true, archived = true)
+        assertFalse(groupBalanceUnknown(listOf(active, archivedUnknown)))
+        assertEquals(50_000L, groupBalanceCents(listOf(active, archivedUnknown)))
     }
 }

@@ -474,7 +474,15 @@ fn build_with(
         .filter(|a| a.in_total && a.currency == "EUR" && a.archived_unix.is_none())
         .map(|a| a.balance_cents)
         .sum();
-    wealth.amount = hide(money(total, "EUR"));
+    let total_unknown = input.accounts.iter().any(|a| {
+        a.in_total && a.currency == "EUR" && a.archived_unix.is_none() && a.balance_unknown
+    });
+    let total_text = if total_unknown {
+        format!("{} (unvollständig)", money(total, "EUR"))
+    } else {
+        money(total, "EUR")
+    };
+    wealth.amount = hide(total_text);
     wealth.icon = "pie".into();
     rows.push(wealth);
 
@@ -503,7 +511,7 @@ fn build_with(
         rows.push(controls);
         let mut all = SideRow::new(kind::ITEM, Target::AllAccounts.key(), "Alle Konten");
         all.depth = 1;
-        all.amount = hide(money(total, "EUR"));
+        all.amount = hide(total_text.clone());
         all.icon = "grid".into();
         rows.push(all);
         let visible: Vec<&Account> = input
@@ -553,6 +561,20 @@ fn build_with(
             // across this group and its visible subgroups; bank and account-type
             // headers always sum their members.
             let core = group.filter(|_| !searching);
+            // no currency counts as EUR, codes upper case, like the core (#2154)
+            let subtree_members = members.iter().copied().chain(
+                grouped_rows[gi + 1..]
+                    .iter()
+                    .take_while(|(sub_label, _, _)| {
+                        let sub_depth =
+                            1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
+                        sub_depth > depth
+                    })
+                    .flat_map(|(_, _, sub_members)| sub_members.iter().copied()),
+            );
+            let counted: Vec<&Account> = subtree_members.filter(|a| counts(a)).collect();
+            // A never-reported member makes this sum incomplete, like main.rs (#3873).
+            let subtree_unknown = counted.iter().any(|a| a.balance_unknown);
             let mut totals: Vec<(String, i64)> = if let Some(g) = core {
                 g.balances
                     .iter()
@@ -561,18 +583,7 @@ fn build_with(
             } else {
                 let mut sums: std::collections::BTreeMap<String, i64> =
                     std::collections::BTreeMap::new();
-                // no currency counts as EUR, codes upper case, like the core (#2154)
-                let subtree_members = members.iter().copied().chain(
-                    grouped_rows[gi + 1..]
-                        .iter()
-                        .take_while(|(sub_label, _, _)| {
-                            let sub_depth =
-                                1 + (sub_label.len() - sub_label.trim_start().len()) as i32 / 2;
-                            sub_depth > depth
-                        })
-                        .flat_map(|(_, _, sub_members)| sub_members.iter().copied()),
-                );
-                for a in subtree_members.filter(|a| counts(a)) {
+                for a in &counted {
                     let code = if a.currency.is_empty() {
                         "EUR".to_string()
                     } else {
@@ -595,6 +606,11 @@ fn build_with(
                 .map(|(currency, cents)| money(*cents, currency))
                 .collect::<Vec<_>>()
                 .join(" · ");
+            let text = if subtree_unknown {
+                format!("{text} (unvollständig)")
+            } else {
+                text
+            };
             // masked in privacy mode, the fallback too
             head.amount = hide(text);
             // red only when every sum is negative, never in privacy mode
@@ -1661,5 +1677,50 @@ mod tests {
             .expect("normalized bank scope");
         assert_eq!(scope.label, "Bank");
         assert_eq!(scope.ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn group_and_overall_sums_mark_unknown_balances_incomplete() {
+        let known = account(1, "Giro", "Bank A", AccountKind::Checking, 10_000);
+        let mut card = account(2, "Karte", "Bank A", AccountKind::CreditCard, 0);
+        card.balance_unknown = true;
+        let folded = HashSet::new();
+        let rows = build(
+            &input(
+                &[known.clone(), card.clone()],
+                &[],
+                &folded,
+                GroupMode::Banks,
+                "",
+            ),
+            &money,
+        );
+        let head = rows
+            .iter()
+            .find(|r| r.kind == kind::GROUP && r.label == "Bank A")
+            .unwrap();
+        assert_eq!(head.amount, "10000 EUR (unvollständig)");
+        let wealth = rows.iter().find(|r| r.key == "wealth").unwrap();
+        assert_eq!(wealth.amount, "10000 EUR (unvollständig)");
+        let all = rows.iter().find(|r| r.key == "all").unwrap();
+        assert_eq!(all.amount, "10000 EUR (unvollständig)");
+        let card_row = rows.iter().find(|r| r.key == "acct:2").unwrap();
+        assert_eq!(card_row.amount, "—");
+
+        // A reported zero is a known balance: no incomplete marker.
+        card.balance_unknown = false;
+        let rows = build(
+            &input(&[known, card], &[], &folded, GroupMode::Banks, ""),
+            &money,
+        );
+        let head = rows
+            .iter()
+            .find(|r| r.kind == kind::GROUP && r.label == "Bank A")
+            .unwrap();
+        assert_eq!(head.amount, "10000 EUR");
+        assert_eq!(
+            rows.iter().find(|r| r.key == "wealth").unwrap().amount,
+            "10000 EUR"
+        );
     }
 }

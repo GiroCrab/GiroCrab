@@ -1893,7 +1893,7 @@ extension AppModel {
     /// Accounts behind the header total of the current selection (nil: single account, a user group
     /// – its sums come from the core, see `headerTotalSplit` – or not a total).
     /// Like the sum it shows: only effectively included accounts (#337).
-    private var headerTotalAccounts: [Account]? {
+    var headerTotalAccounts: [Account]? {
         switch shownSelection {
         case .allAccounts, .none: return liquidAccounts
         case .group(let id): return groups.first { $0.id == id }?.accounts.filter(\.inTotal)

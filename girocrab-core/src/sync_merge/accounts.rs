@@ -230,12 +230,23 @@ pub(crate) fn merge_accounts(
             // includes soft-deleted rows: deleted accounts travel as tombstones.
             // Bank accounts first: one may take over a local MoneyMoney account
             // (twins) before a tombstone for that MoneyMoney key reaches it.
-            "SELECT id, connection_id, group_id, external_ref, created_ms, deleted_ms
+            "SELECT id, connection_id, group_id, external_ref, created_ms, deleted_ms,
+                    balance_unknown, balance_cents, balance_date
                FROM other.accounts ORDER BY external_ref NOT LIKE 'retired-account:%',
                    external_ref LIKE 'moneymoney-db:%', id",
         )?;
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(i64, Option<i64>, i64, String, i64, Option<i64>)> = st
+        let rows: Vec<(
+            i64,
+            Option<i64>,
+            i64,
+            String,
+            i64,
+            Option<i64>,
+            i64,
+            i64,
+            String,
+        )> = st
             .query_map([], |r| {
                 Ok((
                     r.get(0)?,
@@ -244,6 +255,9 @@ pub(crate) fn merge_accounts(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
@@ -265,7 +279,7 @@ pub(crate) fn merge_accounts(
         drop(local_retired);
         drop(stmt);
 
-        for (oid, ocon, ogrp, ext, created, deleted) in rows {
+        for (oid, ocon, ogrp, ext, created, deleted, o_unknown, o_cents, o_date) in rows {
             let con = ocon.and_then(|c| conn_map.get(&c).copied());
             if let Some((stamp, original)) = retired_reference(&ext).filter(|_| deleted.is_some()) {
                 // A device that has not seen this deletion still has the old
@@ -321,6 +335,17 @@ pub(crate) fn merge_accounts(
                 Some(id) => {
                     let joined = join_life(now[&id], (created, deleted), None);
                     now.insert(id, joined);
+                    // The other device reported a real, dated balance while this one
+                    // still holds the unknown placeholder: reconcile the flag and
+                    // balance so both devices show the same figure.
+                    if o_unknown == 0 && !o_date.is_empty() {
+                        conn.execute(
+                            "UPDATE accounts SET balance_unknown = 0, balance_cents = ?2,
+                                    balance_date = ?3
+                              WHERE id = ?1 AND balance_unknown = 1 AND deleted_ms IS NULL",
+                            params![id, o_cents, o_date],
+                        )?;
+                    }
                     id
                 }
                 None => {

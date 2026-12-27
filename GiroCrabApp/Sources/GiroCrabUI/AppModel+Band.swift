@@ -44,12 +44,28 @@ extension AppModel {
 
     /// Whether the accounts summed in the current scope include a balance that was never reported.
     private var hasUnknownBalanceInScopedSelection: Bool {
-        let chosen = Set(categoryAccountIDs)
-        guard !chosen.isEmpty else { return false }
         switch shownSelection {
-        case .group, .bank, .userGroup, .accounts, .allAccounts:
-            return allAccounts.contains { chosen.contains($0.id) && $0.currency == balanceCurrency && $0.balanceUnknown }
+        case .group, .bank, .userGroup, .accounts, .allAccounts: break
         default: return false
+        }
+        let chosen = Set(categoryAccountIDs)
+        // An empty filter means all accounts of the selection (not none): the header
+        // sum then covers exactly the same accounts as the unfiltered header total.
+        let accounts: [Account]
+        if chosen.isEmpty {
+            if case .userGroup(let uuid) = shownSelection {
+                accounts = userGroupBalanceAccounts(uuid)
+            } else {
+                accounts = headerTotalAccounts ?? []
+            }
+        } else {
+            accounts = allAccounts.filter { chosen.contains($0.id) }
+        }
+        let currency = balanceCurrency
+        return accounts.contains { account in
+            account.balanceUnknown
+                && (account.currency.uppercased() == currency
+                    || (account.currency.isEmpty && currency == "EUR"))
         }
     }
 

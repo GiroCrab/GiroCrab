@@ -784,74 +784,76 @@ impl Vault {
             )
         ))?;
         let mut color_hashes: HashMap<i64, u64> = HashMap::new();
-        let rows = stmt.query_map([], |r| {
-            let account = Account {
-                id: r.get(0)?,
-                connection_id: r.get(1)?,
-                connector: r
-                    .get::<_, Option<String>>(2)?
-                    .and_then(|s| ConnectorKind::from_str(&s)),
-                group_id: r.get(3)?,
-                name: r.get(4)?,
-                bank_name: r.get(5)?,
-                owner: r.get(6)?,
-                iban: r.get(7)?,
-                iban_editable: r.get(37)?,
-                account_number: r.get(8)?,
-                currency: r.get(9)?,
-                kind: AccountKind::from_str(&r.get::<_, String>(10)?),
-                balance_cents: r.get(11)?,
-                balance_date: r.get(12)?,
-                sf_symbol: r.get(13)?,
-                // "Standardsymbol" is a choice too (it syncs), but not one of its own
-                custom_symbol: r.get::<_, bool>(39)?
-                    && r.get::<_, String>(13)?
-                        != AccountKind::from_str(&r.get::<_, String>(10)?).sf_symbol(),
-                sort_order: r.get(14)?,
-                transaction_count: r.get::<_, i64>(15)? as u32,
-                uncategorized_count: r.get::<_, i64>(16)? as u32,
-                new_count: r.get::<_, i64>(17)? as u32,
-                initial_balance_cents: r
-                    .get::<_, Option<i64>>(18)?
-                    .map(i64::abs)
-                    .filter(|c| *c > 0),
-                user_group_uuid: r.get(19)?,
-                include_in_total: r.get(32)?,
-                credit_limit_cents: r.get::<_, Option<i64>>(35)?.filter(|c| *c > 0),
-                available_credit_cents: r.get(36)?,
-                in_total: r.get(20)?,
-                in_history: r.get(38)?,
-                // filled in below for accounts without a chosen colour
-                color_hex: match r.get::<_, Option<String>>(21)? {
-                    Some(c) => c,
-                    None => {
-                        color_hashes.insert(
-                            r.get(0)?,
-                            crate::user_groups::account_color_hash(
-                                &r.get::<_, String>(22)?,
-                                &r.get::<_, String>(23)?,
-                                &r.get::<_, String>(24)?,
-                                &r.get::<_, String>(25)?,
-                            ),
-                        );
-                        String::new()
-                    }
-                },
-                archived_unix: r.get(26)?,
-                access_revoked: r.get::<_, i64>(27)? != 0,
-                opening_balance_cents: r.get(28)?,
-                opening_balance_date: r.get(29)?,
-                balance_derived: r.get(30)?,
-                note: r.get(31)?,
-                bank_label: r.get(33)?,
-                last_fetch_unix: r.get(34)?,
-                balance_unknown: r.get(41)?,
-            };
-            Ok((account, r.get::<_, bool>(40)?))
-        })?;
+        let rows = stmt
+            .query_map([], |r| {
+                let account = Account {
+                    id: r.get(0)?,
+                    connection_id: r.get(1)?,
+                    connector: r
+                        .get::<_, Option<String>>(2)?
+                        .and_then(|s| ConnectorKind::from_str(&s)),
+                    group_id: r.get(3)?,
+                    name: r.get(4)?,
+                    bank_name: r.get(5)?,
+                    owner: r.get(6)?,
+                    iban: r.get(7)?,
+                    iban_editable: r.get(37)?,
+                    account_number: r.get(8)?,
+                    currency: r.get(9)?,
+                    kind: AccountKind::from_str(&r.get::<_, String>(10)?),
+                    balance_cents: r.get(11)?,
+                    balance_date: r.get(12)?,
+                    sf_symbol: r.get(13)?,
+                    // "Standardsymbol" is a choice too (it syncs), but not one of its own
+                    custom_symbol: r.get::<_, bool>(39)?
+                        && r.get::<_, String>(13)?
+                            != AccountKind::from_str(&r.get::<_, String>(10)?).sf_symbol(),
+                    sort_order: r.get(14)?,
+                    transaction_count: r.get::<_, i64>(15)? as u32,
+                    uncategorized_count: r.get::<_, i64>(16)? as u32,
+                    new_count: r.get::<_, i64>(17)? as u32,
+                    initial_balance_cents: r
+                        .get::<_, Option<i64>>(18)?
+                        .map(i64::abs)
+                        .filter(|c| *c > 0),
+                    user_group_uuid: r.get(19)?,
+                    include_in_total: r.get(32)?,
+                    credit_limit_cents: r.get::<_, Option<i64>>(35)?.filter(|c| *c > 0),
+                    available_credit_cents: r.get(36)?,
+                    in_total: r.get(20)?,
+                    in_history: r.get(38)?,
+                    // filled in below for accounts without a chosen colour
+                    color_hex: match r.get::<_, Option<String>>(21)? {
+                        Some(c) => c,
+                        None => {
+                            color_hashes.insert(
+                                r.get(0)?,
+                                crate::user_groups::account_color_hash(
+                                    &r.get::<_, String>(22)?,
+                                    &r.get::<_, String>(23)?,
+                                    &r.get::<_, String>(24)?,
+                                    &r.get::<_, String>(25)?,
+                                ),
+                            );
+                            String::new()
+                        }
+                    },
+                    archived_unix: r.get(26)?,
+                    access_revoked: r.get::<_, i64>(27)? != 0,
+                    opening_balance_cents: r.get(28)?,
+                    opening_balance_date: r.get(29)?,
+                    balance_derived: r.get(30)?,
+                    note: r.get(31)?,
+                    bank_label: r.get(33)?,
+                    last_fetch_unix: r.get(34)?,
+                    balance_unknown: r.get(41)?,
+                };
+                Ok((account, r.get::<_, bool>(40)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
         let mut accounts = Vec::new();
-        for row in rows {
-            let (mut a, reported_zero) = row?;
+        for (mut a, reported_zero) in rows {
             if a.balance_cents == 0
                 && !reported_zero
                 && derives_open_card_balance(&a)
@@ -859,6 +861,13 @@ impl Vault {
             {
                 a.balance_cents = open;
                 a.balance_unknown = false;
+                // Persist the clear under the same lock: `chosen()`/`page_balances`
+                // filter on `balance_unknown = 0` and derive the same open amount
+                // from the undated zero, so stored and returned state agree.
+                db.execute(
+                    "UPDATE accounts SET balance_unknown = 0 WHERE id = ?1 AND balance_unknown = 1",
+                    [a.id],
+                )?;
             }
             accounts.push(a);
         }
@@ -2742,5 +2751,56 @@ mod archived_history_tests {
             crate::vault::balances::page_balances(&db, &[unknown], &page.transactions).unwrap();
         assert!(balances.is_empty());
         assert!(daily.is_empty());
+    }
+
+    #[test]
+    fn list_accounts_persists_unknown_clear_for_derived_open_card_balance() {
+        let (_dir, v) = open("derived-card-unknown-persist");
+        let today = crate::dates::iso(crate::dates::today());
+        let conn = v
+            .add_bank_connection(ConnectorKind::Comdirect, "Bank".into(), "u".into())
+            .unwrap();
+        let (group, sym, order) = crate::connectors::group_for(AccountKind::CreditCard);
+        let gid = Vault::ensure_group(&v.db().unwrap(), group, sym, order).unwrap();
+        let id = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency,
+                        balance_cents, balance_date, balance_unknown)
+                 VALUES (?1, ?2, 'card', 'Karte', 'credit_card', 'EUR', 0, '', 1)",
+                params![conn, gid],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        book(&v, id, "purchase", &today, -1_200);
+
+        // An unknown balance with booked rows derives the open card amount.
+        let listed = v.list_accounts().unwrap();
+        let card = listed.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(card.balance_cents, -1_200);
+        assert!(!card.balance_unknown);
+        // The stored row agrees with the returned account, so SQL-driven
+        // surfaces include it with the same amount.
+        let db = v.db().unwrap();
+        let stored_unknown: bool = db
+            .query_row(
+                "SELECT balance_unknown FROM accounts WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!stored_unknown);
+        assert_eq!(bank_balance_today(&db, card, &today).unwrap(), -1_200);
+        drop(db);
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                account_ids: vec![id],
+                with_balances: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances.len(), 1);
+        assert_eq!(page.running_balances[0].balance_cents, -1_200);
     }
 }

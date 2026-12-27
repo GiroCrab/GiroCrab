@@ -141,8 +141,10 @@ pub(crate) fn refresh(conn: &Connection, account_id: i64) -> CoreResult<()> {
     };
     let (sum, last) = sum_from(conn, account_id, &date)?;
     // a newer date stays (e.g. MoneyMoney's balance timestamp): no booking since
+    // a recomputed derived balance is known, never an undated unknown placeholder
     conn.execute(
-        "UPDATE accounts SET balance_cents = ?1, balance_date = max(balance_date, ?2) WHERE id = ?3",
+        "UPDATE accounts SET balance_cents = ?1, balance_date = max(balance_date, ?2),
+                balance_unknown = 0 WHERE id = ?3",
         params![cents.saturating_add(sum), last.max(date), account_id],
     )?;
     Ok(())
@@ -156,7 +158,8 @@ fn reset_to_sum(conn: &Connection, account_id: i64) -> CoreResult<()> {
     }
     let (sum, last) = sum_from(conn, account_id, "")?;
     conn.execute(
-        "UPDATE accounts SET balance_cents = ?1, balance_date = max(balance_date, ?2) WHERE id = ?3",
+        "UPDATE accounts SET balance_cents = ?1, balance_date = max(balance_date, ?2),
+                balance_unknown = 0 WHERE id = ?3",
         params![sum, last, account_id],
     )?;
     Ok(())
