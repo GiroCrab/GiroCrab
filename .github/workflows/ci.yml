@@ -425,11 +425,24 @@ jobs:
       # Tests run with their own TMPDIR and must leave it empty: leaked test vaults filled the
       # developers' temp directory twice (#1697, then gc-sync-* from sync_merge). Only the empty
       # parent of test_support::TempDir may stay.
-      - if: needs.changes.outputs.rust == 'true'
+      - name: Rust tests (bank data fixtures run in the next step)
+        id: tests
+        if: needs.changes.outputs.rust == 'true'
         run: |
           export TMPDIR="$RUNNER_TEMP/test-tmp"
           mkdir -p "$TMPDIR"
-          cargo nextest run --workspace
+          cargo nextest run --workspace -E 'not test(/^connectors::tests::bankdata::/)'
+      # ADR 0009, #3042: a step of its own shows in the PR that a bank's results changed, also when
+      # another test is red. `--workspace` as above, so nothing is built again; no match is an error.
+      - name: Bank data fixtures match their golden files
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: |
+          export TMPDIR="$RUNNER_TEMP/test-tmp"
+          cargo nextest run --workspace --no-tests=fail -E 'test(/^connectors::tests::bankdata::/)'
+      - name: Tests left no files in TMPDIR
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          export TMPDIR="$RUNNER_TEMP/test-tmp"
           left=$(find "$TMPDIR" -mindepth 1 ! -path "$TMPDIR/girocrab-tests" | head -n 50)
           if [ -n "$left" ]; then
             echo "::error::Tests left files in TMPDIR (use test_support::TempDir or thread_temp_path):"
