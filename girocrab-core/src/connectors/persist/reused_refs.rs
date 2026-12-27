@@ -96,6 +96,14 @@ impl Ids {
             || iban_conflict(&self.creditor, &other.creditor)
     }
 
+    /// An imported row whose end-to-end reference is the first word of the longer one the
+    /// bank names (#3571): before [`Ids::imported`] the two conflicted, and a fetch stored
+    /// the booking a second time.
+    fn cut_from(&self, bank: &Self) -> bool {
+        let (mine, whole) = (self.end_to_end.trim(), bank.end_to_end.trim());
+        self.imported && mine != whole && !mine.is_empty() && mine == first_word(whole)
+    }
+
     /// Takes over the values `other` names where this one is empty: a repeat that names
     /// more says which payment it is, and a later delivery naming another value conflicts.
     fn fill(&mut self, other: &Self) {
@@ -336,15 +344,18 @@ pub(super) fn separate_reused_camt_refs(
                 };
                 // The MoneyMoney row adopted for this booking, under its own day and purpose:
                 // unless a booking of the fetch without a reference fits it better. Then the
-                // reference went to another booking and goes back to that one below.
+                // reference went to another booking and goes back to that one below. With the same
+                // day and text only a cut end-to-end reference left a copy beside it (#4071).
                 let adopted_here = row.as_ref().is_some_and(|row| {
-                    fetched.differs(&row.content)
-                        && adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
-                            !unreferenced.iter().any(|(a, c, payee, other)| {
-                                a == &t.account_ref
-                                    && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
-                            })
+                    if !fetched.differs(&row.content) {
+                        return row.ids.cut_from(&ids) && !row.ids.conflict(&ids);
+                    }
+                    adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
+                        !unreferenced.iter().any(|(a, c, payee, other)| {
+                            a == &t.account_ref
+                                && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
                         })
+                    })
                 });
                 match (row, account_id) {
                     (Some(row), Some(account_id)) if adopted_here => {

@@ -1410,6 +1410,51 @@ fn copy_beside_a_cut_end_to_end_reference_goes_with_the_next_fetch() {
     assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
 }
 
+/// The adopted row has the bank's day and text (the import only appends the references)
+/// and the end-to-end reference `stored`; a copy stands beside it. The live rows after
+/// the next fetch, and the copy's id.
+fn copy_beside_the_same_text(stored: &str) -> (Vec<(String, String)>, String) {
+    let whole = "123/456/78901 EINKG2025";
+    let (v, conn, mut bank) = adopted(
+        "2026-11-05",
+        &format!("Abschlag Strom Vertrag 4711 EREF: {whole}"),
+    );
+    bank.end_to_end_id = whole.into();
+    let copy = stored_copy(&v, &bank, "");
+    for (e2e, id) in [(stored, "camt:REF0001"), (whole, copy.as_str())] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET end_to_end_id = ?1 WHERE external_id = ?2",
+                [e2e, id],
+            )
+            .unwrap();
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    (live(&v), copy)
+}
+
+/// #4071: the repair also reaches a copy when day and text do not differ.
+#[test]
+fn copy_with_the_same_text_beside_a_cut_end_to_end_reference_goes() {
+    let (rows, _) = copy_beside_the_same_text("123/456/78901");
+    assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+/// With the whole reference on the adopted row no fetch stored a copy of it: the second
+/// row is a payment of its own.
+#[test]
+fn equal_payment_beside_a_whole_end_to_end_reference_stays() {
+    let (rows, second) = copy_beside_the_same_text("123/456/78901 EINKG2025");
+    assert_eq!(
+        rows,
+        [
+            ("camt:REF0001".into(), "Notiz".into()),
+            (second, String::new()),
+        ]
+    );
+}
+
 #[test]
 fn another_first_word_of_the_end_to_end_reference_is_another_payment() {
     let (v, conn, mut bank) = adopted_with_cut_e2e();
