@@ -5955,14 +5955,17 @@ async fn a_debit_cancelled_during_its_app_approval_is_remembered_as_unclear() {
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3955::Bitte in der App freigeben.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'",
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3956::Freigabe steht noch aus.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'",
     ] {
-        assert_eq!(refused_debit(answer).await, (false, Some(day.clone())));
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (false, false, Some(day.clone()))
+        );
     }
 }
 
 /// A direct debit handed to the mock bank over a whole session, then cancelled; `answer` is its reply to the order.
-/// Returns whether a refusal the caller hears warns of an accepted order, and the due date the
-/// mandate remembers as unclear.
-async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
+/// `full`: the vault cannot store the marker. Returns whether a refusal the caller hears warns of
+/// an accepted order and of the missing marker, and the due date the mandate remembers as unclear.
+async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>) {
     use crate::connectors::TransferStep;
     use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
     let (url, seen) = mock_bank(vec![
@@ -5981,6 +5984,11 @@ async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
             .insert(key.into(), SecretString::new(value.into()));
     }
     let (v, _dir) = vault();
+    if full {
+        let trigger = "CREATE TRIGGER full BEFORE INSERT ON settings
+             WHEN NEW.key LIKE 'mandate.unclear.%' BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+        v.db().unwrap().execute_batch(trigger).unwrap();
+    }
     let bank = Box::new(FinTsConnector::new("50010517"));
     let session = session_with(&v, "M-1", &day(10), bank, ctx);
     let step = session.start().await;
@@ -5991,20 +5999,24 @@ async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
     assert!(sent.len() == 4 && sent[3].iter().any(|id| id == "HKEND"));
     assert!(!sent[3].iter().any(|id| id == "HKTAN"), "{sent:?}");
     let warns = match step {
-        Err(CoreError::Bank { message, .. }) => message.contains("trotzdem angenommen"),
-        Ok(TransferStep::NeedsChallenge { .. }) if answer.contains("+3955::") => false,
-        Ok(TransferStep::StillWaiting { .. }) if answer.contains("+3956::") => false,
+        Err(CoreError::Bank { message, .. }) => (
+            message.contains("trotzdem angenommen"),
+            message.contains("nicht merken"),
+        ),
+        Ok(TransferStep::NeedsChallenge { .. }) if answer.contains("+3955::") => (false, false),
+        Ok(TransferStep::StillWaiting { .. }) if answer.contains("+3956::") => (false, false),
         _ => panic!("neither refused nor waiting for the approval"),
     };
-    (warns, unclear(&v, "M-1"))
+    (warns.0, warns.1, unclear(&v, "M-1"))
 }
 
 #[tokio::test]
 async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclear() {
     let day = crate::connectors::tests::direct_debit_unclear::day(10);
+    let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
+    let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
     // the caller still hears a refusal (the run keeps its files)
-    let open = refused_debit("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'").await;
-    assert_eq!(open, (true, Some(day)));
-    let plain = refused_debit("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'").await;
-    assert_eq!(plain, (false, None));
+    assert_eq!(refused_debit(open, false).await, (true, false, Some(day)));
+    assert_eq!(refused_debit(open, true).await, (true, true, None));
+    assert_eq!(refused_debit(plain, false).await, (false, false, None));
 }

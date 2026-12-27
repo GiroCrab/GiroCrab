@@ -3,8 +3,9 @@
 //!
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>` =
-//! `<stamp ms>|<due date>`. Once settled the date is empty and the stamp stays, so the vault merge
-//! does not bring the open state back from another device.
+//! `<due date>|<stamp ms>|<settled ms>`: the open collection (no date = none) and when the mandate
+//! was last collected for certain, so the vault merge does not bring back from another device what
+//! was settled since.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -15,15 +16,26 @@ use crate::error::CoreResult;
 use crate::vault::Vault;
 
 /// Due date of the unclear collection of a row of `mandates`: `''` once settled, NULL if there was none.
-pub(super) const DUE_COLUMN: &str = "(SELECT substr(value, instr(value, '|') + 1) FROM settings
+pub(super) const DUE_COLUMN: &str = "(SELECT substr(value, 1, instr(value, '|') - 1) FROM settings
       WHERE key = 'mandate.unclear.' || mandates.id)";
 
-/// Stamp and due date (`""` = settled).
-type Marker = (i64, String);
+#[derive(Clone, Default, PartialEq)]
+struct Marker {
+    /// `""` = nothing is unclear
+    due: String,
+    stamp: i64,
+    settled: i64,
+}
 
 fn parse(value: &str) -> Marker {
-    let (stamp, due) = value.split_once('|').unwrap_or_default();
-    (stamp.parse().unwrap_or(0), due.to_string())
+    let mut parts = value.split('|');
+    let due = parts.next().unwrap_or_default().to_string();
+    let mut ms = || parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    Marker {
+        due,
+        stamp: ms(),
+        settled: ms(),
+    }
 }
 
 fn read(db: &Connection, mandate_id: i64) -> CoreResult<Option<Marker>> {
@@ -37,18 +49,18 @@ fn read(db: &Connection, mandate_id: i64) -> CoreResult<Option<Marker>> {
     Ok(value.as_deref().map(parse))
 }
 
-fn write(db: &Connection, mandate_id: i64, (stamp, due): &Marker) -> CoreResult<()> {
+fn write(db: &Connection, mandate_id: i64, m: &Marker) -> CoreResult<()> {
     db.execute(
-        "INSERT INTO main.settings(key, value) VALUES ('mandate.unclear.' || ?1, ?2 || '|' || ?3)
+        "INSERT INTO main.settings(key, value) VALUES ('mandate.unclear.' || ?1, ?2 || '|' || ?3 || '|' || ?4)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![mandate_id, stamp, due],
+        params![mandate_id, m.due, m.stamp, m.settled],
     )?;
     Ok(())
 }
 
-/// A stamp newer than the stored one, even if that came from a clock that ran ahead.
-fn next_stamp(stored: i64) -> i64 {
-    now_ms().max(stored.saturating_add(1))
+/// A stamp newer than the stored ones, even if they came from a clock that ran ahead.
+fn next_stamp(m: &Marker) -> i64 {
+    now_ms().max(m.stamp.max(m.settled).saturating_add(1))
 }
 
 impl Vault {
@@ -57,32 +69,39 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
-            let (stamp, due) = read(&tx, *id)?.unwrap_or_default();
-            let due = due.max(d.job.collection_date.clone());
-            write(&tx, *id, &(next_stamp(stamp), due))?;
+            let mut m = read(&tx, *id)?.unwrap_or_default();
+            m.stamp = next_stamp(&m);
+            m.due = m.due.max(d.job.collection_date.clone());
+            write(&tx, *id, &m)?;
         }
         tx.commit()?;
         Ok(())
     }
 }
 
-/// The mandate was collected for certain: nothing is unclear any more.
+/// The mandate was collected for certain: nothing is unclear any more. Also noted when nothing was:
+/// another device may still know of an unclear collection from before.
 pub(crate) fn settle(db: &Connection, mandate_id: i64) -> CoreResult<()> {
-    match read(db, mandate_id)? {
-        Some((stamp, due)) if !due.is_empty() => {
-            write(db, mandate_id, &(next_stamp(stamp), String::new()))
-        }
-        _ => Ok(()),
-    }
+    let mut m = read(db, mandate_id)?.unwrap_or_default();
+    m.settled = next_stamp(&m);
+    m.due.clear();
+    write(db, mandate_id, &m)
 }
 
-/// Both sides reach the same result: of two open markers the later due date, else the newer one
-/// (on an equal stamp the open one).
+/// Both sides reach the same result: what was open before the last settlement is over, of two open
+/// markers the later due date counts.
 fn merged(a: Marker, b: Marker) -> Marker {
-    if a.1.is_empty() || b.1.is_empty() {
-        a.max(b)
-    } else {
-        (a.0.max(b.0), a.1.max(b.1))
+    let settled = a.settled.max(b.settled);
+    let open = [a, b]
+        .into_iter()
+        .filter(|m| !m.due.is_empty() && m.stamp > settled);
+    let (due, stamp) = open.fold(Default::default(), |(due, stamp): (String, i64), m| {
+        (due.max(m.due), stamp.max(m.stamp))
+    });
+    Marker {
+        due,
+        stamp,
+        settled,
     }
 }
 
