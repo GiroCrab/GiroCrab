@@ -26,6 +26,8 @@ pub struct ConnectionAccountChoice {
 pub struct ConnectionAccountSelectionSnapshot {
     pub choices: Vec<ConnectionAccountChoice>,
     pub dab_incarnation: Option<i64>,
+    /// Restoring an archived account leaves its stored choice off.
+    pub archived_refs: Vec<String>,
 }
 
 fn dab_selection_incarnation(db: &Connection, connection_id: i64) -> CoreResult<Option<i64>> {
@@ -33,6 +35,15 @@ fn dab_selection_incarnation(db: &Connection, connection_id: i64) -> CoreResult<
         "SELECT created_ms FROM bank_connections WHERE id=?1 AND connector='dab' AND deleted_ms IS NULL",
         [connection_id], |r| r.get(0),
     ).optional()?)
+}
+fn archived_refs(db: &Connection, connection_id: i64) -> CoreResult<Vec<String>> {
+    Ok(db
+        .prepare(
+            "SELECT external_ref FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL
+             AND archived_unix IS NOT NULL ORDER BY external_ref",
+        )?
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 pub(crate) fn key(db: &Connection, id: i64) -> CoreResult<String> {
     Ok(format!(
@@ -544,6 +555,7 @@ impl Vault {
         Ok(ConnectionAccountSelectionSnapshot {
             choices: choices_on(&db, connection_id)?,
             dab_incarnation: dab_selection_incarnation(&db, connection_id)?,
+            archived_refs: archived_refs(&db, connection_id)?,
         })
     }
 
@@ -598,6 +610,7 @@ impl Vault {
                 let current = dab_selection_incarnation(&tx, connection_id)?;
                 if (current.is_some() || snapshot.dab_incarnation.is_some())
                     && (current != snapshot.dab_incarnation
+                        || archived_refs(&tx, connection_id)? != snapshot.archived_refs
                         || rows
                             .iter()
                             .map(|c| (&c.account_ref, c.enabled, c.pending))

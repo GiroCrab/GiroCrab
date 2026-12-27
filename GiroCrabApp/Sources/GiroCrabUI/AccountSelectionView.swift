@@ -25,12 +25,18 @@ final class AccountSelectionDraft {
 
     func load(model: AppModel, connectionId: Int64) async {
         guard !loaded else { return }
-        if let snapshot = try? await model.vaultOffMain({ try $0.connectionAccountSelectionSnapshot(connectionId: connectionId) }) {
-            self.snapshot = snapshot
-            adopt(snapshot.choices)
-        } else {
-            loaded = true
-        }
+        await reload(model: model, connectionId: connectionId)
+        loaded = true
+    }
+
+    private func stored(model: AppModel, connectionId: Int64) async -> ConnectionAccountSelectionSnapshot? {
+        try? await model.vaultOffMain { try $0.connectionAccountSelectionSnapshot(connectionId: connectionId) }
+    }
+
+    /// Takes over what is stored now. Without it there is nothing a save could be checked against.
+    private func reload(model: AppModel, connectionId: Int64) async {
+        snapshot = await stored(model: model, connectionId: connectionId)
+        if let snapshot { adopt(snapshot.choices) }
     }
 
     /// Saves the selection; false (with `error`) when it failed.
@@ -39,22 +45,27 @@ final class AccountSelectionDraft {
         // accounts switched off by this save are archived, and archived accounts are hidden (#720)
         let switchedOff = AccountSelectionList.switchesAnythingOff(choices, enabled: enabled)
         do {
-            guard let snapshot else { return false }
+            guard let snapshot else {
+                await reload(model: model, connectionId: connectionId)
+                return false
+            }
             _ = try await model.requireVaultOffMain {
                 try $0.setConnectionAccountChoicesFromSnapshot(connectionId: connectionId, snapshot: snapshot, enabledRefs: refs)
             }
             if switchedOff { model.showArchivedAccounts = false }
             original = Set(refs)
-            // The next save of this draft is checked against what is stored now.
-            if let fresh = try? await model.vaultOffMain({ try $0.connectionAccountSelectionSnapshot(connectionId: connectionId) }) {
-                self.snapshot = fresh
-                choices = fresh.choices
-            }
+            await reload(model: model, connectionId: connectionId)
             error = nil
             model.reloadAll()
             return true
         } catch {
             self.error = describe(error)
+            // The choice can be stored although a held-back import failed afterwards: go on from there.
+            if let fresh = await stored(model: model, connectionId: connectionId),
+               Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs) {
+                snapshot = fresh
+                adopt(fresh.choices)
+            }
             return false
         }
     }

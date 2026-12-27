@@ -1029,6 +1029,20 @@ mod tests {
                 .is_none()
         );
 
+        // Restoring an account elsewhere makes a draft stale as well.
+        let before_restore = v.connection_account_selection_snapshot(id).unwrap();
+        v.set_account_archived(a, false).unwrap();
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(
+                    id,
+                    before_restore,
+                    vec!["cash:2345678901".into()],
+                )
+                .is_err()
+        );
+        v.set_account_archived(a, true).unwrap();
+
         // A fresh draft may intentionally restore A and archive B.
         let fresh = v.connection_account_selection_snapshot(id).unwrap();
         v.clone()
