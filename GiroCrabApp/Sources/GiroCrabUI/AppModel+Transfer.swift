@@ -513,6 +513,7 @@ extension AppModel {
                     transferCancelNotice?.debit = true
                     transferCancelNotice?.unsentFiles = unsentFiles
                     transferCancelNotice?.session = nil  // asked again, the core knows no more
+                    if case .cancellationFailed = outcome {} else { mandateError = UnconfirmedTransferCancel.debitUnclear }
                 }
             }
             activeTransferIsDebit = false
@@ -553,7 +554,6 @@ extension AppModel {
     private func dropOrderForm() {
         if activeTransferIsDebit {
             collectionFiles = []
-            mandateError = UnconfirmedTransferCancel.debitUnclear
             mandatesVersion += 1
         } else if activeTransferIsBatch {
             resetBatchDraft()

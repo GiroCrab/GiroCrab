@@ -363,6 +363,33 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
+    /// The bank had accepted the collection before the cancel: that is certain, so neither the notice nor the page
+    /// calls it unclear, and no file of the run is left to submit.
+    func testTheNoticeOfACollectionThatWasExecuted() async throws {
+        let reason = "Die Bank hat den Einzug bereits angenommen."
+        for more in [false, true] {
+            try await reset()
+            let session = try await run(.collection)
+            if more { model.debitRun?.remaining.append(contentsOf: model.collectionFiles) }
+            model.cancelSync()
+            try await answer(session, .finished, cancelToo: false)
+            session.cancelled.open(.cancellationFailed(reason: reason))
+            try await cancelEnded()
+            let notice = try XCTUnwrap(model.transferCancelNotice)
+            for text in [notice.message, notice.formMessage] {
+                XCTAssertTrue(text.contains("Der Einzug konnte nicht abgebrochen werden") && text.contains(reason), text)
+                XCTAssertFalse(text.contains("Überweisung") || text.contains("bunq") || text.contains("unklar"), text)
+                XCTAssertEqual(text.contains("übrigen Dateien dieses Einzugs wurden nicht gesendet"), more, text)
+            }
+            XCTAssertNil(notice.session, "no button to check again")
+            XCTAssertNil(model.mandateError)
+            XCTAssertTrue(model.collectionFiles.isEmpty && !model.showCollectionSheet)
+            model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+            try await settle()
+            XCTAssertEqual(sessions.count, 1, "nothing goes out again")
+        }
+    }
+
     /// After a lock, or in another vault (demo), the notice names no reference and no button that is gone.
     func testTheNoticeLeavesTheReferenceWithItsVault() async throws {
         enum Answered { case before, locked, afterwards }

@@ -766,6 +766,10 @@ struct UnconfirmedTransferCancel: Identifiable {
         if debit, case .cancellationUnknown(let reason) = outcome {
             return [Self.debitUnclear, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
         }
+        if debit, case .cancellationFailed(let reason) = outcome {
+            let certain = String(localized: "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen.")
+            return [certain, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
+        }
         let head: String
         let reason: String
         switch outcome {
