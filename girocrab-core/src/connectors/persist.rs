@@ -5036,8 +5036,9 @@ fn take_over_hold_entries(
 }
 
 /// The booking with the bank reference of a hold, in the same direction and at most a week
-/// older than the hold, a booking stored before not older at all (banks reuse references). `None` when
-/// the id holds no reference of the bank or several holds or bookings share it.
+/// older than the hold. A booking stored before the hold is another payment (banks reuse references),
+/// unless this fetch gave it the id. `None` when the id holds no reference of the bank or several holds
+/// or bookings share it.
 fn booking_of_hold(
     tx: &rusqlite::Connection,
     hold: i64,
@@ -5060,7 +5061,7 @@ fn booking_of_hold(
     // `separate_reversals`
     Ok(tx
         .prepare_cached(
-            "SELECT b.id, b.booking_date < h.booking_date FROM transactions h JOIN transactions b
+            "SELECT b.id FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
               WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= date(h.booking_date, '-7 days')
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
@@ -5070,19 +5071,17 @@ fn booking_of_hold(
                        AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
                          OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
         )?
-        .query_row(params![hold, reference, id], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
-        })
+        .query_row(params![hold, reference, id], |r| r.get(0))
         .optional()?
-        .filter(|(booking, older)| !older || inserted.contains(booking))
-        .map(|(booking, _)| booking))
+        .filter(|booking| *booking > hold || inserted.contains(booking)))
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
     // SET expressions see the old values of the booking
-    // a category or note the user cleared on the booking stays cleared
+    // A category or note the user cleared on the booking stays cleared. Rules only count `category_ms`
+    // up by one; a time in it is the user's (or a rule applied or deleted by hand).
     const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
-        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 0)";
+        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
     const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
     tx.execute(
         &format!(

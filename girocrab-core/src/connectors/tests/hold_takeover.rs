@@ -352,18 +352,48 @@ fn what_the_user_cleared_on_the_booking_stays_cleared() {
     }
 }
 
-/// The hold went, its booking is not listed yet, and an older payment had the same reference.
+/// The hold went, its booking is not listed yet, and an earlier payment had the same reference.
 #[test]
-fn an_older_stored_booking_that_shares_the_reference_takes_nothing() {
-    for (day, taken) in [("2026-05-16", ""), ("2026-05-18", "Hotel")] {
+fn a_booking_stored_before_the_hold_takes_nothing() {
+    for day in ["2026-05-16", "2026-05-18", "2026-05-19"] {
         let s = Sync::enable_banking();
         s.fetch(vec![booking("R", day, -12_00)]);
         s.fetch(vec![booking("R", day, -12_00), eb("R", -50_00)]);
         s.categorise("pending-hold-eb-R", "Hotel");
         s.fetch(vec![booking("R", day, -12_00)]);
         assert_eq!(s.live(), ["R"]);
-        assert_eq!(s.entries("R").1, taken, "{day}");
+        assert_eq!(s.entries("R"), (None, String::new()), "{day}");
     }
+}
+
+/// Hold and booking are listed together, the booking dated a day earlier; the hold goes later, when
+/// another payment of its amount arrives.
+#[test]
+fn a_booking_listed_beside_its_hold_takes_over_when_the_hold_goes() {
+    for day in ["2026-05-17", "2026-05-19"] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        let posted = || booking("R", day, -50_00);
+        s.fetch(vec![eb("R", -50_00), posted()]);
+        s.fetch(vec![posted(), booking("T", "2026-05-19", -50_00)]);
+        assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()), "{day}");
+        assert_eq!(s.entries("T").1, "", "{day}");
+    }
+}
+
+/// Rules took a category back from the booking: that is no choice of the user's.
+#[test]
+fn a_booking_a_rule_left_without_category_takes_over() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    let posted = || booking("R", "2026-05-19", -47_30);
+    s.fetch(vec![eb("R", -50_00), posted()]);
+    let sql = "UPDATE transactions SET category_id = NULL, category_source = 'none', category_ms = 2 WHERE external_id = 'R'";
+    s.v.db().unwrap().execute(sql, []).unwrap();
+    s.fetch(vec![posted()]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
 }
 
 /// The bank may date the booking before the day its hold was first seen.
