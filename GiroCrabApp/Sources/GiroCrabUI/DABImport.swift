@@ -1855,7 +1855,21 @@ struct DABImportSheet: View {
             do {
                 let saved = try await pin.run { try $0.importDabPost(connectionId:id,incarnation:incarnation,number:number,title:title,received:day,bytes:bytes,documentId:key) }
                 if saved { added += 1 } else { known += 1 }
-            } catch { issue = String(localized: "P26 · PDF nicht gespeichert"); break }
+            } catch {
+                issue = String(localized: "P26 · PDF nicht gespeichert")
+                try checkSession(pin)
+                let available = try? await pin.run {
+                    try $0.dabPostAccountAvailable(connectionId: id, incarnation: incarnation, number: number)
+                }
+                // Only a confirmed account-local exclusion is safe to continue.
+                // Keep the interrupted-document warning: the bank may have marked it read.
+                if available == false {
+                    skipped += 1
+                    session.closePDF()
+                    continue
+                }
+                break
+            }
             session.closePDF()
         }
         var result = String(localized: "PDFs · ") + String(added) + String(localized: " neu · ") + String(known) + String(localized: " vorhanden")

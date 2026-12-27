@@ -722,9 +722,13 @@ fn dab_document_account(
             ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
-    // The Postmanager supplies no currency. Keep the document unassigned
-    // only for distinct cash currencies under the same login and number.
-    if count > 1 && depots == 0 && currencies == count && archived < count {
+    // The Postmanager supplies no currency. An excluded sibling might be
+    // the actual owner of the PDF, so accept only entirely active numbers.
+    if archived > 0 {
+        return Err(invalid());
+    }
+    // Keep distinct active cash currencies under the same login unassigned.
+    if count > 1 && depots == 0 && currencies == count {
         return Ok(None);
     }
     if count != 1 {
@@ -732,9 +736,6 @@ fn dab_document_account(
             message: tr("DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren.")
                 .into(),
         });
-    }
-    if archived > 0 {
-        return Err(invalid());
     }
     Ok(account)
 }
@@ -801,6 +802,29 @@ impl Vault {
         }
         dab_document_account(&db, connection_id, &number)?;
         Ok(!dab_post_known(&db, connection_id, &number, &document_id)?)
+    }
+
+    /// After a received PDF fails to save, distinguish a now-excluded or
+    /// unknown account from a connection-wide failure. The latter must stop
+    /// a browser batch before any further unread documents are opened.
+    pub fn dab_post_account_available(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+    ) -> CoreResult<bool> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !live_incarnation(&db, connection_id, incarnation)?
+            || !super::documents_fetch_on(&db, connection_id)?
+        {
+            return Err(invalid());
+        }
+        match dab_document_account(&db, connection_id, &number) {
+            Ok(_) => Ok(true),
+            Err(CoreError::InvalidInput { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -904,21 +928,35 @@ impl Vault {
             return Err(invalid());
         }
         let account = dab_document_account(&tx, connection_id, &number)?;
+        let manual_source = format!(
+            "{}:file:{}",
+            dab_source_prefix(&tx, connection_id)?,
+            hex::encode(Sha256::digest(&bytes))
+        );
+        let post = document_id.is_some();
         let source = if let Some(document_id) = document_id {
             if dab_post_known(&tx, connection_id, &number, &document_id)? {
                 return Ok(false);
             }
             dab_source(&tx, connection_id, &number, &document_id)?
         } else {
-            format!(
-                "{}:file:{}",
-                dab_source_prefix(&tx, connection_id)?,
-                hex::encode(Sha256::digest(&bytes))
-            )
+            manual_source.clone()
         };
-        if crate::documents::source_known(&tx, &source)?
-            || crate::documents::same_file(&tx, &bytes)?.is_some()
-        {
+        if crate::documents::source_known(&tx, &source)? {
+            return Ok(false);
+        }
+        if crate::documents::same_file(&tx, &bytes)?.is_some() {
+            if post {
+                // Promote only our own manual capture with the same account
+                // assignment and exact bytes. Never relabel another login's PDF
+                // or replace a previously known Postmanager ID.
+                tx.execute(
+                    "UPDATE booking_documents SET source_url=?1
+                     WHERE source_url=?2 AND account_id IS ?3 AND pdf_bytes=?4",
+                    rusqlite::params![source, manual_source, account, bytes],
+                )?;
+                tx.commit()?;
+            }
             return Ok(false);
         }
         let inserted = crate::documents::insert_doc(
@@ -2556,13 +2594,19 @@ mod tests {
             "INSERT INTO accounts VALUES (2, 7, 'cash:USD:000000001234', 'USD', NULL, NULL);",
         )
         .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        db.execute("UPDATE accounts SET archived_unix=NULL WHERE id=1", [])
+            .unwrap();
         assert_eq!(dab_document_account(&db, 7, number).unwrap(), None);
-        // Keep the entire ambiguous number excluded when every currency is archived.
-        db.execute("UPDATE accounts SET archived_unix=1 WHERE id=2", [])
+        // The entire ambiguous number remains excluded if any currency is archived.
+        db.execute("UPDATE accounts SET archived_unix=1 WHERE id IN (1, 2)", [])
             .unwrap();
         assert!(dab_document_account(&db, 7, number).is_err());
-        db.execute("UPDATE accounts SET archived_unix=NULL WHERE id=2", [])
-            .unwrap();
+        db.execute(
+            "UPDATE accounts SET archived_unix=NULL WHERE id IN (1, 2)",
+            [],
+        )
+        .unwrap();
         db.execute_batch(
             "INSERT INTO accounts VALUES (3, 7, 'depot:000000001234', 'EUR', NULL, NULL);",
         )
@@ -2596,6 +2640,11 @@ mod tests {
         .unwrap();
         drop(db);
         // Verify that the fixture is accepted before archiving.
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(
+            v.dab_post_account_available(id, token, number.into())
+                .unwrap()
+        );
         assert!(
             v.dab_post_needed(
                 id,
@@ -2612,6 +2661,14 @@ mod tests {
                 [id],
             )
             .unwrap();
+        assert!(
+            !v.dab_post_account_available(id, token, number.into())
+                .unwrap()
+        );
+        assert!(
+            v.dab_post_account_available(id, token + 1, number.into())
+                .is_err()
+        );
         let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
         assert!(
             v.dab_post_needed(
@@ -2653,6 +2710,88 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix=NULL WHERE connection_id=?1",
+                [id],
+            )
+            .unwrap();
+        let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
+        assert!(
+            v.clone()
+                .import_dab_pdf(
+                    id,
+                    token,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .unwrap()
+        );
+        let identity = || {
+            v.db()
+                .unwrap()
+                .query_row("SELECT id, uuid FROM booking_documents", [], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .unwrap()
+        };
+        let before = identity();
+        assert!(
+            v.dab_post_needed(id, token, number.into(), "42".into())
+                .unwrap()
+        );
+        assert!(
+            !v.clone()
+                .import_dab_post(
+                    id,
+                    token,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone(),
+                    "42".into()
+                )
+                .unwrap()
+        );
+        assert!(
+            !v.dab_post_needed(id, token, number.into(), "42".into())
+                .unwrap()
+        );
+        assert_eq!(identity(), before);
+        // A disabled connection is not an account-local exclusion.
+        v.set_documents_fetch(id, false).unwrap();
+        assert!(
+            v.dab_post_account_available(id, token, number.into())
+                .is_err()
+        );
+        v.set_documents_fetch(id, true).unwrap();
+        // Another ID for the same bytes must not erase the first known ID.
+        assert!(
+            !v.clone()
+                .import_dab_post(
+                    id,
+                    token,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes,
+                    "43".into()
+                )
+                .unwrap()
+        );
+        assert!(
+            !v.dab_post_needed(id, token, number.into(), "42".into())
+                .unwrap()
+        );
+        let count: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]
