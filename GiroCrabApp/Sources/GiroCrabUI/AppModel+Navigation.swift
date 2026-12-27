@@ -15,13 +15,16 @@ extension AppModel {
 
     /// Called when the sidebar selection or a view tab changed.
     func noteNavigation() {
-        guard !isNavigatingHistory, let location = viewLocation else { return }
+        guard !isNavigatingHistory else { return }
+        if arrival?.view != viewLocation { arrival = nil }
+        guard let location = viewLocation else { return }
         navigationHistory.visit(location)
     }
 
     /// Another vault (unlock, lock, demo): nothing visited before belongs to it.
     func resetNavigationHistory() {
         navigationHistory = NavigationHistory(current: viewLocation)
+        arrival = nil
     }
 
     /// Whether the account, group or category of a visited view is still there.
@@ -37,6 +40,13 @@ extension AppModel {
         }
     }
 
+    /// The tab bar (iPhone, narrow iPad window: no ‹ ›) led straight back from where a jump went: the year and
+    /// month it left are picked again.
+    func pickDistributionsAgain() {
+        guard let left = navigationHistory.backStack.dropLast().last, left == viewLocation else { return }
+        arrival = left.distributionPick.map { ViewArrival(view: left, pick: $0) }
+    }
+
     var canGoBack: Bool { isUnlocked && navigationHistory.canMove(back: true, where: exists) }
     var canGoForward: Bool { isUnlocked && navigationHistory.canMove(back: false, where: exists) }
 
@@ -47,6 +57,7 @@ extension AppModel {
         guard isUnlocked, let target = navigationHistory.move(back: back, where: exists) else { return }
         isNavigatingHistory = true
         defer { isNavigatingHistory = false }
+        arrival = target.distributionPick.map { ViewArrival(view: target, pick: $0) }
         if let tab = target.depotTab { depotTab = tab }
         if let scope = target.wealthScope {
             wealthScope = scope

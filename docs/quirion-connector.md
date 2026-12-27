@@ -85,6 +85,21 @@ Observed results for the tested login (counts only; no personal data stored):
   and newest document both had valid PDF signatures; all files were not fetched
   during the preliminary validation.
 
+## Debug log
+
+On macOS and Linux, a fetch with `GIROCRAB_DEPOT_DEBUG=1` writes the structure of the answer to a local file. Quit
+GiroCrab, start it in a terminal and fetch:
+
+```sh
+GIROCRAB_DEPOT_DEBUG=1 /Applications/GiroCrab.app/Contents/MacOS/GiroCrabMac   # Linux: GIROCRAB_DEPOT_DEBUG=1 girocrab
+grep -E ' (equateplus|quirion|fnz): ' "${TMPDIR:-/tmp}/girocrab-depot-debug.log"
+```
+
+Per step (accounts, depots, holdings, bookings, documents) the lines show the number of rows, each different layout with its
+count, and name and source line of a failed check. They hold field names and value types, never a value; names
+that could be identifiers appear as `<id>`. `?` marks fields the page script holds back; without the
+switch it passes on nothing extra.
+
 ## Validation and limitations
 
 The vault remains on schema 11. No extra holdings columns or tables are added.
