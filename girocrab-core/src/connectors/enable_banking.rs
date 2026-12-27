@@ -1244,8 +1244,7 @@ impl EnableBankingConnector {
                 if let Some(start) = out.bookings_since.insert(acc.ext_ref.clone(), from) {
                     out.relisted_before.insert(acc.ext_ref.clone(), start);
                 }
-            }
-            if refused {
+            } else if refused {
                 break;
             }
         }
