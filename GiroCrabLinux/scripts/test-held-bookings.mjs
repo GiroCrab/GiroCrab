@@ -39,7 +39,7 @@ function appModel() {
     };
     vm.createContext(s);
     vm.runInContext(`function run(fn) {${bodyAfter("function run(fn)")}}
-        function saveSplits(parts, booking) {${bodyAfter("function saveSplits(parts, booking)")}}
+        function saveSplits(parts, booking, splitState) {${bodyAfter("function saveSplits(parts, booking, splitState)")}}
         function splitEditorData(booking, done) {${bodyAfter("function splitEditorData(booking, done)")}}
         function heldBookingIDs() {${bodyAfter("function heldBookingIDs()")}}
         function pruneHeldBookings() {${bodyAfter("function pruneHeldBookings()")}}`, s);
@@ -80,7 +80,7 @@ test("the read of a booking nobody holds any more is dropped, also when another 
 function splitSheet() {
     const s = {
         ready: false, error: "", hasSplits: false, storedPartsDiffer: false, ignoredShare: "", confirmRemoveSplit: false,
-        parts: [], bookingCents: "", nextUid: 0, focusUid: -1, reads: 0, gone: false,
+        parts: [], bookingCents: "", expense: true, nextUid: 0, focusUid: -1, reads: 0, gone: false,
         bookingChangedDuringRead: false, heldReads: 0,
         AppModel: {
             splitBookingID: 7, splitPresetPercent: null,
@@ -108,6 +108,18 @@ test("opening „Umsatz aufteilen“ for a booking that is not known reads nothi
     assert.equal(s.parts.length, 0);
     // the sheet says why it is empty
     assert.match(sheet, /visible: sheet\.gone \|\| sheet\.booking === null; text: qsTr\("Die Buchung ist nicht mehr vorhanden\."\)/);
+});
+
+test("loading again after a refused save takes over the stored split and its state (#4049)", () => {
+    const s = splitSheet();
+    Object.assign(s, { booking: { id: 7, category_id: 4, amount_cents: -1000 }, outdated: true, error: "refused", splitState: "old" });
+    vm.runInContext("load()", s);
+    s.done({ booking_cents: "-1000", parts: [{ uuid: "a", category_id: 1, amount_cents: "-600", note: "" }, { uuid: "b", category_id: 2, amount_cents: "-400", note: "" }],
+             stored_parts_differ: false, split_state: "new" });
+    assert.equal(s.outdated, false);
+    assert.equal(s.error, "");
+    assert.equal(s.splitState, "new");
+    assert.equal(s.parts.map(p => p.uuid).join(), "a,b");
 });
 
 test("the split data of a booking that is not known is null, without a core call", () => {

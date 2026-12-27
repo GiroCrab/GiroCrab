@@ -23,6 +23,10 @@ Sheet {
     /// The stored split was read (an empty result counts). Until then, and after a failed read,
     /// nothing can be added, picked or saved: a draft must never replace a split it has not seen.
     property bool ready: false
+    /// What the stored split looked like when it was read; the core saves only while it still does.
+    property string splitState: ""
+    /// Saving was refused because the stored split is another one by now (#4049, e.g. a sync).
+    property bool outdated: false
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
     /// first part shows the rest instead of what was stored (#1663), so the sheet says so.
     property bool storedPartsDiffer: false
@@ -72,7 +76,7 @@ Sheet {
     /// the booking's amount changed (a sync): typed parts would not add up any more.
     function load() {
         bookingChangedDuringRead = false
-        ready = false; error = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
+        ready = false; error = ""; outdated = false; splitState = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
         const b = booking
         // not known (any more): nothing to read; `canWrite` keeps the sheet from saving
         if (!b) return
@@ -86,6 +90,7 @@ Sheet {
                 return
             }
             bookingCents = data.booking_cents
+            splitState = data.split_state
             const existing = data.parts
             hasSplits = existing.length > 0
             // the share picked in the row menu (#1663) goes into the second part
@@ -114,14 +119,23 @@ Sheet {
         if (String(booking.amount_cents) !== bookingCents) load()
     }
     onBookingChanged: followBooking()
-    /// Nothing is saved for a booking that is gone or not known (any more).
-    readonly property bool canWrite: booking !== null && !gone
+    /// Nothing is saved for a booking that is gone or not known (any more), or over a split this
+    /// sheet has not shown.
+    readonly property bool canWrite: booking !== null && !gone && !outdated
+    function store(inputs) {
+        const b = booking
+        error = AppModel.saveSplits(inputs, b, splitState)
+        if (error === "") { close(); return }
+        // refused because of another edit: only loading again helps
+        AppModel.splitEditorData(b, data => {
+            if (AppModel.splitBookingID === b.id && data !== null && ready) outdated = data.split_state !== splitState
+        })
+    }
     function save() {
         if (!valid || !canWrite) return
         const amounts = draft.amounts_to_save
         const inputs = parts.map((p, i) => ({ uuid: p.uuid, category_id: p.categoryID, amount_cents: amounts[i], note: p.note }))
-        error = AppModel.saveSplits(inputs, booking)
-        if (error === "") close()
+        store(inputs)
     }
     /// The share buttons (#1663): `percent` of the booking into the part typed in last
     /// (else the last part); the odd cent stays with the rest.
@@ -278,6 +292,13 @@ Sheet {
         Text { visible: sheet.gone || sheet.booking === null; text: qsTr("Die Buchung ist nicht mehr vorhanden."); font.pixelSize: Theme.callout + 1; color: Theme.warning; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         Text { visible: sheet.error !== ""; text: sheet.error; font.pixelSize: Theme.callout + 1; color: Theme.negative; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         RowLayout {
+            visible: sheet.outdated && !sheet.gone
+            Layout.fillWidth: true
+            spacing: 8
+            Text { text: qsTr("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren."); font.pixelSize: Theme.callout + 1; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Button { text: qsTr("Aufteilung neu laden"); onClicked: sheet.load() }
+        }
+        RowLayout {
             Layout.fillWidth: true
             Button {
                 visible: sheet.hasSplits
@@ -291,8 +312,7 @@ Sheet {
                     if (current === null || AppModel.hasPartLoanLinks(current)) {
                         sheet.confirmRemoveSplit = true
                     } else {
-                        sheet.error = AppModel.saveSplits([], sheet.booking)
-                        if (sheet.error === "") sheet.close()
+                        sheet.store([])
                     }
                 }
             }
@@ -310,8 +330,7 @@ Sheet {
         actionTitle: qsTr("Aufteilung aufheben")
         onConfirmed: {
             if (!sheet.canWrite) return
-            sheet.error = AppModel.saveSplits([], sheet.booking)
-            if (sheet.error === "") sheet.close()
+            sheet.store([])
         }
     }
 }
