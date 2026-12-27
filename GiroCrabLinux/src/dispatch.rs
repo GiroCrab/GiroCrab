@@ -1176,15 +1176,30 @@ fn call(method: &str, a: &Value) -> R {
                 .map_err(|e| e.to_string())?;
             ok(())
         }
-        "restore_backup" => {
+        "legacy_rah10_confirmation_message" => {
+            let own = own_vault()?;
+            let prompt = own
+                .legacy_rah10_confirmation_message(
+                    local_path(arg(a, "backup_path")?),
+                    arg(a, "password")?,
+                )
+                .map_err(|e| e.to_string())?;
+            ok(prompt)
+        }
+        "restore_backup" | "restore_backup_with_legacy_rah10_confirmation" => {
             let mut refund_target = REFUND_TARGET.lock().unwrap();
             let Some(own) = OWN.lock().unwrap().clone() else {
                 return Err(crate::i18n::tr(
                     "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.",
                 ));
             };
-            let restored =
-                own.restore_backup(local_path(arg(a, "backup_path")?), arg(a, "password")?);
+            let confirm = method == "restore_backup_with_legacy_rah10_confirmation"
+                && arg::<bool>(a, "confirm_legacy_rah10")?;
+            let restored = own.restore_backup_with_legacy_rah10_confirmation(
+                local_path(arg(a, "backup_path")?),
+                arg(a, "password")?,
+                confirm,
+            );
             // also after a failure: the restore may have replaced data before it failed
             if refund_target
                 .as_ref()
@@ -1193,9 +1208,13 @@ fn call(method: &str, a: &Value) -> R {
             {
                 *refund_target = None;
             }
-            restored.map_err(|e| e.to_string())?;
+            let notice = restored.map_err(|e| e.to_string())?;
             remove_quicklook_files();
-            ok(())
+            if method == "restore_backup" {
+                ok(())
+            } else {
+                ok(notice)
+            }
         }
         "suggested_backup_password" => ok(suggested_backup_password()?),
         // --- import / export ---

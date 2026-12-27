@@ -311,7 +311,7 @@ test("lock, vault swap, newer jump and changed list reject stale work", () => {
 
 test("failed backup restore refreshes the refund card", () => {
     const backup = readFileSync(new URL("../qml/BackupModel.qml", import.meta.url), "utf8");
-    const restore = backup.slice(backup.indexOf('AppModel.coreAsync("restore_backup"'));
+    const restore = backup.slice(backup.indexOf('AppModel.coreAsync("restore_backup_with_legacy_rah10_confirmation"'));
     const failure = restore.slice(restore.indexOf("err => {"));
     const handler = failure.slice(0, failure.indexOf("})"));
     assert.match(handler, /AppModel\.refundBookingID = null/);

@@ -38,6 +38,10 @@ class AppViewModelHandleTest {
     private class FakeVault(private val failOn: Set<String> = emptySet()) : OwnVault {
         var closed = false
         var checkpoints = 0
+        /** Synthetic prompt/notice: no real key material in tests (GCI-FD-2). */
+        var legacyRah10Prompt: String = ""
+        var legacyRah10Notice: String = ""
+        var lastLegacyRah10Confirm: Boolean? = null
 
         override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
         override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
@@ -51,6 +55,18 @@ class AppViewModelHandleTest {
 
         override fun restoreBackup(backupPath: String, password: String) {
             if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
+        }
+
+        override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =
+            legacyRah10Prompt
+
+        override fun restoreBackupWithLegacyRah10Confirmation(
+            backupPath: String,
+            password: String,
+            confirmLegacyRah10: Boolean,
+        ): String {
+            lastLegacyRah10Confirm = confirmLegacyRah10
+            return legacyRah10Notice
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long = 0L
         override fun snapshot(): VaultSnapshot = VaultSnapshot()
@@ -282,6 +298,63 @@ class AppViewModelHandleTest {
         assertNull("ein sauberes Einspielen meldet nichts: $problem", problem)
         assertTrue("der neue Inhalt wird erst beim nächsten Entsperren gelesen", vault.closed)
         assertEquals(VaultState.Locked, vm.state.value.vaultState)
+    }
+
+    /** GCI-FD-2: a non-empty prompt must be explicitly rejected or confirmed; nothing adopts silently. */
+    @Test
+    fun legacyRah10PromptGatesTheRestoreAndShowsTheNoticeOnRejection() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault().apply {
+            legacyRah10Prompt = "Synthetischer Bestätigungstext"
+            legacyRah10Notice = "Synthetischer Hinweis: Schlüssel nicht übernommen"
+        }
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
+        try {
+            source.writeText("Test-Sicherung")
+            withContext(Dispatchers.Main) {
+                vm.adoptOwnVault(VaultSnapshot(), vault)
+                assertTrue(vm.prepareBackupRestore())
+                checkNotNull(vm.stageBackupRestore(Uri.fromFile(source), app))
+            }.join()
+            withContext(Dispatchers.Main) { checkNotNull(vm.restoreBackup("geheim1234")) }.join()
+
+            assertEquals("Synthetischer Bestätigungstext", vm.backup.value.legacyRah10Prompt)
+            assertNull("ohne Entscheidung darf nicht wiederhergestellt werden", vault.lastLegacyRah10Confirm)
+
+            withContext(Dispatchers.Main) { checkNotNull(vm.confirmLegacyRah10Restore(false)) }.join()
+            assertEquals(false, vault.lastLegacyRah10Confirm)
+            assertNull(vm.backup.value.problem)
+            assertEquals("Synthetischer Hinweis: Schlüssel nicht übernommen", vm.backup.value.notice)
+            assertTrue(vault.closed)
+        } finally {
+            source.delete()
+        }
+    }
+
+    /** Without a prompt, restore proceeds with default-deny and without a dialog. */
+    @Test
+    fun emptyLegacyRah10PromptRestoresWithDefaultDeny() = runBlocking {
+        val vm = AppViewModel()
+        val vault = FakeVault()
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("test-restore-", ".girocrab-backup", app.cacheDir)
+        try {
+            source.writeText("Test-Sicherung")
+            withContext(Dispatchers.Main) {
+                vm.adoptOwnVault(VaultSnapshot(), vault)
+                assertTrue(vm.prepareBackupRestore())
+                checkNotNull(vm.stageBackupRestore(Uri.fromFile(source), app))
+            }.join()
+            withContext(Dispatchers.Main) { checkNotNull(vm.restoreBackup("geheim1234")) }.join()
+
+            assertNull(vm.backup.value.legacyRah10Prompt)
+            assertNull(vm.backup.value.problem)
+            assertEquals(false, vault.lastLegacyRah10Confirm)
+            assertTrue(vault.closed)
+        } finally {
+            source.delete()
+        }
     }
 
     private fun restore(vm: AppViewModel, vault: FakeVault): String? = runBlocking {

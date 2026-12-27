@@ -260,6 +260,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Die gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein." => {
             "The device-bound RAH-10 keys from this older backup were not adopted. The remaining data has been restored; affected bank connections may need to be set up again."
         }
+        "Gerätegebundene RAH-10-Schlüssel übernehmen?" => "Adopt device-bound RAH-10 keys?",
         "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
             "Enable Banking key not synced ({0})"
         }

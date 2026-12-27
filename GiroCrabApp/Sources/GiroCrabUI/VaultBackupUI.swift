@@ -78,6 +78,7 @@ struct VaultBackupSection: View {
 private struct VaultBackupPresenter: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var flow = VaultBackupFlow()
+    @State private var rah10Request: LegacyRah10RestoreRequest?
 
     private var backupAllowed: Bool {
         model.hasOwnVault && !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey)
@@ -86,6 +87,7 @@ private struct VaultBackupPresenter: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var flow = flow
         content
+            .legacyRah10Confirmation(request: $rah10Request) { _ in }
             .environment(flow)
             .capturableSheet(item: $flow.step) { step in
                 switch step {
@@ -101,7 +103,7 @@ private struct VaultBackupPresenter: ViewModifier {
                     }
                 case .restore(let url):
                     BackupPasswordSheet(restoring: true) { password in
-                        Task { _ = await model.restoreBackup(from: url, password: password) }
+                        Task { rah10Request = LegacyRah10RestoreRequest(url: url, password: password) }
                     }
                 }
             }

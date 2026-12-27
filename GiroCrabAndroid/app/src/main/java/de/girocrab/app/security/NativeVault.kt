@@ -243,6 +243,27 @@ interface OwnVault : AutoCloseable {
     fun restoreBackup(backupPath: String, password: String)
 
     /**
+     * Localized prompt before adopting device-bound RAH-10 keys from a legacy backup
+     * (`Vault::legacy_rah10_confirmation_message`); empty when none can be adopted.
+     * Default-deny when no native implementation is wired.
+     */
+    fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String = ""
+
+    /**
+     * Restores a backup after an explicit RAH-10 decision
+     * (`Vault::restore_backup_with_legacy_rah10_confirmation`). Returns a localized
+     * notice when keys were skipped and re-setup may be needed; empty otherwise.
+     */
+    fun restoreBackupWithLegacyRah10Confirmation(
+        backupPath: String,
+        password: String,
+        confirmLegacyRah10: Boolean,
+    ): String {
+        restoreBackup(backupPath, password)
+        return ""
+    }
+
+    /**
      * Merges another device's sync snapshot that uses this vault's own key
      * (`Vault::merge_peer_snapshot`). Returns what was added or updated.
      */
@@ -1200,6 +1221,20 @@ class NativeVaultOpener {
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
         }
+
+        override fun legacyRah10ConfirmationMessage(backupPath: String, password: String): String =
+            callWith("legacyRah10ConfirmationMessage", backupPath, password) as String
+
+        override fun restoreBackupWithLegacyRah10Confirmation(
+            backupPath: String,
+            password: String,
+            confirmLegacyRah10: Boolean,
+        ): String = callWith(
+            "restoreBackupWithLegacyRah10Confirmation",
+            backupPath,
+            password,
+            confirmLegacyRah10,
+        ) as String
 
         override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
             mergeStats(callWith("mergePeerSnapshot", otherPath))

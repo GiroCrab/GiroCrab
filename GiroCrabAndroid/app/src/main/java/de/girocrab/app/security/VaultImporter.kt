@@ -12,7 +12,7 @@ import javax.crypto.Cipher
 /** Outcome of importing a backup. */
 sealed interface ImportResult {
     /** The backup was written into a fresh local vault; caller owns the handle. */
-    class Imported(val vault: OwnVault) : ImportResult
+    class Imported(val vault: OwnVault, val notice: String = "") : ImportResult
 
     /** The user aborted the prompt — nothing was written. */
     data object RefusedByUser : ImportResult
@@ -56,6 +56,14 @@ class VaultImporter(
      * import cleanly through [restore]'s rollback.
      */
     private val onBeforeCommit: () -> Unit = {},
+    /**
+     * Called on Main when a legacy backup holds adoptable device-bound RAH-10 keys (GCI-FD-2).
+     * The UI must answer via [decide]; answering false restores the remaining data without the
+     * keys and passes the core's localized re-setup notice through [ImportResult.Imported].
+     * Default-deny when no UI is wired.
+     */
+    private val confirmLegacyRah10: (prompt: String, decide: (Boolean) -> Unit) -> Unit =
+        { _, decide -> decide(false) },
 ) {
     /** One import at a time: two overlapping runs would fight over the same vault file. */
     private var running = false
@@ -203,6 +211,7 @@ class VaultImporter(
         // Only a file that was really moved may be deleted during the rollback: if the move failed,
         // `vaultPath` still holds the original.
         var moved = false
+        var commitNotice = ""
         val outcome: ImportResult = try {
             if (previous != null) {
                 previous.delete()
@@ -218,8 +227,36 @@ class VaultImporter(
             }
             vault = opened
 
+            val prompt = try {
+                opened.legacyRah10ConfirmationMessage(backupPath, password)
+            } catch (e: Throwable) {
+                throw ImportFailed(
+                    "RAH-10-Bestätigung nicht lesbar (${e.javaClass.simpleName}: ${e.message})",
+                )
+            }
+            // The core must never adopt device-bound keys without an explicit answer (GCI-FD-2).
+            // The decision arrives on Main; the io thread waits for it before restoring.
+            val confirm = if (prompt.isEmpty()) {
+                false
+            } else {
+                val decision = java.util.concurrent.CompletableFuture<Boolean>()
+                mainHandler.post {
+                    confirmLegacyRah10(prompt) { accepted -> decision.complete(accepted) }
+                }
+                try {
+                    decision.get()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw ImportFailed("Import abgebrochen.")
+                }
+            }
             try {
-                opened.restoreBackup(backupPath, password)
+                val notice = opened.restoreBackupWithLegacyRah10Confirmation(
+                    backupPath,
+                    password,
+                    confirm,
+                )
+                commitNotice = notice
             } catch (e: Throwable) {
                 // Includes `UnsatisfiedLinkError`: the core would otherwise leave no result behind.
                 throw ImportFailed(
@@ -235,7 +272,7 @@ class VaultImporter(
             commitReplacementVault(onBeforeCommit) { keyStore.storeWrapped(key, authenticated) }
             vault = null // ownership moves to the caller
             previous?.delete()
-            ImportResult.Imported(opened)
+            ImportResult.Imported(opened, commitNotice)
         } catch (e: Throwable) {
             runCatching { vault?.close() }
             keyStore.clearWrapped()

@@ -30,7 +30,8 @@ enum UsedCreditDisplay {
 
     // A restore can reuse account IDs. Flush both preferences before Core can
     // replace the database, even if the app never returns from the restore.
-    static func withVaultReplacement(defaults: UserDefaults, restore: () throws -> Void) throws {
+    @discardableResult
+    static func withVaultReplacement<T>(defaults: UserDefaults, restore: () throws -> T) throws -> T {
         let cards = ViewLayout.usedCreditAccountsKey
         let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
         let previous = defaults.object(forKey: cards)
@@ -47,7 +48,7 @@ enum UsedCreditDisplay {
             throw CocoaError(.fileWriteUnknown)
         }
         do {
-            try restore()
+            return try restore()
         } catch {
             // Invalid input and unsupported schemas are rejected before the copy.
             // A database error can occur after replacement, so leave IDs cleared.

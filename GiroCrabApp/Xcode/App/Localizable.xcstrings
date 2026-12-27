@@ -1,6 +1,39 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
+    "Gerätegebundene RAH-10-Schlüssel übernehmen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adopt device-bound RAH-10 keys?"
+          }
+        }
+      }
+    },
+    "Ohne Schlüssel wiederherstellen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Without Keys"
+          }
+        }
+      }
+    },
+    "Schlüssel übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adopt Keys"
+          }
+        }
+      }
+    },
     " " : {
       "extractionState" : "manual",
       "localizations" : {

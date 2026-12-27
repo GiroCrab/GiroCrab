@@ -15,6 +15,7 @@ struct BackupImportView: View {
     @State private var picking = false
     @State private var confirming = false
     @State private var restoring = false
+    @State private var rah10Request: LegacyRah10RestoreRequest?
     @State private var error: String?
 
     /// The vault already holds accounts that the backup would replace.
@@ -73,15 +74,15 @@ struct BackupImportView: View {
         } message: {
             Text("Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts.")
         }
+        .legacyRah10Confirmation(request: $rah10Request) { ok in
+            restoring = false
+            if ok { dismiss() } else { error = model.toast; model.toast = nil }
+        }
     }
 
     private func restore() {
         guard let url = fileURL else { return }
         restoring = true; error = nil
-        Task {
-            let ok = await model.restoreBackup(from: url, password: password)
-            restoring = false
-            if ok { dismiss() } else { error = model.toast; model.toast = nil }
-        }
+        rah10Request = LegacyRah10RestoreRequest(url: url, password: password)
     }
 }

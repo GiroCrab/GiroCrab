@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use girocrab_core::export::{BookingCsvRequest, Camt053Request};
+use girocrab_core::i18n::tr;
 use girocrab_core::importers::moneymoney_db::{
     MoneyMoneyDbImportOptions, MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
 };
@@ -1073,9 +1074,34 @@ fn wire_backup(win: &MainWindow) {
                         "Bitte zuerst unter „Analyse“ den lokalen Zugriff ausschalten.".into(),
                     );
                 }
-                v.restore_backup(path.display().to_string(), pw)
+                // GCI-FD-2: device-bound RAH-10 keys from a legacy backup are only
+                // adopted after explicit confirmation; the default stays default-deny.
+                let prompt = v
+                    .legacy_rah10_confirmation_message(path.display().to_string(), pw.clone())
                     .map_err(|e| e.to_string())?;
-                Ok("Sicherung wiederhergestellt.".to_string())
+                let confirm = if prompt.is_empty() {
+                    false
+                } else {
+                    rfd::MessageDialog::new()
+                        .set_title(tr("Gerätegebundene RAH-10-Schlüssel übernehmen?"))
+                        .set_description(&prompt)
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        == rfd::MessageDialogResult::Yes
+                };
+                let notice = v
+                    .restore_backup_with_legacy_rah10_confirmation(
+                        path.display().to_string(),
+                        pw,
+                        confirm,
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(if notice.is_empty() {
+                    "Sicherung wiederhergestellt.".to_string()
+                } else {
+                    format!("Sicherung wiederhergestellt.\n{notice}")
+                })
             },
             move |win, text| {
                 win.global::<SettingsImportState>()
