@@ -72,6 +72,21 @@ final class VaultKeyPasteboardTests: XCTestCase {
         XCTAssertTrue(ClipboardPaymentCheck.isSkipped(types: types))
     }
 
+    /// The 60 s timer dies with the app, so quitting removes the key; what was copied since stays.
+    func testQuittingClearsTheKeyOnly() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertNil(VaultKeyManager.keyFromPasteboard(pb))
+
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        pb.clearContents()
+        pb.setString("später kopiert", forType: .string)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(pb.string(forType: .string), "später kopiert")
+    }
+
     func testNothingToReadFromAnEmptyPasteboard() {
         let pb = scratchPasteboard()
         defer { pb.releaseGlobally() }
