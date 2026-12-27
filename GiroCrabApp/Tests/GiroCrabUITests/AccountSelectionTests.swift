@@ -83,6 +83,7 @@ final class AccountSelectionTests: XCTestCase {
         let stale = await draft.save(model: model, connectionId: id)
         XCTAssertFalse(stale)
         XCTAssertEqual(draft.enabled, Set(refs.dropLast()))
+        XCTAssertTrue(draft.hasChanges, "the current selection must still be confirmed and replayed")
         // The user explicitly chooses again on the refreshed data.
         draft.enabled.insert(refs[1])
         let retry = await draft.save(model: model, connectionId: id)

@@ -4,12 +4,13 @@
 //! Two rows are the same document if they have the same `uuid`, the same `source_url`
 //! (the bank's own document), or, for files without one, the same bytes on the same
 //! booking (or on none on one side). DAB imports also deduplicate byte-identical PDFs
-//! across source keys (legacy local IDs or manual/automatic capture). Such copies
+//! across compatible source keys (legacy local IDs or manual/automatic capture). Such copies
 //! then share the smaller `uuid`.
 //!
 //! A deletion stays. It takes the row with its `uuid` and any copy of the same
-//! `source_url` (or byte-identical DAB source) stored before it; a later fetch of
-//! that bank document is a new one.
+//! `source_url` (or byte-identical compatible DAB source) stored before it; a later fetch of
+//! that bank document is a new one. Within the same second DAB deletion wins,
+//! as creation timestamps cannot establish finer ordering.
 //!
 //! Booking and account: the newest assignment of the user wins (`updated_ms`). Where
 //! neither device's user assigned anything, a missing booking or account is filled in;
@@ -83,7 +84,7 @@ struct Tombstones {
     uuids: HashSet<String>,
     /// `source_url` -> time of its latest deletion, in seconds
     sources: HashMap<String, i64>,
-    dab_hashes: HashMap<String, i64>,
+    dab_hashes: HashMap<String, Vec<(String, i64)>>,
 }
 
 impl Tombstones {
@@ -114,8 +115,11 @@ impl Tombstones {
                 if source.starts_with("dab:") {
                     let hash: String = r.get(3)?;
                     if !hash.is_empty() {
-                        let latest = stones.dab_hashes.entry(hash).or_insert(at);
-                        *latest = (*latest).max(at);
+                        stones
+                            .dab_hashes
+                            .entry(hash)
+                            .or_default()
+                            .push((source.clone(), at));
                     }
                 }
                 let latest = stones.sources.entry(source).or_insert(at);
@@ -127,16 +131,36 @@ impl Tombstones {
 
     fn covers(&self, row: &Row) -> bool {
         self.uuids.contains(&row.uuid)
-            || self
-                .sources
-                .get(&row.source)
-                .is_some_and(|&at| row.created_at < at)
+            || self.sources.get(&row.source).is_some_and(|&at| {
+                row.created_at < at || (row.source.starts_with("dab:") && row.created_at == at)
+            })
             || (row.source.starts_with("dab:")
-                && self
-                    .dab_hashes
-                    .get(&row.hash)
-                    .is_some_and(|&at| row.created_at < at))
+                && self.dab_hashes.get(&row.hash).is_some_and(|entries| {
+                    entries.iter().any(|(source, at)| {
+                        row.created_at <= *at && compatible_dab_sources(&row.source, source)
+                    })
+                }))
     }
+}
+
+/// An identical file may be captured manually or by the Postmanager and
+/// pre-release local numeric IDs are not portable. Never infer identity between
+/// two known different portable logins or distinct bank document IDs.
+fn compatible_dab_sources(left: &str, right: &str) -> bool {
+    fn parts(source: &str) -> Option<(&str, Option<&str>)> {
+        if !source.starts_with("dab:") {
+            return None;
+        }
+        source
+            .split_once(":post:")
+            .map(|(login, id)| (login, Some(id)))
+            .or_else(|| source.split_once(":file:").map(|(login, _)| (login, None)))
+    }
+    let (Some((a, a_id)), Some((b, b_id))) = (parts(left), parts(right)) else {
+        return false;
+    };
+    (a == b || !a.starts_with("dab:v2:") || !b.starts_with("dab:v2:"))
+        && (a_id.is_none() || b_id.is_none() || a_id == b_id)
 }
 
 /// Which local row each row of `other` is: by `uuid`, else by source, else by content.
@@ -186,9 +210,11 @@ fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
     for (o, row) in other.iter().enumerate() {
         if found[o].is_none()
             && row.source.starts_with("dab:")
-            && let Some(&i) = dab_by_hash
-                .get(row.hash.as_str())
-                .and_then(|c| c.iter().find(|i| !taken.contains(*i)))
+            && let Some(&i) = dab_by_hash.get(row.hash.as_str()).and_then(|c| {
+                c.iter().find(|i| {
+                    !taken.contains(*i) && compatible_dab_sources(&local[**i].source, &row.source)
+                })
+            })
         {
             found[o] = Some(i);
             taken.insert(i);
@@ -225,11 +251,7 @@ fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
 /// fetch. Only propagate it to the same portable login and file on merge.
 /// Never replace an already-known bank ID or relabel another login's PDF.
 fn promoted_dab_source(mine: &Row, theirs: &Row) -> bool {
-    if mine.hash.is_empty()
-        || mine.hash != theirs.hash
-        || mine.account != theirs.account
-        || theirs.lost_account
-    {
+    if mine.hash.is_empty() || mine.hash != theirs.hash || theirs.lost_account {
         return false;
     }
     let Some((prefix, hash)) = mine.source.split_once(":file:") else {

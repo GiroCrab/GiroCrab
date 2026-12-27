@@ -127,7 +127,7 @@ final class ToolbarLayoutTests: XCTestCase {
         store.layout.entries.swapAt(0, 1)
         XCTAssertNotEqual(ToolbarLayoutStore(defaults: defaults).layout.entries, ToolbarLayout.standard.entries)
 
-        ViewOption.restore(.toolbar, in: defaults)
+        ViewOption.restore(.toolbar, to: .advanced, in: defaults)
         store.reload()
         let reopened = ToolbarLayoutStore(defaults: defaults).layout
         XCTAssertEqual(reopened.entries, ToolbarLayout.standard.entries)

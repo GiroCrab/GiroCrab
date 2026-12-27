@@ -8,7 +8,6 @@ final class AccountSelectionDraft {
     var choices: [ConnectionAccountChoice] = []
     var enabled: Set<String> = []
     var loaded = false
-    private(set) var saving = false
     var error: String?
     /// The switches are locked while a save runs, so that taking over the stored state loses nothing.
     private(set) var saving = false
@@ -90,7 +89,7 @@ final class AccountSelectionDraft {
                 snapshot = fresh
                 if storedAsRequested || changed {
                     adopt(fresh.choices)
-                    needsReplayRetry = storedAsRequested
+                    needsReplayRetry = true
                     if !storedAsRequested {
                         // Show the current choice for review; do not silently replay
                         // the user's stale archive/restore decisions.
@@ -98,9 +97,9 @@ final class AccountSelectionDraft {
                     }
                 }
                 // A failed write with unchanged data keeps the user's edits.
-            } else {
-                snapshot = nil
             }
+            // If recovery cannot read, retain the draft and its prior snapshot.
+            // Core revalidates the DAB snapshot before the next write.
             return false
         }
     }

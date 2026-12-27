@@ -388,6 +388,8 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertNil(model.webLoginConnection)
         XCTAssertNil(model.portalBatchConnectionID)
         XCTAssertTrue(model.syncQueue.isEmpty)
+        let log = try vault.listSyncLog(filter: SyncLogFilter(connectionId: dabID, onlyErrors: true, search: nil, limit: 0))
+        XCTAssertEqual(log.first?.outcome, .error)
     }
     #endif
 

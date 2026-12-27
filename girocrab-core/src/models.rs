@@ -1698,6 +1698,8 @@ pub struct SplitEditorState {
     pub parts: Vec<TransactionSplit>,
     pub tags_by_uuid: std::collections::HashMap<String, Vec<i64>>,
     pub common_tag_ids: Vec<i64>,
+    /// Opaque; pass it to `save_tagged_splits`. Empty while the booking has no parts.
+    pub split_state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

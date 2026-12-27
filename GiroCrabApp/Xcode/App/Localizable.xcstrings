@@ -7401,17 +7401,6 @@
         }
       }
     },
-    "Ansicht auf Standard zurücksetzen?" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reset the view to its defaults?"
-          }
-        }
-      }
-    },
     "Ansicht wählen (⌘1, ⌘2, ⌘3)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7419,6 +7408,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choose View (⌘1, ⌘2, ⌘3)"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” View"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“ auf Standard zurücksetzen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset the “%@” view to its defaults?"
           }
         }
       }
@@ -8386,6 +8397,17 @@
         }
       }
     },
+    "Ausführliche Infospalte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detailed Inspector"
+          }
+        }
+      }
+    },
     "Ausführung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8917,17 +8939,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Checking selection …"
-          }
-        }
-      }
-    },
-    "Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Selection, filters, archived accounts, and data stay as they are."
           }
         }
       }
@@ -16613,6 +16624,17 @@
         }
       }
     },
+    "Die andere Ansicht, Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other view, selection, filters, archived accounts, and data stay as they are."
+          }
+        }
+      }
+    },
     "Die bestehende Aufteilung konnte nicht geladen werden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22891,6 +22913,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Applies to positions classified as Real estate with instrument Direct holding."
+          }
+        }
+      }
+    },
+    "Gilt für beide Ansichten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to both views"
+          }
+        }
+      }
+    },
+    "Gilt nur für die Ansicht „%@“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to the “%@” view only."
           }
         }
       }
@@ -47692,6 +47736,17 @@
         }
       }
     },
+    "Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe. Der Schalter im Kopf der Infospalte ändert dieselbe Einstellung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows every section of a transaction in the inspector; “Customize” arranges them. When off, it shows the header, actions and one line per detail. The switch at the top of the inspector changes the same setting."
+          }
+        }
+      }
+    },
     "Zeigt noch Stand am %@ …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -50545,13 +50600,13 @@
         }
       }
     },
-    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen." : {
+    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opens the “Customize View” window: what each area shows, in which order, and how dense. Changes show at once."
+            "value" : "Opens the “Customize View” window: what each area shows, in which order and how densely. Changes show at once. There are two views, each remembers its own adjustments. ⌥⌘E switches."
           }
         }
       }
