@@ -228,7 +228,13 @@ impl TransferSession {
                 o,
                 st.connector.new_order_id().as_deref(),
             ),
-            OrderKind::Debit(d) => self.vault.record_direct_debit(st.account_id, d),
+            // the mandates do not know of their collection: at least remember that there may be one
+            OrderKind::Debit(d) => self
+                .vault
+                .record_direct_debit(st.account_id, d)
+                .inspect_err(|_| {
+                    let _ = self.vault.record_unclear_debit(d);
+                }),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_transfer(st.account_id, batch, summary)
@@ -256,10 +262,12 @@ impl TransferSession {
         st.stage = Stage::OutcomeUnknown;
         let recorded = match &st.order {
             // A standing order is no booking: nothing to show until the next
-            // fetch, where it appears (or does not). A collection is incoming
-            // money: no optimistic booking and no mandate update. Either way
-            // the user checks with the bank first.
-            OrderKind::Standing(_) | OrderKind::Debit(_) | OrderKind::Scheduled(_) => Ok(()),
+            // fetch, where it appears (or does not). The user checks with the
+            // bank first.
+            OrderKind::Standing(_) | OrderKind::Scheduled(_) => Ok(()),
+            // A collection is incoming money: no optimistic booking, and the
+            // mandates do not count as collected, only as unclear.
+            OrderKind::Debit(d) => self.vault.record_unclear_debit(d),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_pending(st.account_id, batch, summary, UNCLEAR_STATUS)
@@ -274,8 +282,8 @@ impl TransferSession {
                 },
             ),
         };
-        // Only the marker booking is lost (nothing else is recorded for an
-        // unclear order): the user checks the account either way.
+        // Only the marker is lost (nothing else is recorded for an unclear
+        // order): the user checks the account either way.
         if let Err(e) = recorded {
             eprintln!("transfer: outcome unknown, not recorded: {e}");
         }

@@ -244,6 +244,7 @@ impl Vault {
                    AND (last_collected IS NULL OR last_collected < ?2)",
                 rusqlite::params![id, due_date],
             )?;
+            super::unclear::settle(&db, id)?;
         }
         Ok(())
     }

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::connectors::fints::pain008::{DebitScheme, SequenceType, validate_creditor_id};
 use crate::connectors::fints::sepa::{is_sepa_identifier, validate_bic};
-use crate::dates::now_ms;
+use crate::dates::{now_ms, today_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::iban::{normalize_iban, validate_iban};
@@ -20,11 +20,13 @@ mod csv;
 mod merge;
 mod pain;
 mod returns;
+mod unclear;
 pub use collect::{CollectionItem, DebitFile, DirectDebitRequest};
 pub use csv::{MandateCsvImport, MandateCsvRow, MandateImportResult, parse_mandate_csv};
 pub(crate) use merge::merge_attached;
 pub use returns::{MandateBooking, return_reason};
 pub(crate) use returns::{mandate_return_ack, merge_ack};
+pub(crate) use unclear::settle as settle_unclear;
 
 const MANDATES: &str = "
 CREATE TABLE IF NOT EXISTS mandates (
@@ -134,6 +136,11 @@ pub struct Mandate {
     pub last_collected: Option<String>,
     /// Sequence type the next collection gets (`FRST`, `RCUR`, `OOFF`).
     pub next_sequence: String,
+    /// Due date (today or later) of a collection whose outcome is unknown: the bank may have it.
+    /// `None` once it is settled (collected for certain) or the date has passed.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unclear_due: Option<String>,
 }
 
 /// Sequence type of the next collection under a mandate.
@@ -218,6 +225,9 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
             .code()
             .to_string(),
         last_collected: last,
+        unclear_due: r
+            .get::<_, Option<String>>(14)?
+            .filter(|due| *due >= today_iso()),
     })
 }
 
@@ -226,7 +236,10 @@ impl Vault {
         let db = self.db()?;
         Ok(db
             .query_row(
-                &format!("SELECT {COLUMNS} FROM mandates WHERE id = ?1"),
+                &format!(
+                    "SELECT {COLUMNS}, {} FROM mandates WHERE id = ?1",
+                    unclear::DUE_COLUMN
+                ),
                 [id],
                 row,
             )
@@ -241,8 +254,9 @@ impl Vault {
     pub fn list_mandates(&self, account_id: Option<i64>) -> Result<Vec<Mandate>, CoreError> {
         let db = self.db()?;
         let mut stmt = db.prepare(&format!(
-            "SELECT {COLUMNS} FROM mandates WHERE (?1 IS NULL OR account_id = ?1)
-             ORDER BY active DESC, debtor_name COLLATE NOCASE, id"
+            "SELECT {COLUMNS}, {} FROM mandates WHERE (?1 IS NULL OR account_id = ?1)
+             ORDER BY active DESC, debtor_name COLLATE NOCASE, id",
+            unclear::DUE_COLUMN
         ))?;
         let rows = stmt.query_map([account_id], row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
