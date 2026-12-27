@@ -19788,6 +19788,16 @@
         }
       }
     },
+    "Erlaubt den optionalen DAB-Postmanager-Abruf. Nur ungelesene Dokumente in den gewählten Suchfiltern werden automatisch geladen; ältere oder gelesene PDFs bitte manuell öffnen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allows optional DAB Postmanager retrieval. Only unread documents within the selected search filters are downloaded automatically; open older or read PDFs manually."
+          }
+        }
+      }
+    },
     "Ermitteln" : {
       "extractionState" : "manual",
       "localizations" : {

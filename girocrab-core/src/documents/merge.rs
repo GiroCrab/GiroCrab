@@ -221,9 +221,34 @@ fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
     found
 }
 
+/// A manual DAB capture can acquire its bank ID after a later Postmanager
+/// fetch. Only propagate it to the same portable login and file on merge.
+/// Never replace an already-known bank ID or relabel another login's PDF.
+fn promoted_dab_source(mine: &Row, theirs: &Row) -> bool {
+    if mine.hash.is_empty()
+        || mine.hash != theirs.hash
+        || mine.account != theirs.account
+        || theirs.lost_account
+    {
+        return false;
+    }
+    let Some((prefix, hash)) = mine.source.split_once(":file:") else {
+        return false;
+    };
+    prefix.starts_with("dab:v2:")
+        && hash == mine.hash
+        && theirs
+            .source
+            .strip_prefix(prefix)
+            .is_some_and(|s| s.starts_with(":post:"))
+}
+
 /// What `mine` becomes next to `theirs` (ids of `theirs` already local).
 fn combine(mine: &Row, theirs: &Row) -> Row {
     let mut out = mine.clone();
+    if promoted_dab_source(mine, theirs) {
+        out.source = theirs.source.clone();
+    }
     if mine.uuid > theirs.uuid {
         out.uuid = theirs.uuid.clone();
     }
@@ -336,7 +361,13 @@ pub(crate) fn merge_attached(
             }
             continue;
         };
-        let new = combine(mine, theirs);
+        let mut new = combine(mine, theirs);
+        // A pre-existing row already knows the bank ID; do not violate the
+        // unique source index or overwrite that row's association.
+        if new.source != mine.source && super::source_known(conn, &new.source)? {
+            new.source = mine.source.clone();
+        }
+        let source_changed = new.source != mine.source;
         let visible = (
             new.booking,
             new.account,
@@ -349,13 +380,14 @@ pub(crate) fn merge_attached(
             &mine.doc_date,
         );
         if visible
+            || source_changed
             || new.uuid != mine.uuid
             || (new.updated_ms, new.seen_ms) != (mine.updated_ms, mine.seen_ms)
         {
             // writing a row rewrites its file: only where something differs
             conn.execute(
                 "UPDATE booking_documents SET uuid = ?2, booking_id = ?3, account_id = ?4,
-                        doc_date = ?5, seen_at = ?6, updated_ms = ?7, seen_ms = ?8
+                        doc_date = ?5, seen_at = ?6, updated_ms = ?7, seen_ms = ?8, source_url = ?9
                   WHERE id = ?1",
                 params![
                     mine.id,
@@ -365,14 +397,15 @@ pub(crate) fn merge_attached(
                     new.doc_date,
                     new.seen_at,
                     new.updated_ms,
-                    new.seen_ms
+                    new.seen_ms,
+                    new.source
                 ],
             )?;
         }
         if new.unlinked != mine.unlinked {
             set_unlinked(conn, mine.id, new.unlinked)?;
         }
-        changed += u32::from(visible);
+        changed += u32::from(visible || source_changed);
     }
     Ok(changed)
 }

@@ -433,7 +433,9 @@ struct ConnectionEditSheet: View {
                     }
                     if documentsSupported {
                         Toggle("Dokumente abrufen", isOn: $documentsFetch)
-                            .help(isFinTs
+                            .help(connection.connector == .dab
+                                ? Text("Erlaubt den optionalen DAB-Postmanager-Abruf. Nur ungelesene Dokumente in den gewählten Suchfiltern werden automatisch geladen; ältere oder gelesene PDFs bitte manuell öffnen.")
+                                : isFinTs
                                 ? Text("Aus: keine neuen Dokumente, bereits gespeicherte bleiben.")
                                 : Text("Belege, Kontoauszüge und Postbox-Dokumente werden bei jedem Abruf geladen. Aus: keine neuen Dokumente, bereits gespeicherte bleiben. Beim Einschalten lädt der nächste Abruf fehlende Dokumente nach."))
                         // FinTS brings PDF statements only, per account (#1465)
@@ -791,6 +793,7 @@ struct ConnectionEditSheet: View {
                 } header: { Text("Status").appSectionHeader() }
             }
             .formStyle(.grouped)
+            .disabled(savingSelection || selection.saving)
             Divider()
             ViewThatFits(in: .horizontal) {
                 // HIG: the default button (Return) is the rightmost one.
@@ -803,6 +806,7 @@ struct ConnectionEditSheet: View {
             .padding(14)
         }
         .macFrame(minWidth: 560, minHeight: 640)
+        .interactiveDismissDisabled(savingSelection || selection.saving)
         .onAppear(perform: load)
         .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
@@ -1004,6 +1008,7 @@ struct ConnectionEditSheet: View {
     @ViewBuilder private var removeBtn: some View {
         #if !os(macOS)
         Button("Bankzugang entfernen …", role: .destructive) { confirmRemove = connection }
+            .disabled(savingSelection || selection.saving)
         #endif
     }
     /// Icon only: "Speichern & abrufen".

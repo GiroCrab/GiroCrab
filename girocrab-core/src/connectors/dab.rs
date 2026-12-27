@@ -707,6 +707,20 @@ fn dab_document_account(
     if !(6..=16).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());
     }
+    // A held-back or declined product can have a selection entry before
+    // it has an account row. Its currency-free document is ambiguous too.
+    if super::account_selection::skipped_refs(db, connection_id)?
+        .iter()
+        .any(|reference| {
+            let parts: Vec<_> = reference.split(':').collect();
+            matches!(parts.as_slice(), ["cash" | "depot", n] if *n == number)
+                || matches!(parts.as_slice(), ["cash", currency, n]
+                    if currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase())
+                        && *n == number)
+        })
+    {
+        return Err(invalid());
+    }
     use rusqlite::params;
     let (count, account, depots, currencies, archived): (i64, Option<i64>, i64, i64, i64) = db
         .query_row(
@@ -2460,7 +2474,7 @@ mod tests {
     fn dab_documents_merge_across_local_connection_ids_and_capture_methods() {
         let number = "000000001234";
         // Same portable login, different local IDs, and both capture methods.
-        for mode in ["post", "manual", "legacy", "deleted"] {
+        for mode in ["post", "manual", "promoted", "legacy", "deleted"] {
             let dir = crate::test_support::TempDir::new("dab_document_merge");
             let make = |name: &str, connection: i64| {
                 let v = Vault::open(dir.join(name).to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -2499,22 +2513,38 @@ mod tests {
                     )
                     .unwrap()
             };
-            assert!(post(&a, 7));
-            if mode == "manual" {
+            let manual = |v: &Arc<Vault>, id| {
+                v.clone()
+                    .import_dab_pdf(
+                        id,
+                        v.dab_sync_incarnation_inner(id).unwrap(),
+                        number.into(),
+                        "Test".into(),
+                        "03.02.2026".into(),
+                        bytes.clone(),
+                    )
+                    .unwrap()
+            };
+            if mode == "promoted" {
+                assert!(manual(&a, 7));
+                assert!(manual(&b, 42));
+                assert!(!post(&a, 7));
                 assert!(
-                    b.clone()
-                        .import_dab_pdf(
-                            42,
-                            b.dab_sync_incarnation_inner(42).unwrap(),
-                            number.into(),
-                            "Test".into(),
-                            "03.02.2026".into(),
-                            bytes.clone()
-                        )
-                        .unwrap()
+                    b.dab_post_needed(
+                        42,
+                        b.dab_sync_incarnation_inner(42).unwrap(),
+                        number.into(),
+                        "42".into()
+                    )
+                    .unwrap()
                 );
             } else {
-                assert!(post(&b, 42));
+                assert!(post(&a, 7));
+                if mode == "manual" {
+                    assert!(manual(&b, 42));
+                } else {
+                    assert!(post(&b, 42));
+                }
             }
             if mode == "post" {
                 let source = |v: &Vault| -> String {
@@ -2573,6 +2603,19 @@ mod tests {
                     .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
                     .unwrap();
                 assert_eq!(count, if mode == "deleted" { 0 } else { 1 }, "{mode}");
+                if mode == "manual" || mode == "promoted" {
+                    let id = v.list_bank_connections().unwrap()[0].id;
+                    assert!(
+                        !v.dab_post_needed(
+                            id,
+                            v.dab_sync_incarnation_inner(id).unwrap(),
+                            number.into(),
+                            "42".into()
+                        )
+                        .unwrap(),
+                        "{mode}"
+                    );
+                }
             }
         }
     }
@@ -2582,11 +2625,35 @@ mod tests {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE accounts (id INTEGER, connection_id INTEGER, external_ref TEXT, currency TEXT, deleted_ms INTEGER, archived_unix INTEGER);
+             CREATE TABLE bank_connections (id INTEGER, sync_key TEXT);
+             INSERT INTO bank_connections VALUES (7, 'dab-test-key');
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
              INSERT INTO accounts VALUES (1, 7, 'cash:000000001234', 'EUR', NULL, NULL);",
         )
         .unwrap();
         let number = "000000001234";
         assert_eq!(dab_document_account(&db, 7, number).unwrap(), Some(1));
+        // A pending/declined USD product has no row yet, but must block
+        // the currency-free PDF just like an archived sibling.
+        for (reference, enabled, pending, accepted) in [
+            ("cash:USD:000000001234", false, false, false),
+            ("cash:USD:000000001234", false, true, false),
+            ("cash:USD:000000001235", false, false, true),
+            ("cash:USD:000000001234", true, false, true),
+        ] {
+            let choice = json!([{
+                "account_ref": reference, "name": "", "number": "", "owner": "",
+                "enabled": enabled, "pending": pending, "existing_connection": ""
+            }])
+            .to_string();
+            db.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('account_selection:dab-test-key', ?1)",
+                [choice],
+            )
+            .unwrap();
+            assert_eq!(dab_document_account(&db, 7, number).is_ok(), accepted);
+        }
+        db.execute("DELETE FROM settings", []).unwrap();
         db.execute("UPDATE accounts SET archived_unix = 1 WHERE id = 1", [])
             .unwrap();
         assert!(dab_document_account(&db, 7, number).is_err());
