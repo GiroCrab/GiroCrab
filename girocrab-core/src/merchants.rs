@@ -2477,6 +2477,36 @@ mod tests {
         assert_eq!(key("Sparkasse Hannover"), "sparkasse");
     }
 
+    /// (key, counterparty): spellings of insurers named after a place (#3704).
+    pub(super) const PLACE_NAMED_INSURERS: &[(&str, &str)] = &[
+        ("zurich", "Zurich"),
+        ("zurich", "ZURICH AG"),
+        ("zurich", "Zurich AG."),
+        ("zurich", "Zürich"),
+        ("zurich", "Zurich Versicherung AG"),
+        ("zurich", "ZURICH VERS.-AG"),
+        ("zurich", "Zurich Insurance Europe AG"),
+        ("zurich", "Zürich Beteiligungs-AG"),
+        ("zurich", "Zurich Deutscher Herold Lebensversicherung AG"),
+        ("zurich", "Zurich Gruppe Deutschland"),
+        ("nuernberger", "NUERNBERGER"),
+        ("nuernberger", "NÜRNBERGER Lebensversicherung AG"),
+        ("nuernberger", "Nuernberger Allgemeine Versicherungs-AG"),
+        ("nuernberger", "NUERNBERGER BEAMTEN LEBENSVERS."),
+        ("nuernberger", "Nürnberger Krankenversicherung AG"),
+        ("gothaer", "Gothaer"),
+        ("gothaer", "Gothaer Allgemeine Versicherung AG"),
+        ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
+        ("gothaer", "Gothaer Krankenversicherung AG"),
+        ("zurich", "Zurich Vers."),
+        ("zurich", "Zurich Life"),
+        ("nuernberger", "NUERNBERGER AG"),
+        ("gothaer", "Gothaer AG"),
+        ("wuerttembergische", "Württembergische"),
+        ("wuerttembergische", "Württembergische Versicherung AG"),
+        ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
+    ];
+
     #[test]
     fn a_place_name_alone_is_not_the_insurer() {
         // #3704: the city in a hotel's name is not the insurer.
@@ -2501,35 +2531,8 @@ mod tests {
 
     #[test]
     fn insurers_named_after_a_place_are_still_recognised() {
-        for (key, cp) in [
-            ("zurich", "Zurich"),
-            ("zurich", "ZURICH AG"),
-            ("zurich", "Zurich AG."),
-            ("zurich", "Zürich"),
-            ("zurich", "Zurich Versicherung AG"),
-            ("zurich", "ZURICH VERS.-AG"),
-            ("zurich", "Zurich Insurance Europe AG"),
-            ("zurich", "Zürich Beteiligungs-AG"),
-            ("zurich", "Zurich Deutscher Herold Lebensversicherung AG"),
-            ("zurich", "Zurich Gruppe Deutschland"),
-            ("nuernberger", "NUERNBERGER"),
-            ("nuernberger", "NÜRNBERGER Lebensversicherung AG"),
-            ("nuernberger", "Nuernberger Allgemeine Versicherungs-AG"),
-            ("nuernberger", "NUERNBERGER BEAMTEN LEBENSVERS."),
-            ("nuernberger", "Nürnberger Krankenversicherung AG"),
-            ("gothaer", "Gothaer"),
-            ("gothaer", "Gothaer Allgemeine Versicherung AG"),
-            ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
-            ("gothaer", "Gothaer Krankenversicherung AG"),
-            ("zurich", "Zurich Vers."),
-            ("zurich", "Zurich Life"),
-            ("nuernberger", "NUERNBERGER AG"),
-            ("gothaer", "Gothaer AG"),
-            ("wuerttembergische", "Württembergische"),
-            ("wuerttembergische", "Württembergische Versicherung AG"),
-            ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
-        ] {
-            assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, key, "{cp}");
+        for (key, cp) in PLACE_NAMED_INSURERS {
+            assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, *key, "{cp}");
         }
     }
 
