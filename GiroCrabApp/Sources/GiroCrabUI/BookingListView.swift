@@ -2094,18 +2094,14 @@ private struct SelectionScroller: View {
         let userScroll = UserScrollWatch()
         #endif
         Task { @MainActor in
-            for delay in [150, 100, 100, 100, 100] {
+            for (attempt, delay) in [150, 100, 100, 100, 100].enumerated() {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
                 if userScroll.hasScrolled { return } // aiming on would pull the list back
                 if density == .compact, liveVisible == id { return }
-                let retryAnchor = density == .compact ? UnitPoint.top
-                    : anchor
-                #else
-                let retryAnchor = anchor
                 #endif
-                proxy.scrollTo(slot, anchor: retryAnchor)
+                proxy.scrollTo(slot, anchor: SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt))
             }
         }
     }
@@ -2137,6 +2133,18 @@ enum SelectionScrollAnchor {
         density == .compact && byKeyboard && exceedsViewport ? .top : nil
         #else
         density != .standard && byKeyboard ? .top : nil
+        #endif
+    }
+
+    /// Where a keyboard move aims again. With the old row heights after a resize, the target can count as
+    /// being at the top already, and aiming there moves nothing (#4026): every second try aims at the
+    /// bottom, so the list moves and measures the row.
+    static func retryAnchor(density: BookingDensity, first: UnitPoint?, attempt: Int) -> UnitPoint? {
+        #if os(macOS)
+        guard density == .compact else { return first }
+        return attempt.isMultiple(of: 2) ? .top : .bottom
+        #else
+        return first
         #endif
     }
 }

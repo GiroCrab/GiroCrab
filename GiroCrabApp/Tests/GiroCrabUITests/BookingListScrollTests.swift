@@ -141,6 +141,13 @@ final class BookingListScrollTests: XCTestCase {
         try await checkCompactSelectionAfterResize(layoutHeight: 800)
     }
 
+    /// In a low list all tries once aimed at the same wrong place (#4026).
+    func testCompactSelectionReturnsAfterResizeInALowWindow() async throws {
+        for height in [674, 760] as [CGFloat] {
+            try await checkCompactSelectionAfterResize(layoutHeight: height)
+        }
+    }
+
     func testCompactSelectionReturnsAfterResizeInWindowHeight() async throws {
         try await checkCompactSelectionAfterResize(layoutHeight: nil)
     }
@@ -163,14 +170,7 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
-        guard layoutHeight == nil else { return XCTAssertTrue(visibleIDs.contains(picked)) }
-        // Not strict: a screen with room for the whole window passes.
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("In a window about 674 pt high at the largest text size the list holds hardly one booking",
-                         options: options) {
-            XCTAssertTrue(visibleIDs.contains(picked))
-        }
+        XCTAssertTrue(visibleIDs.contains(picked), "layout height \(layoutHeight ?? 0), content \(window.contentView?.frame.height ?? 0)")
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
