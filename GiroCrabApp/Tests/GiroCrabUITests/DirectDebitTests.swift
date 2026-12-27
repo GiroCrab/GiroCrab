@@ -146,6 +146,13 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.collectionFiles.map(\.mandateIds), [[model.collectionLines[i].mandate.id]])
     }
 
+    /// An open „Lastschriften“ page reloads when this version changes.
+    func testAMergeFromAnotherDeviceReloadsTheMandates() {
+        let version = model.mandatesVersion
+        model.reloadAllInBackground()
+        XCTAssertNotEqual(model.mandatesVersion, version)
+    }
+
     func testArrowKeysMoveTheMandateSelection() async throws {
         await model.reloadMandates()
         let ids = model.mandates.map(\.id)
