@@ -71,6 +71,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -945,13 +948,27 @@ private fun BookingRow(
             ) {
                 Text(booking.bookingDate.format(dayFmt), fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (category != null) {
+                    val pillColor = color(category.colorHex)
                     Text(
                         category.name,
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
-                        color = color(category.colorHex),
+                        color = pillColor,
                         modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(color(category.colorHex).copy(alpha = 0.15f))
+                            .background(pillColor.copy(alpha = 0.15f))
+                            .semantics { contentDescription = categoryPillContentDescription(category.name) }
+                            .clickable(
+                                // Das Kind-Clickable schluckt den Tap, sodass der Row nicht
+                                // zusätzlich onClick auslöst. Im Langpress-Auswahlmodus hat
+                                // das Umschalten der Auswahl Vorrang vor dem Kategorie-Picker.
+                                onClick = {
+                                    when (bookingCategoryPillTapAction(selectionActive)) {
+                                        BookingCategoryPillTapAction.ToggleSelection -> onClick()
+                                        BookingCategoryPillTapAction.PickCategory -> onPickCategory()
+                                    }
+                                },
+                                role = Role.Button,
+                            )
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 } else {
@@ -1132,3 +1149,15 @@ internal fun bookingCountLabel(count: Int): String =
 internal fun shouldChangeBookingDensity(current: Boolean, requested: Boolean): Boolean =
     requested != current
 
+/** Tap auf die Kategoriekapsel: normalerweise Einzelfach-Picker, im Auswahlmodus Auswahl toggeln. */
+internal enum class BookingCategoryPillTapAction {
+    PickCategory,
+    ToggleSelection,
+}
+
+internal fun bookingCategoryPillTapAction(selectionActive: Boolean): BookingCategoryPillTapAction =
+    if (selectionActive) BookingCategoryPillTapAction.ToggleSelection
+    else BookingCategoryPillTapAction.PickCategory
+
+internal fun categoryPillContentDescription(categoryName: String): String =
+    "Kategorie $categoryName ändern"
