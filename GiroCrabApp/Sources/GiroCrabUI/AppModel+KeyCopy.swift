@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// „Tresor-Schlüssel kopieren“ and the reminder to do so (#3032).
 extension AppModel {
@@ -9,9 +10,10 @@ extension AppModel {
     }
 
     /// Only the own, open vault: in the demo the export would hand out the real key.
-    /// Never in privacy mode, like every other secret.
+    /// Never in privacy mode (`--privacy` / `--redact` included), like every other secret.
     var canCopyVaultKey: Bool {
-        !isDemo && !SecretClipboard.actionsBlocked(privacyEnabled: AppDefaults.store.bool(forKey: PrivacyMode.enabledKey), isUnlocked: isUnlocked)
+        let privacy = AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) || !options.redaction.isEmpty
+        return !isDemo && !SecretClipboard.actionsBlocked(privacyEnabled: privacy, isUnlocked: isUnlocked)
     }
 
     /// The reminder goes with the first copy; the copy button in Settings stays.
@@ -27,9 +29,17 @@ extension AppModel {
         // no pin: it would keep the vault's file locked while the prompt is open
         let revision = vaultRevision
         let generation = vaultKeyGeneration
+        // Privacy mode drops the copy also when it is off again before the prompt returns.
+        // The notification arrives synchronously with the change.
+        let privacySeen = OSAllocatedUnfairLock(initialState: false)
+        let observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { _ in
+            if AppDefaults.store.bool(forKey: PrivacyMode.enabledKey) { privacySeen.withLock { $0 = true } }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
         do {
             let key = try await exportVaultKey()
-            guard !Task.isCancelled, revision == vaultRevision, canCopyVaultKey, generation == vaultKeyGeneration else { return nil }
+            guard !Task.isCancelled, revision == vaultRevision, canCopyVaultKey, generation == vaultKeyGeneration,
+                  !privacySeen.withLock({ $0 }) else { return nil }
             guard putVaultKeyOnClipboard(key) else {
                 vaultKeyCopiedUntil = nil // an earlier copy is gone from the clipboard as well
                 return String(localized: "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal.")
