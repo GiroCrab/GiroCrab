@@ -104,6 +104,7 @@ fn stored_rows(
 /// Stored rows keep their id, whatever the order or window of a later fetch.
 pub(super) fn separate_reversals(
     tx: &Connection,
+    kind: ConnectorKind,
     connection_id: i64,
     transactions: &mut [RemoteTransaction],
 ) -> CoreResult<()> {
@@ -165,8 +166,19 @@ pub(super) fn separate_reversals(
         }
     }
     // Unmatched bookings (the bank or the user changed a text or date) take a still-free
-    // stored slot of the same amount first: another amount is another booking, e.g. a second
-    // partial refund whose predecessor this fetch no longer lists. Then a fresh id (plain before direction-specific suffixes).
+    // stored slot first, then a fresh id (plain before direction-specific suffixes).
+    // A card portal's id names one booking whose amount may change on posting, so the
+    // direction decides, as for open holds. Enable Banking can give several partial refunds
+    // one reference: there another amount is another booking, also when the fetch no longer
+    // lists the earlier one.
+    let same_slot = |r: &StoredRow, t: &RemoteTransaction| {
+        if kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-") {
+            r.cents == t.amount_cents
+                && (r.currency.is_empty() || r.currency.eq_ignore_ascii_case(&t.currency))
+        } else {
+            (r.cents < 0) == (t.amount_cents < 0)
+        }
+    };
     for (i, t) in transactions.iter_mut().enumerate() {
         if matched[i] {
             continue;
@@ -178,7 +190,7 @@ pub(super) fn separate_reversals(
         let taken_by = |id: &str| taken.contains(&(t.account_ref.clone(), id.to_string()));
         let stored_free = rows
             .iter()
-            .find(|r| r.cents == t.amount_cents && r.currency == t.currency && !taken_by(&r.id))
+            .find(|r| same_slot(r, t) && !taken_by(&r.id))
             .map(|r| r.id.clone());
         let chosen = match stored_free {
             Some(id) => id,

@@ -664,3 +664,41 @@ fn a_later_partial_refund_is_kept_when_the_earlier_one_is_no_longer_listed() {
     );
     assert_eq!(amounts(&v), [-60_000, 10_000, 20_000]);
 }
+
+/// One Amazon Visa booking as the portal lists it; its id stays when the amount changes.
+fn visa_capture(v: &Arc<Vault>, conn: i64, amount: &str, status: &str) {
+    let page = format!(
+        r#"{{"elements":[{{"id":"A","date":"2026-04-03","description":"Beispielladen","amounts":[{{"currency":"EUR","totalAmount":{amount}}}]{status}}}]}}"#
+    );
+    v.clone()
+        .import_portal_capture(conn, vec![page], "[]".into())
+        .unwrap();
+}
+
+/// A card portal changes the amount of a booking on posting: still one booking.
+#[test]
+fn a_changed_amount_of_one_card_booking_does_not_add_a_second() {
+    const HOLD: &str = r#","transactionStatusCode":"AUTHORIZED""#;
+    const POSTED: &str = r#","transactionStatusCode":"LIQUIDATED""#;
+    for first in [HOLD, ""] {
+        for second in [HOLD, POSTED] {
+            let (v, _, _dir) = setup();
+            let conn = v
+                .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Karte".into())
+                .unwrap();
+            visa_capture(&v, conn, "-20", first);
+            visa_capture(&v, conn, "-25", second);
+            visa_capture(&v, conn, "-25", POSTED);
+            let live: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(live, 1, "{first} then {second}");
+        }
+    }
+}
