@@ -34,6 +34,11 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1, transitive via Slint's zbus 5 stack (Windows front end), no fixed version available" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names 4.3.5, transitive via Slint's zbus 5 stack (Windows front end), no fixed version available" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5.15.1, transitive via Slint's zbus 5 stack (Windows front end), no fixed version available" },
+    # Windows front end only: zbus 5.19 stops reading from D-Bus on an unknown header field (fixed in
+    # 6.x, which accesskit_unix 0.24 and ksni do not allow yet). Not compiled for Windows or macOS
+    # (`cargo tree --target … -i zbus`), so the shipped Windows app does not contain it; only a
+    # Linux development build of this front end does. Remove once Slint's tree moves to zbus 6.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0, only in Linux builds of the Windows front end, fix needs zbus 6" },
 ]
 
 [licenses]
