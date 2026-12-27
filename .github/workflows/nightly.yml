@@ -224,10 +224,11 @@ jobs:
           printf '%s' "$NIGHTLY_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
           chmod 600 "$keyfile"
           echo "GIROCRAB_ANDROID_KEYSTORE=$keyfile" >> "$GITHUB_ENV"
-          echo "GIROCRAB_ANDROID_KEYSTORE_PASSWORD=$NIGHTLY_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Build Debug APK
         working-directory: GiroCrabAndroid
+        env:
+          GIROCRAB_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_PASSWORD }}
         run: gradle assembleDebug --console=plain --stacktrace
 
       - name: Verify native libraries in APK
