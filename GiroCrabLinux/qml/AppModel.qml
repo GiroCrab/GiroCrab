@@ -4182,6 +4182,12 @@ QtObject {
         const chosen = revealSetting(finTsTanChoiceKey(id))
         return offered.some(f => f.code === chosen) ? chosen : ""
     }
+    /// ConnectionsUI.swift › „TAN-Medium“: the name of the TAN device the bank asks for ("" = none; the
+    /// core then forgets the one it sent before, #3715). False when it was not stored (the error is shown).
+    function finTsTanMedium(id) { return revealSetting("fints.tan_medium." + id) }
+    function setFinTsTanMedium(id, name) {
+        return run(() => { core("set_setting", { key: "fints.tan_medium." + id, value: name }); return true }) === true
+    }
     /// Stores the TAN method for login `id` ("" = automatic). False when it was not stored (the
     /// error is shown), like `setFullHistory`.
     function setFinTsTanChoice(id, code) {
@@ -5944,6 +5950,8 @@ QtObject {
     /// Tag names: the core decides how private they are (privacy.rs, #3760).
     readonly property int redactTagNames: coreOrNull("privacy_level", { data: "TagName" }) === "Label" ? redactLabels : redactPersonal
     readonly property int redactCategoryNames: coreOrNull("privacy_level", { data: "CategoryName" }) === "Label" ? redactLabels : redactPersonal
+    readonly property int redactGroupNames: coreOrNull("privacy_level", { data: "GroupName" }) === "Label" ? redactLabels : redactPersonal
+    readonly property int redactSecurityNames: coreOrNull("privacy_level", { data: "SecurityName" }) === "Label" ? redactLabels : redactPersonal
     property int reportRedaction: 0
     /// (developer) `--redact` / `--redact=labels`: main window drawn as in the screenshot;
     /// `--privacy[=all]` (LaunchOptions.swift): as in privacy mode (amounts, with `=all` personal data too).

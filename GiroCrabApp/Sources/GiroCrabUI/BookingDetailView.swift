@@ -278,7 +278,7 @@ struct ReceiptCard: View {
                 }
                 Text(Money.signed(booking.amountCents, currency: booking.currency))
                     .sensitive(.amounts)
-                    .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                    .appFont(.largeTitle, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(Money.ink(booking.amountCents))
                 HStack(spacing: 6) {
                     Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
@@ -541,7 +541,7 @@ struct MerchantDomainRow: View {
             HStack(spacing: 4) {
                 Image(systemName: "globe").appFont(.caption2)
                 Text(merchant.domain.isEmpty ? (merchant.isPerson ? String(localized: "Privatperson – kein Logo") : String(localized: "Domain festlegen")) : merchant.domain)
-                    .appFont(.caption, design: .monospaced)
+                    .appFont(.caption)
                     // a guessed domain spells out the (redacted) counterparty; dictionary brands show their logo anyway
                     .sensitive(merchant.domain.isEmpty || merchant.domainSource == "dictionary" ? [] : .personal)
                 if !merchant.domain.isEmpty {
@@ -873,7 +873,7 @@ struct CategoryGridCard: View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
             InspectorValueRow("Kategorie") { currentValue }
-            Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+            Text("Taste C").appFont(.caption2).foregroundStyle(Theme.tertiary)
             #if !os(macOS)
             suggestionBox
             #endif
@@ -1331,7 +1331,7 @@ struct ReceiptControls: View {
                         Text("Geprüft").appFont(.callout, weight: .medium)
                         #if os(macOS)
                         // keyboard shortcut hint: only meaningful on the Mac
-                        Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+                        Text(verbatim: "⇧⌘U").appFont(.caption2).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
                         pendingBadge
                         #else

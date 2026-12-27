@@ -23,11 +23,17 @@ final class TransferCancelTests: XCTestCase {
         return try XCTUnwrap(model.vault).beginBatchTransfer(request: request, secret: "demo", demo: true)
     }
 
-    func testCancellingABatchBringsItsSheetBack() throws {
+    /// The run's sheet comes back when the bank has answered the cancel.
+    private func settled() async throws {
+        for _ in 0..<400 where !(model.showBatchSheet || model.showCollectionSheet || model.showStandingSheet) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    func testCancellingABatchBringsItsSheetBack() async throws {
         model.activeTransfer = try batchSession()
         model.activeTransferIsBatch = true
         model.transferBusy = true
         model.cancelSync()
+        try await settled()
         XCTAssertFalse(model.activeTransferIsBatch)
         XCTAssertNil(model.activeTransfer)
         XCTAssertFalse(model.transferBusy)
@@ -36,13 +42,14 @@ final class TransferCancelTests: XCTestCase {
         XCTAssertNotNil(model.transferError)
     }
 
-    func testCancellingACollectionRunClearsItsState() throws {
+    func testCancellingACollectionRunClearsItsState() async throws {
         model.activeTransfer = try batchSession()
         model.activeTransferIsDebit = true
         model.debitRun = DebitRun(accountID: 1, items: [], due: "2026-12-01", remaining: [], total: 1,
                                   batchBooking: true, b2bConfirmed: false, pin: "1234")
         model.transferBusy = true
         model.cancelSync()
+        try await settled()
         XCTAssertFalse(model.activeTransferIsDebit)
         XCTAssertNil(model.debitRun)
         XCTAssertTrue(model.showCollectionSheet)
@@ -86,6 +93,7 @@ final class TransferCancelTests: XCTestCase {
     func testCancellingTheNameCheckOfAStandingOrderBringsItsSheetBack() async throws {
         try await standingOrderAtTheNameCheck()
         model.cancelPayee()
+        try await settled()
         expectTheStandingOrderForm(name: "Fast Muster")
         XCTAssertEqual(model.transferError, String(localized: "Vorgang abgebrochen – es wurde nichts gesendet."))
     }
@@ -94,6 +102,7 @@ final class TransferCancelTests: XCTestCase {
     func testCancellingTheNameCheckOfAChangeSpeaksOfTheRequest() async throws {
         try await standingOrderAtTheNameCheck(changing: true)
         model.cancelPayee()
+        try await settled()
         expectTheStandingOrderForm(name: "Fast Muster")
         XCTAssertEqual(model.standingDraft.action, .change)
         XCTAssertEqual(model.transferError, String(localized: "Vorgang abgebrochen – es wurde nichts gesendet."))
@@ -102,6 +111,7 @@ final class TransferCancelTests: XCTestCase {
     func testTheBanksNameGoesIntoTheStandingOrder() async throws {
         try await standingOrderAtTheNameCheck()
         model.cancelPayee(useBankName: true)
+        try await settled()
         expectTheStandingOrderForm(name: "Erika Mustermann")
         XCTAssertEqual(model.transferDraft.name, "")
     }
