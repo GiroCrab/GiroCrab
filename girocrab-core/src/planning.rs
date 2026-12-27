@@ -157,8 +157,8 @@ impl Vault {
         }
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE categories SET budget_cents = ?1, budget_ms = ?3 WHERE id = ?2",
-            params![budget_cents, category_id, crate::dates::now_ms()],
+            "UPDATE categories SET budget_cents = ?1, budget_ms = next_version_stamp(budget_ms) WHERE id = ?2",
+            params![budget_cents, category_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {

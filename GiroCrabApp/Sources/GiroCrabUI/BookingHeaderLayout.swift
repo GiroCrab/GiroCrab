@@ -140,20 +140,19 @@ final class BookingHeaderLayoutStore {
         }
     }
 
-    func restoreDefaults() {
-        layout = BookingHeaderLayout()
-        defaults.set(false, forKey: ViewLayout.lastFetchKey)
-        defaults.set(true, forKey: ViewLayout.headerBankNameKey)
-        defaults.set(true, forKey: ViewLayout.headerAccountIdentifierKey)
-        defaults.set(true, forKey: ViewLayout.headerAccountHolderKey)
-        defaults.set(true, forKey: ViewLayout.headerAccountNoteKey)
-        defaults.set(true, forKey: ViewLayout.headerCardAvailabilityKey)
-        defaults.set(CardAvailabilityPlacement.trailing.rawValue, forKey: ViewLayout.headerCardAvailabilityPlacementKey)
-    }
-
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        layout = defaults.data(forKey: Self.defaultsKey)
+        layout = Self.load(from: defaults)
+    }
+
+    /// The stored layout is another one now (`AppModel.restoreViewStandard`).
+    func reload() {
+        let stored = Self.load(from: defaults)
+        if stored != layout { layout = stored }
+    }
+
+    private static func load(from defaults: UserDefaults) -> BookingHeaderLayout {
+        defaults.data(forKey: defaultsKey)
             .flatMap { try? JSONDecoder().decode(BookingHeaderLayout.self, from: $0) } ?? BookingHeaderLayout()
     }
 }

@@ -126,6 +126,13 @@ public struct LaunchOptions: Sendable {
     /// `--demo-sheet report[:<sheet>]`: open the bug report over the view or sheet.
     public var demoSheetOpensReport: Bool { demoSheet == "report" || demoSheet?.hasPrefix(Self.reportPrefix) == true }
 
+    #if os(macOS)
+    /// `--demo-sheet customize:<sidebar|toolbar|header|list|inspector>`: „Ansicht anpassen“ at that tab.
+    var demoCustomizeTab: ViewTab? {
+        demoSheet.flatMap { $0.hasPrefix("customize:") ? ViewTab(rawValue: String($0.dropFirst(10))) : nil }
+    }
+    #endif
+
     static let reportPrefix = "report:"
 
     /// `sheet` without a leading `report:` (any case).

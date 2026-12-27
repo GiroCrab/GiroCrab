@@ -209,8 +209,8 @@ struct BookingStreamView: View {
                 model.dropAnywhere(urls)
             }
             #if os(macOS)
-            .backgroundPreferenceValue(ExpandedBookingReport.self) { report in
-                SelectionScroller(proxy: proxy, streamScrollView: streamScrollView, oversized: report.oversized, visible: report.visible)
+            .backgroundPreferenceValue(OversizedBookingKey.self) { oversized in
+                SelectionScroller(proxy: proxy, streamScrollView: streamScrollView, oversized: oversized)
             }
             #else
             .background(SelectionScroller(proxy: proxy))
@@ -1108,6 +1108,9 @@ struct BookingRow: View {
         #endif
     }
 
+    @Environment(\.roomyBookingRows) private var roomy
+    /// „Mehr Abstand zwischen den Zeilen“: inside the row, so that selection, stripes and hatching fill it.
+    private var extraPadding: CGFloat { roomy ? 4 * textScale : 0 }
     private var effectiveDensity: BookingDensity { showsDetails ? .spacious : density }
     /// The two-line Mac layout also supplies the summary above expanded details.
     private var isLedger: Bool {
@@ -1250,7 +1253,7 @@ struct BookingRow: View {
         .frame(minHeight: 32 * textScale)
         .onHover { isHovered = $0 }
         .padding(.horizontal, ViewLayout.streamRowInset)
-        .padding(.vertical, 10)
+        .padding(.vertical, 10 + extraPadding)
         .background { rowBackground }
     }
 
@@ -1727,19 +1730,15 @@ struct BookingRow: View {
         .frame(minHeight: 40, alignment: .top)
         #endif
         .padding(.horizontal, ViewLayout.streamRowInset)
-        .padding(.vertical, effectiveDensity.verticalPadding(phone: ViewLayout.isPhone) * textScale)
+        .padding(.vertical, effectiveDensity.verticalPadding(phone: ViewLayout.isPhone) * textScale + extraPadding)
         .background { rowBackground }
         #if os(macOS)
         .background {
             if density == .compact && showsDetails {
+                ExpandedBookingMarker(id: booking.id)
                 GeometryReader { row in
-                    let viewport = row.bounds(of: .scrollView) // in the row's coordinates
-                    let height = viewport?.height ?? .infinity
-                    let inView = viewport.map { min($0.maxY, row.size.height) - max($0.minY, 0) } ?? 0
-                    Color.clear.preference(
-                        key: ExpandedBookingReport.self,
-                        value: ExpandedBookingReport(oversized: row.size.height > height ? booking.id : nil,
-                                                     visible: inView > min(row.size.height, height) / 10 ? booking.id : nil))
+                    let height = row.bounds(of: .scrollView)?.height ?? .infinity
+                    Color.clear.preference(key: OversizedBookingKey.self, value: row.size.height > height ? booking.id : nil)
                 }
             }
         }
@@ -2030,18 +2029,19 @@ private struct RowSelectionTraits: ViewModifier {
 }
 
 #if os(macOS)
-/// What the expanded row of the compact stream reports (only it does): whether it is taller than the
-/// viewport, and whether a tenth of it (of the viewport, if the row is taller) is in view. Scrolling changes
-/// this only where the row enters or leaves the view. A row that is not built reports nothing.
-private struct ExpandedBookingReport: PreferenceKey, Equatable {
-    var oversized: Booking.ID?
-    var visible: Booking.ID?
-    static let defaultValue = ExpandedBookingReport()
-    static func reduce(value: inout ExpandedBookingReport, nextValue: () -> ExpandedBookingReport) {
-        let next = nextValue()
-        value = ExpandedBookingReport(oversized: value.oversized ?? next.oversized,
-                                      visible: value.visible ?? next.visible)
-    }
+/// The expanded row of the compact stream if it is taller than the viewport (only that row reports).
+private struct OversizedBookingKey: PreferenceKey {
+    static let defaultValue: Booking.ID? = nil
+    static func reduce(value: inout Booking.ID?, nextValue: () -> Booking.ID?) { value = value ?? nextValue() }
+}
+
+/// An empty view as large as the expanded row, for `StreamScrollView.showsExpanded`.
+private struct ExpandedBookingMarker: NSViewRepresentable {
+    final class Marker: NSView { var id: Booking.ID? }
+    let id: Booking.ID
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ marker: Marker, context: Context) { marker.id = id }
 }
 #endif
 
@@ -2054,20 +2054,14 @@ private struct SelectionScroller: View {
     #if os(macOS)
     let streamScrollView: StreamScrollView
     let oversized: Booking.ID?
-    let visible: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
-    /// The latest `oversized`, readable from the delayed re-aims (the property is a copy at call time).
-    @State private var liveOversized: Booking.ID?
-    @State private var liveVisible: Booking.ID?
     #endif
 
     var body: some View {
         Color.clear
             #if os(macOS)
             // A distant lazy row may not have been measured at the time of the move.
-            .onChange(of: visible, initial: true) { _, id in liveVisible = id }
             .onChange(of: oversized, initial: true) { _, id in
-                liveOversized = id
                 guard let id, id == keyboardTarget, id == model.selectedBookingID else { return }
                 reveal(id, byKeyboard: true)
             }
@@ -2115,7 +2109,7 @@ private struct SelectionScroller: View {
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
         // short of its target. After a window resize the stack also keeps the old heights of the rows
         // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
-        // expanded row reports that it is in view, unless the selection moved on or the user scrolls.
+        // expanded row is in view, unless the selection moved on or the user scrolls.
         #if os(macOS)
         let userScroll = UserScrollWatch(streamScrollView.view)
         #endif
@@ -2125,7 +2119,7 @@ private struct SelectionScroller: View {
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
                 if userScroll.hasScrolled { return } // aiming on would pull the list back
-                if density == .compact, liveVisible == id { return }
+                if density == .compact, streamScrollView.showsExpanded(id) { return }
                 #endif
                 proxy.scrollTo(slot, anchor: SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt))
             }
@@ -2138,6 +2132,18 @@ private struct SelectionScroller: View {
 @MainActor
 private final class StreamScrollView {
     weak var view: NSScrollView?
+
+    /// Whether a tenth of the expanded row (of the viewport, if the row is taller) is in view; false for a row not
+    /// built. Asked of AppKit: as a preference the answer sometimes got lost in the lazy stack, and the list swung.
+    func showsExpanded(_ id: Booking.ID) -> Bool {
+        guard let clip = view?.contentView else { return false }
+        func shows(_ view: NSView) -> Bool {
+            guard let marker = view as? ExpandedBookingMarker.Marker else { return view.subviews.contains(where: shows) }
+            let row = clip.convert(marker.bounds, from: marker)
+            return marker.id == id && row.intersection(clip.bounds).height > min(row.height, clip.bounds.height) / 10
+        }
+        return shows(clip)
+    }
 }
 
 /// Notes whether the user scrolls `view` (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
@@ -2766,30 +2772,42 @@ struct WindowTitle: ViewModifier {
 
 /// The booking list's native iOS toolbar.
 #if os(iOS)
+extension EnvironmentValues {
+    /// How many of „Abrufen“ and „Neu“ the bar has room for; the rest moves into „Mehr“, which stays visible.
+    @Entry var toolbarActionSlots = 2
+}
+
 struct MainToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.toolbarActionSlots) private var slots
 
-    private var syncInMenu: Bool { sizeClass == .compact && dynamicTypeSize.isAccessibilitySize }
+    // A compact window has its tabs at the bottom, so nothing competes with the actions there.
+    private var newInMenu: Bool { sizeClass != .compact && slots < 2 }
+    private var syncInMenu: Bool { sizeClass == .compact ? dynamicTypeSize.isAccessibilitySize : slots < 1 }
 
     private var syncButton: some View {
         Button("Abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAll() }
             .disabled(model.bankingBlocksAll)
     }
 
+    @ViewBuilder
+    private var newItems: some View {
+        Button("Überweisen", systemImage: "paperplane") { model.openTransfer() }
+            .disabled(!model.canTransfer)
+        Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking() }
+            .disabled(!model.canAddManualBooking)
+    }
+
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !syncInMenu { syncButton }
-                Menu {
-                    Button("Überweisen", systemImage: "paperplane") { model.openTransfer() }
-                        .disabled(!model.canTransfer)
-                    Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking() }
-                        .disabled(!model.canAddManualBooking)
-                } label: { Label("Neu", systemImage: "plus") }
+                if !newInMenu { Menu { newItems } label: { Label("Neu", systemImage: "plus") } }
                 Menu {
                     if syncInMenu { syncButton }
+                    if newInMenu { newItems }
                     Button("Umsätze exportieren …", systemImage: "square.and.arrow.up") { model.openBookingExport() }
                     Button("Drucken …", systemImage: "printer") { model.showPrintSheet = true }
                     Button("Regeln", systemImage: "wand.and.stars") { model.openRuleEditor() }
@@ -2896,6 +2914,7 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
 
 /// Keep the sidebar switch in front of the scrollable controls.
 struct MacWindowToolbar: View {
+    @Environment(AppModel.self) private var model
     @Binding var columns: NavigationSplitViewVisibility
     let geometry: MacToolbarGeometry
     @State private var buttonWidth: CGFloat = 30
@@ -2910,6 +2929,7 @@ struct MacWindowToolbar: View {
             if layout.toolbarShown { MacMainToolbar(layout: layout) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu { CustomizeViewButton(model: model, tab: .toolbar) }
     }
 
     private var sidebarButton: some View {

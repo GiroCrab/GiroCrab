@@ -272,6 +272,9 @@ struct StreamHeaderCard: View {
         case .filters:
             filterRow.flatSection(vertical: 8)
                 .background(Theme.accent.opacity(0.1))
+                #if os(macOS)
+                .contextMenu { CustomizeViewButton(model: model, tab: .header) }
+                #endif
                 .accessibilityIdentifier("bookings.filters")
         case .figureRow: figureRow
         }
