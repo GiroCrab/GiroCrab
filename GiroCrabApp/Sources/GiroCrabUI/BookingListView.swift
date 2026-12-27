@@ -12,7 +12,7 @@ struct BookingStreamView: View {
     #if os(macOS)
     static let dayGap: CGFloat = 0
     #else
-    static let dayGap: CGFloat = 14
+    static var dayGap: CGFloat { ViewLayout.isPhone ? 8 : 14 }
     #endif
     @Environment(\.bookingDensity) private var density
     @Environment(\.textScale) private var textScale
@@ -151,7 +151,7 @@ struct BookingStreamView: View {
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
-                    .background(BookingScrollerInsets().accessibilityHidden(true))
+                    .background(BookingScrollerInsets(stream: streamScrollView).accessibilityHidden(true))
                     .environment(\.compactBookingWidth, bookingViewportWidth - scrollerInset
                                  - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
                     // One value, so the view re-runs only when a scroller comes or goes, not at every
@@ -206,7 +206,7 @@ struct BookingStreamView: View {
             }
             #if os(macOS)
             .backgroundPreferenceValue(ExpandedBookingReport.self) { report in
-                SelectionScroller(proxy: proxy, oversized: report.oversized, visible: report.visible)
+                SelectionScroller(proxy: proxy, streamScrollView: streamScrollView, oversized: report.oversized, visible: report.visible)
             }
             #else
             .background(SelectionScroller(proxy: proxy))
@@ -227,6 +227,9 @@ struct BookingStreamView: View {
                     if model.selectedBookingID != first.id { model.jumpSelectedBookingID = first.id }
                     model.selectedBookingID = first.id
                 }
+                #if os(macOS)
+                let userScroll = UserScrollWatch(streamScrollView.view)
+                #endif
                 // Without animation: on the way there the lazy stack would build row after row.
                 proxy.scrollTo(slot, anchor: .top)
                 // It aims with the estimated heights of rows not built yet and can stop a little short:
@@ -234,6 +237,9 @@ struct BookingStreamView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(100))
                     guard model.scrollToDay == jump, model.selectedBookingID == first?.id, scrollPhase == .idle else { return }
+                    #if os(macOS)
+                    if userScroll.hasScrolled { return } // `scrollPhase` leaves out a short scroll right after the jump
+                    #endif
                     proxy.scrollTo(slot, anchor: .top)
                 }
             }
@@ -354,6 +360,9 @@ struct BookingStreamView: View {
     /// macOS: width a scroller takes from the scroll area; the pinned header
     /// (outside the ScrollView) gets the same trailing inset to stay aligned.
     @State private var scrollerInset: CGFloat = 0
+    #if os(macOS)
+    @State private var streamScrollView = StreamScrollView()
+    #endif
     /// Whether the user is scrolling the stream now (`loadRestOfStream` only then).
     @State private var scrollPhase: ScrollPhase = .idle
 
@@ -372,10 +381,19 @@ struct BookingStreamView: View {
 /// Insets the native track in both scroller styles. SwiftUI's indicator margins
 /// can leave the track flush against the header with “Scrollleisten anzeigen: Immer”.
 private struct BookingScrollerInsets: NSViewRepresentable {
-    func makeNSView(context: Context) -> Probe { Probe() }
+    let stream: StreamScrollView
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.stream = stream
+        return probe
+    }
+
     func updateNSView(_ view: Probe, context: Context) {}
 
     final class Probe: NSView {
+        weak var stream: StreamScrollView?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             scheduleUpdate()
@@ -390,7 +408,8 @@ private struct BookingScrollerInsets: NSViewRepresentable {
             guard window != nil else { return }
             // Let SwiftUI finish tiling the scroll view before setting its native insets.
             DispatchQueue.main.async { [weak self] in
-                guard let scrollView = self?.enclosingScrollView else { return }
+                guard let self, let scrollView = enclosingScrollView else { return }
+                stream?.view = scrollView
                 var insets = scrollView.scrollerInsets
                 guard insets.top != 4 || insets.bottom != 4 else { return }
                 insets.top = 4
@@ -564,6 +583,7 @@ struct DayCardSegment: ViewModifier {
 /// Date groups bookings without repeating a daily total.
 struct DayHeader: View {
     @Environment(\.bookingDensity) private var density
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppModel.self) private var model
     let day: DayGroup
     /// End-of-day balance (#577); nil = none shown.
@@ -572,30 +592,38 @@ struct DayHeader: View {
     var body: some View {
         // this day is the one the balance chart's marker points to (#593)
         let marked = model.streamHighlightDay == day.date
+        // #3062: at accessibility sizes the iPhone's balance would squeeze the date to a column of letters
+        let stacked = ViewLayout.isPhone && typeSize.isAccessibilitySize && balance != nil
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(spacing: 0) {
             #if os(macOS)
             Divider()
             #endif
-            HStack(spacing: 8) {
-                if marked {
-                    Circle().fill(Theme.accent).frame(width: 7, height: 7)
+            layout {
+                HStack(spacing: 8) {
+                    if marked {
+                        Circle().fill(Theme.accent).frame(width: 7, height: 7)
+                    }
+                    // #3062: next to the balance the iPhone has no room for the long date; VoiceOver keeps it
+                    Text(DateText.dayHeader(day.date, short: ViewLayout.isPhone && balance != nil))
+                        .appFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(marked ? Theme.accent : Theme.secondary)
+                        .accessibilityLabel(Text(verbatim: DateText.dayHeader(day.date)))
                 }
-                Text(DateText.dayHeader(day.date))
-                    .appFont(.subheadline, weight: .semibold)
-                    .foregroundStyle(marked ? Theme.accent : Theme.secondary)
-                Spacer()
+                if !stacked { Spacer() }
                 // end-of-day balance (#577): exact, whatever the order within the day
                 if let balance {
                     Text("Tagessaldo \(balance.text)")
                         .sensitive(.amounts)
                         .appFont(.caption, monospacedDigit: true)
                         .foregroundStyle(Theme.secondary)
-                        .lineLimit(1).fixedSize()
+                        .lineLimit(stacked ? nil : 1).fixedSize(horizontal: !stacked, vertical: true)
                         .help("Kontostand am Ende des Tages")
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, ViewLayout.streamRowInset)
-            .padding(.vertical, density == .compact ? 3 : 6)
+            .padding(.vertical, ViewLayout.dayHeaderPadding(density, phone: ViewLayout.isPhone))
             // the light blue of the filter row above the list (`BalanceHeaderView.filterRow`); the day the
             // balance chart points to stands out by its dot and accent text (a stronger fill loses contrast)
             .background(Theme.accent.opacity(0.1))
@@ -981,10 +1009,6 @@ struct BookingRow: View {
     /// Amazon orders: drill-down of all items (and the refunded order's items)
     /// below the row; collapsed rows keep the uniform list height.
     @State private var amazonExpanded = false
-    #if os(macOS)
-    /// Whether the expanded row is really in the viewport (the keyboard scroll re-aims until it is, #3490).
-    @State private var expandedInView = false
-    #endif
     @Environment(\.hiddenCategoryChipAccounts) private var hiddenCategoryChipAccounts
     @Environment(\.showsCategoryChips) private var showsCategoryChips
 
@@ -1699,29 +1723,26 @@ struct BookingRow: View {
         .frame(minHeight: 40, alignment: .top)
         #endif
         .padding(.horizontal, ViewLayout.streamRowInset)
-        .padding(.vertical, effectiveDensity.verticalPadding * textScale)
+        .padding(.vertical, effectiveDensity.verticalPadding(phone: ViewLayout.isPhone) * textScale)
         .background { rowBackground }
         #if os(macOS)
         .background {
             if density == .compact && showsDetails {
                 GeometryReader { row in
-                    let height = row.bounds(of: .scrollView)?.height ?? .infinity
+                    let viewport = row.bounds(of: .scrollView) // in the row's coordinates
+                    let height = viewport?.height ?? .infinity
+                    let inView = viewport.map { min($0.maxY, row.size.height) - max($0.minY, 0) } ?? 0
                     Color.clear.preference(
                         key: ExpandedBookingReport.self,
                         value: ExpandedBookingReport(oversized: row.size.height > height ? booking.id : nil,
-                                                     visible: expandedInView ? booking.id : nil))
+                                                     visible: inView > min(row.size.height, height) / 10 ? booking.id : nil))
                 }
             }
         }
-        // Remembered for every row: a row becomes visible before it is selected and expanded.
-        .onScrollVisibilityChange(threshold: 0.1) { expandedInView = $0 }
         #endif
         // the row is reused for another booking (positional identity, `StreamItem`)
         .onChange(of: booking.id) {
             amazonExpanded = false
-            #if os(macOS)
-            expandedInView = false
-            #endif
         }
     }
 
@@ -2005,9 +2026,9 @@ private struct RowSelectionTraits: ViewModifier {
 }
 
 #if os(macOS)
-/// What the expanded row of the compact stream reports (only it does; scrolling alone never changes this):
-/// whether it is taller than the viewport, and whether at least a tenth of it is in view. A row that is
-/// not built reports nothing.
+/// What the expanded row of the compact stream reports (only it does): whether it is taller than the
+/// viewport, and whether a tenth of it (of the viewport, if the row is taller) is in view. Scrolling changes
+/// this only where the row enters or leaves the view. A row that is not built reports nothing.
 private struct ExpandedBookingReport: PreferenceKey, Equatable {
     var oversized: Booking.ID?
     var visible: Booking.ID?
@@ -2027,6 +2048,7 @@ private struct SelectionScroller: View {
     @Environment(AppModel.self) private var model
     let proxy: ScrollViewProxy
     #if os(macOS)
+    let streamScrollView: StreamScrollView
     let oversized: Booking.ID?
     let visible: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
@@ -2091,37 +2113,40 @@ private struct SelectionScroller: View {
         // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
         // expanded row reports that it is in view, unless the selection moved on or the user scrolls.
         #if os(macOS)
-        let userScroll = UserScrollWatch()
+        let userScroll = UserScrollWatch(streamScrollView.view)
         #endif
         Task { @MainActor in
-            for delay in [150, 100, 100, 100, 100] {
+            for (attempt, delay) in [150, 100, 100, 100, 100].enumerated() {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
                 if userScroll.hasScrolled { return } // aiming on would pull the list back
                 if density == .compact, liveVisible == id { return }
-                let retryAnchor = density == .compact ? UnitPoint.top
-                    : anchor
-                #else
-                let retryAnchor = anchor
                 #endif
-                proxy.scrollTo(slot, anchor: retryAnchor)
+                proxy.scrollTo(slot, anchor: SelectionScrollAnchor.retryAnchor(density: density, first: anchor, attempt: attempt))
             }
         }
     }
 }
 
 #if os(macOS)
-/// Notes whether the user scrolls (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
+/// The booking stream's own scroll view, to tell its scrolling from the sidebar's (`BookingScrollerInsets` finds it).
+@MainActor
+private final class StreamScrollView {
+    weak var view: NSScrollView?
+}
+
+/// Notes whether the user scrolls `view` (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
 /// Not `onScrollPhaseChange`: it leaves out a short scroll right after a `scrollTo`.
 @MainActor
 private final class UserScrollWatch: NSObject {
     private(set) var hasScrolled = false
 
-    override init() {
+    init(_ view: NSScrollView?) {
         super.init()
+        guard let view else { return } // nil would observe every scroll view
         NotificationCenter.default.addObserver(self, selector: #selector(didScroll),
-                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+                                               name: NSScrollView.didLiveScrollNotification, object: view)
     }
 
     @objc private func didScroll() { hasScrolled = true }
@@ -2137,6 +2162,18 @@ enum SelectionScrollAnchor {
         density == .compact && byKeyboard && exceedsViewport ? .top : nil
         #else
         density != .standard && byKeyboard ? .top : nil
+        #endif
+    }
+
+    /// Where a keyboard move aims again. With the old row heights after a resize, the target can count as
+    /// being at the top already, and aiming there moves nothing (#4026): every second try aims at the
+    /// bottom, so the list moves and measures the row.
+    static func retryAnchor(density: BookingDensity, first: UnitPoint?, attempt: Int) -> UnitPoint? {
+        #if os(macOS)
+        guard density == .compact else { return first }
+        return attempt.isMultiple(of: 2) ? .top : .bottom
+        #else
+        return first
         #endif
     }
 }
