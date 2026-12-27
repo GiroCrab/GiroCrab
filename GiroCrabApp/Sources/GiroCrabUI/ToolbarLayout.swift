@@ -41,6 +41,16 @@ struct ToolbarLayout: Codable, Equatable {
     static let standard = ToolbarLayout(
         showsScope: true, showsDirection: true, leading: [.transfer, .newBooking, .sync, .inspector, .privacy], trailing: [])
 
+    #if os(macOS)
+    /// „Einfach“ keeps what is used every day; the rest stays in the menus and ⌘K.
+    static let simple: ToolbarLayout = {
+        let shown: Set<Item> = [.navigation, .viewTabs, .transfer, .sync, .inspector, .search]
+        var layout = standard
+        for i in layout.entries.indices { layout.entries[i].shown = layout.entries[i].item.map(shown.contains) ?? true }
+        return layout
+    }()
+    #endif
+
     static let defaultsKey = "toolbar.main.layout"
     static let legacyDefaultsKey = "NSToolbar Configuration girocrab.main"
 
@@ -192,7 +202,7 @@ final class ToolbarLayoutStore {
         layout = ToolbarLayout.load(from: defaults)
     }
 
-    /// The stored layout is another one now (`AppModel.restoreViewStandard`).
+    /// The stored layout is another one now (another view, or a reset).
     func reload() {
         let stored = ToolbarLayout.load(from: defaults)
         if stored != layout { layout = stored }

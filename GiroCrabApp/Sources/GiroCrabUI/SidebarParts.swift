@@ -40,6 +40,12 @@ extension AppModel {
     /// Changes only the sidebar: the selection and the filters stay, also when their row is hidden.
     func setShownInSidebar(_ part: SidebarPart, _ shown: Bool) {
         if shown { hiddenSidebarParts.remove(part) } else { hiddenSidebarParts.insert(part) }
+        if part == .accountTools, !shown { sidebarAccountSearch = "" }
+    }
+
+    /// A running search keeps its field also in a view that hides it: no account stays out of the list unseen.
+    func showsAccountSearch(open: Bool) -> Bool {
+        isSidebarAccountSearching || (showsInSidebar(.accountTools) && open)
     }
 
     func sidebarPartBinding(_ part: SidebarPart) -> Binding<Bool> {

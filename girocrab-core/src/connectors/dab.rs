@@ -476,6 +476,22 @@ impl Vault {
         self.dab_credential_profile_inner(connection_id, incarnation, candidate)
     }
 
+    /// Revoke the current local credential profile before attempting Keychain
+    /// removal. The abandoned profile is queued even if the operating system
+    /// cannot remove its secret immediately.
+    pub fn dab_rotate_credential_profile(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        previous: String,
+        candidate: String,
+    ) -> CoreResult<()> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_rotate_credential_profile_inner(connection_id, incarnation, previous, candidate)
+    }
+
     /// Pin the incarnation of the live login before starting a browser batch.
     pub fn dab_sync_incarnation(&self, connection_id: i64) -> CoreResult<i64> {
         if !AVAILABLE {
@@ -548,6 +564,48 @@ impl Vault {
         };
         tx.commit()?;
         Ok(profile)
+    }
+
+    fn dab_rotate_credential_profile_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        previous: String,
+        candidate: String,
+    ) -> CoreResult<()> {
+        let previous = uuid::Uuid::parse_str(&previous).map_err(|_| invalid())?;
+        let next = uuid::Uuid::parse_str(&candidate).map_err(|_| invalid())?;
+        if previous == next {
+            return Err(invalid());
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let key = format!("web.portal_store.{connection_id}");
+        if !live_incarnation(&tx, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        let stored = Self::setting_inner(&tx, &key)?.ok_or_else(invalid)?;
+        if uuid::Uuid::parse_str(&stored).ok() != Some(previous) {
+            return Err(invalid());
+        }
+        let queue = crate::vault::accounts::DAB_KEYCHAINS_REMOVED;
+        let mut removed = Self::setting_inner(&tx, queue)?.unwrap_or_default();
+        if removed
+            .lines()
+            .any(|id| uuid::Uuid::parse_str(id).ok() == Some(next))
+        {
+            return Err(invalid());
+        }
+        if !removed.lines().any(|id| id == stored) {
+            if !removed.is_empty() {
+                removed.push('\n');
+            }
+            removed.push_str(&stored);
+            Self::set_setting_inner(&tx, queue, &removed)?;
+        }
+        Self::set_setting_inner(&tx, &key, &candidate)?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn dab_sync_incarnation_inner(&self, connection_id: i64) -> CoreResult<i64> {
@@ -1950,6 +2008,51 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .contains(&first)
+        );
+    }
+
+    #[test]
+    fn dab_forgetting_credentials_revokes_mapping_before_cleanup() {
+        let dir = crate::test_support::TempDir::new("dab_profile_forget");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let next = uuid::Uuid::new_v4().to_string();
+        v.dab_credential_profile_inner(id, incarnation, old.clone())
+            .unwrap();
+        v.dab_rotate_credential_profile_inner(id, incarnation, old.clone(), next.clone())
+            .unwrap();
+        assert_eq!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .unwrap(),
+            next
+        );
+        assert!(
+            v.dab_rotate_credential_profile_inner(
+                id,
+                incarnation,
+                old.clone(),
+                uuid::Uuid::new_v4().to_string()
+            )
+            .is_err()
+        );
+        assert!(
+            v.dab_rotate_credential_profile_inner(id, incarnation, next.clone(), old.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .as_deref(),
+            Some(old.as_str())
+        );
+        v.acknowledge_removed_portal_stores(true, vec![old])
+            .unwrap();
+        assert!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .is_none()
         );
     }
 

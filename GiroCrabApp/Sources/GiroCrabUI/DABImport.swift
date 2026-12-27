@@ -895,15 +895,25 @@ struct DABImportSheet: View {
     }
 
     private func forgetQuick() {
-        guard let uuid = profile else { return }
+        guard let uuid = profile, let id = connection?.id, let incarnation, let pin = model.pinVault() else { return }
         quickTask?.cancel()
         pendingAccess = nil
         phase = .checking
         quickTask = Task { @MainActor in
+            let next = UUID()
             do {
-                try await Task.detached { try DABSecrets.delete(uuid) }.value
+                // Invalidate the old mapping and queue cleanup atomically. Even
+                // if Keychain removal fails, the old credentials cannot be reused.
+                try await pin.run {
+                    try $0.dabRotateCredentialProfile(connectionId: id, incarnation: incarnation,
+                                                     previous: uuid.uuidString, candidate: next.uuidString)
+                }
+                guard model.isCurrent(pin), !Task.isCancelled else { return }
+                profile = next
                 remembered = false
                 rememberedAccessSuffix = nil
+                try await Task.detached { try DABSecrets.delete(uuid) }.value
+                try await pin.run { try $0.acknowledgeRemovedPortalStores(dabKeychain: true, removed: [uuid.uuidString]) }
                 keyHint = String(localized: "Gespeicherte DAB-Anmeldung entfernt.")
             } catch {
                 keyHint = String(localized: "Schlüsselbund-Eintrag konnte nicht entfernt werden.")
@@ -1583,7 +1593,11 @@ struct DABImportSheet: View {
                 do {
                     incarnation = try await original.run { try $0.dabSyncIncarnation(connectionId: id) }
                     guard owner.isCurrent(original), !Task.isCancelled else { return }
+                } catch is CancellationError {
+                    return
                 } catch {
+                    guard owner.isCurrent(original), !Task.isCancelled else { return }
+                    accountProgress.finishBatch(success: false)
                     notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
                     phase = .result
                     return

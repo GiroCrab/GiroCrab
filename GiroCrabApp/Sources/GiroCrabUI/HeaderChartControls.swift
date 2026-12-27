@@ -19,6 +19,17 @@ struct HeaderChartControls<Unit: View>: View {
     var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
+
+    private var wraps: Bool {
+        #if os(iOS)
+        dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
 
     private var shownStyle: BalanceChartStyle { style.shown(in: styles) }
 
@@ -27,42 +38,78 @@ struct HeaderChartControls<Unit: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            #if os(iOS)
-            ForEach(styles) { choice in
-                Button {
-                    withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
-                } label: {
-                    Image(systemName: choice.systemImage)
-                        .mobileTouchTarget()
-                        .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(choice.title)
-                .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
-            }
-            #else
-            Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
-                ForEach(styles) { s in
-                    Image(systemName: s.systemImage)
-                        .accessibilityLabel(s.title)
-                        .help(s.title)
-                        .tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
-            .help("Diagrammart")
-            #endif
+        ChartControlsRow(wraps: wraps) {
+            types
+        } menus: {
             if shownStyle == .pie { PieValueModeMenu() }
             unitMenu
-            Spacer(minLength: 0)
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
+    }
+
+    @ViewBuilder private var types: some View {
+        #if os(iOS)
+        ForEach(styles) { choice in
+            Button {
+                withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
+            } label: {
+                Image(systemName: choice.systemImage)
+                    .mobileTouchTarget()
+                    .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(choice.title)
+            .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
+        }
+        #else
+        Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
+            ForEach(styles) { s in
+                Image(systemName: s.systemImage)
+                    .accessibilityLabel(s.title)
+                    .help(s.title)
+                    .tag(s)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("Diagrammart")
+        #endif
+    }
+}
+
+/// The type buttons and the menus behind them: one line, or with `wraps` the menus below the
+/// buttons when they do not fit side by side. Very large text would otherwise widen the whole
+/// header beyond the screen (#4090).
+struct ChartControlsRow<Types: View, Menus: View>: View {
+    var wraps: Bool
+    @ViewBuilder var types: Types
+    @ViewBuilder var menus: Menus
+
+    var body: some View {
+        if wraps {
+            ViewThatFits(in: .horizontal) {
+                line
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) { types }
+                    HStack(spacing: 8) { menus }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            line
+        }
+    }
+
+    private var line: some View {
+        HStack(spacing: 8) {
+            types
+            menus
+            Spacer(minLength: 0)
+        }
     }
 }
 
