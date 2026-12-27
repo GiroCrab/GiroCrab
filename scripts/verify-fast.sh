@@ -79,13 +79,14 @@ if touched '^(scripts|tools)/.*\.py$'; then
 fi
 if touched '^scripts/test-.*\.cjs$|portal|AxaShareplanUI\.swift$|UnionInvestmentUI\.swift$|BerghausCieUI\.swift$'; then
   if command -v node >/dev/null; then
-    run "portal script tests" node --test scripts/test-*.cjs
+    run "portal script tests" bash -O failglob -c 'node --test scripts/test-*.cjs'
   else skip "portal script tests" "node missing"; fi
 fi
 if [ "$linux" = true ]; then
   run "GiroCrabLinux cargo fmt --check" bash -c 'cd GiroCrabLinux && cargo fmt -- --check'
   if command -v node >/dev/null; then
-    run "QML function tests" node --test GiroCrabLinux/scripts/test-*.mjs
+    run "QML function tests" bash -O failglob -c 'node --test GiroCrabLinux/scripts/test-*.mjs'
+    run "Linux portal script tests" bash -O failglob -c 'node --test scripts/test-*-linux.cjs'
   else skip "QML function tests" "node missing"; fi
 fi
 if [ "$mode" != lint ]; then
