@@ -83,12 +83,13 @@ final class RuleFormPrivacyTests: XCTestCase {
         }
     }
 
-    /// "Beträge" alone hides a search expression, which can name amounts, but not keywords.
-    func test_amounts_only_hides_a_search_expression_but_not_keywords() async throws {
+    /// A search expression can name amounts, and its text stays when the kind is switched.
+    func test_amounts_only_hides_the_pattern_of_every_kind_but_not_the_name() async throws {
         UserDefaults.standard.set(PrivacyMode.Scope.amounts.rawValue, forKey: PrivacyMode.scopeKey)
-        for (kind, pattern, isHidden) in [(MatchKind.expression, "amount=-1234.56", true), (.keyword, "Mustermann", false)] {
-            let view = try await form(name: "Miete Erika", pattern: pattern, kind: kind, privacy: true)
-            XCTAssertEqual(hidden(try XCTUnwrap(field(pattern, in: view))), isHidden, pattern)
+        for kind in [MatchKind.expression, .keyword, .regex] {
+            let view = try await form(name: "Miete Erika", pattern: "amount=-1234.56", kind: kind, privacy: true)
+            XCTAssertTrue(hidden(try XCTUnwrap(field("amount=-1234.56", in: view))), "\(kind)")
+            XCTAssertFalse(hidden(try XCTUnwrap(field("Miete Erika", in: view))), "\(kind)")
         }
     }
 

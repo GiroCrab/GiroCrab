@@ -418,8 +418,8 @@ struct RuleForm: View {
     @State private var maxText = ""
     @State private var direction = 0
 
-    /// Only a search expression can name amounts (`amount<-500`).
-    private var patternPrivacy: ReportRedaction { rule.matchKind == .expression ? [.personal, .amounts] : .personal }
+    /// A search expression can name amounts (`amount<-500`). For every kind: switching the kind keeps the text.
+    private static let patternPrivacy: ReportRedaction = [.personal, .amounts]
 
     var body: some View {
         let preview = model.preview(rule)
@@ -482,7 +482,7 @@ struct RuleForm: View {
                         .appFont(.body, design: .monospaced)
                         .autocorrectionDisabled()
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .sensitive(patternPrivacy)
+                        .sensitive(Self.patternPrivacy)
                 } header: {
                     Text("Muster").appSectionHeader()
                 } footer: {
@@ -518,7 +518,7 @@ struct RuleForm: View {
                 Section {
                     if let err = preview.error {
                         Label {
-                            Text(err).sensitive(patternPrivacy) // quotes the pattern
+                            Text(err).sensitive(Self.patternPrivacy) // quotes the pattern
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill")
                         }
