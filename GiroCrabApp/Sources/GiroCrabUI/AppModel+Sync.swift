@@ -51,6 +51,7 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
+            if waitsForBankDialog(connection) { return }
             if let gate = bankingGate(for: connection) {
                 clearSyncTargets()
                 if syncRunActive {
@@ -746,6 +747,15 @@ extension AppModel {
         }
     }
 
+    /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), or the
+    /// bank dialog of a login given up still closes. `connection` is fetched after it; a PIN typed
+    /// for it is not kept, but asked for again.
+    private func waitsForBankDialog(_ connection: BankConnection) -> Bool {
+        guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
+        syncQueue.append(connection)
+        return true
+    }
+
     /// After a scheduled fetch: a login asked for while it ran is next. Without one nothing
     /// is left to do; the end of a finished run was announced already.
     private func resumeAfterScheduledSync() {
@@ -776,13 +786,7 @@ extension AppModel {
     }
 
     func startSync(_ connection: BankConnection, secret: String) {
-        guard let vault else { return }
-        // One login at a time: a scheduled fetch can run behind the finished sync window (#1997).
-        // This one follows it; a PIN typed for it is not kept, but asked for again.
-        if let quietID = quietSyncConnectionID, quietID == syncingConnectionID {
-            syncQueue.append(connection)
-            return
-        }
+        guard let vault, !waitsForBankDialog(connection) else { return }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -872,15 +876,14 @@ extension AppModel {
                 if [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) {
                     AutoSync.recordScaBlock(connectionID: connection.id, defaults: AppDefaults.store, now: Date())
                 }
+                quietSyncConnectionID = nil
                 let s = activeSession
+                activeSession = nil
                 let generation = syncGeneration
-                // As in skipCurrentSync: the bank dialog ends before the next login starts. Until then
-                // this stays the running scheduled fetch, for a click in the window and "Alle abbrechen".
+                // as in skipCurrentSync: the bank dialog ends before the next login starts
                 Task {
                     await s?.cancel()
                     guard self.syncGeneration == generation else { return }
-                    self.quietSyncConnectionID = nil
-                    self.activeSession = nil
                     self.syncingConnectionID = nil
                     self.resumeAfterScheduledSync()
                 }
@@ -1195,13 +1198,15 @@ extension AppModel {
         activeChallenge = nil
         pendingLogin = nil
         clearSyncTargets()
-        syncGeneration &+= 1
-        let generation = syncGeneration
         // "Alle abbrechen": the window stays and shows the rest as skipped
         syncQueue = []
         let inRun = syncRunActive
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
+        // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
+        if inRun, s == nil, syncingConnectionID != nil { return }
+        syncGeneration &+= 1
+        let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
             Task { await s?.cancel() }

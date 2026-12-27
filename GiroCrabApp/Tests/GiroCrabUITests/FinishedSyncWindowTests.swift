@@ -129,6 +129,35 @@ final class FinishedSyncWindowTests: XCTestCase {
         }
     }
 
+    /// The reported case (#1997): portal logins whose browser window was closed without a fetch
+    /// are skipped, and the window stays open with "Alle Bankzugänge sind durch."
+    func testAWindowKeptOpenByClosedBrowserLoginsLetsScheduledFetchesRun() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let ids = try [ConnectorKind.americanExpress, .amazonVisa, .schwaebischHall].map {
+            try vault.addBankConnection(connector: $0, displayName: "", loginName: "test-user")
+        }
+        model.reloadAll()
+        let portals = try ids.map { id in try XCTUnwrap(model.connections.first { $0.id == id }) }
+        model.syncRun = SyncRun(logins: portals.map { ($0.id, $0.displayName) })
+        model.syncQueue = Array(portals.dropFirst())
+        model.requestSync(portals[0])
+        for portal in portals {
+            try await waitUntil("browser window") { model.webLoginConnection?.id == portal.id }
+            model.autoSyncTick(now: now)
+            XCTAssertNil(model.quietSyncConnectionID, "the run goes on")
+            model.webLoginConnection = nil  // closed without a fetch
+        }
+        try await waitUntil("run over") { model.syncRun?.isFinished == true }
+        let result = model.syncRun
+        for id in ids { XCTAssertEqual(result?.status(of: id), .skipped(reason: AppModel.browserClosed)) }
+        XCTAssertEqual(result?.closesItself, false)
+
+        model.autoSyncTick(now: now)
+        XCTAssertEqual(model.quietSyncConnectionID, scheduled.id)
+        try await waitUntil("scheduled fetch over") { model.syncingConnectionID == nil }
+        XCTAssertEqual(model.syncRun, result)
+    }
+
     func testNoScheduledFetchWhileTheRunGoesOn() {
         var waiting = finishedRun()
         waiting.retry(failed.id)
@@ -193,8 +222,26 @@ final class FinishedSyncWindowTests: XCTestCase {
         XCTAssertNil(model.quietSyncConnectionID)
     }
 
+    /// A login without a stored PIN: its prompt waits too, instead of opening next to the scheduled fetch.
+    func testAnExtraActionAsksForThePinOnlyAfterTheScheduledFetch() async throws {
+        XCTAssertTrue(model.setConnectionPin(failed.id, nil))
+        model.syncRun = finishedRun()
+        let login = try XCTUnwrap(failed)
+        model.syncRunActions[login.id] = [("Andere Registrierung", { [model] in model?.requestSync(login) })]
+        _ = startScheduledFetch()
+
+        model.runSyncRunAction(login.id, 0)
+        XCTAssertNil(model.pendingLogin)
+        XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
+
+        end(.error)
+        XCTAssertEqual(model.pendingLogin?.connection.id, login.id)
+        model.cancelPendingLogin()
+    }
+
     /// The bank wants an approval, so the scheduled fetch gives up; until its dialog is closed nothing
-    /// else starts: neither a retry nor an extra action, which can bring the PIN typed before.
+    /// else starts: neither a retry nor an extra action, nor a fetch with the PIN typed before
+    /// (the error alert of a single fetch offers that one).
     func testNothingStartsWhileTheDialogOfAScheduledFetchCloses() async throws {
         let login = try XCTUnwrap(failed)
         let clicks: [(String, @MainActor (AppModel) -> Void)] = [
@@ -226,47 +273,69 @@ final class FinishedSyncWindowTests: XCTestCase {
         }
     }
 
-    /// "Alle abbrechen" while that dialog closes waits for it too, and the late end of the scheduled
-    /// fetch leaves a retry clicked after it alone.
+    /// "Alle abbrechen" while a retry waits ends the scheduled fetch too, unless that had given up
+    /// before. Either way it waits for the bank dialog that closes, also when clicked again after
+    /// another retry. So does what is clicked next, which is not taken for a scheduled fetch.
     func testCancelAllWaitsForTheClosingDialogOfAScheduledFetch() async throws {
-        model.syncRun = finishedRun()
-        let session = startScheduledFetch()
-        session.bankIsSlow = true
-        model.retryInSyncRun(failed.id)
-        end(.approvalDemanded)
-        try await waitUntil("closing") { session.cancelled }
+        let login = try XCTUnwrap(failed)
+        for gaveUp in [true, false] {
+            for extraAction in [true, false] {
+                let what = "gave up: \(gaveUp), extra action: \(extraAction)"
+                model.syncRun = finishedRun()
+                let session = startScheduledFetch()
+                session.bankIsSlow = true
+                model.retryInSyncRun(login.id)
+                if gaveUp { end(.approvalDemanded) }
+                for _ in 1...2 {
+                    model.cancelAllSync()
+                    XCTAssertEqual(model.syncRun?.status(of: login.id), .skipped(reason: AppModel.syncRunCancelled), what)
+                    XCTAssertTrue(model.syncQueue.isEmpty, what)
+                    XCTAssertNil(model.quietSyncConnectionID, what)
+                    XCTAssertEqual(model.syncingConnectionID, scheduled.id, "the dialog is still open (\(what))")
+                    model.retryInSyncRun(login.id)
+                }
+                if extraAction {
+                    model.cancelAllSync()
+                    model.syncRunActions[login.id] = [("Andere Registrierung", { [model] in model?.requestSync(login) })]
+                    model.runSyncRunAction(login.id, 0)
+                }
+                XCTAssertEqual(model.syncingConnectionID, scheduled.id, what)
+                XCTAssertEqual(model.syncQueue.map(\.id), [login.id], what)
+                try await waitUntil("closing (\(what))") { session.cancelled }
 
-        model.cancelAllSync()
-        XCTAssertEqual(model.syncRun?.status(of: failed.id), .skipped(reason: AppModel.syncRunCancelled))
-        XCTAssertTrue(model.syncQueue.isEmpty)
-        XCTAssertEqual(model.syncingConnectionID, scheduled.id, "the dialog is still open")
-        model.retryInSyncRun(failed.id)
-        XCTAssertEqual(model.syncingConnectionID, scheduled.id)
-        XCTAssertEqual(model.syncRun?.status(of: failed.id), .waiting)
-
-        session.bankIsSlow = false
-        try await waitUntil("bank dialog of the retry") {
-            model.activeSession != nil && model.activeSession !== session
+                session.bankIsSlow = false
+                try await waitUntil("bank dialog of the click (\(what))") {
+                    model.activeSession != nil && model.activeSession !== session
+                }
+                XCTAssertEqual(model.syncingConnectionID, login.id, what)
+                XCTAssertTrue(model.syncQueue.isEmpty, what)
+                model.cancelAllSync()
+                try await waitUntil("cancelled (\(what))") { model.syncingConnectionID == nil }
+            }
         }
-        let retry = model.activeSession
-        try await Task.sleep(for: .milliseconds(50))  // both ends of the scheduled fetch are through
-        XCTAssertTrue(model.activeSession === retry)
-        XCTAssertEqual(model.syncingConnectionID, failed.id)
-        XCTAssertTrue(model.syncQueue.isEmpty)
     }
 
-    /// "Alle abbrechen" while a retry waits: the scheduled fetch ends too, and the next
-    /// manual fetch of its login is not taken for a scheduled one.
-    func testCancelAllWhileARetryWaitsEndsTheScheduledFetchToo() async throws {
-        model.syncRun = finishedRun()
-        let session = startScheduledFetch()
-        model.retryInSyncRun(failed.id)
+    /// The same for a login the user skipped in the run.
+    func testCancelAllWaitsForTheClosingDialogOfASkippedLogin() async throws {
+        var run = finishedRun()
+        run.retry(failed.id)
+        run.retry(skipped.id)
+        run.start(failed.id)
+        model.syncRun = run
+        let session = ScheduledSession()
+        session.bankIsSlow = true
+        model.activeSession = session
+        model.syncingConnectionID = failed.id
+        model.syncQueue = [skipped]
 
+        model.skipCurrentSync()
         model.cancelAllSync()
-        XCTAssertEqual(model.syncRun?.status(of: failed.id), .skipped(reason: AppModel.syncRunCancelled))
-        try await waitUntil("bank dialog closed") { model.syncingConnectionID == nil }
-        XCTAssertTrue(session.cancelled)
-        XCTAssertNil(model.quietSyncConnectionID)
-        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertEqual(model.syncingConnectionID, failed.id, "the dialog is still open")
+        model.retryInSyncRun(skipped.id)
+        XCTAssertEqual(model.syncingConnectionID, failed.id)
+
+        session.bankIsSlow = false
+        try await waitUntil("retry") { model.activeSession != nil && model.activeSession !== session }
+        XCTAssertEqual(model.syncingConnectionID, skipped.id)
     }
 }
