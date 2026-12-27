@@ -117,6 +117,7 @@ async fn run(batch_booking: bool, last: bool, unknown: bool) -> (i64, i64, i64, 
         ctx,
         OrderKind::Debit(DebitSubmission {
             job,
+            known: vault.collection_status(ids.iter().copied()).unwrap(),
             mandate_ids: ids,
         }),
         account_id,
