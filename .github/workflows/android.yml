@@ -201,10 +201,11 @@ jobs:
       - name: JVM unit tests
         id: jvm
         working-directory: GiroCrabAndroid
-        # Gradle also succeeds when it finds no test at all: require at least one result.
+        # Gradle also succeeds when it finds no test or skips all of them: require one that passed
+        # (`<testcase … />`; a skipped one has a child element).
         run: |
           gradle :app:testDebugUnitTest --rerun --console=plain --stacktrace
-          grep -rq '<testcase ' app/build/test-results/testDebugUnitTest || { echo "::error::no JVM unit test ran"; exit 1; }
+          grep -rqE '<testcase [^>]*/>' app/build/test-results/testDebugUnitTest || { echo "::error::no JVM unit test ran"; exit 1; }
 
       - name: Upload JVM unit test reports
         if: ${{ always() && steps.jvm.outcome != 'skipped' }}
