@@ -554,10 +554,21 @@ impl Vault {
             return Err(invalid());
         }
         let key = format!("web.portal_store.{connection_id}");
+        let removed = Self::setting_inner(&tx, crate::vault::accounts::DAB_KEYCHAINS_REMOVED)?
+            .unwrap_or_default();
+        let available = |id: &str| {
+            uuid::Uuid::parse_str(id).ok().is_some_and(|uuid| {
+                !removed
+                    .lines()
+                    .any(|entry| uuid::Uuid::parse_str(entry).ok() == Some(uuid))
+            })
+        };
         let profile = match Self::setting_inner(&tx, &key)? {
-            Some(id) if uuid::Uuid::parse_str(&id).is_ok() => id,
+            Some(id) if available(&id) => id,
             _ => {
-                uuid::Uuid::parse_str(&candidate).map_err(|_| invalid())?;
+                if !available(&candidate) {
+                    return Err(invalid());
+                }
                 Self::set_setting_inner(&tx, &key, &candidate)?;
                 candidate
             }
@@ -2314,6 +2325,43 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .contains(&first)
+        );
+    }
+
+    #[test]
+    fn dab_profile_allocation_never_reuses_queued_keychain_uuid() {
+        let dir = crate::test_support::TempDir::new("dab_profile_queued");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let fresh = uuid::Uuid::new_v4().to_string();
+        v.set_setting(
+            crate::vault::accounts::DAB_KEYCHAINS_REMOVED.into(),
+            old.to_uppercase(),
+        )
+        .unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .is_err()
+        );
+        let key = format!("web.portal_store.{id}");
+        v.set_setting(key.clone(), old.clone()).unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.dab_credential_profile_inner(id, incarnation, fresh.clone())
+                .unwrap(),
+            fresh
+        );
+        assert_eq!(v.get_setting(key).unwrap().as_deref(), Some(fresh.as_str()));
+        assert_eq!(
+            v.get_setting(crate::vault::accounts::DAB_KEYCHAINS_REMOVED.into())
+                .unwrap()
+                .as_deref(),
+            Some(old.to_uppercase().as_str())
         );
     }
 
