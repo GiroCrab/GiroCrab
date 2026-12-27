@@ -142,6 +142,7 @@ struct SubscriptionExtraLines: View {
 /// bookings are in the inspector on the right. A coloured bar marks a deadline within 30 days (orange) and
 /// a cancelled contract that still runs (green); a contract that is over is struck through.
 struct SubscriptionRow: View {
+    private static let sidePadding: CGFloat = 10
     @Environment(\.listSelectionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.negativeAmountStyle) private var amountStyle
@@ -212,7 +213,7 @@ struct SubscriptionRow: View {
             amounts(ink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 10).padding(.horizontal, 10)
+        .padding(.vertical, 10).padding(.horizontal, Self.sidePadding)
         .background {
             if let selection = ink.selection {
                 ListSelectionFill(palette: selection).clipShape(shape)
@@ -228,6 +229,10 @@ struct SubscriptionRow: View {
             }
         }
         .contentShape(Rectangle())
+        #if os(macOS)
+        // only the highlight reaches beyond the column's edges, the content sits on them
+        .padding(.horizontal, -Self.sidePadding)
+        #endif
     }
 
     private func background(_ attention: SubscriptionAttention) -> Color {

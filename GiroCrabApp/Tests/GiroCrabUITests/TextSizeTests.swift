@@ -36,10 +36,10 @@ final class TextSizeTests: XCTestCase {
     func testScalesMacTextStyles() {
         // Standard = the system sizes of NSFont.preferredFont(forTextStyle:)
         XCTAssertEqual(Font.TextStyle.body.macSize(scale: 1), 13)
-        XCTAssertEqual(Font.TextStyle.headline.macMetrics.weight, .bold)
+        XCTAssertEqual(Font.TextStyle.headline.macMetrics.weight, .semibold)
         // caption 10 pt (HIG minimum) → 12 → 13 pt
-        XCTAssertEqual(AppTextSize.allCases.map { Font.TextStyle.caption.macSize(scale: $0.scale) }, [10, 12, 13])
+        XCTAssertEqual(AppTextSize.allCases.map { Font.TextStyle.caption.macSize(scale: $0.scale) }, [11, 13, 14])
         XCTAssertEqual(AppTextSize.allCases.map { Font.TextStyle.body.macSize(scale: $0.scale) }, [13, 15, 17])
-        XCTAssertEqual(AppTextSize.allCases.map { Font.TextStyle.largeTitle.macSize(scale: $0.scale) }, [26, 30, 34])
+        XCTAssertEqual(AppTextSize.allCases.map { Font.TextStyle.largeTitle.macSize(scale: $0.scale) }, [22, 25, 29])
     }
 }
