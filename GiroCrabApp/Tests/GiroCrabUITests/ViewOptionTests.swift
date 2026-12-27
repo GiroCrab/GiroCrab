@@ -55,8 +55,9 @@ final class ViewOptionTests: XCTestCase {
         XCTAssertEqual(Set(keys.values).subtracting(read), [])
         // whatever is not compared here has a store of its own
         XCTAssertEqual(Set(ViewOption.all.map(\.key)).subtracting(keys.values),
-                       [SidebarPart.hiddenKey, AccountSidebarMode.defaultsKey, ToolbarLayout.defaultsKey,
-                        BookingHeaderLayoutStore.defaultsKey])
+                       Set([SidebarPart.hiddenKey, AccountSidebarMode.defaultsKey, ToolbarLayout.defaultsKey,
+                            BookingHeaderLayoutStore.defaultsKey, SidebarPart.categoriesCollapsedKey]
+                           + ViewModeTests.expandedKeys))
     }
 
     /// `InspectorDetail.advanced.rawValue`, `.standard`, `true` and `""` as stored.
@@ -139,9 +140,10 @@ final class ViewOptionTests: XCTestCase {
         var opened = 0
         let items = CommandPaletteView.customizeItems(model) { opened += 1 }
         for option in ViewOption.all {
-            let item = try XCTUnwrap(items.first { $0.title == option.name }, option.name)
+            guard let name = option.name else { continue }
+            let item = try XCTUnwrap(items.first { $0.title == name }, name)
             item.action()
-            XCTAssertEqual(model.viewTab, option.tab, option.name)
+            XCTAssertEqual(model.viewTab, option.tab, name)
         }
         XCTAssertGreaterThan(opened, 15)
     }

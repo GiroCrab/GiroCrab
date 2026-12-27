@@ -12,6 +12,8 @@ enum SidebarPart: String, CaseIterable, Identifiable {
     case categories
 
     static let hiddenKey = "sidebar.hiddenParts"
+    /// The tree below „Kategorien“ folded away; the heading stays.
+    static let categoriesCollapsedKey = "sidebar.categoriesCollapsed"
     var id: String { rawValue }
 
     static func loadHidden(_ defaults: UserDefaults = AppDefaults.store) -> Set<SidebarPart> {

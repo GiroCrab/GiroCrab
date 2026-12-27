@@ -42,6 +42,8 @@ extension AppModel {
         if active != viewMode { viewMode = active }
         let hidden = SidebarPart.loadHidden(), accounts = AccountSidebarMode.loadChoice()
         if hidden != hiddenSidebarParts { hiddenSidebarParts = hidden }
+        let collapsed = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey)
+        if collapsed != categoriesCollapsed { categoriesCollapsed = collapsed }
         if accounts != accountViewChoice { accountViewChoice = accounts }
         ToolbarLayoutStore.shared.reload()
         BookingHeaderLayoutStore.shared.reload()

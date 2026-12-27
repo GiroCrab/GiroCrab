@@ -4,7 +4,8 @@ Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe u
 
 - Umschalten geht über **Darstellung** (⌥⌘E), ⌘K und den Schalter oben in **Ansicht anpassen**. Menü und Schalter wechseln nicht, solange ein Dialog an einem Fenster hängt.
 - Zu einer Ansicht gehört alles aus dem [Verzeichnis](#verzeichnis-viewoptionswift). Alles andere gilt für beide: Farben, Schriftgröße, Logos, Privatmodus und alles, was Listen oder Summen ändert, etwa „Archivierte Konten anzeigen“.
-- **Einfach** beginnt so: Seitenleiste ohne Zahlungen, Dokumente und die Knöpfe bei „Konten“; Symbolleiste mit Navigation, Umschaltern, Überweisen, Abrufen, Informationen und Suche; Kopfleiste mit Zeitraum, Eingänge / Ausgänge und Filter, ohne Kontoinhaber; Buchungen kompakt mit mehr Abstand; Auswertungen und „Ausführliche Infospalte“ aus. Ausgeblendetes bleibt über Menüs und ⌘K erreichbar.
+- **Einfach** beginnt so: Seitenleiste ohne Zahlungen, Dokumente und die Knöpfe bei „Konten“; Symbolleiste mit Navigation, Umschaltern, Überweisen, Abrufen, Informationen und Suche; Kopfleiste mit Zeitraum, Eingänge / Ausgänge und Filter, ohne Kontoinhaber; Buchungen kompakt mit mehr Abstand; Auswertungen und „Ausführliche Infospalte“ aus; „Kategorien“, „Zusammensetzung“ und die Tabelle der Ausschüttungen zugeklappt. Ausgeblendetes bleibt über Menüs und ⌘K erreichbar.
+- Jede Ansicht merkt sich, ob diese drei Abschnitte auf- oder zugeklappt sind. Auf- und zugeklappt wird an der Überschrift, „Auf Standard zurücksetzen“ gilt auch dafür (Reiter **Seitenleiste** für „Kategorien“, sonst **Buchungsliste**). Ist „Zusammensetzung“ zugeklappt, während ihr Filter wirkt, bleibt „Alle anzeigen“ stehen.
 - Eine laufende Kontensuche behält beim Umschalten ihr Feld, bis sie leer ist.
 - iPhone und iPad haben nur eine Ansicht.
 
@@ -20,7 +21,7 @@ Was die aktive Ansicht zeigt, steht an einer Stelle: im Fenster **Ansicht anpass
 | Buchungsliste | Diagramm, Auswertungen, Budgets; Buchungsdichte, „Mehr Abstand zwischen den Zeilen“, Kategorie in Buchungen, Saldo |
 | Infospalte | ein- oder ausgeblendet, „Ausführliche Infospalte“, Abschnitte |
 
-- Es öffnet über **Darstellung › Ansicht anpassen …**, den Knopf neben „+“ in der Fußzeile der Seitenleiste, einen Rechtsklick auf freie Flächen der Seitenleiste, auf die Symbolleiste oder die Kopfleiste, die Zeile oben in **Einstellungen › Darstellung** und ⌘K. Dort hat jede Einstellung aus dem [Verzeichnis](#verzeichnis-viewoptionswift) einen Eintrag, etwa „Saldo anzeigen“, und führt zum richtigen Reiter. Die Häkchen der Seitenleiste und die Elemente von Symbol- und Kopfleiste stehen je hinter einem gemeinsamen Eintrag; „Archivierte Konten anzeigen“ hat keinen.
+- Es öffnet über **Darstellung › Ansicht anpassen …**, den Knopf neben „+“ in der Fußzeile der Seitenleiste, einen Rechtsklick auf freie Flächen der Seitenleiste, auf die Symbolleiste oder die Kopfleiste, die Zeile oben in **Einstellungen › Darstellung** und ⌘K. Dort hat jede benannte Einstellung aus dem [Verzeichnis](#verzeichnis-viewoptionswift) einen Eintrag, etwa „Saldo anzeigen“, und führt zum richtigen Reiter. Die Häkchen der Seitenleiste und die Elemente von Symbol- und Kopfleiste stehen je hinter einem gemeinsamen Eintrag; „Archivierte Konten anzeigen“ hat keinen.
 - Ohne genannten Bereich öffnet es in Buchungslisten beim Reiter **Buchungsliste**, sonst bei **Seitenleiste**.
 - Reiter, die auf der geöffneten Seite nichts bewirken, sind blass. Ein Satz darin nennt den Grund oder das Wenige, was wirkt.
 - Die Abschnitte der Infospalte ordnet man in der Infospalte selbst; **Abschnitte ordnen …** startet das für eine einzelne ausgewählte Buchung.
@@ -41,12 +42,12 @@ iPhone und iPad haben das Fenster nicht. Dort stehen die Werte in den Einstellun
 
 ## Verzeichnis (`ViewOption.swift`)
 
-Je Option ein Eintrag: Speicherschlüssel, Reiter, Seiten, auf denen sie wirkt, Name und Vorgabe. Daraus entstehen die blassen Reiter, das Zurücksetzen und die Einträge in ⌘K. Eine neue Einstellung, die nur die Anzeige betrifft, kommt dort hinein und als Zeile in ihren Reiter. Hält die App ihren Wert im Speicher, liest `AppModel.reloadViewSet()` ihn neu. Die Bildschirme lesen ihren Wert wie gewohnt selbst; `ViewOptionTests` vergleicht ihre Vorgaben mit dem Verzeichnis.
+Je Option ein Eintrag: Speicherschlüssel, Reiter, Seiten, auf denen sie wirkt, Name und Vorgabe. Zugeklappte Abschnitte haben keinen Namen und damit keinen Eintrag in ⌘K. Daraus entstehen die blassen Reiter, das Zurücksetzen und die Einträge in ⌘K. Eine neue Einstellung, die nur die Anzeige betrifft, kommt dort hinein und als Zeile in ihren Reiter. Hält die App ihren Wert im Speicher, liest `AppModel.reloadViewSet()` ihn neu. Die Bildschirme lesen ihren Wert wie gewohnt selbst; `ViewOptionTests` vergleicht ihre Vorgaben mit dem Verzeichnis.
 
 Weicht „Einfach“ ab, steht die Vorgabe in `simple`. Für das Verzeichnis gilt die Vorlage einer Ansicht (`ViewMode.template`), nicht die Ansicht selbst. Den Namen einer Ansicht liefert nur `ViewMode.title`, Sätze setzen ihn ein.
 
 ## Speichern (`ViewMode.swift`)
 
-Die gewohnten Schlüssel enthalten immer die aktive Ansicht. Beim Umschalten sichert `ViewSets` ihre Werte unter dem Namen der Ansicht (`view.sets`) und schreibt die der anderen hinein; `view.active` nennt die aktive. Eine ältere App-Version zeigt damit die zuletzt aktive Ansicht. `view.switchingTo` steht nur während des Wechsels, damit der nächste Start einen abgebrochenen Wechsel zu Ende führt.
+Die gewohnten Schlüssel enthalten immer die aktive Ansicht. Beim Umschalten sichert `ViewSets` ihre Werte unter dem Namen der Ansicht (`view.sets`) und schreibt die der anderen hinein; `view.active` nennt die aktive. Eine ältere App-Version zeigt damit die zuletzt aktive Ansicht. Fehlt in einem gespeicherten Satz `view.sections`, stammt er aus der Zeit, als beide Ansichten die Klappzustände teilten. Beim ersten Umschalten auf ihn bleibt der zuletzt sichtbare Klappzustand stehen, erst danach merkt sich jede Ansicht ihren eigenen. `view.switchingTo` steht nur während des Wechsels, damit der nächste Start einen abgebrochenen Wechsel zu Ende führt.
 
 Prüfen: `--demo-seed --demo-sheet customize:<sidebar|toolbar|header|list|inspector> --screenshot <png> --screenshot-window customize`, auch mit `--text-size larger`. `--demo-view-mode simple|advanced` startet in dieser Ansicht.

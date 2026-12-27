@@ -74,6 +74,91 @@ final class ViewModeTests: XCTestCase {
         }
     }
 
+    /// „Zusammensetzung“ and the table of the distributions store that they are open.
+    static let expandedKeys = [ViewLayout.depotCompositionKey, ViewLayout.tangibleCompositionKey,
+                               ViewLayout.wealthSecuritiesCompositionKey, ViewLayout.wealthTangiblesCompositionKey,
+                               ViewLayout.wealthCompositionKey(.all), ViewLayout.wealthCompositionKey(.cash),
+                               ViewLayout.distributionTableKey]
+
+    /// The keys as they were before the views, so that nobody's choice gets lost.
+    func testSectionsStartFoldedInTheSimpleViewAndEachViewRemembersThem() {
+        XCTAssertEqual(Self.expandedKeys, ["depotAnalysisExpanded", "tangibleAnalysisExpanded", "wealthSecuritiesCompositionExpanded",
+                                           "wealthTangiblesCompositionExpanded", "wealth.allCompositionExpanded",
+                                           "wealth.cashCompositionExpanded", "distributions.table"])
+        for key in Self.expandedKeys {
+            sets.switchTo(.simple)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)
+            defaults.set(true, forKey: key)
+            sets.switchTo(.advanced)
+            XCTAssertNil(defaults.object(forKey: key), "open, as ever: \(key)")
+            defaults.set(false, forKey: key)
+            sets.switchTo(.simple)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, true, key)
+            sets.switchTo(.advanced)
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)
+        }
+    }
+
+    /// Sets saved before each view remembered its sections: what was folded for both stays folded.
+    func testSetsWithoutSectionsKeepTheSharedOnes() {
+        let folded = [SidebarPart.categoriesCollapsedKey: true, ViewLayout.depotCompositionKey: false]
+        for (key, value) in folded { defaults.set(value, forKey: key) }
+        defaults.set([ViewMode.advanced.rawValue: [ViewLayout.budgetsKey: false],
+                      ViewMode.simple.rawValue: [ViewLayout.budgetsKey: true]], forKey: ViewSets.setsKey)
+        defaults.set(ViewMode.simple.rawValue, forKey: ViewSets.activeKey)
+
+        sets.switchTo(.advanced)
+        XCTAssertEqual(defaults.object(forKey: ViewLayout.budgetsKey) as? Bool, false)
+        for (key, value) in folded { XCTAssertEqual(defaults.object(forKey: key) as? Bool, value, key) }
+
+        defaults.removeObject(forKey: ViewLayout.depotCompositionKey)
+        sets.switchTo(.simple)
+        XCTAssertEqual(defaults.object(forKey: ViewLayout.depotCompositionKey) as? Bool, false, "now each view has its own")
+        sets.switchTo(.advanced)
+        XCTAssertNil(defaults.object(forKey: ViewLayout.depotCompositionKey))
+    }
+
+    func testCategoriesStartFoldedInTheSimpleViewAndEachViewRemembersIt() {
+        let model = makeModel()
+        XCTAssertFalse(model.categoriesCollapsed)
+        model.switchView(to: .simple)
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertTrue(model.showsInSidebar(.categories), "the heading stays")
+        model.toggleCategoriesCollapsed()
+        model.switchView(to: .advanced)
+        model.toggleCategoriesCollapsed()
+        model.switchView(to: .simple)
+        XCTAssertFalse(model.categoriesCollapsed, "unfolded by the user")
+        model.restoreViewStandard(.sidebar)
+        XCTAssertTrue(model.categoriesCollapsed)
+        model.switchView(to: .advanced)
+        XCTAssertTrue(model.categoriesCollapsed, "folded by the user")
+        model.restoreViewStandard(.sidebar)
+        XCTAssertFalse(model.categoriesCollapsed)
+    }
+
+    /// With the real sidebar: its list loses the row of the open page and must not end the selection.
+    func testAnOpenCategoryStaysOpenOverTheSwitch() async throws {
+        let model = makeModel()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: MainSplitView().environment(model))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        for item in [SidebarItem.category(try XCTUnwrap(model.categoryTree.first).category.id), .uncategorized] {
+            model.switchView(to: .advanced)
+            model.sidebarSelection = item
+            try await Task.sleep(for: .milliseconds(500))
+            model.switchView(to: .simple)
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertTrue(model.categoriesCollapsed)
+            XCTAssertEqual(model.sidebarSelection, item)
+            XCTAssertEqual(model.shownSelection, item)
+        }
+    }
+
     func testInterruptedSwitchIsFinishedAtTheNextLaunch() {
         defaults.set("spacious", forKey: BookingDensity.defaultsKey)
         let advanced = values(defaults)

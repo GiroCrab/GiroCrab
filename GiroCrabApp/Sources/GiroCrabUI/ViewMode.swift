@@ -38,6 +38,8 @@ struct ViewSets {
     static let setsKey = "view.sets"
     /// Set while the values are swapped: a switch cut off by a crash is finished at the next launch.
     static let pendingKey = "view.switchingTo"
+    /// In a saved set: it knows which sections are folded. Sets from before (#4115) do not.
+    static let sectionsKey = "view.sections"
 
     var defaults: UserDefaults = AppDefaults.store
 
@@ -52,9 +54,11 @@ struct ViewSets {
     func switchTo(_ mode: ViewMode) {
         guard mode != active else { return }
         var sets = savedSets
-        sets[active.rawValue] = Dictionary(uniqueKeysWithValues: ViewOption.all.compactMap { option in
+        var values = Dictionary(uniqueKeysWithValues: ViewOption.all.compactMap { option in
             defaults.object(forKey: option.key).map { (option.key, $0) }
         })
+        values[Self.sectionsKey] = true
+        sets[active.rawValue] = values
         defaults.set(sets, forKey: Self.setsKey)
         load(mode)
     }
@@ -64,7 +68,10 @@ struct ViewSets {
     private func load(_ mode: ViewMode) {
         defaults.set(mode.rawValue, forKey: Self.pendingKey)
         if let saved = savedSets[mode.rawValue] as? [String: Any] {
-            for option in ViewOption.all { option.store(saved[option.key], in: defaults) }
+            // an older set leaves the sections as they are: both views shared them
+            for option in ViewOption.all where option.pages != .none || saved[Self.sectionsKey] != nil {
+                option.store(saved[option.key], in: defaults)
+            }
         } else {
             ViewOption.restore(to: mode.template, in: defaults)
         }
