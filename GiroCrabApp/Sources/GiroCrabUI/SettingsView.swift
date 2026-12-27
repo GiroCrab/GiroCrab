@@ -447,7 +447,7 @@ struct BankConnectionsSettings: View {
                             monogramTile
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(c.displayName).fontWeight(.medium).sensitive()
+                            Text(c.displayName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
                             #if os(iOS)
@@ -968,6 +968,9 @@ struct SyncFolderSection: View {
                         .appFont(.callout).foregroundStyle(Theme.warning)
                 }
                 if sync.location == .folder {
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
                     HStack {
                         Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                         #if os(macOS)
@@ -982,9 +985,12 @@ struct SyncFolderSection: View {
                 } else {
                     // The app's own container is invisible in iCloud Drive: a device
                     // without one (e.g. a Mac) syncs via the folder "GiroCrab" instead (#484).
-                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     Text("Nutzt ein anderes Gerät (etwa die Mac-App) den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner, damit beide denselben Tresor sehen.")
                         .appFont(.caption).foregroundStyle(.secondary)
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
+                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                 }
                 Button(sync.isSyncing ? LocalizedStringKey("Synchronisiere …") : LocalizedStringKey("Jetzt synchronisieren"), systemImage: "arrow.triangle.2.circlepath") {
                     model.syncNow()
@@ -1142,6 +1148,18 @@ struct SyncFolderSection: View {
     #endif
 }
 
+#if os(iOS)
+/// How to pick the sync folder: the picker takes folders only and greys out the vault files
+/// in it, which looks as if nothing could be chosen (#3957).
+private struct FolderPickHint: View {
+    var body: some View {
+        Text("In der Ordnerauswahl: Öffnen Sie den Ordner (meist „\(AppVariant.folderName)“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal.")
+            .appFont(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+#endif
+
 /// Fallback when the iCloud snapshot uses another key: paste the vault key
 /// copied from the first device ("Tresor-Schlüssel kopieren").
 struct KeyPasteSheet: View {
@@ -1184,6 +1202,9 @@ struct KeyPasteSheet: View {
                 }
             }
             if model.keyAdoption.offersFolderPick {
+                #if os(iOS)
+                FolderPickHint()
+                #endif
                 Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     .disabled(!valid)
             }

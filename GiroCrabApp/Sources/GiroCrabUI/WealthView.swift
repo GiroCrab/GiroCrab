@@ -578,7 +578,7 @@ struct WealthView: View {
                 #endif
                 if scope == .securities {
                     securitiesPagePicker
-                        .padding(.horizontal, 20).padding(.vertical, ViewLayout.sectionSpacing)
+                        .padding(.horizontal, ViewLayout.controlInset).padding(.vertical, ViewLayout.sectionSpacing)
                 }
             }
             headDiagram(s, d)
@@ -603,7 +603,8 @@ struct WealthView: View {
                     distributions
                 }
             }
-            .padding(20)
+            .padding(.vertical, 20)
+            .padding(.horizontal, ViewLayout.controlInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width >= 740 * textScale } action: { wide = $0 }
@@ -1312,7 +1313,7 @@ struct WealthView: View {
             .frame(height: min(available, compositionHeight))
             .accessibilityIdentifier("wealth.diagram")
             .opacity(showSlowLoading && displayMode.isStale ? 0.75 : 1)
-            .padding(.horizontal, 20).padding(.top, inset)
+            .padding(.horizontal, ViewLayout.controlInset).padding(.top, inset)
         }
     }
 
@@ -1375,8 +1376,7 @@ struct WealthView: View {
                     .layoutPriority(1)
                 }
             }
-            .padding(.horizontal, 20)
-            .flatSection(vertical: 8)
+            .flatSection(vertical: 8)  // brings the shared side inset itself
             .background(Theme.accent.opacity(0.1))
             .padding(.top, ViewLayout.sectionSpacing)
             #endif
@@ -1574,7 +1574,7 @@ struct WealthView: View {
                         HStack {
                             Image(systemName: a.sfSymbol).foregroundStyle(tint).frame(width: 20)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(a.name).sensitive().lineLimit(2)
+                                Text(a.name).macRowTitle().sensitive().lineLimit(2)
                                 if !a.bankName.isEmpty || !a.owner.isEmpty {
                                     HStack(spacing: 4) {
                                         if !a.bankName.isEmpty { Text(a.bankName) }
@@ -1589,7 +1589,7 @@ struct WealthView: View {
                                 Text("–").foregroundStyle(Theme.tertiary)
                                     .help("Keine historischen Daten")
                             } else {
-                                Text(Money.format(a.balanceCents)).sensitive(.amounts).monospacedDigit()
+                                Text(Money.format(a.balanceCents)).macRowTitle().sensitive(.amounts).monospacedDigit()
                                     .contentTransition(.numericText())
                             }
                             Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
