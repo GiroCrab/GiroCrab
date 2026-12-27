@@ -4991,8 +4991,9 @@ fn take_over_hold_entries(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // First what the reference settles, also for holds without entries: such a booking takes no
-    // part in the guess by amount below. Such a hold does: it leaves doubt which one is meant.
+    // First what the reference settles, also for holds without entries. In the guess by amount
+    // below such a booking never takes the entries of another hold, but it and its hold still
+    // count: the bank does name references, so what is left over may be another payment.
     let mut linked: HashMap<i64, i64> = HashMap::new();
     if let Some(prefix) = reference_prefix {
         for &hold in vanished {
@@ -5023,13 +5024,12 @@ fn take_over_hold_entries(
             .query_map(params![account, amount.0, amount.1, date, open_like], |r| {
                 r.get(0)
             })?
-            .filter(|id| {
-                id.as_ref().map_or(true, |id| {
-                    inserted.contains(id) && !linked.values().any(|b| b == id)
-                })
-            })
+            .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
+        if linked.values().any(|&b| b == booking) {
+            continue;
+        }
         copy_hold_entries(tx, *hold, booking)?;
     }
     Ok(())

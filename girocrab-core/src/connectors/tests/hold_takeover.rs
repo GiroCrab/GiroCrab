@@ -293,6 +293,21 @@ fn the_reference_goes_before_the_amount() {
     assert_eq!(s.entries("T").1, "");
 }
 
+/// Hold S goes without its booking. That of R happens to have the amount of S, another payment too:
+/// two bookings S could mean, as without references.
+#[test]
+fn a_booking_settled_by_reference_still_leaves_doubt_about_another_hold() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("S", -30_00), eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-S", "Kino");
+    s.wait();
+    let day = "2026-05-19";
+    s.fetch(vec![booking("R", day, -30_00), booking("T", day, -30_00)]);
+    for id in ["R", "T"] {
+        assert_eq!(s.entries(id), (None, String::new()), "{id}");
+    }
+}
+
 /// Then only the amount is left to go by, as at any other bank.
 #[test]
 fn an_id_that_names_no_single_payment_is_no_reference() {
@@ -326,6 +341,7 @@ fn an_id_that_names_no_single_payment_is_no_reference() {
     let s = Sync::enable_banking();
     s.fetch(vec![eb("R", -50_00)]);
     s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
     s.fetch(vec![eb("R", -50_00), booking("R", "2026-05-19", -47_30)]);
     let deleted = "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'R'";
     s.v.db().unwrap().execute(deleted, []).unwrap();
@@ -343,13 +359,20 @@ fn an_id_that_names_no_single_payment_is_no_reference() {
 /// The bank lists hold and booking together for a while (#4045).
 #[test]
 fn what_the_user_cleared_on_the_booking_stays_cleared() {
-    for hold_edited_later in [false, true] {
+    // `None`: nothing is cleared, the control that this way does take over
+    for hold_edited_later in [None, Some(false), Some(true)] {
         let pause = || std::thread::sleep(std::time::Duration::from_millis(2));
         let s = Sync::enable_banking();
         s.fetch(vec![eb("R", -50_00)]);
         s.categorise("pending-hold-eb-R", "Hotel");
+        s.wait();
         let posted = || booking("R", "2026-05-19", -47_30);
         s.fetch(vec![eb("R", -50_00), posted()]);
+        let Some(hold_edited_later) = hold_edited_later else {
+            s.fetch(vec![posted()]);
+            assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+            continue;
+        };
         s.categorise("R", "x");
         pause();
         let id = s.id("R");
