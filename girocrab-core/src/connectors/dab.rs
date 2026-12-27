@@ -1029,7 +1029,11 @@ mod tests {
                 .is_none()
         );
 
-        // Restoring an account elsewhere makes a draft stale as well.
+        // Restoring an account elsewhere makes a draft stale as well. A is stored as
+        // switched off first, so restoring it leaves the stored choice unchanged.
+        v.clone()
+            .set_connection_account_choices(id, vec!["cash:2345678901".into()])
+            .unwrap();
         let before_restore = v.connection_account_selection_snapshot(id).unwrap();
         v.set_account_archived(a, false).unwrap();
         assert!(
@@ -1040,6 +1044,12 @@ mod tests {
                     vec!["cash:2345678901".into()],
                 )
                 .is_err()
+        );
+        assert!(
+            v.list_accounts()
+                .unwrap()
+                .iter()
+                .any(|row| row.id == a && row.archived_unix.is_none())
         );
         v.set_account_archived(a, true).unwrap();
 
