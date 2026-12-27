@@ -701,12 +701,18 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Not on arm64: PRs do not build it, and its 1.6 GB pushed caches that PRs read out of the
+      # repository's 10 GB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: matrix.arch == 'amd64'
         with:
           workspaces: GiroCrabLinux
           key: debian-ccache-${{ matrix.arch }}
           cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build without incremental files, as rust-cache sets it
+        if: matrix.arch != 'amd64'
+        run: echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
       # On x86_64 `qt-minimum` runs it on the same sources with the same compiler; no Rust code
       # depends on the Qt version.
       - name: cargo clippy
@@ -798,12 +804,11 @@ jobs:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
           arch: ${{ matrix.arch }}
-          cache: true
+          # Not on aarch64, see `debian`. linux-cache.yml fills the one for x86_64; without this key
+          # the action takes the newest one with the prefix `flatpak-builder-<arch>`.
+          cache: ${{ matrix.arch == 'x86_64' }}
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          # x86_64: linux-cache.yml fills it; without that key the action takes the newest one
-          # with the prefix `flatpak-builder-<arch>`. PRs never save: over 500 MB that no other
-          # PR can read.
-          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.arch != 'x86_64' }}
+          save-cache: false
           upload-artifact: true
       - name: Flatpak bauen (zweiter Versuch)
         if: steps.build.outcome == 'failure'
@@ -812,7 +817,7 @@ jobs:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
           arch: ${{ matrix.arch }}
-          cache: true
+          cache: ${{ matrix.arch == 'x86_64' }}
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.arch != 'x86_64' }}
+          save-cache: false
           upload-artifact: true

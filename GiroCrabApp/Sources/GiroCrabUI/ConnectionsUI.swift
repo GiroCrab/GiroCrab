@@ -80,7 +80,7 @@ struct PinSheet: View {
                         saveLoginIfChanged()
                         if !inSyncRunWindow { dismiss() }
                         model.pendingLogin = nil
-                        model.webLoginConnection = currentConnection
+                        model.requestBrowserLogin(currentConnection)
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -97,7 +97,7 @@ struct PinSheet: View {
                         saveLoginIfChanged()
                         if !inSyncRunWindow { dismiss() }
                         model.pendingLogin = nil
-                        model.webLoginConnection = currentConnection
+                        model.requestBrowserLogin(currentConnection)
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -493,7 +493,7 @@ struct ConnectionEditSheet: View {
                         Button {
                             guard save() else { return }
                             dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         Button { importingStatement = true } label: { Label("CSV- oder PDF-Kontoauszug importieren …", systemImage: "doc.badge.plus") }
@@ -544,7 +544,7 @@ struct ConnectionEditSheet: View {
                         Button {
                             guard save() else { return }
                             dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         if savesPortalLogin {
@@ -765,7 +765,7 @@ struct ConnectionEditSheet: View {
                         Button {
                             guard save() else { return }
                             dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection)
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }
                     }
                     Button {

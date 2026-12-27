@@ -393,7 +393,8 @@ final class DABImportTests: XCTestCase {
         var fakeStore = [String:Data]()
         func fakeKey(_ q:[String:Any]) -> String {
             XCTAssertTrue(q[kSecAttrSynchronizable as String] as? Bool == false)
-            return q[kSecAttrAccount as String] as! String
+            let account = q[kSecAttrAccount as String] as! String
+            return account + ":" + String(q[kSecUseDataProtectionKeychain as String] as? Bool == true)
         }
         let fake = AdvanziaKeychainClient(copy:{ q in
             if let data=fakeStore[fakeKey(q)] { return (errSecSuccess,data) }
@@ -419,6 +420,11 @@ final class DABImportTests: XCTestCase {
         let other = try DABSecrets.read(UUID(),using:fake)
         XCTAssertTrue(local?.access=="demo" && local?.identifier=="synthetic" && other==nil)
         let first = try XCTUnwrap(local)
+        // Simulate a leftover unprotected copy from an earlier build.
+        fakeStore[testID.uuidString + ":false"] = try JSONEncoder().encode(first)
+        try DABSecrets.save(first, testID, using: fake)
+        XCTAssertNil(fakeStore[testID.uuidString + ":false"])
+        XCTAssertEqual(fakeStore.count, 1)
         XCTAssertThrowsError(try DABSecrets.reserveAttempt(first, testID, using: fake, whileMapped: { false }))
         XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
         var broken = fake
