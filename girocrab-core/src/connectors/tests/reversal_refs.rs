@@ -229,6 +229,54 @@ fn devices_that_know_one_booking_in_two_versions_keep_one() {
     }
 }
 
+/// The value day stays, the booking day moves with the amount: one booking.
+#[test]
+fn a_correction_that_keeps_the_value_day_stays_one_booking() {
+    let (a, conn_a, _da) = setup();
+    let (b, conn_b, _db) = setup();
+    fetch(&a, conn_a, vec![on("11", "ref-v", 4_000)]);
+    let mut corrected = on("14", "ref-v", 2_500);
+    corrected.value_date = "2026-05-11".into();
+    fetch(&b, conn_b, vec![corrected]);
+    a.merge_other_vault(b.file_path(), vec![6u8; 32]).unwrap();
+    b.merge_other_vault(a.file_path(), vec![6u8; 32]).unwrap();
+    assert_eq!([amounts(&a).len(), amounts(&b).len()], [1, 1]);
+}
+
+/// The merge of a third device, which knows a refund with another value day, leaves a gap in the
+/// numbering. A fetch must see what lies behind it.
+#[test]
+fn a_fetch_after_a_merge_of_three_devices_stores_no_refund_twice() {
+    let devices: Vec<_> = (0..3).map(|_| setup()).collect();
+    let mut other_day = on("11", "ref-g", 4_000);
+    other_day.value_date = "2026-05-12".into();
+    let known = [
+        on("11", "ref-g", 4_000),
+        on("14", "ref-g", 2_500),
+        other_day,
+    ];
+    for ((v, conn, _), t) in devices.iter().zip(known) {
+        fetch(v, *conn, vec![t]);
+    }
+    for round in 0..8 {
+        for (i, (into, conn, _)) in devices.iter().enumerate() {
+            for (j, (from, ..)) in devices.iter().enumerate() {
+                if i != j {
+                    into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                        .unwrap();
+                }
+            }
+            if round > 3 {
+                let both = vec![on("11", "ref-g", 4_000), on("14", "ref-g", 2_500)];
+                fetch(into, *conn, both);
+            }
+        }
+        for (v, ..) in &devices {
+            assert_eq!(amounts(v), [2_500, 4_000], "round {round}: {:?}", rows(v));
+        }
+    }
+}
+
 /// Example 2 of #3705, then a full resync over a history that lacked the debit.
 #[test]
 fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {
