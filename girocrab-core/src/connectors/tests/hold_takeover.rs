@@ -632,6 +632,30 @@ fn reference_and_amount_that_name_two_bookings_leave_doubt() {
     s.wait();
     s.fetch(vec![booking("R", "2026-05-19", -47_30), eb("N", -50_00)]);
     assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+    // nor from a booking that was there before
+    let s = Sync::enable_banking();
+    let before = || booking("T", "2026-05-17", -50_00);
+    s.fetch(vec![before()]);
+    s.wait();
+    s.fetch(vec![before(), eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    s.fetch(vec![before(), booking("R", "2026-05-19", -47_30)]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+    // doubt when the hold with the reference of the second one is in another currency
+    let s = Sync::enable_banking();
+    let other = RemoteTransaction {
+        currency: "USD".into(),
+        ..eb("S", -50_00)
+    };
+    s.fetch(vec![eb("R", -50_00), other]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let day = "2026-05-19";
+    s.fetch(vec![booking("R", day, -47_30), booking("S", day, -50_00)]);
+    for id in ["R", "S"] {
+        assert_eq!(s.entries(id), (None, String::new()), "{id}");
+    }
     // no doubt when the second one has a hold of its own
     let s = Sync::enable_banking();
     s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
