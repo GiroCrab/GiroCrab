@@ -26,7 +26,7 @@ pub use csv::{MandateCsvImport, MandateCsvRow, MandateImportResult, parse_mandat
 pub(crate) use merge::merge_attached;
 pub use returns::{MandateBooking, return_reason};
 pub(crate) use returns::{mandate_return_ack, merge_ack};
-pub(crate) use unclear::settle as settle_unclear;
+pub(crate) use unclear::{CollectionStatus, settle as settle_unclear};
 
 const MANDATES: &str = "
 CREATE TABLE IF NOT EXISTS mandates (

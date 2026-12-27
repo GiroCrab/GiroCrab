@@ -167,6 +167,7 @@ pub(in crate::connectors) fn session_with(
         purpose: String::new(),
         last_collection: false,
     };
+    let known = v.collection_status([item.mandate_id]).unwrap();
     let plan = v.plan_collection(account_id, &[item], due).unwrap();
     let group = plan.groups.into_iter().next().unwrap();
     let (mandate_ids, collections) = group.rows.into_iter().unzip();
@@ -180,7 +181,11 @@ pub(in crate::connectors) fn session_with(
         collections,
         batch_booking: true,
     };
-    let order = OrderKind::Debit(DebitSubmission { job, mandate_ids });
+    let order = OrderKind::Debit(DebitSubmission {
+        job,
+        mandate_ids,
+        known,
+    });
     TransferSession::new(Arc::clone(v), bank, ctx, order, account_id)
 }
 
@@ -530,6 +535,74 @@ async fn collect(v: &Arc<Vault>, due: i64, by_hand: bool) {
     std::thread::sleep(std::time::Duration::from_millis(3));
 }
 
+#[tokio::test]
+async fn a_certain_collection_settles_every_open_due_date() {
+    for by_hand in [false, true] {
+        let (v, _dir) = vault();
+        for due in [5, 20] {
+            submit(&v, "M-1", &day(due), Bank::Drops).await.unwrap();
+        }
+        assert_eq!(unclear(&v, "M-1"), Some(day(20)));
+        collect(&v, 3, by_hand).await;
+        assert_eq!(unclear(&v, "M-1"), None, "by hand: {by_hand}");
+    }
+}
+
+/// a's unclear collection arrives while b waits for the TAN of another one.
+#[tokio::test]
+async fn an_unclear_collection_learned_of_during_an_order_stays_open() {
+    for (what, left) in [
+        ("known before", None),
+        ("new", Some(day(20))),
+        // known before, and submitted once more since
+        ("noted anew", Some(day(20))),
+        ("marked by hand", None),
+    ] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
+        if ["known before", "noted anew"].contains(&what) {
+            merge(&b, &a);
+        }
+        let s = session(&b, "M-1", &day(5), Bank::AsksTan);
+        s.start().await.unwrap();
+        if what == "noted anew" {
+            submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
+        }
+        merge(&b, &a);
+        assert_eq!(unclear(&b, "M-1"), Some(day(20)), "control: {what}");
+        if what == "marked by hand" {
+            collect(&b, 5, true).await;
+        } else {
+            let step = s.submit_code("123456".into()).await.unwrap();
+            assert!(matches!(step, TransferStep::Finished { .. }));
+        }
+        merge(&a, &b);
+        merge(&b, &a);
+        for v in [&a, &b] {
+            assert_eq!(unclear(v, "M-1"), left, "{what}");
+            assert_eq!(mandate(v, "M-1").last_collected, Some(day(5)));
+        }
+    }
+}
+
+/// The due date of the order itself is settled even if it was noted as unclear only after the start.
+#[tokio::test]
+async fn an_order_settles_its_own_due_date_whenever_it_was_noted() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let s = session(&a, "M-1", &day(5), Bank::AsksTan);
+    s.start().await.unwrap();
+    submit(&a, "M-1", &day(5), Bank::Drops).await.unwrap();
+    assert_eq!(unclear(&a, "M-1"), Some(day(5)));
+    s.submit_code("123456".into()).await.unwrap();
+    // a later collection that did not know the entry: `last_collected` no longer hides it
+    collect(&b, 9, true).await;
+    merge(&a, &b);
+    assert_eq!(mandate(&a, "M-1").last_collected, Some(day(9)));
+    assert_eq!(unclear(&a, "M-1"), None);
+}
+
 /// Settled on b, then unclear again with another due date: the settled one stays settled,
 /// whichever device merges first. The same due date once more is open again.
 #[tokio::test]
@@ -571,7 +644,7 @@ async fn on_an_equal_stamp_the_open_collection_counts() {
 }
 
 /// The clock of the device that noted the unclear collection ran ahead: another device that knows of
-/// it still settles it. What has passed is dropped with the next unclear collection.
+/// it still settles it.
 #[tokio::test]
 async fn a_known_unclear_collection_is_settled_even_if_its_stamp_lies_ahead() {
     let (a, _da) = vault();
@@ -584,20 +657,26 @@ async fn a_known_unclear_collection_is_settled_even_if_its_stamp_lies_ahead() {
     merge(&a, &b);
     merge(&b, &a);
     assert_eq!([unclear(&a, "M-1"), unclear(&b, "M-1")], [None, None]);
+}
 
-    let key = format!("mandate.unclear.{}", mandate(&a, "M-1").id);
-    a.set_setting(key.clone(), format!("{} 1 open", day(-1)))
-        .unwrap();
-    submit(&a, "M-1", &day(9), Bank::Drops).await.unwrap();
-    let stored: String = a
+/// The next unclear collection drops what is long over, but not what only a clock a few days ahead
+/// takes for over.
+#[tokio::test]
+async fn an_unclear_collection_is_kept_for_a_month_after_its_due_date() {
+    let (v, _dir) = vault();
+    let key = format!("mandate.unclear.{}", mandate(&v, "M-1").id);
+    let entries = [-31, -30, -1].map(|n| format!("{} 1 open", day(n)));
+    v.set_setting(key.clone(), entries.join(",")).unwrap();
+    assert_eq!(unclear(&v, "M-1"), None, "not shown once past");
+    submit(&v, "M-1", &day(9), Bank::Drops).await.unwrap();
+    assert_eq!(unclear(&v, "M-1"), Some(day(9)));
+    let stored: String = v
         .db()
         .unwrap()
         .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
             r.get(0)
         })
         .unwrap();
-    assert!(
-        stored.starts_with(&day(9)) && !stored.contains(','),
-        "{stored}"
-    );
+    let dues: Vec<&str> = stored.split(',').map(|entry| &entry[..10]).collect();
+    assert_eq!(dues, [day(-30), day(-1), day(9)]);
 }

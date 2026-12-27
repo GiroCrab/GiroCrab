@@ -4,14 +4,14 @@
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>`, with an
 //! entry per due date: `<due date> <stamp ms> open|settled`, joined by `,`. The mandate's next certain
-//! collection settles the entries this device knows. One it learns of later from another device stays
-//! open: that is another collection, and the user has not been told.
+//! collection settles the entries this device knew when that order began. One it learns of later from
+//! another device stays open: that is another collection, and the user has not been told.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::connectors::DebitSubmission;
-use crate::dates::{now_ms, today_iso};
+use crate::dates::{days, iso, now_ms, today, today_iso};
 use crate::error::CoreResult;
 use crate::vault::Vault;
 
@@ -73,16 +73,37 @@ fn next_stamp(marker: &Marker) -> i64 {
     now_ms().max(newest.saturating_add(1))
 }
 
+/// What is known of the collections of one mandate.
+pub(crate) struct CollectionStatus {
+    /// The entries that are open.
+    open: Marker,
+}
+
 impl Vault {
+    pub(crate) fn collection_status(
+        &self,
+        mandate_ids: impl IntoIterator<Item = i64>,
+    ) -> CoreResult<HashMap<i64, CollectionStatus>> {
+        let db = self.db()?;
+        let mut known = HashMap::new();
+        for id in mandate_ids {
+            let mut open = read(&db, id)?;
+            open.retain(|_, (_, open)| *open);
+            known.insert(id, CollectionStatus { open });
+        }
+        Ok(known)
+    }
+
     /// Remembers the mandates of `d` as unclear.
     pub(crate) fn record_unclear_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
             let mut marker = read(&tx, *id)?;
-            // what is over needs no entry any more
-            let today = today_iso();
-            marker.retain(|due, _| *due >= today);
+            // What is long over needs no entry any more. Not right after the due date: the clock may be
+            // days ahead, and the entry of a collection still due would be gone for good.
+            let oldest = iso(today() + days(-30));
+            marker.retain(|due, _| *due >= oldest);
             let stamp = next_stamp(&marker);
             marker.insert(d.job.collection_date.clone(), (stamp, true));
             write(&tx, *id, &marker)?;
@@ -92,14 +113,29 @@ impl Vault {
     }
 }
 
-/// The mandate was collected for certain: what this device knew to be unclear is settled.
-pub(crate) fn settle(db: &Connection, mandate_id: i64) -> CoreResult<()> {
+/// The mandate was collected for certain by `order`: settles what was known to be unclear when it began
+/// and has not been noted anew since, and the order's own due date, which the session itself may have
+/// noted before a late answer. `None` (marked by hand): there is no beginning, everything known now is
+/// settled, also what arrived while the user was at the bank.
+pub(crate) fn settle(
+    db: &Connection,
+    mandate_id: i64,
+    order: Option<&DebitSubmission>,
+) -> CoreResult<()> {
+    let settles = |due: &String, entry: &(i64, bool)| {
+        order.is_none_or(|d| {
+            let known = d.known.get(&mandate_id);
+            *due == d.job.collection_date || known.is_some_and(|k| k.open.get(due) == Some(entry))
+        })
+    };
     let mut marker = read(db, mandate_id)?;
     let stamp = next_stamp(&marker);
     let mut changed = false;
-    for entry in marker.values_mut().filter(|(_, open)| *open) {
-        *entry = (stamp, false);
-        changed = true;
+    for (due, entry) in &mut marker {
+        if entry.1 && settles(due, entry) {
+            *entry = (stamp, false);
+            changed = true;
+        }
     }
     if changed {
         write(db, mandate_id, &marker)?;
