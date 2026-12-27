@@ -32,6 +32,7 @@ extension AppModel {
             if vaultState == .starting { restartAfterReset() }
             return
         }
+        forgetVaultKeyCopy()
         demoDismissedLock = false
         lockPreview = false
         restartAfterReset()

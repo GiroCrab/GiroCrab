@@ -139,6 +139,7 @@ struct EmptyVaultCard: View {
                 Label("Aus iCloud wiederherstellen …", systemImage: "icloud.and.arrow.down")
             }
             Divider()
+            VaultKeyHint()
             HStack {
                 Text("Erst einmal ansehen?").appFont(.caption).foregroundStyle(Theme.secondary)
                 Button("Demo-Daten & Demo-Banken laden (Kennung: demo / PIN: 12345)") { model.loadDemoData() }

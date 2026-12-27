@@ -2025,6 +2025,7 @@ public final class AppModel {
                 defer { key.resetBytes(in: 0..<key.count) }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
+                if VaultKeyManager.shared.lastUnlockCreatedKey { self.forgetVaultKeyCopy() }
                 // Opening (key derivation, migrations) and the emptiness check run off the
                 // main thread: the lock screen's crab keeps moving meanwhile.
                 let path = Self.vaultURL.path
@@ -2169,6 +2170,7 @@ public final class AppModel {
                         try? v.rekey(newKey: current)
                         throw error
                     }
+                    self.forgetVaultKeyCopy()
                 }
                 await cloud.sync(vault: v)
                 self.finishKeyAdoption(vault: v)
@@ -2185,6 +2187,8 @@ public final class AppModel {
     /// key leaves the clipboard; the buttons count down to it (#909).
     var isCopyingVaultKey = false
     var vaultKeyCopiedUntil: Date?
+    /// Counts key changes: a copy that waited for Touch ID meanwhile is dropped.
+    @ObservationIgnored var vaultKeyGeneration = 0
     /// Tests replace both: no Keychain, no real clipboard.
     @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
     @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
@@ -2218,6 +2222,7 @@ public final class AppModel {
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
                     try storeKey(pasted)
+                    self.forgetVaultKeyCopy()
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
@@ -2254,6 +2259,7 @@ public final class AppModel {
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
                     try storeKey(pasted)
+                    self.forgetVaultKeyCopy()
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)

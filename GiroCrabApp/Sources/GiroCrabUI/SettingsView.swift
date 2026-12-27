@@ -707,6 +707,7 @@ struct SecuritySettings: View {
                     .textSelection(.enabled)
                 LabeledContent("Version", value: AppVersionDisplay.current(core: coreVersion()))
                     .textSelection(.enabled)
+                VaultKeyHint()
             } header: { Text("Tresor").appSectionHeader() }
             if model.hasOwnVault { VaultBackupSection() }
             SyncFolderSection(showKeySheet: $showKeySheet)

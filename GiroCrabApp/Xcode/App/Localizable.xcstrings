@@ -37994,6 +37994,17 @@
         }
       }
     },
+    "Sichern Sie Ihren Tresor. Geht der Schlüssel verloren, lässt sich der Tresor ohne passenden Schlüssel oder eine geeignete verschlüsselte Sicherung nicht öffnen. Die Kopie liegt nur 60 Sekunden in der Zwischenablage. Dauerhaft sichern Sie mit „Tresor sichern …“ unter Einstellungen › Sicherheit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back up your vault. If the key is lost, the vault cannot be opened without the matching key or a suitable encrypted backup. The copy stays on the clipboard for only 60 seconds. For a lasting backup, use “Back Up Vault…” under Settings › Security."
+          }
+        }
+      }
+    },
     "Sichern Sie das Passwort jetzt in der Passwörter-App oder Ihrem Passwortmanager. Die Zwischenablage wird nach 60 Sekunden geleert." : {
       "extractionState" : "manual",
       "localizations" : {
