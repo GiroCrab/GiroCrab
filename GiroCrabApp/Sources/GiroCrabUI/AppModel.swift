@@ -67,6 +67,8 @@ public final class AppModel {
     @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
+    /// What a jump or „Zurück“ still has to show in the view it opened; gone as soon as another view opens.
+    var arrival: ViewArrival?
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.
@@ -547,15 +549,19 @@ public final class AppModel {
     @ObservationIgnored var suspendsPeriodReload = false
 
     /// Label of the header filter menu: "Status: Alle" or the active filters.
-    var filterTitle: String {
-        guard directionFilter != .all else { return String(localized: "Status: \(statusFilter.title)") }
-        let kind = directionFilter == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
+    var filterTitle: String { filterTitle(direction: directionFilter) }
+
+    func filterTitle(direction: BookingDirection) -> String {
+        guard direction != .all else { return String(localized: "Status: \(statusFilter.title)") }
+        let kind = direction == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
         return statusFilter == .all ? kind : "\(statusFilter.title) · \(kind)"
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String {
-        statusFilter == .all && directionFilter == .all && !excludesSubcategories
+    var filterSymbol: String { filterSymbol(direction: directionFilter) }
+
+    func filterSymbol(direction: BookingDirection) -> String {
+        statusFilter == .all && direction == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.

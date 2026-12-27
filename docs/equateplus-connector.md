@@ -75,6 +75,23 @@ Schlägt schon der Abruf im Portal fehl, steht eine feste Ursache dabei (z. B. �
 Quelltext und bekannte Währungscodes (sonst „unbekannt“), nie Beträge, Stückzahlen,
 Kurse, Namen, Kennungen oder andere Texte aus der Antwort.
 
+### Aufbau der Antwort für die Fehlersuche
+
+Unter macOS und Linux schreibt ein Abruf mit `GIROCRAB_DEPOT_DEBUG=1` den Aufbau der ersten 20 Programme bis
+Ebene 12 in eine lokale Datei. GiroCrab vorher beenden, dann im Terminal starten und abrufen:
+
+```sh
+GIROCRAB_DEPOT_DEBUG=1 /Applications/GiroCrab.app/Contents/MacOS/GiroCrabMac   # Linux: GIROCRAB_DEPOT_DEBUG=1 girocrab
+grep -E ' (equateplus|quirion|fnz): ' "${TMPDIR:-/tmp}/girocrab-depot-debug.log"
+```
+
+Die Zeilen nennen je Programm (laufende Nummer) die Arten der Programmsummen, bis zu 40 unterschiedliche
+Zeilenaufbauten je Ebene mit Anzahl (weitere nur gezählt) sowie Zeile und Code, an denen der Abruf scheitert. Sie enthalten Feldnamen und die Art des
+Inhalts (`num`, `str`, `null` …), nie den Inhalt; `?` markiert Felder, die GiroCrab nicht kennt. Namen mit anderen
+Zeichen als Buchstaben, `_` und einer Ziffer am Ende, in ISIN-Form oder mit mehr als 32 Zeichen stehen als `<id>` da, weil sie Kennungen sein
+können. Unbekannte Summenarten erscheinen nur, wenn sie aus Großbuchstaben und `_` bestehen, sonst als `?<other>`. Ohne den
+Parameter gibt das Seitenskript keine zusätzlichen Angaben weiter.
+
 ## Dokumente (optional)
 
 Im EquatePlus-Fenster lädt **Dokumente laden …** die PDFs der Bibliothek des Portals

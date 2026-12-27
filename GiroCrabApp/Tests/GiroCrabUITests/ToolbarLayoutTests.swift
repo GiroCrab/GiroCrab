@@ -38,7 +38,7 @@ final class ToolbarLayoutTests: XCTestCase {
     func testStandardHasTwoFlexibleSpacesAroundTheFilters() {
         let layout = ToolbarLayout.load(from: defaults)
         XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind), [
-            "navigation", "header", "flexible", "scope", "direction", "flexible",
+            "navigation", "header", "flexible", "scope", "viewTabs", "direction", "flexible",
             "transfer", "newBooking", "sync", "inspector", "privacy", "search",
         ])
     }
@@ -52,7 +52,7 @@ final class ToolbarLayoutTests: XCTestCase {
         let json = #"{"showsScope":true,"showsDirection":false,"leading":["sync","teleport","sync"],"trailing":["export","sync"],"toolbarShown":false}"#
         let layout = try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8))
         XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind),
-                       ["navigation", "header", "scope", "sync", "flexible", "export", "search"])
+                       ["navigation", "header", "scope", "viewTabs", "sync", "flexible", "export", "search"])
         XCTAssertFalse(layout.toolbarShown)
     }
 
@@ -89,16 +89,29 @@ final class ToolbarLayoutTests: XCTestCase {
         let second = ToolbarLayout.Entry(.fixed)
         let flexible = ToolbarLayout.Entry(.flexible)
         var layout = ToolbarLayout.standard
-        layout.entries.removeAll { $0.item == .search || $0.item == .scope }
-        layout.entries.insert(contentsOf: [.init(.search), first, .init(.scope, shown: false), second, flexible], at: 0)
+        layout.entries.removeAll { [.search, .scope, .viewTabs].contains($0.item) }
+        layout.entries.insert(contentsOf: [.init(.search), first, .init(.scope, shown: false), .init(.viewTabs), second, flexible], at: 0)
         layout.save(to: defaults)
 
         var loaded = ToolbarLayout.load(from: defaults)
         XCTAssertEqual(loaded, layout)
         XCTAssertNotEqual(first.id, second.id)
         loaded.entries.removeAll { $0.id == first.id }
-        XCTAssertEqual(loaded.entries.prefix(4).map(\.kind), ["search", "scope", "fixed", "flexible"])
-        XCTAssertEqual(loaded.entries[2].id, second.id)
+        XCTAssertEqual(loaded.entries.prefix(4).map(\.kind), ["search", "scope", "viewTabs", "fixed"])
+        XCTAssertEqual(loaded.entries[3].id, second.id)
+    }
+
+    /// Saved before the split: the switches of depots, „Vermögen“ and „Belege“ stay where and as they were.
+    func testSplitScopeEntryKeepsPlaceAndVisibility() throws {
+        for shown in [true, false] {
+            let json = """
+            {"entries":[{"kind":"sync","id":"sync","shown":true},{"kind":"scope","id":"scope","shown":\(shown)},
+            {"kind":"search","id":"search","shown":true}],"toolbarShown":true}
+            """
+            let layout = try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8))
+            XCTAssertEqual(layout.entries.prefix(4).map(\.kind), ["sync", "scope", "viewTabs", "search"])
+            XCTAssertEqual(layout.entries[2].shown, shown)
+        }
     }
 
     func testUnreadableLayoutFallsBackToDefault() {

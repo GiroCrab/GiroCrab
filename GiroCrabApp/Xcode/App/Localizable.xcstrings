@@ -4823,6 +4823,17 @@
         }
       }
     },
+    "Aktivität im Depot zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Activity in Depot"
+          }
+        }
+      }
+    },
     "Aktivitäten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6865,13 +6876,19 @@
         }
       }
     },
-    "Ansichtsfilter" : {
+    "Ansichtsfilter (Buchungen)" : {
       "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ansichtsfilter (Buchungen)"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "View filter"
+            "value" : "View Filter (Transactions)"
           }
         }
       }
@@ -10491,6 +10508,23 @@
         }
       }
     },
+    "Betrag …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Betrag …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amount …"
+          }
+        }
+      }
+    },
     "Betrag: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11538,6 +11572,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Switch transaction"
+          }
+        }
+      }
+    },
+    "Buchung zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Transaction"
           }
         }
       }
@@ -17664,6 +17709,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Incoming %1$@ · Outgoing %2$@"
+          }
+        }
+      }
+    },
+    "Eingänge / Ausgänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge / Ausgänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming / Outgoing"
           }
         }
       }
@@ -24223,6 +24285,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search Help"
+          }
+        }
+      }
+    },
+    "In der Kopfleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Kopfleiste"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the header"
           }
         }
       }
@@ -40336,6 +40415,23 @@
         }
       }
     },
+    "Tags …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tags …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tags …"
+          }
+        }
+      }
+    },
     "Tags: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41466,6 +41562,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transaction overview detected – the transactions can be fetched."
+          }
+        }
+      }
+    },
+    "Umschalter in Depot, Vermögen, Belege" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Umschalter in Depot, Vermögen, Belege"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switcher in Depot, Wealth, Documents"
           }
         }
       }
@@ -43951,6 +44064,23 @@
         }
       }
     },
+    "Weitere Filter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Filter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More filters"
+          }
+        }
+      }
+    },
     "Weitere Optionen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46003,6 +46133,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Removed “%@” from its loan"
+          }
+        }
+      }
+    },
+    "Zur Aktivität im Depot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To the activity in the depot"
+          }
+        }
+      }
+    },
+    "Zur Aktivität im Depot springen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jump to the activity in the depot"
           }
         }
       }
