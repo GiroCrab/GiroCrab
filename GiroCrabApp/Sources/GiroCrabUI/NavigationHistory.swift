@@ -2,7 +2,7 @@ import Foundation
 
 /// One visited view of the main window: the sidebar entry and, where the view has tabs, the tab.
 /// Filters and scroll position are not part of it.
-struct ViewLocation: Equatable {
+struct ViewLocation {
     var item: SidebarItem
     /// Tab of a securities depot, nil for every other view.
     var depotTab: DepotTab?
@@ -10,6 +10,22 @@ struct ViewLocation: Equatable {
     var wealthScope: WealthScope?
     /// „Vermögen › Wertpapiere“ shows the distributions.
     var wealthDistributions = false
+    /// Year and month a jump out of the distributions left behind, picked again on the way back. Not part of
+    /// what makes a view the same one.
+    var distributionPick: DistributionPick?
+}
+
+extension ViewLocation: Equatable {
+    static func == (a: ViewLocation, b: ViewLocation) -> Bool {
+        a.item == b.item && a.depotTab == b.depotTab && a.wealthScope == b.wealthScope && a.wealthDistributions == b.wealthDistributions
+    }
+}
+
+/// What the view at `view` picks or scrolls to once it is loaded.
+struct ViewArrival: Equatable {
+    let view: ViewLocation
+    var pick: DistributionPick?
+    var activity: RowReveal?
 }
 
 /// Back/forward history of the main window (‹ ›), kept in memory only. Design page: `docs/SYMBOLLEISTE_UI.md`.
@@ -27,12 +43,22 @@ struct NavigationHistory: Equatable {
     /// A view the user opened: the one before it goes onto the back stack, the forward stack ends.
     mutating func visit(_ location: ViewLocation) {
         guard location != current else { return }
+        // a pick outlasts ‹ ›, not leaving the view in any other way than by a jump
+        current?.distributionPick = leavingPick
         if let current {
             backStack.append(current)
             if backStack.count > Self.limit { backStack.removeFirst() }
         }
         current = location
         forwardStack = []
+    }
+
+    /// What the next visit leaves picked in the distributions shown now: set for the time of a jump.
+    var leavingPick: DistributionPick?
+
+    /// The user picked something else in a view ‹ › led to: that is what ‹ › bring back from now on.
+    mutating func repick(_ pick: DistributionPick) {
+        if current?.distributionPick != nil { current?.distributionPick = pick }
     }
 
     func canMove(back: Bool, where exists: (ViewLocation) -> Bool) -> Bool {
