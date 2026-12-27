@@ -717,3 +717,18 @@ fn a_hold_keeps_its_note_when_its_amount_changes() {
     let notes: Vec<_> = rows(&v).into_iter().map(|r| r.2).collect();
     assert_eq!(notes, ["Hotel"]);
 }
+
+/// A bank that leaves the currency empty in one fetch still means the same booking.
+#[test]
+fn an_empty_or_differently_written_currency_adds_no_second_booking() {
+    for currencies in [["EUR", ""], ["EUR", " "], ["EUR", "eur"], ["", "EUR"]] {
+        let (v, conn, _dir) = setup();
+        for (currency, purpose) in currencies.into_iter().zip(["alt", "neu"]) {
+            let mut b = booking("R", 10_000);
+            b.currency = currency.into();
+            b.purpose = purpose.into();
+            fetch(&v, conn, vec![b]);
+        }
+        assert_eq!(amounts(&v), [10_000], "{currencies:?}");
+    }
+}

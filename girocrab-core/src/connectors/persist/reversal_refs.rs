@@ -174,7 +174,9 @@ pub(super) fn separate_reversals(
     let same_slot = |r: &StoredRow, t: &RemoteTransaction| {
         if kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-") {
             r.cents == t.amount_cents
-                && (r.currency.is_empty() || r.currency.eq_ignore_ascii_case(&t.currency))
+                && (r.currency.trim().is_empty()
+                    || t.currency.trim().is_empty()
+                    || r.currency.eq_ignore_ascii_case(&t.currency))
         } else {
             (r.cents < 0) == (t.amount_cents < 0)
         }
