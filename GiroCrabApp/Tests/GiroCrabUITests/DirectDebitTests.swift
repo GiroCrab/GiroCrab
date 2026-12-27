@@ -170,7 +170,7 @@ final class DirectDebitTests: XCTestCase {
         model.collectionLines[i].amountText = "7,00"
         let id = model.collectionLines[i].id, due = day(5)
         // what the core stores for an unclear outcome
-        _ = try await model.vaultOffMain { try $0.setSetting(key: "mandate.unclear.\(id)", value: "1|\(due)") }
+        _ = try await model.vaultOffMain { try $0.setSetting(key: "mandate.unclear.\(id)", value: "\(due)|1|0") }
         model.debitOutcomeUnknown(reason: "")
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertNil(model.collectionLines[i].mandate.openCollectionHint, "control: not loaded yet")
@@ -187,6 +187,9 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertNil(mandate.openCollectionHint, "past and settled")
         mandate.lastCollected = day(3)
         XCTAssertEqual(mandate.openCollectionHint, String(localized: "bereits eingereicht, fällig am \(DateText.medium(day(3)))"))
+        mandate.unclearDue = day(-1)
+        XCTAssertEqual(mandate.openCollectionHint, String(localized: "bereits eingereicht, fällig am \(DateText.medium(day(3)))"),
+                       "the page stayed open past the due date")
         mandate.unclearDue = day(5)
         XCTAssertEqual(mandate.openCollectionHint,
                        String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(day(5))))"))

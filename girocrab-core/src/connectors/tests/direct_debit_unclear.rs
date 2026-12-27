@@ -36,6 +36,8 @@ enum Bank {
     HangsBeforeOrder,
     /// The connection drops before the order left.
     DropsBeforeOrder,
+    /// Refuses, may have the order all the same, and never answers the end of the dialog.
+    RefusesButMayHaveIt,
 }
 
 fn challenge(kind: ChallengeKind) -> Phase {
@@ -82,7 +84,7 @@ impl BankConnector for Bank {
             Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
                 message: "connection lost".into(),
             }),
-            Bank::Refuses => Err(CoreError::Bank {
+            Bank::Refuses | Bank::RefusesButMayHaveIt => Err(CoreError::Bank {
                 code: "9010".into(),
                 message: "refused".into(),
             }),
@@ -95,7 +97,7 @@ impl BankConnector for Bank {
         }
     }
     async fn finish(&mut self, _: &ConnectContext) {
-        if *self == Bank::HangsAtTheEnd {
+        if matches!(self, Bank::HangsAtTheEnd | Bank::RefusesButMayHaveIt) {
             std::future::pending().await
         }
     }
@@ -108,8 +110,14 @@ impl BankConnector for Bank {
     fn order_submitted(&self) -> bool {
         !matches!(
             self,
-            Bank::Refuses | Bank::DropsBeforeOrder | Bank::HangsBeforeOrder
+            Bank::Refuses
+                | Bank::DropsBeforeOrder
+                | Bank::HangsBeforeOrder
+                | Bank::RefusesButMayHaveIt
         )
+    }
+    fn refused_debit_may_be_open(&self) -> bool {
+        *self == Bank::RefusesButMayHaveIt
     }
 }
 
@@ -424,14 +432,27 @@ fn merge(into: &Vault, from: &Vault) {
 
 /// The vault of a device whose clock ran ten minutes ahead when it last wrote a marker.
 fn clock_was_ahead(v: &Vault) {
-    v.db()
+    let db = v.db().unwrap();
+    let rows: Vec<(String, String)> = db
+        .prepare("SELECT key, value FROM settings WHERE key LIKE 'mandate.unclear.%'")
         .unwrap()
-        .execute(
-            "UPDATE settings SET value = (CAST(value AS INTEGER) + 600000) || substr(value, instr(value, '|'))
-             WHERE key LIKE 'mandate.unclear.%'",
-            [],
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(!rows.is_empty());
+    for (key, value) in rows {
+        let ahead = value.split('|').map(|p| match p.parse::<i64>() {
+            Ok(ms) if ms > 0 => (ms + 600_000).to_string(),
+            _ => p.to_string(),
+        });
+        let value = ahead.collect::<Vec<_>>().join("|");
+        db.execute(
+            "UPDATE settings SET value = ?2 WHERE key = ?1",
+            [key, value],
         )
         .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -577,6 +598,22 @@ async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
     assert_eq!(unclear(&v, "M-1"), Some(day(5)));
 }
 
+/// The end of the dialog waits for the network, and the caller may give up meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_that_may_be_open_is_unclear_before_the_dialog_ends() {
+    for cancelled in [false, true] {
+        let (v, _dir) = vault();
+        let s = session(&v, "M-1", &day(5), Bank::RefusesButMayHaveIt);
+        cut(s.start()).await;
+        assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(5)));
+        if cancelled {
+            unclear_cancel(s.cancel().await);
+        }
+        drop(s);
+        assert_eq!(unclear(&v, "M-1"), Some(day(5)), "cancelled: {cancelled}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_session_given_up_before_the_order_left_leaves_no_trace() {
     for cancelled in [false, true] {
@@ -659,11 +696,58 @@ async fn a_collection_goes_out_although_its_note_cannot_be_stored() {
     v.db()
         .unwrap()
         .execute_batch(
-            "CREATE TRIGGER full BEFORE INSERT ON settings
+            "CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.key LIKE 'mandate.sending.%'
              BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .unwrap();
     let step = submit(&v, "M-1", &day(5), Bank::Accepts).await.unwrap();
     assert!(matches!(step, TransferStep::Finished { .. }));
     assert_eq!(mandate(&v, "M-1").last_collected, Some(day(5)));
+}
+
+/// b collected for certain before it heard of the unclear collection on a.
+#[tokio::test]
+async fn a_collection_settles_what_another_device_reports_later() {
+    for by_hand in [false, true] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        if by_hand {
+            let id = mandate(&b, "M-1").id;
+            b.mark_collected(vec![id], day(20)).unwrap();
+        } else {
+            submit(&b, "M-1", &day(20), Bank::Accepts).await.unwrap();
+        }
+        merge(&b, &a);
+        merge(&a, &b);
+        for v in [&a, &b] {
+            assert_eq!(unclear(v, "M-1"), None, "by hand: {by_hand}");
+        }
+        // what is submitted after that is unclear again, on both
+        submit(&a, "M-1", &day(9), Bank::Drops).await.unwrap();
+        merge(&b, &a);
+        assert_eq!(unclear(&b, "M-1"), Some(day(9)));
+    }
+}
+
+/// Settled on b, then unclear again with an earlier due date: the settled one stays settled,
+/// whichever device merges first.
+#[tokio::test]
+async fn a_settled_due_date_does_not_come_back_with_a_new_unclear_collection() {
+    for a_first in [true, false] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
+        merge(&b, &a);
+        submit(&b, "M-1", &day(20), Bank::Accepts).await.unwrap();
+        submit(&b, "M-1", &day(5), Bank::Drops).await.unwrap();
+        let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+        merge(first, second);
+        merge(second, first);
+        merge(first, second);
+        for v in [&a, &b] {
+            assert_eq!(unclear(v, "M-1"), Some(day(5)), "a first: {a_first}");
+        }
+    }
 }

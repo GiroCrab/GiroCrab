@@ -35,8 +35,14 @@ final class CreditorReloadTests: XCTestCase {
 
     func testAnOlderReloadThatEndsLaterKeepsTheNewerList() async {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        let older = Task { await model.reloadMandates() }
-        await Task.yield() // let it start
+        var older: Task<Bool, Never>
+        repeat {
+            let before = model.mandatesLoad
+            older = Task { await model.reloadMandates() }
+            while model.mandatesLoad == before { await Task.yield() }
+            // it has its number; again if it is already through. From here to the `await`
+            // below nothing else runs on the main actor, so it cannot end in between.
+        } while model.mandatesShown == model.mandatesLoad
         // what a newer reload leaves behind when it ends first
         model.mandatesLoad += 1
         model.mandatesShown = model.mandatesLoad
