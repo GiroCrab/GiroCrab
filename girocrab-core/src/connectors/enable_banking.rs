@@ -1588,19 +1588,18 @@ impl BankConnector for EnableBankingConnector {
         // One account (#1124): its requests only, for the PSD2 daily limit
         // and the per-account history flags.
         let refs: Vec<String> = self.st.accounts.iter().map(|a| a.ext_ref.clone()).collect();
-        let only = ctx.only_among(&refs);
+        // A rename still to be applied counts under its new ref: the vault renames first.
+        let requested = ctx.only_account.as_ref().map(|o| {
+            let renamed = self.st.renames.iter().find(|(old, _)| old == o);
+            renamed.map_or(o, |(_, new)| new).clone()
+        });
+        let only = requested.as_ref().filter(|r| refs.contains(r));
         let mut wanted = self.st.accounts.clone();
-        wanted.retain(|a| only.is_none_or(|o| a.ext_ref == o));
+        wanted.retain(|a| only.is_none_or(|o| a.ext_ref == *o));
         // The one account asked for is not in the consent (#1788): the bank has
         // nothing to answer, and the other accounts' answers would be dropped.
-        // A rename still to be applied counts under its new ref: the vault renames first.
-        let uncovered = ctx
-            .only_account
-            .as_ref()
-            .map(|o| {
-                let renamed = self.st.renames.iter().find(|(old, _)| old == o);
-                renamed.map_or(o, |(_, new)| new).clone()
-            })
+        let uncovered = requested
+            .clone()
             .filter(|r| !self.card_mode() && !refs.is_empty() && !refs.contains(r));
         if uncovered.is_some() {
             wanted.clear();

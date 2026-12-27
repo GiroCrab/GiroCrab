@@ -8166,7 +8166,7 @@ class AppViewModel(
                             vault, connection.id,
                             if (markScaBlock) CoreSyncLogSource.AUTOMATIC else CoreSyncLogSource.MANUAL,
                             if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
-                            summary.notice(), summary.transactionsImported,
+                            summary.logMessage(), summary.transactionsImported,
                         )
                         summary.describe()?.let { lines += "${connection.displayName}: $it" }
                         // Teilausfälle des Kerns (nicht geladene Konten, ungeöffnete Postfächer)
@@ -8553,7 +8553,7 @@ class AppViewModel(
         recordSyncLog(
             vault, connectionId, source,
             if (summary.warnings.isEmpty()) CoreSyncLogOutcome.OK else CoreSyncLogOutcome.PARTIAL,
-            summary.notice(), summary.transactionsImported,
+            summary.logMessage(), summary.transactionsImported,
         )
         _state.update {
             it.copy(
