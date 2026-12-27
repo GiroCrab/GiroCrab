@@ -741,8 +741,9 @@ fn count(list: &[&RemoteTransaction], t: &RemoteTransaction) -> usize {
 }
 
 /// The stored bookings from before `since` that a `listed` one may be, because more equal ones
-/// are listed on its day than stored, and the day to ask from: a few days before the next older
-/// booking, which shows whether the bank's answer reaches back that far. `stored`: oldest first.
+/// are listed on its day than stored, and the day to ask from: two weeks before the next older
+/// booking. That one shows whether the bank's answer reaches back that far, and the two weeks
+/// show a booking whose date the bank moved back. `stored`: oldest first.
 fn open_since<'a>(
     listed: &[&RemoteTransaction],
     stored: &[&'a RemoteTransaction],
@@ -758,7 +759,7 @@ fn open_since<'a>(
     let oldest = &open.first()?.booking_date;
     let last = stored.iter().rposition(|s| s.booking_date == *oldest)?;
     let older = &stored[last.saturating_sub(1)].booking_date;
-    let from = crate::dates::parse_iso(older)? - crate::dates::days(3);
+    let from = crate::dates::parse_iso(older)? - crate::dates::days(14);
     let quiet = crate::dates::today() - crate::dates::days(super::history::QUIET_MAX_DAYS);
     Some((open, crate::dates::iso(from.max(quiet))))
 }

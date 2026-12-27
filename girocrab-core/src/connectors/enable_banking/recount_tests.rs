@@ -292,6 +292,19 @@ async fn an_old_correction_seen_only_in_the_second_listing_adds_no_booking() {
     }
 }
 
+/// The bank moved the first refund to an earlier day, unseen, before the second arrives.
+#[tokio::test]
+async fn a_refund_moved_back_is_not_taken_for_the_new_one() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(29, "S", -500);
+    d.book(30, "R", REFUND);
+    d.next_start(42).await;
+    d.redate(30, 20);
+    d.book(45, "R", REFUND);
+    d.settles("moved back").await;
+}
+
 /// The second listing also shows what nobody asked about: bookings without a reference whose text
 /// or date the bank changed after they were fetched, and one that was never fetched.
 #[tokio::test]
