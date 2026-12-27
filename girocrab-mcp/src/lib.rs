@@ -175,7 +175,10 @@ const TOOLS: &[Tool] = &[
             category_id on a part to inherit the booking's category before splitting, or pass \
             null for uncategorized; omit note on a retained part to preserve its existing note, \
             or pass null to clear it. Bookings with a manually set category require \
-            overwrite_manual: true. Returns the updated booking in list_transactions format.",
+            overwrite_manual: true. A booking that is already split needs expected_split_state: \
+            its split_state from list_transactions. On a conflict error nothing was changed: \
+            read the booking again and check the edit against its current parts before \
+            repeating it. Returns the updated booking in list_transactions format.",
         schema: set_splits_schema,
         access: Access::EditNonIdempotent,
     },
@@ -340,6 +343,10 @@ fn set_splits_schema() -> Value {
                     "required": ["amount_cents"],
                     "additionalProperties": false
                 }
+            },
+            "expected_split_state": {
+                "type": ["string", "null"],
+                "description": "split_state of the booking from list_transactions; required when it is already split"
             },
             "overwrite_manual": {
                 "type": "boolean",

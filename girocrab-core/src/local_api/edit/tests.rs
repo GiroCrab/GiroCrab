@@ -69,6 +69,15 @@ fn booking(v: &Vault, id: i64) -> Value {
     }
 }
 
+/// `params` for `set_splits`, based on the split as it is now.
+fn on_current(v: &Vault, mut params: Value) -> Value {
+    let id = params["transaction_id"].as_i64().unwrap();
+    if let Some(state) = booking(v, id).get("split_state") {
+        params["expected_split_state"] = state.clone();
+    }
+    params
+}
+
 /// Two bookings of `account` without category, and a category id.
 fn uncategorized(v: &Vault, account: i64) -> (i64, i64, i64) {
     let page = ok(
@@ -542,13 +551,16 @@ fn set_splits_creates_updates_and_removes_parts() {
     ok(
         &v,
         "set_splits",
-        json!({
-            "transaction_id": id,
-            "parts": [
-                { "uuid": uuid0, "amount_cents": a, "category_id": cat1 },
-                { "uuid": uuid1, "amount_cents": b, "category_id": null }
-            ]
-        }),
+        on_current(
+            &v,
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "uuid": uuid0, "amount_cents": a, "category_id": cat1 },
+                    { "uuid": uuid1, "amount_cents": b, "category_id": null }
+                ]
+            }),
+        ),
     );
 
     // Turn on `share_notes` (without `share_account_numbers`): IBANs are masked, withheld note
@@ -568,13 +580,16 @@ fn set_splits_creates_updates_and_removes_parts() {
     ok(
         &v,
         "set_splits",
-        json!({
-            "transaction_id": id,
-            "parts": [
-                { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": "Anteil [IBAN]" },
-                { "uuid": uuid1, "amount_cents": b, "category_id": null }
-            ]
-        }),
+        on_current(
+            &v,
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": "Anteil [IBAN]" },
+                    { "uuid": uuid1, "amount_cents": b, "category_id": null }
+                ]
+            }),
+        ),
     );
 
     // With `share_account_numbers` enabled too, the original unmasked IBAN is still intact.
@@ -593,13 +608,16 @@ fn set_splits_creates_updates_and_removes_parts() {
     let cleared = ok(
         &v,
         "set_splits",
-        json!({
-            "transaction_id": id,
-            "parts": [
-                { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": null },
-                { "uuid": uuid1, "amount_cents": b, "category_id": null }
-            ]
-        }),
+        on_current(
+            &v,
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "uuid": uuid0, "amount_cents": a, "category_id": cat1, "note": null },
+                    { "uuid": uuid1, "amount_cents": b, "category_id": null }
+                ]
+            }),
+        ),
     );
     assert!(cleared["parts"][0].get("note").is_none());
 
@@ -608,13 +626,16 @@ fn set_splits_creates_updates_and_removes_parts() {
     let updated = ok(
         &v,
         "set_splits",
-        json!({
-            "transaction_id": id,
-            "parts": [
-                { "uuid": uuid0, "amount_cents": a, "category_id": cat2, "note": "Wocheneinkauf" },
-                { "amount_cents": b, "note": "Putzmittel" }
-            ]
-        }),
+        on_current(
+            &v,
+            json!({
+                "transaction_id": id,
+                "parts": [
+                    { "uuid": uuid0, "amount_cents": a, "category_id": cat2, "note": "Wocheneinkauf" },
+                    { "amount_cents": b, "note": "Putzmittel" }
+                ]
+            }),
+        ),
     );
     assert_eq!(updated["parts"][0]["uuid"], uuid0);
     assert_eq!(updated["parts"][0]["category_id"], cat2);
@@ -629,13 +650,16 @@ fn set_splits_creates_updates_and_removes_parts() {
         err_code(
             &v,
             "set_splits",
-            json!({
-                "transaction_id": id,
-                "parts": [
-                    { "uuid": uuid0, "amount_cents": a, "category_id": cat2 },
-                    { "uuid": uuid0, "amount_cents": b, "category_id": cat1 }
-                ]
-            }),
+            on_current(
+                &v,
+                json!({
+                    "transaction_id": id,
+                    "parts": [
+                        { "uuid": uuid0, "amount_cents": a, "category_id": cat2 },
+                        { "uuid": uuid0, "amount_cents": b, "category_id": cat1 }
+                    ]
+                })
+            ),
         ),
         "invalid_params"
     );
@@ -645,9 +669,10 @@ fn set_splits_creates_updates_and_removes_parts() {
         "v": 1,
         "method": "set_splits",
         "params": { "transaction_id": id, "parts": [] }
-    })
-    .to_string();
-    let (unsplit, changed) = v.local_api_dispatch(&req, false).unwrap();
+    });
+    let mut current = req.clone();
+    current["params"] = on_current(&v, req["params"].clone());
+    let (unsplit, changed) = v.local_api_dispatch(&current.to_string(), false).unwrap();
     assert!(changed);
     assert_ne!(unsplit["flow"], "split");
     assert!(unsplit.get("parts").is_none());
@@ -662,7 +687,7 @@ fn set_splits_creates_updates_and_removes_parts() {
             |r| r.get(0),
         )
         .unwrap();
-    let (noop, changed) = v.local_api_dispatch(&req, false).unwrap();
+    let (noop, changed) = v.local_api_dispatch(&req.to_string(), false).unwrap();
     assert!(!changed);
     assert_eq!(noop["id"], id);
     let after_ms: i64 = v
@@ -870,9 +895,99 @@ fn explicit_part_tags_require_both_permissions_and_replace_atomically() {
     }
     request["parts"][1].as_object_mut().unwrap().remove("tags");
     request["parts"].as_array_mut().unwrap().reverse();
-    let updated = ok(&v, "set_splits", request.clone());
+    let updated = ok(&v, "set_splits", on_current(&v, request.clone()));
     assert_eq!(updated["parts"][0]["tags"], json!(["Reise123"]));
     request["parts"][0]["tags"] = json!([]);
-    ok(&v, "set_splits", request);
+    ok(&v, "set_splits", on_current(&v, request));
     assert_eq!(booking(&v, id)["tags"], json!([]));
+}
+
+/// #4049: an edit replaces all parts, so it only counts for the split the client has read.
+#[test]
+fn set_splits_refuses_an_edit_based_on_another_split() {
+    let (_d, v) = demo();
+    let giro = account_id(&v, "Musterbank Girokonto");
+    v.set_local_api_scope(ShareScope {
+        enabled: true,
+        account_ids: vec![giro],
+        allow_split_edits: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let (id, _, cat) = uncategorized(&v, giro);
+    let amount = booking(&v, id)["amount_cents"].as_i64().unwrap();
+    assert!(booking(&v, id).get("split_state").is_none());
+    let (a, b) = (amount / 2, amount - amount / 2);
+    let edit =
+        json!({ "transaction_id": id, "parts": [{ "amount_cents": a }, { "amount_cents": b }] });
+    let remove = json!({ "transaction_id": id, "parts": [] });
+    let split = ok(&v, "set_splits", edit.clone());
+    assert_eq!(split["split_state"], booking(&v, id)["split_state"]);
+
+    // read before the booking was split, or never read
+    for blind in [&edit, &remove] {
+        assert_eq!(err_code(&v, "set_splits", blind.clone()), "conflict");
+    }
+
+    let uuid = |n: usize| split["parts"][n]["uuid"].as_str().unwrap().to_string();
+    let tag = v.create_tag("Reise".into(), String::new()).unwrap().id;
+    let part =
+        |n: usize, amount_cents, note: &str, category_id| crate::models::TransactionSplitInput {
+            uuid: Some(uuid(n)),
+            category_id,
+            amount_cents,
+            note: note.into(),
+        };
+    // each of these happens in the app after the client has read the booking
+    let changes: [(&str, Box<dyn Fn()>); 3] = [
+        (
+            "note, which is not shared",
+            Box::new(|| {
+                v.set_transaction_splits(
+                    id,
+                    vec![part(0, a, "Garantie", None), part(1, b, "", None)],
+                )
+                .unwrap()
+            }),
+        ),
+        (
+            "category",
+            Box::new(|| {
+                v.set_transaction_splits(
+                    id,
+                    vec![part(0, a, "Garantie", Some(cat)), part(1, b, "", None)],
+                )
+                .unwrap()
+            }),
+        ),
+        (
+            "tag",
+            Box::new(|| v.set_part_tags(id, uuid(0), vec![tag]).unwrap()),
+        ),
+    ];
+    for (what, change) in changes {
+        let (edit, remove) = (on_current(&v, edit.clone()), on_current(&v, remove.clone()));
+        change();
+        let before = (
+            booking(&v, id),
+            v.list_transaction_splits(id).unwrap()[0].note.clone(),
+        );
+        for stale in [edit, remove] {
+            assert_eq!(err_code(&v, "set_splits", stale), "conflict", "{what}");
+        }
+        let after = (
+            booking(&v, id),
+            v.list_transaction_splits(id).unwrap()[0].note.clone(),
+        );
+        assert_eq!(after, before, "{what}");
+    }
+
+    // a change beside the split does not get in the way
+    let remove = on_current(&v, remove);
+    v.update_transaction_note(id, "Notiz".into()).unwrap();
+    v.set_transaction_checked(id, true).unwrap();
+    let unsplit = ok(&v, "set_splits", remove.clone());
+    assert!(unsplit.get("split_state").is_none());
+    // the split is gone: its state no longer fits
+    assert_eq!(err_code(&v, "set_splits", remove), "conflict");
 }
