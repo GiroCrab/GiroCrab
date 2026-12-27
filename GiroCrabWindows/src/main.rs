@@ -32,6 +32,7 @@ mod mandates_view;
 mod nav;
 mod offline;
 mod offline_ui;
+mod order_guard;
 mod planning;
 mod policy;
 mod portfolio;
@@ -57,8 +58,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use girocrab_core::connectors::PayeeCheck;
 use girocrab_core::connectors::bank_directory::{BankAccessMode, BankSearchResult};
+use girocrab_core::connectors::{CancelOutcome, PayeeCheck};
 use girocrab_core::sync_log::{SyncLogOutcome, SyncLogSource};
 use girocrab_core::{
     BookingFilter, Category, Challenge, ChallengeKind, ConnectorKind, PeriodGranularity, SyncStep,
@@ -2547,8 +2548,11 @@ impl transfer_flow::TransferStepper for CoreTransfer {
             .block_on(self.session.confirm_payee())
             .map_err(|e| e.to_string())
     }
-    fn cancel(&self) {
-        let _ = self.rt.block_on(self.session.cancel());
+    fn cancel(&self) -> CancelOutcome {
+        self.rt.block_on(self.session.cancel())
+    }
+    fn awaits_order_approval(&self) -> bool {
+        self.session.awaits_order_approval()
     }
 }
 
@@ -2572,7 +2576,11 @@ fn run_transfer(
     comparison: Option<tan_comparison_ui::TanComparison>,
     bank: &str,
     ui: &DialogBridge,
+    locked: &order_guard::Locked,
 ) -> Result<String, String> {
+    // a click left over from before must not answer this order
+    ui.drain();
+    let guarded = order_guard::LockAware { ui, locked };
     let block = if demo {
         policy::apply(VERSION)
     } else {
@@ -2587,12 +2595,16 @@ fn run_transfer(
         Zeroizing::new(String::new())
     } else {
         use sync_flow::Ui;
-        match ui.ask_secret(bank) {
+        match guarded.ask_secret(bank) {
             Some(s) if !s.trim().is_empty() => s,
             Some(_) => return Err("Bitte die PIN eingeben.".into()),
             None => return Err(transfer_flow::CANCELLED_TRANSFER.into()),
         }
     };
+    // locked while the policy was checked: nothing goes to the bank
+    if locked.is_set() {
+        return Err(transfer_flow::CANCELLED_TRANSFER.into());
+    }
     let session = vault
         .begin_transfer(request, std::mem::take(&mut *secret), demo)
         .map_err(|e| e.to_string())?;
@@ -2604,7 +2616,7 @@ fn run_transfer(
             session,
             rt: tokio_runtime()?,
         },
-        ui,
+        &guarded,
     )
 }
 
@@ -2851,13 +2863,16 @@ fn main() -> Result<(), slint::PlatformError> {
         win: win.as_weak(),
         replies: Mutex::new(reply_rx),
     });
+    // The payment order that is running, if any (#4048).
+    let orders: Arc<Mutex<order_guard::Orders>> = Arc::default();
     {
         let tx = reply_tx.clone();
         win.on_tan_submit(move |text| {
             let _ = tx.send(Some(text.to_string()));
         });
+        let tx = reply_tx.clone();
         win.on_tan_cancel(move || {
-            let _ = reply_tx.send(None);
+            let _ = tx.send(None);
         });
     }
     win.set_first_run(std::fs::metadata(vault_path()).map_or(true, |m| m.len() == 0));
@@ -3503,8 +3518,18 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     {
         let (weak, vault) = (win.as_weak(), vault.clone());
+        let orders = orders.clone();
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
+            // Give a running payment order up (#4048): no PIN or TAN window stays or follows.
+            if orders.lock().unwrap().lock() {
+                let _ = reply_tx.send(None);
+                win.set_tan_open(false);
+                win.set_tan_text(Default::default());
+                win.set_tan_image(Default::default());
+                win.set_tan_has_image(false);
+                clear_tan_comparison(&win);
+            }
             category_edit::cancel(&win);
             win.set_category_busy(false);
             SESSION.store(0, Ordering::SeqCst);
@@ -3785,6 +3810,7 @@ fn main() -> Result<(), slint::PlatformError> {
             demo_active.clone(),
             bridge.clone(),
         );
+        let orders = orders.clone();
         win.on_transfer_submit(move |index, name, iban, amount, purpose, instant, date| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
@@ -3820,18 +3846,39 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             let bank = source.map(|s| s.2).unwrap_or_default();
             let demo = *demo_active.lock().unwrap();
+            let locked = match orders.lock().unwrap().begin() {
+                Ok(locked) => locked,
+                Err(e) => {
+                    win.set_transfer_status(e.into());
+                    return;
+                }
+            };
             win.set_transfer_open(false);
             win.set_busy(true);
             win.set_sync_status("Überweisung läuft …".into());
-            let (weak, bridge) = (win.as_weak(), bridge.clone());
+            let (weak, bridge, orders) = (win.as_weak(), bridge.clone(), orders.clone());
             std::thread::spawn(move || {
-                let result = run_transfer(v.clone(), demo, request, comparison, &bank, &bridge);
-                bridge.hide();
+                let result = run_transfer(
+                    v.clone(),
+                    demo,
+                    request,
+                    comparison,
+                    &bank,
+                    &bridge,
+                    &locked,
+                );
+                // after a lock the window is closed already, and a newer dialog may be open
+                if !locked.is_set() {
+                    bridge.hide();
+                }
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
-                    views_ui::invalidate_planned_count();
-                    show(&win, &v, sel);
-                    win.set_busy(false);
+                    // after a lock only the outcome is shown: `busy` may belong to a newer run
+                    if !orders.lock().unwrap().end(&result) {
+                        let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+                        views_ui::invalidate_planned_count();
+                        show(&win, &v, sel);
+                        win.set_busy(false);
+                    }
                     win.set_sync_status(result.unwrap_or_else(|e| e).into());
                 });
             });
@@ -4261,6 +4308,124 @@ mod tests {
         );
         assert!(transfer_prefill_from_args(args(&["girocrab://transfer?amount=5"])).is_some());
         assert!(transfer_prefill_from_args(args(&["--demo"])).is_none());
+    }
+
+    fn demo_vault(db: &TempDb) -> Arc<Vault> {
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        vault.seed_demo_data().unwrap();
+        vault
+    }
+
+    fn demo_request(vault: &Vault) -> girocrab_core::SepaTransferRequest {
+        let account = vault
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.kind == girocrab_core::AccountKind::Checking && !a.iban.is_empty())
+            .unwrap();
+        daily::validate_transfer(&daily::TransferInput {
+            account_id: account.id,
+            name: "Max Mustermann".into(),
+            iban: "DE89 3704 0044 0532 0130 00".into(),
+            amount: "1,00".into(),
+            purpose: "Test".into(),
+            instant: false,
+            date: String::new(),
+        })
+        .unwrap()
+    }
+
+    /// A bridge without a window, with "Abbrechen" already clicked once.
+    fn bridge_with_a_click() -> (Sender<Option<String>>, DialogBridge) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(None).unwrap();
+        let bridge = DialogBridge {
+            win: Default::default(),
+            replies: Mutex::new(rx),
+        };
+        (tx, bridge)
+    }
+
+    fn booked(vault: &Vault) -> usize {
+        let page = vault.list_transactions(BookingFilter::default()).unwrap();
+        page.transactions.len()
+    }
+
+    /// Approves the login in the app, then presses "Abbrechen" at the order's approval.
+    struct CancelsTheOrder(Arc<girocrab_core::TransferSession>);
+    impl sync_flow::Ui for CancelsTheOrder {
+        fn ask_secret(&self, _: &str) -> Option<Zeroizing<String>> {
+            None
+        }
+        fn ask_code(&self, _: &Challenge) -> Option<Zeroizing<String>> {
+            None
+        }
+        fn wait_push(&self, _: &Challenge, _: Duration, _: bool) -> bool {
+            !self.0.awaits_order_approval()
+        }
+        fn open_url(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    impl transfer_flow::TransferUi for CancelsTheOrder {
+        fn confirm_payee(&self, _: &PayeeCheck) -> bool {
+            false
+        }
+    }
+
+    /// #4048, through the real core: cancelled at the login nothing was sent; given up while
+    /// the order's approval is open, it may have been given.
+    #[test]
+    fn a_demo_order_cancelled_during_its_approval_reads_as_unclear() {
+        let db = TempDb::new("cancel-approval");
+        let vault = demo_vault(&db);
+        let start = || {
+            let request = demo_request(&vault);
+            let session = vault
+                .clone()
+                .begin_transfer(request, String::new(), true)
+                .unwrap();
+            CoreTransfer {
+                session,
+                rt: tokio_runtime().unwrap(),
+            }
+        };
+        let (_tx, at_login) = bridge_with_a_click();
+        let result = transfer_flow::drive_transfer(&start(), &at_login);
+        assert_eq!(result.unwrap_err(), transfer_flow::CANCELLED_TRANSFER);
+
+        let transfer = start();
+        let ui = CancelsTheOrder(transfer.session.clone());
+        let result = transfer_flow::drive_transfer(&transfer, &ui);
+        assert_eq!(result.unwrap_err(), transfer_flow::APPROVAL_OPEN);
+    }
+
+    /// #4048: a click left over from before does not end the next order.
+    #[test]
+    fn an_old_click_does_not_answer_the_next_order() {
+        let db = TempDb::new("old-click");
+        let vault = demo_vault(&db);
+        let request = demo_request(&vault);
+        let (_tx, bridge) = bridge_with_a_click();
+        let locked = order_guard::Locked::default();
+        let result = run_transfer(vault, true, request, None, "", &bridge, &locked);
+        assert!(result.unwrap().starts_with("Überweisung gesendet"));
+    }
+
+    /// #4048: once locked, the order is not sent.
+    #[test]
+    fn a_demo_order_locked_before_sending_is_not_sent() {
+        let db = TempDb::new("locked-order");
+        let vault = demo_vault(&db);
+        let request = demo_request(&vault);
+        let before = booked(&vault);
+        let mut orders = order_guard::Orders::default();
+        let locked = orders.begin().unwrap();
+        orders.lock();
+        let (_tx, bridge) = bridge_with_a_click();
+        let result = run_transfer(vault.clone(), true, request, None, "", &bridge, &locked);
+        assert_eq!(result.unwrap_err(), transfer_flow::CANCELLED_TRANSFER);
+        assert_eq!(booked(&vault), before);
     }
 
     /// Unique temp database path per run; the file is removed on drop, also after a failed assert.
