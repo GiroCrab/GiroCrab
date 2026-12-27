@@ -1550,10 +1550,12 @@ fn reusing(who: &str, purpose: &str, e2e: &str) -> RemoteTransaction {
     t
 }
 
-/// The stored payment `t` is still there under its content id.
+/// The stored payment `t` is still there under its content id, and so is the adopted row.
 fn keeps(rows: &[(String, String)], t: &RemoteTransaction) -> bool {
     let id = ContentIds::default().next(t);
-    rows.iter().any(|(stored, _)| *stored == id)
+    [id.as_str(), "camt:REF0001"]
+        .iter()
+        .all(|id| rows.iter().any(|(stored, _)| stored == id))
 }
 
 /// Also when it names the whole reference of the adopted row, and with or without the
@@ -1584,6 +1586,7 @@ fn payment_with_the_same_generic_first_word_stays() {
         ("RE 1001", "RE 1002"),
         ("RE 1001", "RE 100"),
         ("RE 100", "RE 1001"),
+        ("RE 1001 XEREF: RE 1002", "RE 1002"),
     ] {
         let other = reusing("Stadtwerke", "Abschlag Strom Vertrag 4711", theirs);
         let rows = reused_beside_a_cut_reference("RE", whole, None, std::slice::from_ref(&other));

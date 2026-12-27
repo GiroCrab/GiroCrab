@@ -161,14 +161,15 @@ impl StoredRow {
     }
 }
 
-/// The purpose holds `EREF: <whole>` as the import appends it: at its end or before the next
-/// reference, so "RE 100" is not found in "RE 1001" or "RE 100 1".
+/// The purpose holds `EREF: <whole>` as the import appends it: a word of its own, at the end or
+/// before the next reference, so "RE 100" is not found in "RE 1001" or "RE 100 1".
 fn names_end_to_end(purpose: &str, whole: &str) -> bool {
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let (purpose, tag) = (words(purpose), format!("EREF: {}", words(whole)));
     purpose.match_indices(&tag).any(|(at, _)| {
         let rest = &purpose[at + tag.len()..];
-        rest.is_empty() || rest.starts_with(" MREF: ") || rest.starts_with(" CRED: ")
+        (at == 0 || purpose[..at].ends_with(' '))
+            && (rest.is_empty() || rest.starts_with(" MREF: ") || rest.starts_with(" CRED: "))
     })
 }
 
