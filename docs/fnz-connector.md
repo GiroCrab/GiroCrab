@@ -160,7 +160,8 @@ grep -E ' (equateplus|quirion|fnz): ' "${TMPDIR:-/tmp}/girocrab-depot-debug.log"
 
 Per step (accounts, inventories, holdings, bookings, documents) the lines show the number of rows, each different layout with its
 count, and name and source line of a failed check. They hold field names and value types, never a value; names
-that could be identifiers appear as `<id>`.
+that could be identifiers appear as `<id>`. Document lines appear only in the browser flow. On Linux the browser window
+reads only the account overview, so use the direct login there for the lines on accounts, inventories, holdings and bookings.
 
 ## Validation
 

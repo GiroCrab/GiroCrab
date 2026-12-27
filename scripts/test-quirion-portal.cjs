@@ -36,6 +36,12 @@ function server(calls) {
   };
 }
 
+test('the script of the Linux flow is one complete string that parses', () => {
+  const qml = readFileSync(new URL('../GiroCrabLinux/qml/QuirionWebLoginFlow.qml', `file://${__filename}`), 'utf8');
+  const literal = qml.match(/readonly property string hook: (`(?:\\[\s\S]|[^`\\])*`)/)[1];
+  new vm.Script(vm.runInNewContext(literal));
+});
+
 test('full history is separate for clearing and products; secrets stay inside the page', async()=>{
   const calls=[], w=page(server(calls));
   assert.equal(w.__gcQuirion.ready(),false);
