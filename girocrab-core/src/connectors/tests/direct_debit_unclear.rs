@@ -315,11 +315,11 @@ fn clock_was_ahead(v: &Vault) {
         .collect();
     assert!(!rows.is_empty());
     for (key, value) in rows {
-        let ahead = value.split('|').map(|p| match p.parse::<i64>() {
-            Ok(ms) if ms > 0 => (ms + 600_000).to_string(),
+        let ahead = value.split(' ').map(|p| match p.parse::<i64>() {
+            Ok(ms) => (ms + 600_000).to_string(),
             _ => p.to_string(),
         });
-        let value = ahead.collect::<Vec<_>>().join("|");
+        let value = ahead.collect::<Vec<_>>().join(" ");
         db.execute(
             "UPDATE settings SET value = ?2 WHERE key = ?1",
             [key, value],
@@ -355,13 +355,13 @@ async fn two_devices_agree_on_their_unclear_collections() {
         let (a, _da) = vault();
         let (b, _db) = vault();
         // M-1 unclear on both, the later due date in the older marker;
-        // M-2 settled on b after it was unclear on a
+        // M-2 unclear on both, then settled on b
         submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
         submit(&a, "M-2", &day(20), Bank::Drops).await.unwrap();
         assert_eq!(unclear(&a, "M-2"), Some(day(20)));
         std::thread::sleep(std::time::Duration::from_millis(3));
         submit(&b, "M-1", &day(5), Bank::Drops).await.unwrap();
-        submit(&b, "M-2", &day(3), Bank::Drops).await.unwrap();
+        submit(&b, "M-2", &day(20), Bank::Drops).await.unwrap();
         submit(&b, "M-2", &day(3), Bank::Accepts).await.unwrap();
         let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
         merge(first, second);
@@ -391,47 +391,122 @@ async fn another_device_learns_of_it_and_of_its_end() {
 
 /// b collected for certain before it heard of the unclear collection on a.
 #[tokio::test]
-async fn a_collection_settles_what_another_device_reports_later() {
-    for by_hand in [false, true] {
-        let (a, _da) = vault();
-        let (b, _db) = vault();
-        submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(3));
-        if by_hand {
-            let id = mandate(&b, "M-1").id;
-            b.mark_collected(vec![id], day(20)).unwrap();
-        } else {
-            submit(&b, "M-1", &day(20), Bank::Accepts).await.unwrap();
+async fn a_collection_settles_nothing_its_device_did_not_know() {
+    for (certain, left) in [
+        // the same day: that is known now
+        (20, None),
+        // another day: that is another collection, on whichever side of it
+        (5, Some(day(20))),
+        (0, Some(day(20))),
+        (25, Some(day(20))),
+    ] {
+        for (by_hand, a_first) in [(false, true), (false, false), (true, true), (true, false)] {
+            let (a, _da) = vault();
+            let (b, _db) = vault();
+            let due = day(20);
+            let submit_on_a = submit(&a, "M-1", &due, Bank::Drops);
+            if a_first {
+                submit_on_a.await.unwrap();
+                collect(&b, certain, by_hand).await;
+            } else {
+                collect(&b, certain, by_hand).await;
+                submit_on_a.await.unwrap();
+            }
+            merge(&b, &a);
+            merge(&a, &b);
+            for v in [&a, &b] {
+                let what = format!("{certain}, by hand: {by_hand}, a first: {a_first}");
+                assert_eq!(unclear(v, "M-1"), left, "{what}");
+                assert_eq!(mandate(v, "M-1").last_collected, Some(day(certain)));
+            }
+            // now b knows
+            b.mark_collected(vec![mandate(&b, "M-1").id], day(certain))
+                .unwrap();
+            merge(&a, &b);
+            merge(&b, &a);
+            assert_eq!([unclear(&a, "M-1"), unclear(&b, "M-1")], [None, None]);
         }
-        merge(&b, &a);
-        merge(&a, &b);
-        for v in [&a, &b] {
-            assert_eq!(unclear(v, "M-1"), None, "by hand: {by_hand}");
-        }
-        // what is submitted after that is unclear again, on both
-        submit(&a, "M-1", &day(9), Bank::Drops).await.unwrap();
-        merge(&b, &a);
-        assert_eq!(unclear(&b, "M-1"), Some(day(9)));
     }
 }
 
-/// Settled on b, then unclear again with an earlier due date: the settled one stays settled,
-/// whichever device merges first.
+async fn collect(v: &Arc<Vault>, due: i64, by_hand: bool) {
+    if by_hand {
+        v.mark_collected(vec![mandate(v, "M-1").id], day(due))
+            .unwrap();
+    } else {
+        submit(v, "M-1", &day(due), Bank::Accepts).await.unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(3));
+}
+
+/// Settled on b, then unclear again with another due date: the settled one stays settled,
+/// whichever device merges first. The same due date once more is open again.
 #[tokio::test]
 async fn a_settled_due_date_does_not_come_back_with_a_new_unclear_collection() {
-    for a_first in [true, false] {
+    for (again, a_first) in [(5, true), (5, false), (20, true), (20, false)] {
         let (a, _da) = vault();
         let (b, _db) = vault();
         submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
         merge(&b, &a);
-        submit(&b, "M-1", &day(20), Bank::Accepts).await.unwrap();
-        submit(&b, "M-1", &day(5), Bank::Drops).await.unwrap();
+        submit(&b, "M-1", &day(9), Bank::Accepts).await.unwrap();
+        assert_eq!(unclear(&b, "M-1"), None);
+        submit(&b, "M-1", &day(again), Bank::Drops).await.unwrap();
         let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
         merge(first, second);
         merge(second, first);
         merge(first, second);
         for v in [&a, &b] {
-            assert_eq!(unclear(v, "M-1"), Some(day(5)), "a first: {a_first}");
+            assert_eq!(unclear(v, "M-1"), Some(day(again)), "a first: {a_first}");
         }
     }
+}
+
+/// Both noted at the same moment: the warning stays.
+#[tokio::test]
+async fn on_an_equal_stamp_the_open_collection_counts() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let key = |v: &Vault| format!("mandate.unclear.{}", mandate(v, "M-1").id);
+    for (v, state) in [(&a, "open"), (&b, "settled")] {
+        v.set_setting(key(v), format!("{} 1 {state}", day(5)))
+            .unwrap();
+    }
+    merge(&b, &a);
+    merge(&a, &b);
+    assert_eq!(
+        [unclear(&a, "M-1"), unclear(&b, "M-1")],
+        [Some(day(5)), Some(day(5))]
+    );
+}
+
+/// The clock of the device that noted the unclear collection ran ahead: another device that knows of
+/// it still settles it. What has passed is dropped with the next unclear collection.
+#[tokio::test]
+async fn a_known_unclear_collection_is_settled_even_if_its_stamp_lies_ahead() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
+    clock_was_ahead(&a);
+    merge(&b, &a);
+    assert_eq!(unclear(&b, "M-1"), Some(day(20)));
+    submit(&b, "M-1", &day(5), Bank::Accepts).await.unwrap();
+    merge(&a, &b);
+    merge(&b, &a);
+    assert_eq!([unclear(&a, "M-1"), unclear(&b, "M-1")], [None, None]);
+
+    let key = format!("mandate.unclear.{}", mandate(&a, "M-1").id);
+    a.set_setting(key.clone(), format!("{} 1 open", day(-1)))
+        .unwrap();
+    submit(&a, "M-1", &day(9), Bank::Drops).await.unwrap();
+    let stored: String = a
+        .db()
+        .unwrap()
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(
+        stored.starts_with(&day(9)) && !stored.contains(','),
+        "{stored}"
+    );
 }

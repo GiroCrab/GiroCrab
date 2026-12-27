@@ -5949,8 +5949,9 @@ fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
 
 /// A direct debit handed to the mock bank over a whole session; `answer` is its reply to the order.
 /// `full`: the vault cannot store the marker. Returns whether the refusal the caller hears warns of
-/// an accepted order and of the missing marker, and the due date the mandate remembers as unclear.
-async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>) {
+/// an accepted order and of the missing marker, the due date the mandate remembers as unclear, and
+/// whether a cancel that waited for the answer says that nothing was sent.
+async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>, bool) {
     use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
     let (url, seen) = mock_bank(vec![
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
@@ -5974,7 +5975,9 @@ async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<
         v.db().unwrap().execute_batch(trigger).unwrap();
     }
     let bank = Box::new(FinTsConnector::new("50010517"));
-    let step = session_with(&v, "M-1", &day(10), bank, ctx).start().await;
+    let session = session_with(&v, "M-1", &day(10), bank, ctx);
+    let step = session.start().await;
+    let cancelled = session.cancel().await == crate::connectors::CancelOutcome::Cancelled;
     let sent = seen.lock().unwrap().clone();
     assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
     let Err(CoreError::Bank { message, .. }) = step else {
@@ -5984,6 +5987,7 @@ async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<
         message.contains("trotzdem angenommen"),
         message.contains("nicht merken"),
         unclear(&v, "M-1"),
+        cancelled,
     )
 }
 
@@ -5993,7 +5997,13 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
     let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
     // the caller still hears a refusal (the run keeps its files)
-    assert_eq!(refused_debit(open, false).await, (true, false, Some(day)));
-    assert_eq!(refused_debit(open, true).await, (true, true, None));
-    assert_eq!(refused_debit(plain, false).await, (false, false, None));
+    assert_eq!(
+        refused_debit(open, false).await,
+        (true, false, Some(day), false)
+    );
+    assert_eq!(refused_debit(open, true).await, (true, true, None, false));
+    assert_eq!(
+        refused_debit(plain, false).await,
+        (false, false, None, true)
+    );
 }
