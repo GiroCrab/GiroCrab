@@ -115,20 +115,13 @@ private val tnum = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnu
 
 private fun color(hex: Long) = Color(hex)
 
-/** Pure grouping helper: newest month first, subtotals per month. */
-data class MonthGroup(val month: YearMonth, val income: Long, val expense: Long, val items: List<Booking>)
+/** Pure grouping helper: newest month first. Header sums come from [StreamCoreTotals], not raw amounts. */
+data class MonthGroup(val month: YearMonth, val items: List<Booking>)
 
 fun groupByMonth(bookings: List<Booking>): List<MonthGroup> =
     bookings.groupBy { YearMonth.from(it.bookingDate) }
         .toSortedMap(compareByDescending { it })
-        .map { (m, l) ->
-            MonthGroup(
-                m,
-                l.filter { it.amountCents > 0 }.sumOf { it.amountCents },
-                l.filter { it.amountCents < 0 }.sumOf { it.amountCents },
-                l,
-            )
-        }
+        .map { (m, l) -> MonthGroup(m, l) }
 
 /**
  * Booking stream: balance header, filter bar and month-grouped list.
@@ -217,8 +210,30 @@ fun BookingStreamScreen(
             }
         }
         .filter { !docsOnly || it.documentCount > 0 }
-    val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
+    val groups = remember(shown) { groupByMonth(shown) }
+    val demo = state.vaultState == VaultState.Demo
+    val coreLoading = state.vaultState == VaultState.Own && state.streamCoreTotalsLoading
+    val monthStates = remember(shown, groups, data.categories, demo, coreLoading, state.streamCoreTotals) {
+        groups.associate { g ->
+            g.month to monthHeaderState(
+                monthBookings = g.items,
+                categories = data.categories,
+                demo = demo,
+                loading = coreLoading,
+                core = state.streamCoreTotals?.monthlyFlows?.get(g.month),
+            )
+        }
+    }
+    val topCategoriesState = remember(shown, data.categories, demo, coreLoading, state.streamCoreTotals) {
+        topCategoriesState(
+            bookings = shown,
+            categories = data.categories,
+            demo = demo,
+            loading = coreLoading,
+            core = state.streamCoreTotals?.topCategories,
+        )
+    }
     val uncheckedVisible = shown.filter { !it.checked }
     val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
     // onFetch dispatched async; latch synchronously so a second pull before state.syncBusy
@@ -322,7 +337,8 @@ fun BookingStreamScreen(
             Column {
                 AnimatedVisibility(analytics) {
                     AnalyticsPanel(
-                        shown, data.categories, masked, state.flowTotals,
+                        shown, masked, state.flowTotals,
+                        topState = topCategoriesState,
                         loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
                     )
                 }
@@ -339,7 +355,9 @@ fun BookingStreamScreen(
             }
         }
         groups.forEach { g ->
-            item(key = "h_${g.month}") { MonthHeader(g, masked) }
+            item(key = "h_${g.month}") {
+                MonthHeader(g, monthStates[g.month] ?: StreamSumsState.Missing, masked)
+            }
             items(g.items, key = { it.id }) { b ->
                 val suggestion = state.categorySuggestions[b.id]
                 val suggestedCategory = suggestion?.let { s ->
@@ -711,9 +729,9 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
 @Composable
 private fun AnalyticsPanel(
     bookings: List<Booking>,
-    categories: List<Category>,
     masked: Boolean,
     flowTotals: FlowTotals?,
+    topState: TopCategoriesState,
     loading: Boolean = false,
 ) {
     // Im eigenen Tresor klassifiziert der Kern (#3148, wie iOS): Umbuchungen zwischen eigenen
@@ -723,10 +741,6 @@ private fun AnalyticsPanel(
         ?: bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
     val expense = flowTotals?.expenseCents
         ?: bookings.filter { it.amountCents < 0 }.sumOf { -it.amountCents }
-    val top = bookings.filter { it.amountCents < 0 }
-        .groupBy { it.categoryId }
-        .mapValues { -it.value.sumOf { b -> b.amountCents } }
-        .entries.sortedByDescending { it.value }.take(5)
     Card(
         Modifier.fillMaxWidth().padding(12.dp),
         shape = MaterialTheme.shapes.medium,
@@ -750,18 +764,34 @@ private fun AnalyticsPanel(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (top.isNotEmpty()) {
-                Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
-                val max = top.first().value.coerceAtLeast(1)
-                top.forEach { (id, cents) ->
-                    val c = categories.firstOrNull { it.id == id }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(c?.name ?: "Ohne Kategorie", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = MaterialTheme.typography.bodySmall.fontSize)
-                        Box(
-                            Modifier.width((90f * cents / max).dp.coerceAtLeast(2.dp)).size(width = 90.dp, height = 6.dp)
-                                .clip(RoundedCornerShape(3.dp)).background(color(c?.colorHex ?: 0xFF9E9E9E)),
-                        )
-                        Text(formatMoney(cents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+            when (topState) {
+                is TopCategoriesState.Loading -> Text(
+                    "Top-Kategorien werden geladen …", style = MaterialTheme.typography.bodySmall,
+                )
+                is TopCategoriesState.Missing -> Text(
+                    "Top-Kategorien sind nicht verfügbar.", style = MaterialTheme.typography.bodySmall,
+                )
+                is TopCategoriesState.Ready -> {
+                    val top = topState.items
+                    if (top.isNotEmpty()) {
+                        Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                        val max = top.first().amountCents.coerceAtLeast(1)
+                        top.forEach { row ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+                                Box(
+                                    Modifier.width((90f * row.amountCents / max).dp.coerceAtLeast(2.dp)).size(width = 90.dp, height = 6.dp)
+                                        .clip(RoundedCornerShape(3.dp)).background(color(row.colorHex)),
+                                )
+                                Text(formatMoney(row.amountCents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+                            }
+                        }
+                        if (topState.fromCore) {
+                            Text(
+                                "Monatskopf und Kategorien aus dem Kern; Suche und Chips filtern nur die Zeilen",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             }
@@ -778,7 +808,7 @@ private fun SumRow(label: String, cents: Long, masked: Boolean) {
 }
 
 @Composable
-private fun MonthHeader(g: MonthGroup, masked: Boolean) {
+private fun MonthHeader(g: MonthGroup, totals: StreamSumsState, masked: Boolean) {
     Row(
         Modifier.fillMaxWidth().height(26.dp).background(MaterialTheme.colorScheme.surface).padding(start = 10.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -789,9 +819,15 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
         )
-        Text(formatMoney(g.income, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = LocalGiroColors.current.positive)
-        Spacer(Modifier.width(10.dp))
-        Text(formatMoney(g.expense, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when (totals) {
+            is StreamSumsState.Loading -> Text("…", fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is StreamSumsState.Missing -> Text("–", fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is StreamSumsState.Ready -> {
+                Text(formatMoney(totals.sums.incomeCents, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = LocalGiroColors.current.positive)
+                Spacer(Modifier.width(10.dp))
+                Text(formatMoney(totals.sums.expenseCents, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 

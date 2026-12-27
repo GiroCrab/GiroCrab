@@ -43,6 +43,7 @@ import de.girocrab.app.ui.screens.CollectionLineDraft
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.StandingOrderDraft
+import de.girocrab.app.ui.screens.StreamCoreTotals
 import de.girocrab.app.ui.screens.depotHistoryCurrency
 import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
@@ -54,10 +55,13 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.CoreException
+import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
@@ -354,6 +358,14 @@ data class AppUiState(
     val analyticsMonths: Int = 6,
     /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
     val analyticsLoading: Boolean = false,
+    /**
+     * Monatskopf und Top-Kategorien der Buchungsansicht aus dem Kern (#3148): Monatssummen aus
+     * `cashflow_by_period` und Kategoriebeträge aus `list_categories_filtered_amount`.
+     * `null` = keine Kernantwort (auch im Demo-Modus) — nie Ersatzsummen aus Rohbeträgen.
+     */
+    val streamCoreTotals: StreamCoreTotals? = null,
+    /** Wahr, solange die Kernabfrage für [streamCoreTotals] läuft. */
+    val streamCoreTotalsLoading: Boolean = false,
     /** Steigt bei jeder Übernahme eines eigenen Tresor-Handles; UI-Drafts werden daran gebunden. */
     val vaultSession: Int = 0,
     /**
@@ -846,6 +858,8 @@ class AppViewModel(
      * überschreiben (# CodeRabbit #3189 review).
      */
     @Volatile private var flowTotalsGen = 0
+    @Volatile private var streamTotalsGen = 0
+    private var streamTotalsLoad: Job? = null
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
@@ -1078,6 +1092,7 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
+                    streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
                     depotHistory = emptyList(),
                     depotHistoryDays = null,
@@ -1431,6 +1446,7 @@ class AppViewModel(
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
             if (!discard) {
                 ++flowTotalsGen
+                ++streamTotalsGen
                 ++merchantHistoryGen
                 ++depotHistoryGen
                 ++documentsGen
@@ -1491,6 +1507,7 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
+                    streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
                     merchantLogo = null,
                     depotHistory = emptyList(),
@@ -3098,6 +3115,8 @@ class AppViewModel(
      * gewechselt haben —iOS hält die Flow einer Ansicht ebenfalls an deren Kontext.
      */
     fun reloadFlowTotals() {
+        // Monatskopf und Top-Kategorien hängen an denselben Hook-Punkten wie die Panel-Summen.
+        reloadStreamTotals()
         val vault = ownVault
         val state = _state.value
         val own = vault != null && state.vaultState == VaultState.Own
@@ -3138,6 +3157,134 @@ class AppViewModel(
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
             }
         }
+    }
+
+    /**
+     * Monatskopf und Top-Kategorien der Buchungsansicht aus dem Kern (#3148), wie die
+     * Auswertungsseite: `cashflow_by_period` für die Monatssummen und
+     * `list_categories_filtered_amount` für die Kategoriebeträge. Der Kern berücksichtigt
+     * Splitteile, Umbuchungen zwischen eigenen Konten und Kategorierollen. Eine fehlgeschlagene
+     * Kernabfrage lässt [AppUiState.streamCoreTotals] auf `null` statt Ersatzsummen zu zeigen.
+     */
+    fun reloadStreamTotals() {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            ++streamTotalsGen
+            _state.update { it.copy(streamCoreTotals = null, streamCoreTotalsLoading = own) }
+            streamTotalsGen
+        }
+        if (!own || vault == null) return
+        val ids = state.scopedAccountIds.map(::coreId)
+        // Eine leere Auswahl heißt im Kern „alle Konten“; für eine leere Gruppe gilt 0.
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == streamTotalsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update {
+                    it.copy(
+                        streamCoreTotals = StreamCoreTotals(emptyMap(), emptyList()),
+                        streamCoreTotalsLoading = false,
+                    )
+                }
+            }
+            return
+        }
+        val filter = state.filter
+        // `cashflow_by_period` liefert nur die letzten `count` Monate bis zum laufenden Monat
+        // (Kern begrenzt count auf 1..60); ältere Monate bleiben ohne Kernantwort.
+        val earliest = filterBookings(state.copy(search = ""))
+            .minOfOrNull { YearMonth.from(it.bookingDate) }
+        val count = (earliest?.let { ChronoUnit.MONTHS.between(it, YearMonth.now()).toInt() + 1 } ?: 1)
+            .coerceIn(1, 60)
+        streamTotalsLoad?.cancel()
+        streamTotalsLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                val cashflow = vault.cashflowByPeriod(
+                    granularity = CorePeriodGranularity.MONTH,
+                    count = count,
+                    accountIds = ids,
+                    respectInTotal = false,
+                )
+                val categories = if (filter.direction == Direction.Income) {
+                    mutableListOf()
+                } else {
+                    val rows = vault.listCategoriesFilteredAmount(
+                        dateFrom = filter.from?.toString(),
+                        dateTo = filter.to?.toString(),
+                        accountIds = ids,
+                        checked = null,
+                        direction = CoreBookingDirection.EXPENSE,
+                        amountMinCents = filter.minCents,
+                        amountMaxCents = filter.maxCents,
+                        tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList(),
+                        untaggedOnly = filter.uncategorizedOnly,
+                    )
+                    coreStreamCategories(rows, filter)
+                }
+                if (filter.direction != Direction.Income && !filter.uncategorizedOnly) {
+                    // „Ohne Kategorie“ direkt aus dem Kern mit denselben Filtern wie die
+                    // Auswertungsseite (#3189), nicht als Differenz zum Cashflow.
+                    val uncategorized = vault.listCategoriesFilteredAmount(
+                        dateFrom = filter.from?.toString(),
+                        dateTo = filter.to?.toString(),
+                        accountIds = ids,
+                        checked = null,
+                        direction = CoreBookingDirection.EXPENSE,
+                        amountMinCents = filter.minCents,
+                        amountMaxCents = filter.maxCents,
+                        tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList(),
+                        untaggedOnly = true,
+                    ).filter { it.id == 0L }.sumOf { abs(it.ownTotalCents) }
+                    if (uncategorized > 0) {
+                        categories += CategoryAmount(
+                            id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
+                            monthlyBudgetCents = null, amountCents = uncategorized,
+                        )
+                    }
+                }
+                Result.success(
+                    StreamCoreTotals(
+                        monthlyFlows = cashflow.mapNotNull { row ->
+                            runCatching { YearMonth.parse(row.key) }.getOrNull()
+                                ?.let { it to FlowTotals(row.incomeCents, row.expenseCents) }
+                        }.toMap(),
+                        topCategories = categories,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    gen != streamTotalsGen
+                ) {
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        streamCoreTotals = outcome.getOrNull(),
+                        streamCoreTotalsLoading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Filtert die Kern-Kategoriezeilen nur nach den für `list_categories_filtered_amount` nicht
+     * unterstützten App-Filtern; Beträge und Rollen bleiben unverändert vom Kern. */
+    private fun coreStreamCategories(rows: List<CoreCategory>, filter: BookingFilter): MutableList<CategoryAmount> {
+        val categoryId = filter.categoryId?.toLongOrNull()
+        return rows.asSequence()
+            // Neutral-Rolle ist im Kern eine Umbuchung (FlowKind::Transfer) und keine Ausgabe.
+            .filter { it.effectiveRole != CoreCategoryRole.NEUTRAL }
+            .filter { categoryId == null || it.id == categoryId }
+            .map(::categoryAmount)
+            .filter { it.amountCents > 0 }
+            .toMutableList()
     }
 
     // ---- Dokumente lesen (Block 4.1a) ----
