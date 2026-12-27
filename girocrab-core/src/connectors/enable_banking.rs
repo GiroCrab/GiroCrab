@@ -171,6 +171,8 @@ pub struct EnableBankingConnector {
     country_setting: &'static str,
     country_default: String,
     client: Option<reqwest::Client>,
+    /// [`API`]; tests answer from this machine.
+    api_base: String,
     jwt: String,
     expected_state: String,
     /// Where the open consent is given, to ask again after an input that was no address.
@@ -839,6 +841,7 @@ impl EnableBankingConnector {
             country_setting,
             country_default: "DE".to_string(),
             client: None,
+            api_base: API.into(),
             jwt: String::new(),
             expected_state: String::new(),
             consent_url: None,
@@ -855,6 +858,7 @@ impl EnableBankingConnector {
             country_setting: "",
             country_default: country.to_uppercase(),
             client: None,
+            api_base: API.into(),
             jwt: String::new(),
             expected_state: String::new(),
             consent_url: None,
@@ -999,7 +1003,7 @@ impl EnableBankingConnector {
     ) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
         let mut req = client
-            .request(method, format!("{API}{path}"))
+            .request(method, format!("{}{path}", self.api_base))
             .bearer_auth(&self.jwt)
             .header("Accept", "application/json");
         if let Some(b) = body {
@@ -2446,76 +2450,28 @@ mod tests {
 
     use super::*;
 
-    /// `https://api.enablebanking.com` on this machine, for a client that skips the certificate
-    /// check: `answer` gets the request and returns status and JSON. Nothing leaves the machine.
-    fn local_api(
+    /// A connector whose API is on this machine: `answer` gets the request and returns status and JSON.
+    fn local_connector(
         answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
-    ) -> reqwest::Client {
-        use rustls::crypto::{CryptoProvider, aws_lc_rs};
-        use rustls::sign::{CertifiedKey, Signer, SigningKey};
-        use rustls::{ServerConfig, SignatureAlgorithm, SignatureScheme};
+    ) -> EnableBankingConnector {
         use std::io::{Read as _, Write as _};
-        use std::sync::Arc;
-
-        /// Key and certificate in one; signs nothing, so the repository needs no private key.
-        #[derive(Debug)]
-        struct NoKey;
-        impl SigningKey for NoKey {
-            fn choose_scheme(&self, _: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-                Some(Box::new(NoKey))
-            }
-            fn algorithm(&self) -> SignatureAlgorithm {
-                SignatureAlgorithm::ECDSA
-            }
-        }
-        impl Signer for NoKey {
-            fn sign(&self, _: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-                Ok(vec![0])
-            }
-            fn scheme(&self) -> SignatureScheme {
-                SignatureScheme::ECDSA_NISTP256_SHA256
-            }
-        }
-        impl rustls::server::ResolvesServerCert for NoKey {
-            fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-                Some(Arc::new(CertifiedKey::new(
-                    vec![vec![0].into()],
-                    Arc::new(NoKey),
-                )))
-            }
-        }
-
-        let provider: Arc<CryptoProvider> = Arc::new(aws_lc_rs::default_provider());
-        let config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(NoKey));
-        let config = Arc::new(config);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let mut c = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        c.api_base = format!("http://{}", listener.local_addr().unwrap());
+        c.client = Some(reqwest::Client::builder().no_proxy().build().unwrap());
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let tls = rustls::ServerConnection::new(config.clone()).unwrap();
-                let mut tls = rustls::StreamOwned::new(tls, stream);
+            for mut stream in listener.incoming().flatten() {
                 let mut buf = [0u8; 8192];
-                let n = tls.read(&mut buf).unwrap_or(0);
+                let n = stream.read(&mut buf).unwrap_or(0);
                 let (status, body) = answer(&String::from_utf8_lossy(&buf[..n]));
                 let _ = write!(
-                    tls,
+                    stream,
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                tls.conn.send_close_notify();
-                let _ = tls.flush();
             }
         });
-        reqwest::Client::builder()
-            .no_proxy()
-            .danger_accept_invalid_certs(true)
-            .resolve("api.enablebanking.com", addr)
-            .build()
-            .unwrap()
+        c
     }
 
     /// #4051, from the bank's answer to the stored bookings: a purchase and a refund are stored,
@@ -2538,8 +2494,7 @@ mod tests {
         ] {
             let case = (card, done, refused, chosen);
             let second = ago(5);
-            let mut c = EnableBankingConnector::for_aspsp("Testbank", "DE");
-            c.client = Some(local_api(move |request| {
+            let mut c = local_connector(move |request| {
                 if request.contains("strategy=longest") && refused {
                     ("400 Bad Request", "{}".into())
                 } else if request.contains("/transactions")
@@ -2553,7 +2508,7 @@ mod tests {
                 } else {
                     ("200 OK", "{}".into())
                 }
-            }));
+            });
             c.st.accounts = vec![EbAccount {
                 uid: "u".into(),
                 ext_ref: "konto".into(),
