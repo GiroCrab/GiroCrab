@@ -639,3 +639,28 @@ fn staging_renames_avoid_temporary_ids_of_other_families() {
     }
     assert_eq!(rows(&a), rows(&b));
 }
+
+/// Partial refunds of one purchase that arrive in separate fetches, each listing only its own.
+#[test]
+fn a_later_partial_refund_is_kept_when_the_earlier_one_is_no_longer_listed() {
+    let (v, conn, _dir) = setup();
+    fetch(&v, conn, vec![booking("R", -60_000)]);
+    fetch(&v, conn, vec![booking("R", 10_000)]);
+    fetch(&v, conn, vec![booking("R", 20_000)]);
+    assert_eq!(amounts(&v), [-60_000, 10_000, 20_000]);
+
+    // the same booking with a changed text is still the same one
+    let mut renamed = booking("R", 20_000);
+    renamed.counterparty = "Beispielladen GmbH".into();
+    fetch(&v, conn, vec![renamed]);
+    fetch(
+        &v,
+        conn,
+        vec![
+            booking("R", 20_000),
+            booking("R", 10_000),
+            booking("R", -60_000),
+        ],
+    );
+    assert_eq!(amounts(&v), [-60_000, 10_000, 20_000]);
+}

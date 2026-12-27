@@ -37,7 +37,8 @@ fn content_of(
 /// A stored row that shares a bank reference with the fetched bookings.
 struct StoredRow {
     id: String,
-    debit: bool,
+    cents: i64,
+    currency: String,
     content: String,
 }
 
@@ -51,7 +52,7 @@ fn stored_rows(
     base: &str,
 ) -> CoreResult<Vec<StoredRow>> {
     let mut q = tx.prepare_cached(
-        "SELECT t.amount_cents < 0, t.booking_date, t.value_date, t.amount_cents,
+        "SELECT t.booking_date, t.value_date, t.amount_cents,
                 t.currency, t.counterparty, t.purpose
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
@@ -60,14 +61,15 @@ fn stored_rows(
         Ok(q.query_row(params![connection_id, account_ref, id], |r| {
             Ok(StoredRow {
                 id: id.to_string(),
-                debit: r.get(0)?,
+                cents: r.get(2)?,
+                currency: r.get(3)?,
                 content: content_of(
+                    &r.get::<_, String>(0)?,
                     &r.get::<_, String>(1)?,
-                    &r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(2)?,
+                    &r.get::<_, String>(3)?,
                     &r.get::<_, String>(4)?,
                     &r.get::<_, String>(5)?,
-                    &r.get::<_, String>(6)?,
                 ),
             })
         })
@@ -144,7 +146,6 @@ pub(super) fn separate_reversals(
     // stable content) before giving out any other id, in both direction series.
     for (i, t) in transactions.iter_mut().enumerate() {
         let key = (t.account_ref.clone(), t.external_id.clone());
-        let debit = t.amount_cents < 0;
         let content = content_of(
             &t.booking_date,
             &t.value_date,
@@ -154,9 +155,7 @@ pub(super) fn separate_reversals(
             &t.purpose,
         );
         let row = by_base[&key].iter().find(|r| {
-            r.debit == debit
-                && r.content == content
-                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+            r.content == content && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
         });
         if let Some(row) = row {
             let id = row.id.clone();
@@ -165,8 +164,9 @@ pub(super) fn separate_reversals(
             matched[i] = true;
         }
     }
-    // Unmatched bookings take a still-free stored slot of their direction first,
-    // then a fresh id (plain before direction-specific suffixes).
+    // Unmatched bookings (the bank or the user changed a text or date) take a still-free
+    // stored slot of the same amount first: another amount is another booking, e.g. a second
+    // partial refund whose predecessor this fetch no longer lists. Then a fresh id (plain before direction-specific suffixes).
     for (i, t) in transactions.iter_mut().enumerate() {
         if matched[i] {
             continue;
@@ -178,7 +178,7 @@ pub(super) fn separate_reversals(
         let taken_by = |id: &str| taken.contains(&(t.account_ref.clone(), id.to_string()));
         let stored_free = rows
             .iter()
-            .find(|r| r.debit == debit && !taken_by(&r.id))
+            .find(|r| r.cents == t.amount_cents && r.currency == t.currency && !taken_by(&r.id))
             .map(|r| r.id.clone());
         let chosen = match stored_free {
             Some(id) => id,
