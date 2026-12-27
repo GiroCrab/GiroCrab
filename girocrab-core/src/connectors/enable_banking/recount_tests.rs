@@ -1,0 +1,438 @@
+//! The bank counts equal bookings (#4051): whole syncs of simulated days against a bank on this
+//! machine, from the prepared context to the stored rows. Invented data only.
+use std::sync::Mutex;
+
+use super::tests::local_api;
+use super::*;
+use crate::connectors::store_fetch;
+use crate::models::ConnectorKind;
+use crate::test_support::{TempDir, day_ago};
+
+const PURCHASE: i64 = -60_000;
+const REFUND: i64 = 10_000;
+
+/// Day `n` of the simulation, which ends today: all of it lies within the 90 days.
+fn day(n: i64) -> String {
+    day_ago(88 - n)
+}
+
+/// What the bank answers when it is asked a second time in one sync.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Second {
+    Complete,
+    Fails(&'static str, &'static str),
+    CutOff,
+    /// Nothing from before the first listing, without saying so.
+    Shorter,
+    /// Without the newest booking.
+    Lacking,
+}
+
+struct Bank {
+    /// (account, day, reference, cents)
+    bookings: Vec<(&'static str, i64, String, i64)>,
+    second: Second,
+    /// (account, `date_from`) of this sync's listings
+    asked: Vec<(String, String)>,
+}
+
+impl Bank {
+    fn answer(&mut self, request: &str) -> (&'static str, String) {
+        let path = request.split(' ').nth(1).unwrap_or_default();
+        let uid = path.split('/').nth(2).unwrap_or_default().to_string();
+        let Some((_, from)) = path.split_once("date_from=") else {
+            return ("200 OK", "{}".into());
+        };
+        if from.contains("continuation_key") {
+            return ("500 Internal Server Error", "{}".into());
+        }
+        let first = self.asked.iter().find(|a| a.0 == uid).map(|a| a.1.clone());
+        self.asked.push((uid.clone(), from.to_string()));
+        let second = if first.is_some() {
+            self.second
+        } else {
+            Second::Complete
+        };
+        let from = match (second, first) {
+            (Second::Fails(status, code), _) => {
+                return (status, json!({ "error": code }).to_string());
+            }
+            (Second::Shorter, Some(first)) => first,
+            _ => from.to_string(),
+        };
+        let mut listed: Vec<_> = self
+            .bookings
+            .iter()
+            .filter(|b| b.0 == uid && day(b.1) >= from)
+            .collect();
+        listed.sort_by_key(|b| -b.1);
+        if second == Second::Lacking {
+            listed.remove(0);
+        }
+        let entry = |b: &&(&str, i64, String, i64)| {
+            json!({
+                "entry_reference": b.2, "booking_date": day(b.1), "status": "BOOK",
+                "credit_debit_indicator": if b.3 < 0 { "DBIT" } else { "CRDT" },
+                "transaction_amount": { "amount": (b.3.abs() / 100).to_string(), "currency": "EUR" },
+            })
+        };
+        let mut page = json!({ "transactions": listed.iter().map(entry).collect::<Vec<_>>() });
+        if second == Second::CutOff {
+            page["continuation_key"] = "more".into();
+        }
+        ("200 OK", page.to_string())
+    }
+}
+
+struct Device {
+    bank: Arc<Mutex<Bank>>,
+    vault: Arc<Vault>,
+    conn: i64,
+    connector: EnableBankingConnector,
+    _dir: TempDir,
+}
+
+impl Device {
+    fn new() -> Self {
+        Self::of(Arc::new(Mutex::new(Bank {
+            bookings: Vec::new(),
+            second: Second::Complete,
+            asked: Vec::new(),
+        })))
+    }
+
+    fn of(bank: Arc<Mutex<Bank>>) -> Self {
+        let (dir, vault) = crate::test_support::open("girocrab-recount");
+        for (key, value) in [
+            ("enablebanking.application_id", "app"),
+            ("enablebanking.private_key_pem", "key"),
+            ("enablebanking.redirect_url", "https://localhost/"),
+        ] {
+            vault.set_setting(key.into(), value.into()).unwrap();
+        }
+        let conn = vault
+            .add_bank_connection(ConnectorKind::EnableBanking, String::new(), "login".into())
+            .unwrap();
+        // not the first fetch of the login, which reaches further back
+        vault.cancel_full_history(conn).unwrap();
+        let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        let api = bank.clone();
+        connector.client = Some(local_api(move |r| api.lock().unwrap().answer(r)));
+        connector.st.accounts = ["giro", "zweit"]
+            .map(|uid| EbAccount {
+                uid: uid.into(),
+                ext_ref: uid.into(),
+                history_done: true,
+                details_done: true,
+                cash_account_type: "CACC".into(),
+                ..Default::default()
+            })
+            .to_vec();
+        Self {
+            bank,
+            vault,
+            conn,
+            connector,
+            _dir: dir,
+        }
+    }
+
+    fn book(&self, day: i64, reference: &str, cents: i64) {
+        let booking = ("giro", day, reference.to_string(), cents);
+        self.bank.lock().unwrap().bookings.push(booking);
+    }
+
+    /// The bank corrects the date of the booking of reference `R` on day `from`.
+    fn redate(&self, from: i64, to: i64) {
+        let mut bank = self.bank.lock().unwrap();
+        let of_r = |b: &&mut (_, i64, String, _)| b.1 == from && b.2 == "R";
+        bank.bookings.iter_mut().find(of_r).unwrap().1 = to;
+    }
+
+    /// One sync; how often the bank was asked for the bookings of `giro`.
+    async fn sync(&mut self) -> usize {
+        self.bank.lock().unwrap().asked.clear();
+        let session = self
+            .vault
+            .clone()
+            .begin_sync(self.conn, String::new(), true);
+        let ctx = session.unwrap().clone_context().unwrap();
+        let data = self.connector.fetch(&ctx).await.unwrap();
+        assert!(self.connector.st.accounts.iter().all(|a| a.history_done));
+        store_fetch(&self.vault, ConnectorKind::EnableBanking, self.conn, data).unwrap();
+        let bank = self.bank.lock().unwrap();
+        bank.asked.iter().filter(|a| a.0 == "giro").count()
+    }
+
+    /// An ordinary booking on `start` + 10, fetched: the next listing begins on `start`.
+    async fn next_start(&mut self, start: i64) {
+        self.book(start + 10, &format!("S{start}"), -500);
+        assert_eq!(self.sync().await, 1);
+    }
+
+    /// (bank day, amount) of the bookings of reference `R` that are not deleted.
+    fn stored(&self) -> Vec<(String, i64)> {
+        let sql = "SELECT date(date_ms / 1000, 'unixepoch'), amount_cents FROM transactions
+                    WHERE deleted_ms IS NULL AND external_id LIKE 'R%' ORDER BY 1, 2";
+        let db = self.vault.db().unwrap();
+        let mut q = db.prepare(sql).unwrap();
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    /// The same as the bank has them.
+    fn at_the_bank(&self) -> Vec<(String, i64)> {
+        let bank = self.bank.lock().unwrap();
+        let of_r = bank.bookings.iter().filter(|b| b.2 == "R");
+        let mut all: Vec<_> = of_r.map(|b| (day(b.1), b.3)).collect();
+        all.sort();
+        all
+    }
+
+    /// Syncs with one extra request, stores what the bank has, and does not ask again.
+    async fn settles(&mut self, case: &str) {
+        for requests in [2, 1, 1] {
+            assert_eq!(self.sync().await, requests, "{case}");
+            assert_eq!(self.stored(), self.at_the_bank(), "{case}");
+        }
+    }
+}
+
+fn amounts(rows: &[(String, i64)]) -> Vec<i64> {
+    let mut all: Vec<i64> = rows.iter().map(|r| r.1).collect();
+    all.sort();
+    all
+}
+
+/// The first refund, on day 5, is no longer listed when the other one or its new date arrives.
+#[tokio::test]
+async fn an_equal_refund_and_a_corrected_date_are_told_apart() {
+    for purchase in [true, false] {
+        for (days, corrected) in [(3, false), (10, false), (40, false)]
+            .into_iter()
+            .chain([1, 3, 7, 20].map(|days| (days, true)))
+        {
+            let mut d = Device::new();
+            d.book(2, "S", -500);
+            if purchase {
+                d.book(3, "R", PURCHASE);
+            }
+            d.book(5, "R", REFUND);
+            d.next_start(5 + days).await;
+            if corrected {
+                d.redate(5, 5 + days);
+            } else {
+                d.book(5 + days, "R", REFUND);
+            }
+            d.settles(&format!("{purchase}, {days}, {corrected}")).await;
+        }
+    }
+}
+
+/// Several things of one price under one reference, given back one by one.
+#[tokio::test]
+async fn many_equal_purchases_and_refunds_are_all_kept() {
+    let mut d = Device::new();
+    for day in [2, 2, 3, 4, 6] {
+        d.book(day, "R", -REFUND);
+    }
+    d.book(8, "R", REFUND);
+    d.book(8, "R", REFUND);
+    d.next_start(10).await;
+    d.book(11, "R", REFUND);
+    d.settles("third refund").await;
+    // the third gets another date as the fourth and the fifth arrive on one day
+    d.next_start(15).await;
+    d.redate(11, 16);
+    d.book(18, "R", REFUND);
+    d.book(18, "R", REFUND);
+    d.settles("one corrected, two new").await;
+    // one more purchase, on the day a refund moves to
+    d.next_start(30).await;
+    d.book(31, "R", -REFUND);
+    d.redate(18, 31);
+    d.settles("purchase and corrected refund").await;
+    assert_eq!(d.stored().len(), 11);
+}
+
+/// Without a usable second answer the first listing is stored and the days decide: a refund less
+/// than a week after the other counts as the corrected one, a later one is another.
+#[tokio::test]
+async fn a_failed_second_listing_changes_nothing() {
+    for second in [
+        Second::Fails("429 Too Many Requests", RATE_LIMIT),
+        Second::Fails("401 Unauthorized", "EXPIRED_SESSION"),
+        Second::Fails("500 Internal Server Error", ""),
+        Second::Fails("422 Unprocessable Entity", "WRONG_TRANSACTIONS_PERIOD"),
+        Second::CutOff,
+        Second::Shorter,
+        Second::Lacking,
+    ] {
+        for (days, stored) in [(3, 2), (10, 3)] {
+            let mut d = Device::new();
+            d.book(3, "R", PURCHASE);
+            d.book(5, "R", REFUND);
+            d.next_start(5 + days).await;
+            d.book(5 + days, "R", REFUND);
+            d.book(5 + days + 11, "S", -700);
+            d.bank.lock().unwrap().second = second;
+            for requests in [2, 1] {
+                assert_eq!(d.sync().await, requests, "{second:?}, {days}");
+                assert_eq!(d.stored().len(), stored, "{second:?}, {days}");
+            }
+            let new = "SELECT count(*) FROM transactions WHERE external_id = 'S'";
+            let new: i64 = d
+                .vault
+                .db()
+                .unwrap()
+                .query_row(new, [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(new, 1, "{second:?}, {days}");
+        }
+    }
+}
+
+/// The second question comes after the listings of all accounts, and not at all once the bank
+/// refused one of them.
+#[tokio::test]
+async fn the_second_listing_takes_no_request_from_another_account() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    d.next_start(8).await;
+    d.book(8, "R", REFUND);
+    d.sync().await;
+    let asked: Vec<_> = d
+        .bank
+        .lock()
+        .unwrap()
+        .asked
+        .iter()
+        .map(|a| a.0.clone())
+        .collect();
+    assert_eq!(asked, ["giro", "zweit", "giro"]);
+}
+
+/// A chosen shorter period that is still to be fetched: the bookings from before it that the bank
+/// listed again are not cut off.
+#[tokio::test]
+async fn an_equal_refund_is_kept_when_a_shorter_period_was_chosen() {
+    let mut d = Device::new();
+    d.book(50, "R", PURCHASE);
+    d.book(60, "R", REFUND);
+    d.next_start(70).await;
+    d.book(64, "R", REFUND);
+    let range = crate::connectors::HistoryRange::Days { days: 25 };
+    d.vault.request_full_history(d.conn, range).unwrap();
+    assert_eq!(d.sync().await, 2);
+    assert_eq!(d.stored(), d.at_the_bank());
+}
+
+/// A deleted refund that the bank lists again only to be counted stays deleted.
+#[tokio::test]
+async fn a_deleted_refund_does_not_come_back() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    d.next_start(8).await;
+    let sql = "SELECT id FROM transactions WHERE amount_cents = 10000";
+    let id = d
+        .vault
+        .db()
+        .unwrap()
+        .query_row(sql, [], |r| r.get(0))
+        .unwrap();
+    d.vault.delete_bookings(vec![id]).unwrap();
+    d.book(8, "R", REFUND);
+    for requests in [2, 1, 1] {
+        assert_eq!(d.sync().await, requests);
+        assert_eq!(d.stored(), [(day(3), PURCHASE), (day(8), REFUND)]);
+    }
+}
+
+fn merge(into: &Device, from: &Device) {
+    let dir = TempDir::new("girocrab-recount-copy");
+    let copy = dir.join("copy.db").to_string_lossy().to_string();
+    from.vault.write_snapshot(copy.clone()).unwrap();
+    into.vault.merge_peer_snapshot(copy).unwrap();
+}
+
+/// Two devices, whichever of them asks the bank and in both directions of the merge.
+#[tokio::test]
+async fn two_devices_keep_every_refund_once() {
+    for corrected in [false, true] {
+        for both_ask in [false, true] {
+            for a_first in [false, true] {
+                let mut a = Device::new();
+                let mut b = Device::of(a.bank.clone());
+                a.book(3, "R", PURCHASE);
+                a.book(5, "R", REFUND);
+                a.next_start(8).await;
+                b.sync().await;
+                if corrected {
+                    a.redate(5, 8);
+                } else {
+                    a.book(8, "R", REFUND);
+                }
+                assert_eq!(a.sync().await, 2);
+                if both_ask {
+                    assert_eq!(b.sync().await, 2);
+                }
+                for _ in 0..2 {
+                    if a_first {
+                        merge(&a, &b);
+                        merge(&b, &a);
+                    } else {
+                        merge(&b, &a);
+                        merge(&a, &b);
+                    }
+                    for d in [&a, &b] {
+                        let case = format!("{corrected}, {both_ask}, {a_first}");
+                        assert_eq!(amounts(&d.stored()), amounts(&a.at_the_bank()), "{case}");
+                    }
+                    assert_eq!((a.sync().await, b.sync().await), (1, 1));
+                }
+            }
+        }
+    }
+}
+
+/// Random days: equal purchases and refunds, late and corrected ones, gaps between the syncs.
+/// Always as many rows as the bank has bookings.
+#[tokio::test]
+async fn random_equal_refunds_are_stored_once() {
+    for seed in 1..=4u64 {
+        let mut d = Device::new();
+        let mut state = seed;
+        let mut below = move |n: i64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((state >> 33) % n as u64) as i64
+        };
+        d.book(0, "S", -500);
+        d.book(1, "R", -REFUND);
+        for today in 1..88 {
+            d.book(today, &format!("S{today}"), -500);
+            if below(6) == 0 {
+                let cents = if below(4) == 0 { -REFUND } else { REFUND };
+                d.book((today - below(9)).max(1), "R", cents);
+            }
+            if below(12) == 0 {
+                let of_r = d.at_the_bank();
+                let i = below(of_r.len() as i64) as usize;
+                let from = (0..88).find(|&n| day(n) == of_r[i].0).unwrap();
+                // within the window of the last sync, or into it
+                d.redate(
+                    from,
+                    (from + 1 + below(20)).clamp((today - 5).max(from), today),
+                );
+            }
+            if below(3) == 0 {
+                assert!(d.sync().await <= 2);
+                let (stored, bank) = (amounts(&d.stored()), amounts(&d.at_the_bank()));
+                assert_eq!(stored, bank, "seed {seed}, day {today}");
+            }
+        }
+    }
+}

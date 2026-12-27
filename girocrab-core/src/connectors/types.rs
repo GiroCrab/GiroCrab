@@ -303,6 +303,10 @@ pub struct ConnectContext {
     /// Account external ref → day (YYYY-MM-DD) of its last stored fetch. Accounts
     /// not listed: unknown.
     pub last_fetch_by_account: HashMap<String, String>,
+    /// Enable Banking: account, bank reference, amount, currency and bank day of the
+    /// stored bookings of the last 90 days, nothing else set. With them the connector sees
+    /// that a listing leaves open which booking it means (#4051).
+    pub stored_bookings: Vec<RemoteTransaction>,
     /// This sync runs the login's pending full fetch (#1043): `since` was set
     /// by the period the user chose. Only then may a connector try a start
     /// date the bank refuses again with a shorter one: in an ordinary sync
@@ -704,6 +708,10 @@ pub struct FetchResult {
     /// Account (external ref) → first booking day (ISO) the request of its posted bookings
     /// asked for (Enable Banking). Without an entry the start is not known (#4051).
     pub bookings_since: HashMap<String, String>,
+    /// Account (external ref) → start of its ordinary listing, when bookings from before it are
+    /// here only so that the bank counts equal ones (#4051): one of those that the user deleted
+    /// stays deleted.
+    pub relisted_before: HashMap<String, String>,
     /// `(account external ref, external_id)` of entries the bank lists that move
     /// no money (e.g. PayPal's internal offsetting pairs): not stored, and a
     /// stored one is removed (soft delete, stays deleted).
@@ -774,6 +782,7 @@ impl FetchResult {
         self.holds_incomplete.retain(|r| keep(r));
         self.holds_since.retain(|r, _| keep(r));
         self.bookings_since.retain(|r, _| keep(r));
+        self.relisted_before.retain(|r, _| keep(r));
         self.mt940_accounts.retain(|r| keep(r));
     }
 

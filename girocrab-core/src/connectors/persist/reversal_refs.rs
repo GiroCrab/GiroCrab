@@ -320,3 +320,40 @@ pub(super) fn remember_bank_dates(
     }
     Ok(())
 }
+
+/// The bookings a listing is compared with ([`ConnectContext::stored_bookings`]), as far back as
+/// banks show them without an approval. Soft-deleted ones too: the bank still lists them.
+pub(super) fn stored_bookings(
+    db: &Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+    skipped: &[String],
+    today: jiff::civil::Date,
+) -> CoreResult<Vec<RemoteTransaction>> {
+    if kind != ConnectorKind::EnableBanking {
+        return Ok(Vec::new());
+    }
+    let oldest = today - crate::dates::days(crate::connectors::history::QUIET_MAX_DAYS);
+    let mut q = db.prepare(
+        "SELECT a.external_ref, t.external_id, t.amount_cents, t.currency,
+                CASE WHEN t.date_ms > 0 THEN date(t.date_ms / 1000, 'unixepoch')
+                     ELSE t.booking_date END
+           FROM transactions t JOIN accounts a ON a.id = t.account_id
+          WHERE a.connection_id = ?1 AND t.booking_date >= ?2
+            AND t.external_id NOT LIKE 'pending-%'",
+    )?;
+    let rows = q.query_map(params![connection_id, crate::dates::iso(oldest)], |r| {
+        let id: String = r.get(1)?;
+        Ok(RemoteTransaction {
+            account_ref: r.get(0)?,
+            external_id: crate::sync_merge::split_generated(&id).0.to_string(),
+            amount_cents: r.get(2)?,
+            currency: r.get(3)?,
+            booking_date: r.get(4)?,
+            ..Default::default()
+        })
+    })?;
+    let mut out = rows.collect::<Result<Vec<_>, _>>()?;
+    out.retain(|t| !skipped.contains(&t.account_ref));
+    Ok(out)
+}

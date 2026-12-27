@@ -721,6 +721,55 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
     out
 }
 
+/// The booked (not pending) ones of an account.
+fn booked_of<'a>(all: &'a [RemoteTransaction], account_ref: &str) -> Vec<&'a RemoteTransaction> {
+    all.iter()
+        .filter(|t| t.account_ref == account_ref && !t.external_id.starts_with(HOLD_PREFIX))
+        .collect()
+}
+
+/// Same bank reference, amount and currency (one without a currency may be either).
+fn equal_bookings(a: &RemoteTransaction, b: &RemoteTransaction) -> bool {
+    let (x, y) = (a.currency.trim(), b.currency.trim());
+    a.amount_cents == b.amount_cents
+        && a.external_id == b.external_id
+        && (x.is_empty() || y.is_empty() || x.eq_ignore_ascii_case(y))
+}
+
+/// How many bookings equal to `t` lie on its day.
+fn count(list: &[&RemoteTransaction], t: &RemoteTransaction) -> usize {
+    list.iter()
+        .filter(|x| x.booking_date == t.booking_date && equal_bookings(x, t))
+        .count()
+}
+
+/// The oldest stored booking from before `since` that a `listed` one may be, because more equal
+/// ones are listed on its day than stored, and the day to ask from: a few days before the
+/// next older booking, which shows whether the bank's answer reaches back that far.
+fn open_since(
+    listed: &[&RemoteTransaction],
+    stored: &[&RemoteTransaction],
+    since: &str,
+) -> Option<(String, String)> {
+    let open = stored
+        .iter()
+        .filter(|s| s.booking_date.as_str() < since)
+        .filter(|s| {
+            listed
+                .iter()
+                .any(|t| equal_bookings(s, t) && count(listed, t) > count(stored, t))
+        })
+        .map(|s| &s.booking_date)
+        .min()?;
+    let mut days: Vec<&String> = stored.iter().map(|s| &s.booking_date).collect();
+    days.retain(|d| *d <= open);
+    days.sort();
+    let older = days.iter().rev().nth(1).copied().unwrap_or(open);
+    let from = crate::dates::parse_iso(older)? - crate::dates::days(3);
+    let quiet = crate::dates::today() - crate::dates::days(super::history::QUIET_MAX_DAYS);
+    Some((open.clone(), crate::dates::iso(from.max(quiet))))
+}
+
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
 /// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
 fn is_placeholder_ref(r: &str) -> bool {
@@ -1149,6 +1198,60 @@ impl EnableBankingConnector {
         }
         // a page without a list does not show an account without bookings (#3342)
         Ok((complete, records_day && every_list))
+    }
+
+    /// Lists an account's bookings once more, from further back, when the first listing leaves
+    /// open what it shows (#4051): a booking has the reference and amount of a stored one from
+    /// before the start, but another day. With both days in one listing the bank says whether
+    /// that is a second booking or the stored one with a corrected date. Storing it settles the
+    /// case, so the next sync does not ask again.
+    ///
+    /// Without a usable answer the first listing and its start stay, and `separate_reversals`
+    /// decides by the days between the two. Balance, history flags and listing day follow the
+    /// first listing in any case. Cards are listed from 180 days back and need no second look.
+    async fn let_the_bank_count(
+        &self,
+        ctx: &ConnectContext,
+        listed: &HashMap<String, bool>,
+        out: &mut FetchResult,
+    ) {
+        for acc in &self.st.accounts {
+            if listed.get(&acc.uid) != Some(&true) || kind_of(acc) == AccountKind::CreditCard {
+                continue;
+            }
+            let Some(since) = out.bookings_since.get(&acc.ext_ref) else {
+                continue;
+            };
+            let first = booked_of(&out.transactions, &acc.ext_ref);
+            let stored = booked_of(&ctx.stored_bookings, &acc.ext_ref);
+            let Some((open, from)) = open_since(&first, &stored, since) else {
+                continue;
+            };
+            let query = format!("date_from={from}");
+            let again = self
+                .list_transactions(&acc.uid, &query, TX_MAX_PAGES)
+                .await
+                .and_then(|(listed, _)| listed.complete());
+            let again = again.map(|items| split_transactions(&items, &acc.ext_ref));
+            // A bank may show less than it was asked for without saying so. The listing counts
+            // only if it reaches back to the stored booking and lacks nothing of the first one.
+            let usable = again.ok().filter(|again| {
+                let again = booked_of(again, &acc.ext_ref);
+                again.iter().any(|t| t.booking_date <= open)
+                    && first.iter().all(|t| count(&again, t) >= count(&first, t))
+            });
+            crate::depot_debug::log(&format!(
+                "enable_banking: listed again to count equal bookings, used={}",
+                usable.is_some()
+            ));
+            if let Some(again) = usable {
+                out.transactions.retain(|t| t.account_ref != acc.ext_ref);
+                out.transactions.extend(again);
+                if let Some(start) = out.bookings_since.insert(acc.ext_ref.clone(), from) {
+                    out.relisted_before.insert(acc.ext_ref.clone(), start);
+                }
+            }
+        }
     }
 
     /// Generic mode: read `/details` once for accounts whose full data is
@@ -1674,6 +1777,10 @@ impl BankConnector for EnableBankingConnector {
             // A provider can return transactions outside the requested window.
             out.transactions
                 .retain(|tx| tx.booking_date.as_str() >= from);
+        }
+        if !stopped_early {
+            // after every account's own listing, so that it takes no request away from them
+            self.let_the_bank_count(ctx, &listed, &mut out).await;
         }
         out.history_incomplete = history_is_incomplete(ctx, &listed, stopped_early);
         // The vault uses the fetched name when inserting a new account.
@@ -2412,6 +2519,9 @@ impl EnableBankingEnrollment {
 }
 
 #[cfg(test)]
+mod recount_tests;
+
+#[cfg(test)]
 mod tests {
     use super::with_first_attempt;
 
@@ -2448,7 +2558,7 @@ mod tests {
 
     /// `https://api.enablebanking.com` on this machine, for a client that skips the certificate
     /// check: `answer` gets the request and returns status and JSON. Nothing leaves the machine.
-    fn local_api(
+    pub(super) fn local_api(
         answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
     ) -> reqwest::Client {
         use rustls::crypto::{CryptoProvider, aws_lc_rs};
