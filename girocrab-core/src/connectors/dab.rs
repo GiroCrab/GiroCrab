@@ -231,13 +231,21 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             let value = cents(&row[1])?;
             sum = sum.checked_add(value).ok_or_else(invalid)?;
             let booking_date = iso(&row[0])?;
-            if booking_date > date {
+            // A value date may follow the closing date (weekend, settlement), but not by months.
+            let value_date = iso(&row[3])?;
+            let latest_value_date = date
+                .parse::<jiff::civil::Date>()
+                .ok()
+                .and_then(|d| d.checked_add(jiff::Span::new().days(31)).ok())
+                .ok_or_else(invalid)?
+                .to_string();
+            if booking_date > date || value_date > latest_value_date {
                 return Err(invalid());
             }
             result.transactions.push(RemoteTransaction {
                 account_ref: key.clone(),
                 booking_date,
-                value_date: iso(&row[3])?,
+                value_date,
                 amount_cents: value,
                 currency: currency.into(),
                 counterparty: row[4].clone(),
@@ -1690,6 +1698,11 @@ mod tests {
         assert!(snapshot(&c.to_string()).is_err());
         c["date"] = json!("03.02.2026");
         c["rows"][0][0] = json!("04.02.2026");
+        assert!(snapshot(&c.to_string()).is_err());
+        c["rows"][0][0] = json!("01.02.2026");
+        c["rows"][0][3] = json!("06.03.2026");
+        assert!(snapshot(&c.to_string()).is_ok());
+        c["rows"][0][3] = json!("31.12.9999");
         assert!(snapshot(&c.to_string()).is_err());
     }
 

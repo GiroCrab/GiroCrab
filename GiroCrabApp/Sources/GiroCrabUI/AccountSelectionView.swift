@@ -44,7 +44,12 @@ final class AccountSelectionDraft {
                 try $0.setConnectionAccountChoicesFromSnapshot(connectionId: connectionId, snapshot: snapshot, enabledRefs: refs)
             }
             if switchedOff { model.showArchivedAccounts = false }
-            original = enabled
+            original = Set(refs)
+            // The next save of this draft is checked against what is stored now.
+            if let fresh = try? await model.vaultOffMain({ try $0.connectionAccountSelectionSnapshot(connectionId: connectionId) }) {
+                self.snapshot = fresh
+                choices = fresh.choices
+            }
             error = nil
             model.reloadAll()
             return true
