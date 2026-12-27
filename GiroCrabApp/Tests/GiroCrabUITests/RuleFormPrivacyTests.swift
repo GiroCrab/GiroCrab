@@ -4,6 +4,7 @@
 import AppKit
 import GiroCrabCore
 import SwiftUI
+import Vision
 import XCTest
 @testable import GiroCrabUI
 
@@ -66,10 +67,19 @@ final class RuleFormPrivacyTests: XCTestCase {
         sequence(first: field as NSView) { $0.superview }.contains { $0.alphaValue == 0 }
     }
 
-    private func picture(_ view: NSView) throws -> Data {
-        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    /// The text a person can read in the drawn form. Not a comparison of two pictures, which can differ in a pixel.
+    private func readable(_ view: NSView) throws -> String {
+        // twice the size on every display, so small text is read on a CI Mac too
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: rep)
-        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["de-DE"]
+        try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
     func test_name_and_pattern_are_hidden_and_locked_only_in_privacy_mode() async throws {
@@ -95,16 +105,18 @@ final class RuleFormPrivacyTests: XCTestCase {
 
     /// The message about an invalid expression quotes the pattern.
     func test_error_does_not_show_the_pattern_in_privacy_mode() async throws {
-        func picture(_ pattern: String, privacy: Bool) async throws -> Data {
-            try self.picture(try await form(name: "Miete", pattern: pattern, kind: .regex, privacy: privacy))
+        var rule = model.newRuleDraft()
+        rule.matchKind = .regex
+        rule.pattern = "(Erika"
+        let error = try XCTUnwrap(model.preview(rule).error)
+        XCTAssertTrue(error.contains("(Erika"), "precondition: the message quotes the pattern")
+        for privacy in [false, true] {
+            let view = try await form(name: "Miete", pattern: "(Erika", kind: .regex, privacy: privacy)
+            let text = try readable(view)
+            XCTAssertTrue(text.contains("Muster"), "control: the form can be read: \(text)")
+            // in the field and in the message
+            XCTAssertEqual(text.components(separatedBy: "Erika").count - 1, privacy ? 0 : 2, "privacy mode \(privacy): \(text)")
         }
-        XCTAssertTrue(try XCTUnwrap(model.preview({
-            var r = model.newRuleDraft(); r.matchKind = .regex; r.pattern = "(Erika"; return r
-        }()).error).contains("(Erika"), "precondition: the message quotes the pattern")
-        let shown = try await (picture("(Erika", privacy: false), picture("(Bernd", privacy: false))
-        XCTAssertNotEqual(shown.0, shown.1, "control: the pictures tell the patterns apart")
-        let hidden = try await (picture("(Erika", privacy: true), picture("(Bernd", privacy: true))
-        XCTAssertEqual(hidden.0, hidden.1)
     }
 }
 #endif
