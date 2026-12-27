@@ -2166,6 +2166,8 @@ public final class AppModel {
                     return
                 }
                 if pasted != current {
+                    // First, so that quitting halfway never leaves the new key marked as copied.
+                    self.forgetVaultKeyCopy()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
@@ -2175,7 +2177,6 @@ public final class AppModel {
                         try? v.rekey(newKey: current)
                         throw error
                     }
-                    self.forgetVaultKeyCopy()
                 }
                 await cloud.sync(vault: v)
                 self.finishKeyAdoption(vault: v)
@@ -2226,8 +2227,8 @@ public final class AppModel {
                         return (v, try v.accountCount() == 0 && connections.isEmpty)
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.forgetVaultKeyCopy() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
-                    self.forgetVaultKeyCopy()
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
@@ -2263,8 +2264,8 @@ public final class AppModel {
                         return
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.forgetVaultKeyCopy() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
-                    self.forgetVaultKeyCopy()
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)

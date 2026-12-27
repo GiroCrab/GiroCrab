@@ -84,7 +84,12 @@ final class KeyAdoptionTests: XCTestCase {
 
         var storedKey: Data?
         model.recoveryVaultURLOverride = url
-        model.storeRecoveredKeyHandler = { storedKey = $0 }
+        AppDefaults.store.set(true, forKey: AppModel.vaultKeyCopiedKey) // the lost key was copied once
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultKeyCopiedKey) }
+        model.storeRecoveredKeyHandler = {
+            XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultKeyCopiedKey), "forgotten before the new key is usable (#3032)")
+            storedKey = $0
+        }
         model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
         XCTAssertTrue(model.isMissingKeyRecoveryAllowed)
 

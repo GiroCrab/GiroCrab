@@ -60,7 +60,7 @@ struct VaultKeyHint: View {
 
     var body: some View {
         if model.showsVaultKeyHint(copied: copied) {
-            Label("Sichern Sie Ihren Tresor. Geht der Schlüssel verloren, lässt sich der Tresor ohne passenden Schlüssel oder eine geeignete verschlüsselte Sicherung nicht öffnen. Die Kopie liegt nur 60 Sekunden in der Zwischenablage. Dauerhaft sichern Sie mit „Tresor sichern …“ unter Einstellungen › Sicherheit.", systemImage: "key.fill")
+            Label("Sichern Sie Ihren Tresor. Geht der Schlüssel verloren, lässt sich der Tresor ohne passenden Schlüssel oder eine geeignete verschlüsselte Sicherung nicht öffnen. Auf diesem Gerät liegt die Kopie nur 60 Sekunden in der Zwischenablage. Dauerhaft sichern Sie mit „Tresor sichern …“ unter Einstellungen › Sicherheit.", systemImage: "key.fill")
                 .appFont(.callout).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VaultKeyCopyButton(error: $error)
