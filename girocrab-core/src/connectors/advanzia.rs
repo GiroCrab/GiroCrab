@@ -356,11 +356,17 @@ impl Vault {
     /// The app has just written a password under `profile_id`. If its login was deleted
     /// meanwhile, the profile goes (back) on the list of what the app removes; true then.
     pub fn advanzia_password_written(&self, profile_id: String) -> CoreResult<bool> {
-        let db = self.db()?;
-        if profile_in_use(&db, &profile_id)? {
+        // no profile, so nothing a deleted login could have left behind
+        if profile_id.is_empty() {
             return Ok(false);
         }
-        Vault::add_portal_store_removal(&db, &profile_id)?;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if profile_in_use(&tx, &profile_id)? {
+            return Ok(false);
+        }
+        Vault::add_portal_store_removal(&tx, &profile_id)?;
+        tx.commit()?;
         Ok(true)
     }
 

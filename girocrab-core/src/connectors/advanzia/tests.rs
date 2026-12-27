@@ -702,6 +702,20 @@ fn a_password_written_for_a_deleted_login_is_listed_again() {
     );
 }
 
+/// Without a profile there is nothing to remove, and no login that was deleted.
+#[test]
+fn an_empty_profile_is_never_listed() {
+    let (v, _id, _dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    for listed in [None, Some("of-another-login")] {
+        v.set_setting(key(), listed.unwrap_or_default().into())
+            .unwrap();
+        assert!(!v.advanzia_password_written(String::new()).unwrap());
+        v.queue_portal_store_removal(String::new()).unwrap();
+        assert_eq!(v.get_setting(key()).unwrap().as_deref(), listed);
+    }
+}
+
 /// A stored state the app cannot read in full still names its profile: a live login keeps what
 /// is stored under it, a deleted one hands it to the clean-up, other entries stay listed.
 #[test]
