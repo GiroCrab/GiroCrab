@@ -369,6 +369,14 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
       - name: Scripts in the bank windows of the Linux app (#3856)
         run: node --test GiroCrabLinux/scripts/test-web-login-scripts.mjs
+      - name: Booking export of the Linux app
+        run: node --test GiroCrabLinux/scripts/test-booking-export.mjs
+      - name: Holdings are not copied in privacy mode or with a locked vault (Linux)
+        run: node --test GiroCrabLinux/scripts/test-holdings-copy.mjs
+      - name: Jump between a purchase and its refund in the Linux app
+        run: node --test GiroCrabLinux/scripts/test-refund-navigation.mjs
+      - name: Wealth history of the Linux app
+        run: node --test GiroCrabLinux/scripts/test-wealth-history.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
