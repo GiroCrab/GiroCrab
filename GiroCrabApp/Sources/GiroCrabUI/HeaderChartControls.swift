@@ -187,6 +187,10 @@ struct HeaderPieChart: View {
                         .opacity(hovered == nil || hovered == p.id ? 1 : 0.35)
                 }
                 .chartLegend(.hidden)
+                #if os(iOS)
+                // as in `CompositionRing`: animating the sectors can trap inside Swift Charts (#4038)
+                .transaction { $0.animation = nil }
+                #endif
                 .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.55, hovered: $hovered, spot: $spot)
                 .aspectRatio(1, contentMode: .fit)
                 .accessibilityHidden(true)
