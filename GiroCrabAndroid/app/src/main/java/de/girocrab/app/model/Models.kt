@@ -787,6 +787,11 @@ data class DirectDebitMandate(
     val lastCollected: LocalDate?,
     /** `FRST`, `RCUR` or `OOFF` — what the next collection gets. */
     val nextSequence: String,
+    /**
+     * Due date of a collection whose outcome is unknown (the bank may have it), or null once
+     * settled or past. Maps the core's `Mandate.unclear_due` (#4041 / #4055).
+     */
+    val unclearDue: LocalDate? = null,
 )
 
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */

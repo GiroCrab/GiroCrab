@@ -60,6 +60,7 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.girocrab_core.CoreException
 import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
@@ -5726,8 +5727,14 @@ class AppViewModel(
                             }
                         }
                     }
-                    else -> _state.update {
-                        it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                    else -> if (kind == ActiveTransferKind.Debit) {
+                        // An unconfirmed cancellation of a collection may still have been approved
+                        // at the bank: retire the run, drop the files, reload the mandates.
+                        debitApprovalUnclear(outcome, ownVault, generation)
+                    } else {
+                        _state.update {
+                            it.copy(transferBusy = false, transferCancelNotice = outcome, transferChallenge = null)
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -5861,6 +5868,15 @@ class AppViewModel(
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
+                // A submitted collection may still have been taken: let the core remember its
+                // mandates as unclear (as it does for a cancellation during an open approval),
+                // and never offer the same files again.
+                if (activeTransferKind == ActiveTransferKind.Debit) {
+                    withTimeoutOrNull(2_000) {
+                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }
+                    }
+                    throw DebitApprovalExpired()
+                }
                 val what = if (_state.value.transferIsStanding) "den Dauerauftrag" else "die Überweisung"
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte $what neu starten.")
             }
@@ -6629,29 +6645,83 @@ class AppViewModel(
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val expired = e is DebitApprovalExpired
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        if (done > 0) builtCollection = null
+        if (done > 0 || expired) builtCollection = null
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
                 transferCancelNotice = null,
                 debitProgress = null,
-                collectionOpen = done == 0,
-                collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
-                collectionDue = if (done == 0) it.collectionDue else null,
-                collectionError = if (done == 0) {
+                // An expired approval may have been accepted by the bank: do not reopen the form
+                // with the same files, and clear the draft so a rebuild starts from the mandates.
+                collectionOpen = !expired && done == 0,
+                collectionFiles = if (!expired && done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (!expired && done == 0) it.collectionDue else null,
+                collectionLines = if (expired) null else it.collectionLines,
+                collectionDraftDue = if (expired) null else it.collectionDraftDue,
+                collectionError = if (expired) {
+                    debitApprovalNotice(expired = true, outcome = null, done = done, total = total)
+                } else if (done == 0) {
                     paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
                 } else null,
-                transferDone = if (done > 0) {
-                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
-                        "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
-                } else null,
+                transferDone = when {
+                    expired -> debitApprovalNotice(expired = true, outcome = null, done = done, total = total)
+                    done > 0 ->
+                        "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
+                            "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
+                    else -> null
+                },
+                transferDoneSeq = it.transferDoneSeq + (if (expired) 1 else 0),
                 transferDoneKind = null,
             )
         }
-        if (done > 0) runWrite("Lastschriften laden", vault) { }
+        // The approval expiry made the core mark the mandates' unclearDue; reload so the sheet
+        // shows the reason instead of preselecting them.
+        if (done > 0 || expired) runWrite("Lastschriften laden", vault) { }
+    }
+
+    /**
+     * Cancellation of a submitted collection was not confirmed by the bank (or the bank already
+     * accepted it). Retire the run, drop the files, show a debit-specific notice and reload the
+     * mandates so `unclearDue` / `lastCollected` is shown instead of re-offering the same files.
+     */
+    private suspend fun debitApprovalUnclear(
+        outcome: TransferCancel,
+        vault: OwnVault?,
+        generation: Int,
+    ) {
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
+        ++transferGeneration
+        closeTransfer()
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        builtCollection = null
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
+        val notice = debitApprovalNotice(expired = false, outcome = outcome, done = done, total = total)
+        _state.update {
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
+                debitProgress = null,
+                collectionOpen = false,
+                collectionFiles = emptyList(),
+                collectionDue = null,
+                collectionLines = null,
+                collectionDraftDue = null,
+                collectionError = notice,
+                transferDone = notice,
+                transferDoneSeq = it.transferDoneSeq + 1,
+                transferDoneKind = null,
+            )
+        }
+        runWrite("Lastschriften laden", vault) { }
     }
 
     /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */
@@ -9615,4 +9685,41 @@ internal fun applyBatchCategoryOutcome(
         categorySuggestions
     }
     return remainingSelected to updatedSuggestions
+}
+
+/**
+ * The bank stopped waiting for the approval of an already submitted direct debit (#4080). The
+ * order may still have been accepted, so `failDebitRun` must not tell the user to restart a
+ * transfer or offer the same files again.
+ */
+private class DebitApprovalExpired : IllegalStateException("Die Freigabe des Einzugs ist abgelaufen.")
+
+/** Notice for an expired or unconfirmed approval of a submitted direct debit (#4080). */
+internal fun debitApprovalNotice(
+    expired: Boolean,
+    outcome: TransferCancel?,
+    done: Int = 0,
+    total: Int = 0,
+): String {
+    val head = when {
+        expired -> "Die Freigabe des Einzugs ist abgelaufen. Ob die Bank den Einzug angenommen hat, ist unklar."
+        outcome is TransferCancel.Failed ->
+            "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen."
+        outcome is TransferCancel.Pending ->
+            "Die Bank hat den Abbruch angenommen, zeigt den Auftrag aber noch offen."
+        else -> "Der Einzug kann bei der Bank schon freigegeben sein."
+    }
+    val reason = when (outcome) {
+        is TransferCancel.Pending -> outcome.reason
+        is TransferCancel.Unknown -> outcome.reason
+        is TransferCancel.Failed -> outcome.reason
+        else -> null
+    }?.trim()?.takeIf { it.isNotEmpty() && it !in head }
+    val partial = if (done > 0) {
+        "Die ersten $done von $total Dateien wurden bereits eingereicht; die übrigen Dateien " +
+            "dieses Einzugs wurden nicht gesendet."
+    } else null
+    val tail = if (outcome is TransferCancel.Failed) null
+    else "Bitte im Online-Banking prüfen und den Einzug nicht erneut einreichen."
+    return listOfNotNull(head, reason, partial, tail).joinToString(" ")
 }

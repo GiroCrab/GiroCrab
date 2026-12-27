@@ -71,6 +71,11 @@ data class CollectionLineDraft(
     val amountText: String,
     val purpose: String,
     val lastCollection: Boolean,
+    /**
+     * Why "Einzug vorbereiten" does not tick this line by itself: a collection already submitted
+     * and due today or later, or an unclear outcome (`unclearDue`). The user can still tick it.
+     */
+    val holdReason: String? = null,
     /** Cached parse result: `parseCents` uses BigDecimal and must not rerun on every recomposition. */
     val cents: Long? = parseCents(amountText),
 ) {
@@ -97,18 +102,30 @@ data class CollectionLineDraft(
 }
 
 /** The collectable mandates of [accountId] as editable sheet lines (default amount and purpose). */
-fun collectionLines(mandates: List<DirectDebitMandate>, accountId: String): List<CollectionLineDraft> =
+fun collectionLines(
+    mandates: List<DirectDebitMandate>,
+    accountId: String,
+    today: LocalDate = LocalDate.now(),
+): List<CollectionLineDraft> =
     mandates.filter { it.collectableFrom(accountId) }.mapNotNull { m ->
         val mandateId = m.id.toLongOrNull() ?: return@mapNotNull null
+        val holdReason = when {
+            m.unclearDue != null ->
+                "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(m.unclearDue)})"
+            m.lastCollected != null && !m.lastCollected.isBefore(today) ->
+                "bereits eingereicht, fällig am ${dateFmt.format(m.lastCollected)}"
+            else -> null
+        }
         CollectionLineDraft(
             mandateId = mandateId,
             debtorName = m.debtorName,
             reference = m.reference,
             nextSequence = m.nextSequence,
-            included = true,
+            included = holdReason == null,
             amountText = m.defaultAmountCents.takeIf { it > 0 }?.let { collectionCents(it) }.orEmpty(),
             purpose = m.defaultPurpose,
             lastCollection = false,
+            holdReason = holdReason,
         )
     }
 
@@ -159,7 +176,7 @@ fun CollectionSheet(
         else {
             val byId = stored.associateBy { it.mandateId }
             if (sourceLines.none { it.mandateId in byId }) sourceLines
-            else sourceLines.map { byId[it.mandateId] ?: it }
+            else sourceLines.map { source -> byId[source.mandateId]?.copy(holdReason = source.holdReason) ?: source }
         }
     }
     val due = state.collectionDraftDue
@@ -374,6 +391,15 @@ fun CollectionSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    if (!masked) {
+                                        line.holdReason?.let {
+                                            Text(
+                                                it,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             Row(
