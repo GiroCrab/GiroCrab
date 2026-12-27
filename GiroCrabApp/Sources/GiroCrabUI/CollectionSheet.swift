@@ -40,6 +40,15 @@ struct CollectionSheet: View {
     private var totalCents: Int64 { included.compactMap(\.cents).reduce(0, +) }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            sheet.onChange(of: model.mandateError) {
+                // the row above the buttons: the one at the top would push it out of view
+                if largeText { proxy.scrollTo("error", anchor: .top) }
+            }
+        }
+    }
+
+    @ViewBuilder private var sheet: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
             if !largeText {
@@ -77,10 +86,8 @@ struct CollectionSheet: View {
             } else {
                 filesList
             }
-            if let error = model.mandateError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .appFont(.callout).foregroundStyle(Theme.negative)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
+            if !largeText {
+                errorLabel.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
             if model.orderStartWaiting { OrderStartWaitingLine() }
             if !largeText {
@@ -96,8 +103,18 @@ struct CollectionSheet: View {
                       defaultFilename: exporting?.fileName ?? "lastschrift.xml") { _ in exporting = nil }
     }
 
+    /// With the largest text a row at both ends of the list: seen when the form opens again and after a tap on a button.
+    @ViewBuilder private var errorLabel: some View {
+        if let error = model.mandateError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .appFont(.callout).foregroundStyle(Theme.negative)
+                .fixedSize(horizontal: false, vertical: largeText)
+        }
+    }
+
     @ViewBuilder private var header: some View {
         Text("Einzug vorbereiten").appFont(.title2, weight: .semibold)
+        if largeText { errorLabel }
         if !largeText { Spacer() }
         DatePicker("Fälligkeit", selection: $due, in: Date()..., displayedComponents: .date)
             .onChange(of: due) { _, _ in model.collectionFiles = [] }
@@ -169,6 +186,7 @@ struct CollectionSheet: View {
     /// Rows of the list with the largest text (`Group`: one row per button), else a bar.
     private var footer: some View {
         Group {
+            if largeText { errorLabel.id("error") }
             if model.collectionFiles.isEmpty {
                 Text("\(included.count) Lastschriften · \(Money.format(totalCents))").appFont(.callout).foregroundStyle(Theme.secondary).sensitive(.amounts)
             }
