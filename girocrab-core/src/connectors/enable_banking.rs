@@ -1583,6 +1583,11 @@ impl BankConnector for EnableBankingConnector {
                 self.st.accounts.len()
             ));
         }
+        // No account at all (#1788): no success, as right after the consent. Nothing
+        // is marked as revoked, an empty list does not prove that.
+        if !self.card_mode() && self.st.accounts.is_empty() {
+            return Err(no_linked_accounts());
+        }
         self.upgrade_legacy_accounts().await;
         let mut out = FetchResult::default();
         // One account (#1124): its requests only, for the PSD2 daily limit
@@ -1600,7 +1605,7 @@ impl BankConnector for EnableBankingConnector {
         // nothing to answer, and the other accounts' answers would be dropped.
         let uncovered = requested
             .clone()
-            .filter(|r| !self.card_mode() && !refs.is_empty() && !refs.contains(r));
+            .filter(|r| !self.card_mode() && !refs.contains(r));
         if uncovered.is_some() {
             wanted.clear();
         }
@@ -2469,6 +2474,21 @@ mod tests {
         assert!(result.accounts.is_empty() && result.transactions.is_empty());
         assert_eq!(result.revoked_refs, ["uncovered"]);
         assert_eq!(connector.st.accounts[0].listed_on, "");
+    }
+
+    #[tokio::test]
+    async fn a_consent_without_accounts_is_no_success() {
+        for only_account in [None, Some("uncovered".to_string())] {
+            let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+            let ctx = ConnectContext {
+                only_account,
+                ..Default::default()
+            };
+            assert!(matches!(
+                connector.fetch(&ctx).await,
+                Err(CoreError::Bank { code, .. }) if code == "EB_NO_ACCOUNTS"
+            ));
+        }
     }
 
     #[tokio::test]
