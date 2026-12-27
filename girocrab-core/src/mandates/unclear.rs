@@ -1,5 +1,6 @@
 //! Collections of which nobody knows whether the bank accepted them: the connection dropped after
-//! sending, or the bank executed them and the vault could not store it.
+//! sending, the bank executed them and the vault could not store it, or they are in an imported file
+//! that is not due yet.
 //!
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>` =
@@ -74,6 +75,19 @@ fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()>
     m.due = m.due.max(due);
     write(db, mandate_id, &m)?;
     forget_sending(db, mandate_id)
+}
+
+/// The mandate is in an imported file due on `due`, unless that collection is known to be certain.
+pub(super) fn mark_imported(db: &Connection, mandate_id: i64, due: &str) -> CoreResult<()> {
+    let certain: bool = db.query_row(
+        "SELECT COALESCE(last_collected >= ?2, 0) FROM main.mandates WHERE id = ?1",
+        params![mandate_id, due],
+        |r| r.get(0),
+    )?;
+    if certain {
+        return Ok(());
+    }
+    mark_unclear(db, mandate_id, due.into())
 }
 
 fn forget_sending(db: &Connection, mandate_id: i64) -> CoreResult<()> {

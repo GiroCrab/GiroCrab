@@ -4,6 +4,7 @@
 
 use crate::connectors::fints::pain008::{SequenceType, parse_pain008, validate_creditor_id};
 use crate::connectors::fints::sepa::validate_creditor_iban_matches;
+use crate::dates::{iso, parse_iso, today_iso};
 use crate::error::CoreError;
 use crate::i18n::tr;
 use crate::iban::normalize_iban;
@@ -17,7 +18,8 @@ impl Vault {
     /// account `account_id` (a known reference updates that mandate). The file's
     /// creditor IBAN must be the account's. A creditor ID the account lacks is
     /// taken from the file. `RCUR`/`FNAL` entries count as already collected
-    /// once, so their next collection is again a follow-up.
+    /// once, so their next collection is again a follow-up. Nobody knows whether
+    /// the bank already has a file that is not due yet: its collections are unclear.
     pub fn import_pain008(
         &self,
         account_id: i64,
@@ -63,6 +65,9 @@ impl Vault {
                 "B2B" => MandateScheme::B2b,
                 _ => MandateScheme::Core,
             };
+            let due = parse_iso(&block.collection_date).map(iso);
+            let past = due.clone().filter(|d| *d < today_iso());
+            let open = due.filter(|_| past.is_none());
             for (i, c) in block.collections.iter().enumerate() {
                 let line = format!("{}.{}", n + 1, i + 1);
                 let reference = c.mandate_id.trim().to_string();
@@ -91,8 +96,11 @@ impl Vault {
                             tx.execute(
                                 "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
                                    AND (last_collected IS NULL OR last_collected < ?2)",
-                                rusqlite::params![id, input.signed_date],
+                                rusqlite::params![id, past.as_ref().unwrap_or(&input.signed_date)],
                             )?;
+                        }
+                        if let Some(due) = &open {
+                            super::unclear::mark_imported(&tx, id, due)?;
                         }
                         if existing.is_some() {
                             result.updated += 1;
