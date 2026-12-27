@@ -19,6 +19,8 @@ pub(crate) const UNCLEAR_STATUS: &str = "(Status unklar)";
 pub(crate) struct DebitSubmission {
     pub job: DebitJob,
     pub mandate_ids: Vec<i64>,
+    /// What was known of these mandates when the order was started.
+    pub known: std::collections::HashMap<i64, crate::mandates::CollectionStatus>,
 }
 
 /// What the session sends to the bank.
