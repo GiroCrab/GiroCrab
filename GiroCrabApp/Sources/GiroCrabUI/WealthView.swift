@@ -362,6 +362,8 @@ struct WealthView: View {
     @Environment(\.chartAreaFits) private var chartAreaFits
     private var showsDiagrams: Bool { !diagramHidden && chartAreaFits }
     @State private var history: [DailyBalance] = []
+    /// The accounts `history` belongs to: another owner drops it at once.
+    @State private var historyLoadedFor: [Int64] = []
     /// The Gesamtverlauf of "Alles" and the Sachwerte history of its tab (`Vault.wealthHistory`, `assetItemsHistory`).
     /// nil until the first load ends (a spinner, not "Keine Daten").
     @State private var wealthHistory: [WealthHistoryPoint]?
@@ -2075,6 +2077,8 @@ struct WealthView: View {
                         selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
                         onEscape: hasSelection ? { resetSnapshot() } : nil
                     )
+                    // also covers the chart's accessibility value, which holds balances
+                    .sensitive(.amounts)
                 }
             }
             .frame(height: historyChartHeight)
@@ -2196,6 +2200,7 @@ struct WealthView: View {
     }
 
     private func loadHistory(_ ids: [Int64]) async {
+        if historyLoadedFor != ids { history = []; historyLoadedFor = ids }
         guard !ids.isEmpty else { history = []; return }
         let days = UInt32(historyDays)
         let loaded = try? await model.vaultOffMain { vault in try vault.balanceHistoryAggregate(accountIds: ids, days: days) }
