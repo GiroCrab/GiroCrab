@@ -170,8 +170,6 @@ pub struct EnableBankingConnector {
     aspsp_default: String,
     country_setting: &'static str,
     country_default: String,
-    /// [`API`]; tests put a local server here.
-    api: String,
     client: Option<reqwest::Client>,
     jwt: String,
     expected_state: String,
@@ -723,20 +721,6 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
     out
 }
 
-/// Whether [`map_transaction`] finds a date in every posted booking. One without is stored
-/// under the day of the fetch, so with a known start each fetch could add it again (#4051).
-fn all_dated(items: &[Value]) -> bool {
-    items
-        .iter()
-        .filter(|t| !matches!(t["status"].as_str(), Some("PDNG" | "HOLD")))
-        .all(|t| {
-            ["booking_date", "transaction_date", "value_date"]
-                .iter()
-                .find_map(|k| t[*k].as_str())
-                .is_some_and(|d| crate::dates::parse_iso(d).is_some())
-        })
-}
-
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
 /// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
 fn is_placeholder_ref(r: &str) -> bool {
@@ -854,7 +838,6 @@ impl EnableBankingConnector {
             aspsp_default: aspsp_default.to_string(),
             country_setting,
             country_default: "DE".to_string(),
-            api: API.to_string(),
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
@@ -871,7 +854,6 @@ impl EnableBankingConnector {
             aspsp_default: aspsp.to_string(),
             country_setting: "",
             country_default: country.to_uppercase(),
-            api: API.to_string(),
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
@@ -1017,7 +999,7 @@ impl EnableBankingConnector {
     ) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
         let mut req = client
-            .request(method, format!("{}{path}", self.api))
+            .request(method, format!("{API}{path}"))
             .bearer_auth(&self.jwt)
             .header("Accept", "application/json");
         if let Some(b) = body {
@@ -1162,7 +1144,7 @@ impl EnableBankingConnector {
             balance_date: ref_date.unwrap_or_else(super::today),
         });
         out.transactions.extend(txs);
-        if from_since && all_dated(&items) {
+        if from_since {
             out.bookings_since.insert(acc.ext_ref.clone(), since);
         }
         // a page without a list does not show an account without bookings (#3342)
@@ -2464,63 +2446,116 @@ mod tests {
 
     use super::*;
 
-    /// The start recorded for `store_fetch` is the one the bank was asked for (#4051), and
-    /// none where it is not known.
+    /// `https://api.enablebanking.com` on this machine, for a client that skips the certificate
+    /// check: `answer` gets the request and returns status and JSON. Nothing leaves the machine.
+    fn local_api(
+        answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> reqwest::Client {
+        use rustls::crypto::{CryptoProvider, aws_lc_rs};
+        use rustls::sign::{CertifiedKey, Signer, SigningKey};
+        use rustls::{ServerConfig, SignatureAlgorithm, SignatureScheme};
+        use std::io::{Read as _, Write as _};
+        use std::sync::Arc;
+
+        /// Signs nothing, so the repository needs no private key.
+        #[derive(Debug)]
+        struct NoKey;
+        impl SigningKey for NoKey {
+            fn choose_scheme(&self, _: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+                Some(Box::new(NoKey))
+            }
+            fn algorithm(&self) -> SignatureAlgorithm {
+                SignatureAlgorithm::ECDSA
+            }
+        }
+        impl Signer for NoKey {
+            fn sign(&self, _: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+                Ok(vec![0])
+            }
+            fn scheme(&self) -> SignatureScheme {
+                SignatureScheme::ECDSA_NISTP256_SHA256
+            }
+        }
+        #[derive(Debug)]
+        struct NoCert;
+        impl rustls::server::ResolvesServerCert for NoCert {
+            fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+                Some(Arc::new(CertifiedKey::new(
+                    vec![vec![0].into()],
+                    Arc::new(NoKey),
+                )))
+            }
+        }
+
+        let provider: Arc<CryptoProvider> = Arc::new(aws_lc_rs::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(NoCert));
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(tls, stream);
+                let mut buf = [0u8; 8192];
+                let n = tls.read(&mut buf).unwrap_or(0);
+                let (status, body) = answer(&String::from_utf8_lossy(&buf[..n]));
+                let _ = write!(
+                    tls,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        reqwest::Client::builder()
+            .no_proxy()
+            .danger_accept_invalid_certs(true)
+            .resolve("api.enablebanking.com", addr)
+            .build()
+            .unwrap()
+    }
+
+    /// #4051, from the bank's answer to the stored bookings: a purchase and a refund are stored,
+    /// a later fetch lists only a second refund of the same amount under their reference. It is
+    /// another booking exactly when the fetch was known to start after the first one.
     #[tokio::test]
-    async fn the_start_asked_for_is_recorded_per_account() {
-        use std::io::Write as _;
-        let old = "2020-01-01";
-        let dated = r#"[{"entry_reference":"R","booking_date":"2026-04-02","transaction_amount":{"amount":"1"}}]"#;
-        let undated = r#"[{"entry_reference":"R","transaction_amount":{"amount":"1"}}]"#;
-        let hold =
-            r#"[{"entry_reference":"R","status":"PDNG","transaction_amount":{"amount":"1"}}]"#;
-        // (card, history read, longest refused, chosen start, items) -> start known
-        for (card, done, refused, bounded, items, known) in [
-            (false, true, false, None, dated, true),
-            (false, true, false, None, hold, true),
-            (false, true, false, None, undated, false),
-            (false, true, false, Some(old), dated, true),
-            (false, false, false, None, dated, false),
-            (false, false, true, None, dated, true),
-            (true, true, false, None, dated, true),
-            // a card entry without a date is not stored
-            (true, true, false, None, undated, true),
-            (true, true, false, Some(old), dated, true),
+    async fn an_equal_refund_listed_alone_is_stored_when_the_start_is_known() {
+        let ago = |n: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(n));
+        // (card, history read, `strategy=longest` refused, chosen start, stored bookings)
+        for (card, done, refused, chosen, expected) in [
+            (false, true, false, None, 3),
+            (false, false, true, None, 3),
+            (false, true, false, Some(300), 3),
+            (true, true, false, None, 3),
+            (true, true, false, Some(300), 3),
+            // asked for from before the first refund, or as far back as the bank likes
+            (false, true, false, Some(500), 2),
+            (true, true, false, Some(500), 2),
+            (false, false, false, None, 2),
         ] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let case = (card, done, refused, chosen);
+            let second = ago(5);
             let mut c = EnableBankingConnector::for_aspsp("Testbank", "DE");
-            c.api = format!("http://{}", listener.local_addr().unwrap());
-            c.client = Some(reqwest::Client::new());
-            let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
-            let log = asked.clone();
-            std::thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(mut s) = stream else { break };
-                    let mut buf = [0u8; 8192];
-                    let n = std::io::Read::read(&mut s, &mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let from = req
-                        .split_once("date_from=")
-                        .map(|(_, r)| r.chars().take(10).collect::<String>());
-                    if let Some(from) = from
-                        && !req.contains("transaction_status=PDNG")
-                    {
-                        *log.lock().unwrap() = Some(from);
-                    }
-                    let (status, body) = if req.contains("strategy=longest") && refused {
-                        ("400 Bad Request", "{}".to_string())
-                    } else if req.contains("/transactions") {
-                        ("200 OK", format!(r#"{{"transactions":{items}}}"#))
-                    } else {
-                        ("200 OK", "{}".to_string())
-                    };
-                    let _ = write!(
-                        s,
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+            c.client = Some(local_api(move |request| {
+                if request.contains("strategy=longest") && refused {
+                    ("400 Bad Request", "{}".into())
+                } else if request.contains("/transactions")
+                    && !request.contains("transaction_status=PDNG")
+                {
+                    let refund = format!(
+                        r#"{{"transactions":[{{"entry_reference":"R","booking_date":"{second}",
+                            "credit_debit_indicator":"CRDT","transaction_amount":{{"amount":"100","currency":"EUR"}}}}]}}"#
                     );
+                    ("200 OK", refund)
+                } else {
+                    ("200 OK", "{}".into())
                 }
-            });
+            }));
             c.st.accounts = vec![EbAccount {
                 uid: "u".into(),
                 ext_ref: "konto".into(),
@@ -2530,15 +2565,40 @@ mod tests {
                 ..Default::default()
             }];
             let ctx = ConnectContext {
-                since: "2026-04-01".into(),
-                bounded_history_from: bounded.map(str::to_owned),
+                since: ago(30),
+                bounded_history_from: chosen.map(ago),
                 ..Default::default()
             };
-            let out = c.fetch(&ctx).await.unwrap();
-            let asked = asked.lock().unwrap().clone().filter(|_| known);
-            assert_eq!(asked.is_some(), known);
-            let case = (card, done, refused, bounded, items);
-            assert_eq!(out.bookings_since.get("konto"), asked.as_ref(), "{case:?}");
+            let later = c.fetch(&ctx).await.unwrap();
+            assert_eq!(later.transactions.len(), 1, "{case:?}");
+
+            let dir = crate::test_support::TempDir::new("girocrab-equal-refund");
+            let path = dir.join("v.db").to_string_lossy().to_string();
+            let v = crate::vault::Vault::open(path, vec![6u8; 32]).unwrap();
+            let kind = crate::models::ConnectorKind::EnableBanking;
+            let conn = v
+                .add_bank_connection(kind, String::new(), "login".into())
+                .unwrap();
+            let first = [(420, -60_000), (400, 10_000)].map(|(days, cents)| RemoteTransaction {
+                account_ref: "konto".into(),
+                external_id: "R".into(),
+                booking_date: ago(days),
+                value_date: ago(days),
+                amount_cents: cents,
+                currency: "EUR".into(),
+                ..Default::default()
+            });
+            let earlier = FetchResult {
+                accounts: later.accounts.clone(),
+                transactions: first.to_vec(),
+                ..Default::default()
+            };
+            for data in [earlier, later] {
+                crate::connectors::store_fetch(&v, kind, conn, data).unwrap();
+            }
+            let sql = "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL";
+            let stored: i64 = v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(stored, expected, "{case:?}");
         }
     }
 

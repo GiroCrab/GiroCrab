@@ -38,9 +38,15 @@ fn same_currency(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// The day the bank last gave a stored booking (`t`), kept in `date_ms`: a corrected date
+/// does not change the stored one, by which another device recognises the booking.
+const LAST_DATE: &str = "CASE WHEN t.date_ms > 0 THEN date(t.date_ms / 1000, 'unixepoch')
+                              ELSE t.booking_date END";
+
 /// A stored row that shares a bank reference with the fetched bookings.
 struct StoredRow {
     id: String,
+    /// [`LAST_DATE`]
     date: String,
     cents: i64,
     currency: String,
@@ -56,17 +62,17 @@ fn stored_rows(
     account_ref: &str,
     base: &str,
 ) -> CoreResult<Vec<StoredRow>> {
-    let mut q = tx.prepare_cached(
+    let mut q = tx.prepare_cached(&format!(
         "SELECT t.booking_date, t.value_date, t.amount_cents,
-                t.currency, t.counterparty, t.purpose
+                t.currency, t.counterparty, t.purpose, {LAST_DATE}
            FROM transactions t JOIN accounts a ON a.id = t.account_id
-          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
-    )?;
+          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3"
+    ))?;
     let mut read = |id: &str| -> CoreResult<Option<StoredRow>> {
         Ok(q.query_row(params![connection_id, account_ref, id], |r| {
             Ok(StoredRow {
                 id: id.to_string(),
-                date: r.get(0)?,
+                date: r.get(6)?,
                 cents: r.get(2)?,
                 currency: r.get(3)?,
                 content: content_of(
@@ -179,11 +185,13 @@ pub(super) fn separate_reversals(
     let by_amount = |t: &RemoteTransaction| {
         kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
     };
-    // A row from before the first day asked for is not the booking listed now but another one
-    // of the same amount (#4051). Only for a reference known to name several bookings: a
-    // single one keeps its row, whatever date the bank moves it to. The limit: when the first
-    // of two equal refunds is the only stored row (purchase never fetched), the second one is
-    // still taken for it.
+    // A row the bank last dated before the first day asked for is not the booking listed now but
+    // another one of the same amount (#4051). Only for a reference known to name several
+    // bookings: a single one keeps its row, whatever date the bank moves it to.
+    // Limits: the later of two equal refunds is still taken for the first when that is the only
+    // stored row (purchase never fetched), when the start is not known, and when the bank lists
+    // less than it was asked for. A correction across the start that no fetch saw in time adds a
+    // row.
     let another = |r: &StoredRow, t: &RemoteTransaction| {
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)
@@ -263,6 +271,21 @@ pub(super) fn separate_reversals(
         };
         t.external_id = chosen.clone();
         taken.insert((t.account_ref.clone(), chosen));
+    }
+    // The start moves on with every fetch: without the bank's current date a corrected booking
+    // would later count as one from before it.
+    let mut remember = tx.prepare_cached(&format!(
+        "UPDATE transactions AS t SET date_ms = strftime('%s', ?4) * 1000
+          WHERE t.account_id = (SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2)
+            AND t.external_id = ?3 AND {LAST_DATE} <> ?4"
+    ))?;
+    for t in transactions.iter().filter(|t| by_amount(t)) {
+        remember.execute(params![
+            connection_id,
+            t.account_ref,
+            t.external_id,
+            t.booking_date
+        ])?;
     }
     Ok(())
 }

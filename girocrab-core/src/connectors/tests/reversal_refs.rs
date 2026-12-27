@@ -915,7 +915,8 @@ fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
     assert_eq!(dated(&v), ["03-10 -60000", "04-02 10000"]);
 }
 
-/// A reference with one stored booking: a moved date is no second one, two listed ones are.
+/// A reference with one stored booking: a moved date is no second one. Two listed ones are: the
+/// moved one and a new one, or two new ones when the stored one was last dated before the start.
 #[test]
 fn an_ordinary_booking_moved_across_the_start_stays_one() {
     for cents in [-10_000, 10_000] {
@@ -927,6 +928,11 @@ fn an_ordinary_booking_moved_across_the_start_stays_one() {
             assert_eq!(dated(&v), [format!("03-30 {cents} Notiz")], "{day}");
         }
         let two = vec![on("04-20", cents), on("04-21", cents)];
+        fetch_since(&v, conn, "2026-04-01", two.clone());
+        assert_eq!(dated(&v).len(), 2);
+
+        let (v, conn, _dir) = setup();
+        fetch_since(&v, conn, "2026-03-01", vec![on("03-30", cents)]);
         fetch_since(&v, conn, "2026-04-01", two);
         assert_eq!(dated(&v).len(), 3);
     }
@@ -984,6 +990,163 @@ fn devices_with_different_windows_keep_both_equal_refunds() {
     }
 }
 
+fn listed(bank: &[RemoteTransaction], start: &str) -> Vec<RemoteTransaction> {
+    let from = |b: &&RemoteTransaction| b.booking_date.as_str() >= start;
+    bank.iter().filter(from).cloned().collect()
+}
+
+/// Day `n` of the year 2026, from 0.
+fn day(n: i64) -> String {
+    crate::dates::iso(jiff::civil::date(2026, 1, 1) + crate::dates::days(n))
+}
+
+/// Dates booking `b` anew, as the bank does when it corrects it.
+fn redate(b: &mut RemoteTransaction, n: i64) {
+    b.booking_date = day(n);
+    b.value_date = day(n);
+}
+
+/// 60 daily fetches, each from ten days back. `bank` changes what the bank lists on a day.
+/// After each one there is one row per booking.
+fn fetch_daily(v: &Vault, conn: i64, mut bank: impl FnMut(i64, &mut Vec<RemoteTransaction>)) {
+    let mut all = Vec::new();
+    for today in 0..60 {
+        bank(today, &mut all);
+        let start = day(today - 10);
+        fetch_since(v, conn, &start, listed(&all, &start));
+        let mut expected: Vec<i64> = all.iter().map(|b| b.amount_cents).collect();
+        expected.sort();
+        assert_eq!(amounts(v), expected, "day {today}");
+    }
+}
+
+/// The start moves past the date a booking was first stored under while the bank still lists it
+/// under the corrected one.
+#[test]
+fn a_corrected_date_adds_no_booking_when_the_start_moves_past_the_old_one() {
+    for days in [1, 3, 7] {
+        let (v, conn, _dir) = setup();
+        fetch_daily(&v, conn, |today, bank| match today {
+            0 => bank.push(on("01-01", -60_000)),
+            5 => bank.push(on("01-06", 10_000)),
+            12 => redate(&mut bank[1], 5 + days),
+            _ => {}
+        });
+        // corrected before the refund makes the reference one of several bookings
+        let (v, conn, _dir) = setup();
+        fetch_daily(&v, conn, |today, bank| match today {
+            0 => bank.push(on("01-01", -60_000)),
+            7 => redate(&mut bank[0], days),
+            8 => bank.push(on("01-09", 10_000)),
+            _ => {}
+        });
+    }
+}
+
+/// A refund dated the day of the fetch each time, as one without any date is.
+#[test]
+fn a_refund_always_dated_today_stays_one_booking() {
+    let (v, conn, _dir) = setup();
+    fetch_daily(&v, conn, |today, bank| match today {
+        0 => bank.push(on("01-01", -60_000)),
+        5 => bank.push(on("01-06", 10_000)),
+        _ if today > 5 => redate(&mut bank[1], today),
+        _ => {}
+    });
+}
+
+/// A refund deleted for good stays away when the bank corrects its date.
+#[test]
+fn a_deleted_refund_stays_deleted_when_its_date_is_corrected() {
+    let (v, conn, _dir) = setup();
+    let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+    fetch_since(&v, conn, &day(0), bank.clone());
+    delete_amount(&v, 10_000);
+    redate(&mut bank[1], 8);
+    for today in 9..30 {
+        let start = day(today - 10);
+        fetch_since(&v, conn, &start, listed(&bank, &start));
+        assert_eq!(dated(&v), ["01-01 -60000"], "day {today}");
+    }
+}
+
+/// One device fetches daily, the other sees the corrected date later or never: neither gets a
+/// second row, whatever the order of fetches and merges.
+#[test]
+fn a_corrected_date_adds_no_booking_on_another_device() {
+    for late in [8, 9, 13, 17, 100] {
+        let (a, conn_a, _da) = setup();
+        let (b, conn_b, _db) = setup();
+        let mut bank = vec![on("01-01", -60_000), on("01-06", 10_000)];
+        fetch_since(&a, conn_a, &day(0), bank.clone());
+        fetch_since(&b, conn_b, &day(0), bank.clone());
+        redate(&mut bank[1], 8);
+        for today in 8..30 {
+            let start = day(today - 10);
+            fetch_since(&a, conn_a, &start, listed(&bank, &start));
+            if today % 4 == 0 {
+                for (into, from) in [(&a, &b), (&b, &a)] {
+                    into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                        .unwrap();
+                }
+            }
+            if today >= late {
+                fetch_since(&b, conn_b, &start, listed(&bank, &start));
+            }
+            for v in [&a, &b] {
+                assert_eq!(amounts(v), [-60_000, 10_000], "from {late}, day {today}");
+            }
+        }
+    }
+}
+
+/// Random daily fetches, the bank also correcting dates by one to three days: never more or
+/// fewer rows than bookings. Which of two equal refunds keeps which row is not checked: it can
+/// be the wrong one when a correction and a new refund arrive in one fetch.
+#[test]
+fn random_corrections_store_every_refund_once() {
+    for seed in 1..=12u64 {
+        let (v, conn, _dir) = setup();
+        let mut state = seed;
+        let mut below = move |n: i64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((state >> 33) % n as u64) as i64
+        };
+        let equal = seed % 3 != 0;
+        let mut bank = vec![on("01-01", -60_000)];
+        for today in 0..70 {
+            if below(8) == 0 {
+                let mut refund = on("01-01", 10_000 + if equal { 0 } else { today });
+                redate(&mut refund, today);
+                bank.push(refund);
+            }
+            let i = below(bank.len() as i64) as usize;
+            let days = crate::dates::days(1 + below(3));
+            let new = crate::dates::parse_iso(&bank[i].booking_date).unwrap() + days;
+            let new = crate::dates::iso(new);
+            match below(4) {
+                0 if bank[i].booking_date >= day(today - 8) && new <= day(today) => {
+                    bank[i].booking_date = new.clone();
+                    bank[i].value_date = new;
+                }
+                1 => bank[i].purpose.push('x'),
+                _ => {}
+            }
+            let start = day(if below(8) == 0 { -5 } else { today - 10 });
+            let mut listing = listed(&bank, &start);
+            if below(2) == 0 {
+                listing.reverse();
+            }
+            fetch_since(&v, conn, &start, listing);
+            let mut expected: Vec<i64> = bank.iter().map(|b| b.amount_cents).collect();
+            expected.sort();
+            assert_eq!(amounts(&v), expected, "seed {seed}, day {today}");
+        }
+    }
+}
+
 /// Random fetches against a model of the bank: of a purchase with refunds, stored is what was
 /// listed at least once; an ordinary booking whose date keeps moving stays one row.
 #[test]
@@ -997,9 +1160,7 @@ fn random_windows_store_every_listed_refund_once() {
                 .wrapping_add(1);
             (state >> 33) % n
         };
-        let day = |n: u64| {
-            crate::dates::iso(jiff::civil::date(2026, 1, 1) + crate::dates::days(n as i64))
-        };
+        let day = |n: u64| day(n as i64);
         let of = |reference: &str, cents: i64, date: u64, text: u64| {
             let mut b = booking(reference, cents);
             b.booking_date = day(date);
