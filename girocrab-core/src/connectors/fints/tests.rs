@@ -6026,6 +6026,64 @@ async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<
     (warns.0, warns.1, unclear(&v, "M-1"), cancelled)
 }
 
+/// From `begin_direct_debit` to the bank's "accepted": the order itself takes down what was unclear before.
+#[tokio::test]
+async fn a_debit_started_by_the_app_settles_what_was_unclear_before() {
+    use crate::connectors::TransferStep;
+    use crate::connectors::tests::direct_debit_unclear::{day, unclear, vault};
+    let (url, seen) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HISPA:3:1:3+J:DE89370400440532013000:COBADEFFXXX:0532013000::280:37040044'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'",
+    ]);
+    let (v, _dir) = vault();
+    let m = v.list_mandates(None).unwrap().remove(0);
+    let state = r#"{"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSPA": [1], "HKTAN": [6], "HKDME": [1]}, "tan_required": {}}"#;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET connector = 'fints:50010517', login_name = 'user', state_json = ?2
+             WHERE id = (SELECT connection_id FROM accounts WHERE id = ?1)",
+            rusqlite::params![m.account_id, state],
+        )
+        .unwrap();
+    for (key, value) in [
+        ("fints.url.50010517".into(), url),
+        ("fints.product_id".into(), "TESTPRODUCT".into()),
+        (
+            format!("mandate.unclear.{}", m.id),
+            format!("{} 1 open", day(20)),
+        ),
+    ] {
+        v.set_setting(key, value).unwrap();
+    }
+    assert_eq!(unclear(&v, &m.reference), Some(day(20)), "control");
+    let request = crate::mandates::DirectDebitRequest {
+        account_id: m.account_id,
+        items: vec![crate::mandates::CollectionItem {
+            mandate_id: m.id,
+            amount_cents: 1500,
+            purpose: String::new(),
+            last_collection: false,
+        }],
+        collection_date: day(10),
+        sequence: m.next_sequence.clone(),
+        b2b_confirmed: false,
+        batch_booking: true,
+    };
+    let session = v
+        .clone()
+        .begin_direct_debit(request, "12345".into(), false)
+        .unwrap();
+    let step = session.start().await;
+    let sent = seen.lock().unwrap().clone();
+    assert!(
+        matches!(step, Ok(TransferStep::Finished { .. })),
+        "{sent:?}: {step:?}"
+    );
+    assert_eq!(unclear(&v, &m.reference), None);
+}
+
 #[tokio::test]
 async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclear() {
     let day = crate::connectors::tests::direct_debit_unclear::day(10);

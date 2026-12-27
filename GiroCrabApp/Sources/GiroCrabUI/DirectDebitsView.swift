@@ -341,10 +341,12 @@ extension Mandate {
     }
 
     /// Why "Einzug vorbereiten" does not tick this mandate by itself, else nil: the bank has a collection that
-    /// is not due yet, or may have one (`unclearDue`; the core drops it once settled or past).
+    /// is not due yet, or may have one (`unclearDue`; the core drops it once settled or past), or it is a one-off
+    /// mandate that was collected: the core refuses to collect it again.
     var openCollectionHint: String? {
         if let due = unclearDue, due >= DateText.iso(Date()) { return String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(due)))") }
-        return pendingDueDate().map { String(localized: "bereits eingereicht, fällig am \(DateText.medium($0))") }
+        if let due = pendingDueDate() { return String(localized: "bereits eingereicht, fällig am \(DateText.medium(due))") }
+        return oneOff ? lastCollected.map { String(localized: "Einmalmandat, bereits eingezogen am \(DateText.medium($0))") } : nil
     }
 
     /// Whether the bank has, or may have, a collection that `known`, an earlier state of this mandate, does not show.
