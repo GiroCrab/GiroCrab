@@ -442,6 +442,20 @@ final class CloudSyncTests: XCTestCase {
         XCTAssertFalse(sync.isSyncing)
     }
 
+    #if os(macOS)
+    /// Turning the sync on looks for its folder in iCloud Drive and creates or moves it
+    /// there: never in a test run, where that is the developer's own data (#4117).
+    @MainActor
+    func test_enabling_sync_leaves_icloud_drive_alone() {
+        let sync = CloudSyncManager.shared
+        let wasEnabled = sync.isEnabled
+        let folder = sync.folderName
+        defer { sync.isEnabled = wasEnabled }
+        sync.isEnabled = true
+        XCTAssertEqual(sync.folderName, folder)
+    }
+    #endif
+
     /// Locked while the sync started by unlocking still runs: its continuation
     /// must not hand the released vault back to the automatic sync.
     @MainActor

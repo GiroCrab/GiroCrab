@@ -117,6 +117,8 @@ public final class CloudSyncManager {
 
     #if os(macOS)
     private var defaultMacICloudURL: URL? {
+        // `resolve` creates or migrates the folder: in a test run that is the developer's own (#4117).
+        guard !AppModel.runningUnitTests else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let cloudDocs = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
         guard FileManager.default.fileExists(atPath: cloudDocs.path) else { return nil }
