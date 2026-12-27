@@ -72,6 +72,19 @@ impl Sync {
         .unwrap()
     }
 
+    /// As if everything so far had been stored 100 s earlier.
+    fn wait(&self) {
+        let sql = "UPDATE transactions SET imported_unix = imported_unix - 100";
+        self.v.db().unwrap().execute(sql, []).unwrap();
+    }
+
+    fn merge(&self, other: &Self) {
+        let path = other._dir.join("copy.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        other.v.write_snapshot(path.clone()).unwrap();
+        self.v.merge_other_vault(path, vec![4u8; 32]).unwrap();
+    }
+
     /// A category no starter rule gives these bookings.
     fn chosen(&self) -> i64 {
         let db = self.v.db().unwrap();
@@ -358,6 +371,7 @@ fn a_booking_stored_before_the_hold_takes_nothing() {
     for day in ["2026-05-16", "2026-05-18", "2026-05-19"] {
         let s = Sync::enable_banking();
         s.fetch(vec![booking("R", day, -12_00)]);
+        s.wait();
         s.fetch(vec![booking("R", day, -12_00), eb("R", -50_00)]);
         s.categorise("pending-hold-eb-R", "Hotel");
         s.fetch(vec![booking("R", day, -12_00)]);
@@ -379,6 +393,52 @@ fn a_booking_listed_beside_its_hold_takes_over_when_the_hold_goes() {
         s.fetch(vec![posted(), booking("T", "2026-05-19", -50_00)]);
         assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()), "{day}");
         assert_eq!(s.entries("T").1, "", "{day}");
+    }
+}
+
+/// A merge gives the rows new ids, in the order of their bank ids: `R1` before the hold, `z1` after it.
+#[test]
+fn what_a_merge_brought_does_not_change_which_booking_takes_over() {
+    for reference in ["R1", "z1"] {
+        let hold_id = format!("pending-hold-eb-{reference}");
+        let posted = || booking(reference, "2026-05-19", -50_00);
+        let other = || booking("T", "2026-05-20", -50_00);
+
+        // the phone knows the booking before it hears of the hold and its note
+        let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+        mac.fetch(vec![eb(reference, -50_00)]);
+        mac.wait();
+        mac.categorise(&hold_id, "Hotel");
+        phone.fetch(vec![posted()]);
+        phone.merge(&mac);
+        phone.fetch(vec![posted(), other()]);
+        mac.merge(&phone);
+        mac.fetch(vec![posted(), other()]);
+        // a new device gets both at once
+        let (old, new) = (Sync::enable_banking(), Sync::enable_banking());
+        old.fetch(vec![eb(reference, -50_00)]);
+        old.wait();
+        old.categorise(&hold_id, "Hotel");
+        old.fetch(vec![eb(reference, -50_00), posted()]);
+        new.merge(&old);
+        new.fetch(vec![posted(), other()]);
+        for (s, device) in [(&mac, "mac"), (&phone, "phone"), (&new, "new")] {
+            let label = format!("{reference}, {device}");
+            assert_eq!(s.entries(reference).1, "Hotel", "{label}");
+            assert!(s.entries(reference).0.is_some(), "{label}");
+            assert_eq!(s.entries("T"), (None, String::new()), "{label}");
+        }
+
+        // an earlier payment under the same reference
+        let (old, new) = (Sync::enable_banking(), Sync::enable_banking());
+        let earlier = || booking(reference, "2026-05-18", -12_00);
+        old.fetch(vec![earlier()]);
+        old.wait();
+        old.fetch(vec![earlier(), eb(reference, -50_00)]);
+        old.categorise(&hold_id, "Hotel");
+        new.merge(&old);
+        new.fetch(vec![earlier()]);
+        assert_eq!(new.entries(reference), (None, String::new()), "{reference}");
     }
 }
 

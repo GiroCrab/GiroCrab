@@ -5037,7 +5037,7 @@ fn take_over_hold_entries(
 
 /// The booking with the bank reference of a hold, in the same direction and at most a week
 /// older than the hold. A booking stored before the hold is another payment (banks reuse references),
-/// unless this fetch gave it the id. `None` when the id holds no reference of the bank or several holds
+/// unless this fetch gave it the id. The row id does not tell: a vault merge gives out new ones. `None` when the id holds no reference of the bank or several holds
 /// or bookings share it.
 fn booking_of_hold(
     tx: &rusqlite::Connection,
@@ -5061,7 +5061,7 @@ fn booking_of_hold(
     // `separate_reversals`
     Ok(tx
         .prepare_cached(
-            "SELECT b.id FROM transactions h JOIN transactions b
+            "SELECT b.id, b.imported_unix < h.imported_unix FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
               WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= date(h.booking_date, '-7 days')
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
@@ -5071,9 +5071,12 @@ fn booking_of_hold(
                        AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
                          OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
         )?
-        .query_row(params![hold, reference, id], |r| r.get(0))
+        .query_row(params![hold, reference, id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .optional()?
-        .filter(|booking| *booking > hold || inserted.contains(booking)))
+        .filter(|(booking, before): &(i64, bool)| !before || inserted.contains(booking))
+        .map(|(booking, _)| booking))
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
