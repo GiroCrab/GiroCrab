@@ -350,6 +350,11 @@ fn an_import_does_not_touch_what_is_known_for_certain() {
         after_import("RCUR", &[Some(5), Some(5)], Some(5)),
         ["RCUR", "5", "-"]
     );
+    // the file of one before the last
+    assert_eq!(
+        after_import("RCUR", &[Some(5), Some(5)], Some(9)),
+        ["RCUR", "9", "-"]
+    );
     // the file of the next one
     assert_eq!(
         after_import("RCUR", &[Some(5), Some(9)], Some(5)),
