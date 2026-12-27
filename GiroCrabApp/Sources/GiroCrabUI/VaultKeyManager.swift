@@ -429,7 +429,7 @@ public final class VaultKeyManager: @unchecked Sendable {
 
     #if os(macOS)
     /// Puts the key on `pasteboard` under [`keyPasteboardType`] only, marked
-    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s.
+    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s or on quitting.
     /// Not `TransientType`: that would keep it off Universal Clipboard.
     /// False when the pasteboard did not take it; nothing of the key stays there then.
     @discardableResult
@@ -443,7 +443,13 @@ public final class VaultKeyManager: @unchecked Sendable {
             return false
         }
         let count = pb.changeCount
+        // the timer below dies with the app: quitting earlier removes the key as well
+        nonisolated(unsafe) let board = pb // the notification arrives on the main thread
+        let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            if board.changeCount == count { board.clearContents() }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + keyClipboardLifetime) {
+            NotificationCenter.default.removeObserver(quit)
             if pb.changeCount == count { pb.clearContents() }
         }
         return true

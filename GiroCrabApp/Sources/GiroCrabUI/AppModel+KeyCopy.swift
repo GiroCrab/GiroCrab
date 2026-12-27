@@ -19,6 +19,7 @@ extension AppModel {
             let key = try await exportVaultKey()
             guard !Task.isCancelled, isCurrent(pin), canCopyVaultKey else { return nil }
             guard putVaultKeyOnClipboard(key) else {
+                vaultKeyCopiedUntil = nil // an earlier copy is gone from the clipboard as well
                 return String(localized: "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal.")
             }
             vaultKeyCopiedUntil = Date().addingTimeInterval(VaultKeyManager.keyClipboardLifetime)

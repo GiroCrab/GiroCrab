@@ -65,6 +65,20 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertFalse(model.isCopyingVaultKey)
     }
 
+    /// A refused copy empties the clipboard, a cancelled prompt leaves the earlier key there.
+    func testCountdownEndsWithARefusedCopyOnly() async {
+        let model = makeModel()
+        _ = await model.copyVaultKey()
+        model.exportVaultKey = { throw VaultKeyManager.KeyError.cancelled }
+        _ = await model.copyVaultKey()
+        XCTAssertNotNil(model.vaultKeyCopiedUntil)
+
+        model.exportVaultKey = { [key] in key }
+        model.putVaultKeyOnClipboard = { _ in false }
+        _ = await model.copyVaultKey()
+        XCTAssertNil(model.vaultKeyCopiedUntil)
+    }
+
     func testDemoAndLockedVaultNeverExport() async {
         let demo = makeModel("--demo-seed")
         _ = await demo.copyVaultKey()
