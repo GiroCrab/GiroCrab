@@ -149,7 +149,7 @@ impl TransferSession {
     ) -> CoreResult<TransferStep> {
         loop {
             match phase {
-                Err(e) => {
+                Err(mut e) => {
                     // A dropped connection after the order reached the bank:
                     // it may have been executed, so never report "failed".
                     let unknown = st.stage == Stage::Submitted
@@ -162,9 +162,17 @@ impl TransferSession {
                     // still a refusal (the run keeps its files), but the mandates remember it
                     if let OrderKind::Debit(d) = &st.order
                         && st.connector.refused_debit_may_be_open()
-                        && let Err(e) = self.vault.record_unclear_debit(d)
                     {
-                        eprintln!("transfer: unclear direct debit, not recorded: {e}");
+                        if let Err(e) = self.vault.record_unclear_debit(d) {
+                            eprintln!("transfer: unclear direct debit, not recorded: {e}");
+                        }
+                        // the run offers the file again: say it before the user submits it twice
+                        if let CoreError::Bank { message, .. } = &mut e {
+                            let hint = tr(
+                                "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor du ihn erneut einreichst.",
+                            );
+                            *message = format!("{}. {hint}", message.trim_end_matches('.'));
+                        }
                     }
                     st.stage = Stage::Closed;
                     return Err(e);
@@ -295,7 +303,8 @@ impl TransferSession {
             eprintln!("transfer: outcome unknown, not recorded: {e}");
             if matches!(st.order, OrderKind::Debit(_)) {
                 reason = format!(
-                    "{reason} {}",
+                    "{}. {}",
+                    reason.trim_end_matches('.'),
                     tr(
                         "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht."
                     )

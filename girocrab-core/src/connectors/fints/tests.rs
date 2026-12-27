@@ -5948,7 +5948,8 @@ fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
 }
 
 /// A direct debit handed to the mock bank over a whole session; `answer` is its reply to the order.
-/// Returns whether the refusal reached the caller and the due date the mandate remembers as unclear.
+/// Returns whether the refusal the caller hears warns of an accepted order, and the due date the
+/// mandate remembers as unclear.
 async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
     use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
     let (url, seen) = mock_bank(vec![
@@ -5971,10 +5972,10 @@ async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
     let step = session_with(&v, "M-1", &day(10), bank, ctx).start().await;
     let sent = seen.lock().unwrap().clone();
     assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
-    (
-        matches!(step, Err(CoreError::Bank { .. })),
-        unclear(&v, "M-1"),
-    )
+    let Err(CoreError::Bank { message, .. }) = step else {
+        panic!("not refused")
+    };
+    (message.contains("trotzdem angenommen"), unclear(&v, "M-1"))
 }
 
 #[tokio::test]
@@ -5984,5 +5985,5 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     let open = refused_debit("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'").await;
     assert_eq!(open, (true, Some(day)));
     let plain = refused_debit("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'").await;
-    assert_eq!(plain, (true, None));
+    assert_eq!(plain, (false, None));
 }
