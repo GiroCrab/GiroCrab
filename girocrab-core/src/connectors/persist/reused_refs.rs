@@ -8,6 +8,7 @@
 use rusqlite::{Connection, params};
 
 use super::*;
+use crate::connectors::fints::pain008::validate_creditor_id;
 
 /// The fields that tell two bookings under one reference apart. The purpose
 /// is compared as the switch between MT940 and camt compares it
@@ -155,22 +156,34 @@ impl StoredRow {
             && mine != whole
             && !mine.is_empty()
             && mine == first_word(whole)
-            && names_end_to_end(&self.purpose, whole)
+            && names_end_to_end(&self.purpose, t)
             && (squash(&self.counterparty) == squash(&t.counterparty)
                 || (!iban.is_empty() && iban == squash(&t.counterparty_iban)))
     }
 }
 
-/// The purpose holds `EREF: <whole>` as the import appends it: a word of its own, at the end or
-/// before the next reference, so "RE 100" is not found in "RE 1001" or "RE 100 1".
-fn names_end_to_end(purpose: &str, whole: &str) -> bool {
+/// The purpose ends in the references of `t` as the import appends them: `EREF:` with the whole
+/// end-to-end reference, then the mandate and creditor id the bank names. All of it has to
+/// match, as a reference may itself hold such a label. Not every bank names the creditor id;
+/// without it one with valid check digits counts.
+fn names_end_to_end(purpose: &str, t: &RemoteTransaction) -> bool {
     let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (purpose, tag) = (words(purpose), format!("EREF: {}", words(whole)));
-    purpose.match_indices(&tag).any(|(at, _)| {
-        let rest = &purpose[at + tag.len()..];
-        (at == 0 || purpose[..at].ends_with(' '))
-            && (rest.is_empty() || rest.starts_with(" MREF: ") || rest.starts_with(" CRED: "))
-    })
+    let purpose = format!(" {}", words(purpose));
+    let Some(rest) = purpose
+        .split_once(" EREF: ")
+        .and_then(|(_, refs)| refs.strip_prefix(&words(&t.end_to_end_id)))
+    else {
+        return false;
+    };
+    let (mandate, creditor) = (words(&t.mandate_id), words(&t.creditor_id));
+    let rest = match rest.strip_prefix(&format!(" MREF: {mandate}")) {
+        Some(after) if !mandate.is_empty() => after,
+        _ => rest,
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix(" CRED: ")
+            .is_some_and(|id| id == creditor || (creditor.is_empty() && validate_creditor_id(id)))
 }
 
 /// How a fetched booking fits the MoneyMoney row that took over its reference, smaller

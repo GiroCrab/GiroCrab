@@ -1411,15 +1411,17 @@ fn copy_beside_a_cut_end_to_end_reference_goes_with_the_next_fetch() {
 }
 
 /// The adopted row has the bank's day and text (the import only appends the references)
-/// and the end-to-end reference `stored`; a copy stands beside it. The live rows after
-/// the next fetch, and the copy's id.
-fn copy_beside_the_same_text(stored: &str) -> (Vec<(String, String)>, String) {
+/// and the end-to-end reference `stored`; a copy stands beside it. The bank names the mandate
+/// and `creditor`. The live rows after the next fetch, and the copy's id.
+fn copy_beside_the_same_text(stored: &str, creditor: &str) -> (Vec<(String, String)>, String) {
     let whole = "123/456/78901 EINKG2025";
     let (v, conn, mut bank) = adopted(
         "2026-11-05",
-        &format!("Abschlag Strom Vertrag 4711 EREF: {whole} MREF: M-1 CRED: C-1"),
+        &format!("Abschlag Strom Vertrag 4711 EREF: {whole} MREF: M-1 CRED: DE98ZZZ09999999999"),
     );
     bank.end_to_end_id = whole.into();
+    bank.mandate_id = "M-1".into();
+    bank.creditor_id = creditor.into();
     let copy = stored_copy(&v, &bank, "");
     for (e2e, id) in [(stored, "camt:REF0001"), (whole, copy.as_str())] {
         v.db()
@@ -1430,6 +1432,13 @@ fn copy_beside_the_same_text(stored: &str) -> (Vec<(String, String)>, String) {
             )
             .unwrap();
     }
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET mandate_id = 'M-1', creditor_id = ?1 WHERE external_id = ?2",
+            [creditor, copy.as_str()],
+        )
+        .unwrap();
     store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
     (live(&v), copy)
 }
@@ -1437,15 +1446,18 @@ fn copy_beside_the_same_text(stored: &str) -> (Vec<(String, String)>, String) {
 /// #4071: the repair also reaches a copy when day and text do not differ.
 #[test]
 fn copy_with_the_same_text_beside_a_cut_end_to_end_reference_goes() {
-    let (rows, _) = copy_beside_the_same_text("123/456/78901");
-    assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+    // not every bank names the creditor id
+    for creditor in ["DE98ZZZ09999999999", ""] {
+        let (rows, _) = copy_beside_the_same_text("123/456/78901", creditor);
+        assert_eq!(rows, [("camt:REF0001".into(), "Notiz".into())]);
+    }
 }
 
 /// With the whole reference on the adopted row no fetch stored a copy of it: the second
 /// row is a payment of its own.
 #[test]
 fn equal_payment_beside_a_whole_end_to_end_reference_stays() {
-    let (rows, second) = copy_beside_the_same_text("123/456/78901 EINKG2025");
+    let (rows, second) = copy_beside_the_same_text("123/456/78901 EINKG2025", "");
     assert_eq!(
         rows,
         [
@@ -1520,6 +1532,13 @@ fn reused_beside_a_cut_reference(
             )
             .unwrap();
     }
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET mandate_id = 'M-1' WHERE external_id = ?1",
+            [stored.as_str()],
+        )
+        .unwrap();
     if let Some(purpose) = edited_purpose {
         v.db()
             .unwrap()
@@ -1547,6 +1566,7 @@ fn reusing(who: &str, purpose: &str, e2e: &str) -> RemoteTransaction {
     t.external_id = "camt:REF0001".into();
     t.purpose = purpose.into();
     t.end_to_end_id = e2e.into();
+    t.mandate_id = "M-1".into();
     t
 }
 
@@ -1587,6 +1607,10 @@ fn payment_with_the_same_generic_first_word_stays() {
         ("RE 1001", "RE 100"),
         ("RE 100", "RE 1001"),
         ("RE 1001 XEREF: RE 1002", "RE 1002"),
+        // the reference may itself look like the references the import appends
+        ("RE 1001 EREF: RE 1002", "RE 1002"),
+        ("RE 1001 MREF: EXTRA", "RE 1001"),
+        ("RE 1001 CRED: EXTRA", "RE 1001"),
     ] {
         let other = reusing("Stadtwerke", "Abschlag Strom Vertrag 4711", theirs);
         let rows = reused_beside_a_cut_reference("RE", whole, None, std::slice::from_ref(&other));
