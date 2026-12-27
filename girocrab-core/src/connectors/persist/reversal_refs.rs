@@ -328,7 +328,8 @@ pub(super) fn remember_bank_dates(
 
 /// The bookings a listing is compared with ([`ConnectContext::stored_bookings`]), as far back as
 /// banks show them without an approval, oldest first. Soft-deleted ones too: the bank still lists
-/// them. Imported ones not: they do not show what the bank listed. The bank's day counts; the stored one, which has the index, can be older (a year at most).
+/// them. Imported ones not: they do not show what the bank listed. The bank's day counts; the
+/// stored one, which has the index, can be older (a year at most).
 pub(super) fn stored_bookings(
     db: &Connection,
     kind: ConnectorKind,

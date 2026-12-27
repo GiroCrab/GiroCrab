@@ -309,7 +309,7 @@ async fn a_refund_moved_back_is_not_taken_for_the_new_one() {
 }
 
 /// The bank also has a weekly payment from before the first one ever fetched, which an import holds
-/// under another name: only the new payment is stored. The bank may have moved the older one back.
+/// under another name: only the new payment is stored, or none if the bank corrected a date.
 #[tokio::test]
 async fn nothing_is_added_from_before_the_first_booking_fetched() {
     for moved in [false, true] {
@@ -325,13 +325,14 @@ async fn nothing_is_added_from_before_the_first_booking_fetched() {
             d.book(n, "R", REFUND);
         }
         if moved {
-            d.redate(60, 57);
+            d.redate(60, 76);
+        } else {
+            d.book(76, "R", REFUND);
         }
-        d.book(76, "R", REFUND);
+        // the four imported ones and `S65`
+        let rows = if moved { 6 } else { 7 };
         for requests in [2, 1, 1] {
-            assert_eq!((d.sync().await, d.rows()), (requests, 7), "{moved}");
-            let older = if moved { 57 } else { 60 };
-            assert_eq!(d.stored(), [(day(older), REFUND), (day(76), REFUND)]);
+            assert_eq!((d.sync().await, d.rows()), (requests, rows), "{moved}");
         }
     }
 }

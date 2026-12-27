@@ -1195,11 +1195,11 @@ impl EnableBankingConnector {
     ///
     /// The first listing stays as it is. Only the bookings equal to the stored one are added
     /// from before its start: the others there were not asked about, and one without a bank
-    /// reference would be stored twice if the bank changed its text or date since. From before the
-    /// first booking ever fetched only as many as are stored: the user chose a later start, or an
-    /// import holds the others. Without a
-    /// usable answer nothing is added, and `separate_reversals` decides by the days between the
-    /// two. Cards are listed from 180 days back and need no second look.
+    /// reference would be stored twice if the bank changed its text or date since. Nothing is added
+    /// from before the first booking ever fetched: the user chose that start, or an import holds
+    /// the older ones. Without a usable answer nothing is added at all, and `separate_reversals`
+    /// decides by the days between the two. Cards are listed from 180 days back and need no
+    /// second look.
     async fn let_the_bank_count(&self, ctx: &ConnectContext, out: &mut FetchResult) {
         for acc in &self.st.accounts {
             if kind_of(acc) == AccountKind::CreditCard {
@@ -1233,18 +1233,12 @@ impl EnableBankingConnector {
                 "enable_banking: listed again to count equal bookings, used={usable}"
             ));
             if usable {
-                again.retain(|t| t.booking_date < *since);
-                again.sort_by(|a, b| b.booking_date.cmp(&a.booking_date));
-                let mut equal: Vec<RemoteTransaction> = Vec::new();
-                for t in again {
-                    let known = open.iter().filter(|s| equal_bookings(s, &t)).count();
-                    let counted = equal.iter().filter(|e| equal_bookings(e, &t)).count();
-                    let fetched = t.booking_date >= stored[0].booking_date;
-                    if counted < known || (known > 0 && fetched) {
-                        equal.push(t);
-                    }
-                }
-                out.transactions.extend(equal);
+                let fetched = stored[0].booking_date.as_str()..since.as_str();
+                again.retain(|t| {
+                    fetched.contains(&t.booking_date.as_str())
+                        && open.iter().any(|s| equal_bookings(s, t))
+                });
+                out.transactions.extend(again);
                 if let Some(start) = out.bookings_since.insert(acc.ext_ref.clone(), from) {
                     out.relisted_before.insert(acc.ext_ref.clone(), start);
                 }
