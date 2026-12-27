@@ -328,7 +328,7 @@ pub(super) fn remember_bank_dates(
 
 /// The bookings a listing is compared with ([`ConnectContext::stored_bookings`]), as far back as
 /// banks show them without an approval, oldest first. Soft-deleted ones too: the bank still lists
-/// them. The bank's day counts; the stored one, which has the index, can be older (a year at most).
+/// them. Imported ones not: they do not show what the bank listed. The bank's day counts; the stored one, which has the index, can be older (a year at most).
 pub(super) fn stored_bookings(
     db: &Connection,
     kind: ConnectorKind,
@@ -347,6 +347,7 @@ pub(super) fn stored_bookings(
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE a.connection_id = ?1 AND t.booking_date >= date(?2, '-1 year')
             AND bank_day >= ?2 AND t.external_id NOT LIKE 'pending-%'
+            AND t.external_id NOT LIKE 'mm-%'
           ORDER BY bank_day",
     )?;
     let rows = q.query_map(params![connection_id, crate::dates::iso(oldest)], |r| {

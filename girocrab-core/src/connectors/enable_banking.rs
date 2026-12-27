@@ -741,14 +741,12 @@ fn count(list: &[&RemoteTransaction], t: &RemoteTransaction) -> usize {
 }
 
 /// The stored bookings from before `since` that a `listed` one may be, because more equal ones
-/// are listed on its day than stored, and the day to ask from: two weeks before the next older
-/// booking. That one shows whether the bank's answer reaches back that far, and the two weeks
-/// show a booking whose date the bank moved back. `stored`: oldest first.
+/// are listed on its day than stored.
 fn open_since<'a>(
     listed: &[&RemoteTransaction],
     stored: &[&'a RemoteTransaction],
     since: &str,
-) -> Option<(Vec<&'a RemoteTransaction>, String)> {
+) -> Vec<&'a RemoteTransaction> {
     let mut open = stored.to_vec();
     open.retain(|s| {
         s.booking_date.as_str() < since
@@ -756,12 +754,7 @@ fn open_since<'a>(
                 .iter()
                 .any(|t| equal_bookings(s, t) && count(listed, t) > count(stored, t))
     });
-    let oldest = &open.first()?.booking_date;
-    let last = stored.iter().rposition(|s| s.booking_date == *oldest)?;
-    let older = &stored[last.saturating_sub(1)].booking_date;
-    let from = crate::dates::parse_iso(older)? - crate::dates::days(14);
-    let quiet = crate::dates::today() - crate::dates::days(super::history::QUIET_MAX_DAYS);
-    Some((open, crate::dates::iso(from.max(quiet))))
+    open
 }
 
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
@@ -1194,7 +1187,7 @@ impl EnableBankingConnector {
         Ok((complete, records_day && every_list))
     }
 
-    /// Lists an account's bookings once more, from further back, when the first listing leaves
+    /// Lists an account's bookings of the last 90 days once more when the first listing leaves
     /// open what it shows (#4051): a booking has the reference and amount of a stored one from
     /// before the start, but another day. With both days listed the bank says whether that is a
     /// second booking or the stored one with a corrected date. Storing it settles the case, so
@@ -1202,7 +1195,9 @@ impl EnableBankingConnector {
     ///
     /// The first listing stays as it is. Only the bookings equal to the stored one are added
     /// from before its start: the others there were not asked about, and one without a bank
-    /// reference would be stored twice if the bank changed its text or date since. Without a
+    /// reference would be stored twice if the bank changed its text or date since. From before the
+    /// first booking ever fetched only as many as are stored: the user chose a later start, or an
+    /// import holds the others. Without a
     /// usable answer nothing is added, and `separate_reversals` decides by the days between the
     /// two. Cards are listed from 180 days back and need no second look.
     async fn let_the_bank_count(&self, ctx: &ConnectContext, out: &mut FetchResult) {
@@ -1215,9 +1210,12 @@ impl EnableBankingConnector {
             };
             let first = booked_of(&out.transactions, &acc.ext_ref);
             let stored = booked_of(&ctx.stored_bookings, &acc.ext_ref);
-            let Some((open, from)) = open_since(&first, &stored, since) else {
+            let open = open_since(&first, &stored, since);
+            let Some(oldest) = open.first() else {
                 continue;
             };
+            let quiet = crate::dates::days(super::history::QUIET_MAX_DAYS);
+            let from = crate::dates::iso(crate::dates::today() - quiet);
             let query = format!("date_from={from}");
             let again = self
                 .list_transactions(&acc.uid, &query, TX_MAX_PAGES)
@@ -1229,18 +1227,24 @@ impl EnableBankingConnector {
             // A bank may show less than it was asked for without saying so. The listing counts
             // only if it reaches back to the stored booking and lacks nothing of the first one.
             let booked = booked_of(&again, &acc.ext_ref);
-            let usable = booked
-                .iter()
-                .any(|t| t.booking_date <= open[0].booking_date)
+            let usable = booked.iter().any(|t| t.booking_date <= oldest.booking_date)
                 && first.iter().all(|t| count(&booked, t) >= count(&first, t));
             crate::depot_debug::log(&format!(
                 "enable_banking: listed again to count equal bookings, used={usable}"
             ));
             if usable {
-                again.retain(|t| {
-                    t.booking_date < *since && open.iter().any(|s| equal_bookings(s, t))
-                });
-                out.transactions.extend(again);
+                again.retain(|t| t.booking_date < *since);
+                again.sort_by(|a, b| b.booking_date.cmp(&a.booking_date));
+                let mut equal: Vec<RemoteTransaction> = Vec::new();
+                for t in again {
+                    let known = open.iter().filter(|s| equal_bookings(s, &t)).count();
+                    let counted = equal.iter().filter(|e| equal_bookings(e, &t)).count();
+                    let fetched = t.booking_date >= stored[0].booking_date;
+                    if counted < known || (known > 0 && fetched) {
+                        equal.push(t);
+                    }
+                }
+                out.transactions.extend(equal);
                 if let Some(start) = out.bookings_since.insert(acc.ext_ref.clone(), from) {
                     out.relisted_before.insert(acc.ext_ref.clone(), start);
                 }

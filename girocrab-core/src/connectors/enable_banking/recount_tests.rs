@@ -303,21 +303,37 @@ async fn a_refund_moved_back_is_not_taken_for_the_new_one() {
     d.book(29, "S", -500);
     d.book(30, "R", REFUND);
     d.next_start(42).await;
-    d.redate(30, 20);
+    d.redate(30, 4);
     d.book(45, "R", REFUND);
     d.settles("moved back").await;
 }
 
-/// The booking before the corrected refund is weeks older: only it shows that the answer reaches
-/// back far enough.
+/// The bank also has a weekly payment from before the first one ever fetched, which an import holds
+/// under another name: only the new payment is stored. The bank may have moved the older one back.
 #[tokio::test]
-async fn a_corrected_date_is_recognised_after_a_long_pause() {
-    let mut d = Device::new();
-    d.book(3, "R", PURCHASE);
-    d.book(30, "R", REFUND);
-    d.next_start(42).await;
-    d.redate(30, 45);
-    d.settles("long pause").await;
+async fn nothing_is_added_from_before_the_first_booking_fetched() {
+    for moved in [false, true] {
+        let mut d = Device::new();
+        d.book(60, "R", REFUND);
+        d.next_start(65).await;
+        let sql = "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                            amount_cents, currency, counterparty, purpose)
+                   SELECT id, 'mm-' || ?1, ?1, ?1, 10000, 'EUR', 'Anderer Name', ''
+                     FROM accounts WHERE external_ref = 'giro'";
+        for n in [32, 39, 46, 53] {
+            d.vault.db().unwrap().execute(sql, [day(n)]).unwrap();
+            d.book(n, "R", REFUND);
+        }
+        if moved {
+            d.redate(60, 57);
+        }
+        d.book(76, "R", REFUND);
+        for requests in [2, 1, 1] {
+            assert_eq!((d.sync().await, d.rows()), (requests, 7), "{moved}");
+            let older = if moved { 57 } else { 60 };
+            assert_eq!(d.stored(), [(day(older), REFUND), (day(76), REFUND)]);
+        }
+    }
 }
 
 /// A refund of more than 90 days ago is not asked about: the bank would not show it.
