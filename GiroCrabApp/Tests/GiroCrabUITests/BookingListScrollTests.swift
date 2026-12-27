@@ -144,6 +144,7 @@ final class BookingListScrollTests: XCTestCase {
     /// In a low list all tries once aimed at the same wrong place (#4026).
     func testCompactSelectionReturnsAfterResizeInALowWindow() async throws {
         for height in [674, 760] as [CGFloat] {
+            visibleIDs = [] // both demo vaults use the same booking ids
             try await checkCompactSelectionAfterResize(layoutHeight: height)
         }
     }
