@@ -5872,10 +5872,12 @@ class AppViewModel(
                 // mandates as unclear (as it does for a cancellation during an open approval),
                 // and never offer the same files again.
                 if (activeTransferKind == ActiveTransferKind.Debit) {
-                    withTimeoutOrNull(2_000) {
-                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }
+                    // Evaluate the answer: expiring a login approval asks the core to cancel a
+                    // session that never submitted an order, so `Cancelled` means nothing was sent.
+                    val cancellation = withTimeoutOrNull(2_000) {
+                        runCatching { withContext(Dispatchers.IO) { run.cancel() } }.getOrNull()
                     }
-                    throw DebitApprovalExpired()
+                    throw DebitApprovalExpired(cancellation)
                 }
                 val what = if (_state.value.transferIsStanding) "den Dauerauftrag" else "die Überweisung"
                 throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte $what neu starten.")
@@ -6577,7 +6579,13 @@ class AppViewModel(
                     transferDoneKind = null,
                 )
             }
-            if (vault != null) runWrite("Lastschriften laden", vault) { }
+            if (vault != null) {
+                reloadDebitMandates(
+                    vault,
+                    run.accountId.toString(),
+                    saveWarning = outcome.recordError != null,
+                )
+            }
             return null
         }
         run.remaining = remaining
@@ -6642,14 +6650,30 @@ class AppViewModel(
         if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
             _state.value.vaultState != VaultState.Own
         ) return
+        // Capture before closeTransfer(): the progress tells us which files went through.
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        val message = paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
+        val expectedUnclear = if (message.contains("Die Bank kann den Einzug trotzdem angenommen haben")) {
+            debitRun?.let { run ->
+                runCatching { LocalDate.parse(run.due) }.getOrNull()?.let { due ->
+                    due to run.items.map { it.mandateId }.toSet()
+                }
+            }
+        } else null
         val expired = e is DebitApprovalExpired
+        val cancelOutcome = (e as? DebitApprovalExpired)?.cancelOutcome
+        val nothingSent = expired && done == 0 && cancelOutcome is TransferCancel.Cancelled
+        val uncertain = expired && !nothingSent
+        val notice = if (uncertain) {
+            debitApprovalNotice(expired = true, outcome = cancelOutcome, done = done, total = total)
+        } else null
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        if (done > 0 || expired) builtCollection = null
+        if (done > 0 || uncertain) builtCollection = null
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
@@ -6657,30 +6681,44 @@ class AppViewModel(
                 debitProgress = null,
                 // An expired approval may have been accepted by the bank: do not reopen the form
                 // with the same files, and clear the draft so a rebuild starts from the mandates.
-                collectionOpen = !expired && done == 0,
-                collectionFiles = if (!expired && done == 0) it.collectionFiles else emptyList(),
-                collectionDue = if (!expired && done == 0) it.collectionDue else null,
-                collectionLines = if (expired) null else it.collectionLines,
-                collectionDraftDue = if (expired) null else it.collectionDraftDue,
-                collectionError = if (expired) {
-                    debitApprovalNotice(expired = true, outcome = null, done = done, total = total)
-                } else if (done == 0) {
-                    paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
-                } else null,
-                transferDone = when {
-                    expired -> debitApprovalNotice(expired = true, outcome = null, done = done, total = total)
-                    done > 0 ->
-                        "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
-                            "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
+                // Only a confirmed `Cancelled` at done == 0 means nothing was sent.
+                collectionOpen = !uncertain && done == 0,
+                collectionFiles = if (!uncertain && done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (!uncertain && done == 0) it.collectionDue else null,
+                collectionLines = if (uncertain) null else it.collectionLines,
+                collectionDraftDue = if (uncertain) null else it.collectionDraftDue,
+                collectionError = when {
+                    nothingSent -> "Die Freigabe des Einzugs ist abgelaufen; es wurde nichts gesendet."
+                    uncertain -> notice
+                    done == 0 -> message
                     else -> null
                 },
-                transferDoneSeq = it.transferDoneSeq + (if (expired) 1 else 0),
+                transferDone = when {
+                    uncertain -> notice
+                    done > 0 -> {
+                        val unsent = total - done
+                        val unsentText = when {
+                            unsent == 1 -> "Die letzte Datei wurde nicht gesendet."
+                            unsent > 1 -> "Die übrigen $unsent Dateien wurden nicht gesendet."
+                            else -> ""
+                        }
+                        "$done von $total Dateien wurden bereits eingereicht. $unsentText Grund: $message"
+                    }
+                    else -> null
+                },
+                transferDoneSeq = it.transferDoneSeq + (if (uncertain) 1 else 0),
                 transferDoneKind = null,
             )
         }
-        // The approval expiry made the core mark the mandates' unclearDue; reload so the sheet
-        // shows the reason instead of preselecting them.
-        if (done > 0 || expired) runWrite("Lastschriften laden", vault) { }
+        // Always reload: the core also sets `unclear_due` on some rejections, even when done == 0,
+        // so the mandates must not be preselected again on the next open (fzwo review #4080).
+        // If saving the marker or reloading failed, lock the account like `debitOutcomeUnknown`.
+        reloadDebitMandates(
+            vault,
+            accountId,
+            saveWarning = debitMarkerSaveFailed(message, cancelOutcomeReason(cancelOutcome)),
+            expectedUnclear = expectedUnclear,
+        )
     }
 
     /**
@@ -6696,14 +6734,17 @@ class AppViewModel(
         if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
             _state.value.vaultState != VaultState.Own
         ) return
+        // Capture before ++transferGeneration / closeTransfer(), which retire the run and clear
+        // its progress (Kodus review: AppViewModel.kt:6532).
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
         ++transferGeneration
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
         builtCollection = null
-        val progress = _state.value.debitProgress
-        val done = progress?.done ?: 0
-        val total = progress?.total ?: 0
         val notice = debitApprovalNotice(expired = false, outcome = outcome, done = done, total = total)
         _state.update {
             it.copy(
@@ -6721,8 +6762,61 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        runWrite("Lastschriften laden", vault) { }
+        reloadDebitMandates(vault, accountId, saveWarning = debitMarkerSaveFailed(cancelOutcomeReason(outcome)))
     }
+
+    /**
+     * Reloads the mandates after an uncertain debit. If the core could not save its `unclear_due`
+     * marker or the reload failed, the visible list may still preselect the mandates: lock the
+     * account like [debitOutcomeUnknown] and add its warning until the user confirms checking.
+     */
+    private suspend fun reloadDebitMandates(
+        vault: OwnVault,
+        accountId: String?,
+        saveWarning: Boolean = false,
+        expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
+    ) {
+        val outcome = runWrite("Lastschriften laden", vault) { }
+        val reloadFailed = outcome == WriteOutcome.Failed || outcome == WriteOutcome.WrittenStaleSnapshot
+        val markerLost = expectedUnclear != null && ownSnapshot?.let {
+            debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
+        } == true
+        if ((saveWarning || reloadFailed || markerLost) && accountId != null) {
+            _state.update {
+                it.copy(
+                    collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
+                    collectionError = listOfNotNull(
+                        it.collectionError,
+                        collectionUncertainMessage(),
+                    ).joinToString(" "),
+                )
+            }
+        }
+    }
+
+    /** On a refusal that may have been executed the core only logs a failed `unclear_due` save. */
+    private fun debitUnclearMarkerMissing(
+        snapshot: VaultSnapshot,
+        due: LocalDate,
+        mandateIds: Set<Long>,
+    ): Boolean {
+        if (due < LocalDate.now() || mandateIds.isEmpty()) return false
+        val affected = snapshot.mandates.filter { it.id.toLongOrNull() in mandateIds }
+        return affected.isNotEmpty() && affected.none {
+            it.unclearDue == due || (it.lastCollected != null && it.lastCollected!! >= due)
+        }
+    }
+
+    private fun cancelOutcomeReason(outcome: TransferCancel?): String? = when (outcome) {
+        is TransferCancel.Pending -> outcome.reason
+        is TransferCancel.Unknown -> outcome.reason
+        is TransferCancel.Failed -> outcome.reason
+        else -> null
+    }
+
+    /** The core appends this warning when `record_unclear_debit` failed (#4080 review point 4). */
+    private fun debitMarkerSaveFailed(vararg reasons: String?): Boolean =
+        reasons.any { it?.contains("konnte sich diesen Einzug nicht merken") == true }
 
     /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */
     private suspend fun abortDebitRun(vault: OwnVault?, generation: Int) {
@@ -6737,6 +6831,7 @@ class AppViewModel(
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -6758,7 +6853,7 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        if (done > 0) runWrite("Lastschriften laden", vault) { }
+        if (done > 0) reloadDebitMandates(vault, accountId)
     }
 
     private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
@@ -9692,9 +9787,15 @@ internal fun applyBatchCategoryOutcome(
  * order may still have been accepted, so `failDebitRun` must not tell the user to restart a
  * transfer or offer the same files again.
  */
-private class DebitApprovalExpired : IllegalStateException("Die Freigabe des Einzugs ist abgelaufen.")
+private class DebitApprovalExpired(
+    val cancelOutcome: TransferCancel?,
+) : IllegalStateException("Die Freigabe des Einzugs ist abgelaufen.")
 
-/** Notice for an expired or unconfirmed approval of a submitted direct debit (#4080). */
+/**
+ * Notice for an expired or unconfirmed approval of a submitted direct debit (#4080). Separates
+ * confirmed files, the submitted file whose status is unclear, and files never sent: expiry of
+ * file 2's approval does not mean "the remaining files were not sent".
+ */
 internal fun debitApprovalNotice(
     expired: Boolean,
     outcome: TransferCancel?,
@@ -9715,11 +9816,18 @@ internal fun debitApprovalNotice(
         is TransferCancel.Failed -> outcome.reason
         else -> null
     }?.trim()?.takeIf { it.isNotEmpty() && it !in head }
-    val partial = if (done > 0) {
-        "Die ersten $done von $total Dateien wurden bereits eingereicht; die übrigen Dateien " +
-            "dieses Einzugs wurden nicht gesendet."
-    } else null
+    val breakdown = buildList {
+        if (total > 0 && done > 0) add("$done von $total Dateien wurden bereits eingereicht.")
+        if (total > done) {
+            add("Datei ${done + 1} von $total wurde eingereicht, ihr Status ist unklar.")
+            val unsent = total - done - 1
+            when {
+                unsent == 1 -> add("Die letzte Datei wurde nicht gesendet.")
+                unsent > 1 -> add("Die übrigen $unsent Dateien wurden nicht gesendet.")
+            }
+        }
+    }
     val tail = if (outcome is TransferCancel.Failed) null
     else "Bitte im Online-Banking prüfen und den Einzug nicht erneut einreichen."
-    return listOfNotNull(head, reason, partial, tail).joinToString(" ")
+    return (listOfNotNull(head, reason) + breakdown + listOfNotNull(tail)).joinToString(" ")
 }

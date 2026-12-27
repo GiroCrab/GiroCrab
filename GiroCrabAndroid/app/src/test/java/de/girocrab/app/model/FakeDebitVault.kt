@@ -27,17 +27,19 @@ import uniffi.girocrab_core.Rule as CoreRule
 internal class FakeDebitVault(
     var current: VaultSnapshot,
     var buildResult: List<DebitFile> = emptyList(),
-    private val startStep: () -> TransferStep = {
+    private val startStep: (Int) -> TransferStep = {
         TransferStep.NeedsChallenge(
             TransferChallenge(ChallengeKind.PUSH, "Freigabe", "Bitte in der App freigeben", "pushTAN", null, null, 0, 1),
         )
     },
-    private val pollStep: () -> TransferStep = {
+    private val pollStep: (Int) -> TransferStep = {
         TransferStep.StillWaiting(
             TransferChallenge(ChallengeKind.PUSH, "Freigabe", "Bitte in der App freigeben", "pushTAN", null, null, 0, 1),
         )
     },
     var cancelOutcome: TransferCancel = TransferCancel.Cancelled,
+    var awaitsOrderApproval: Boolean = true,
+    var snapshotError: Exception? = null,
 ) : OwnVault {
 
     val debitBegins = mutableListOf<DirectDebitRequest>()
@@ -58,7 +60,7 @@ internal class FakeDebitVault(
     }
 
     override fun beginDirectDebit(request: DirectDebitRequest, secret: String, demo: Boolean): TransferRun =
-        ScriptedRun().also {
+        ScriptedRun(debitBegins.size).also {
             debitBegins += request
             lastRun = it
         }
@@ -71,20 +73,21 @@ internal class FakeDebitVault(
 
     override fun snapshot(): VaultSnapshot {
         reloads++
+        snapshotError?.let { throw it }
         return current
     }
 
-    inner class ScriptedRun : TransferRun {
+    inner class ScriptedRun(private val fileIndex: Int) : TransferRun {
         private var started = false
 
-        override fun awaitsOrderApproval(): Boolean = true
+        override fun awaitsOrderApproval(): Boolean = awaitsOrderApproval
         override suspend fun start(): TransferStep {
             started = true
-            return startStep()
+            return startStep(fileIndex)
         }
-        override suspend fun submitCode(code: String): TransferStep = pollStep()
-        override suspend fun poll(): TransferStep = pollStep()
-        override suspend fun confirmPayee(): TransferStep = pollStep()
+        override suspend fun submitCode(code: String): TransferStep = pollStep(fileIndex)
+        override suspend fun poll(): TransferStep = pollStep(fileIndex)
+        override suspend fun confirmPayee(): TransferStep = pollStep(fileIndex)
         override suspend fun cancel(): TransferCancel {
             cancels++
             return cancelOutcome
