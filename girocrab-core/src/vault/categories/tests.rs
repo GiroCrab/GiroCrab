@@ -131,31 +131,37 @@ fn uncategorized_filtered_amount_covers_unsplit_and_split_parts() {
 
     let dir = TempDir::new("uncategorized-amount");
     let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
-    let db = v.db().unwrap();
-    db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
-        .unwrap();
-    db.execute(
-        "INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A1', 'Konto')",
-        [],
-    )
-    .unwrap();
-    db.execute("INSERT INTO categories(name) VALUES ('Wohnen')", [])
-        .unwrap();
-    let category_id = db.last_insert_rowid();
-    let booking = |external: &str, date: &str, cents: i64, checked: i64| {
+    // Das MutexGuard von `v.db()` muss vor allen Vault-Methoden enden, sonst deadlockt
+    // `set_transaction_splits` beim erneuten `self.db()` (# CodeRabbit #4102 review).
+    let (category_id, split, tagged) = {
+        let db = v.db().unwrap();
+        db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+            .unwrap();
         db.execute(
-            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, checked, counterparty) \
-             VALUES (1, ?1, ?2, ?3, ?4, 'Laden')",
-            params![external, date, cents, checked],
+            "INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A1', 'Konto')",
+            [],
         )
         .unwrap();
-        db.last_insert_rowid()
+        db.execute("INSERT INTO categories(name) VALUES ('Wohnen')", [])
+            .unwrap();
+        let category_id = db.last_insert_rowid();
+        let booking = |external: &str, date: &str, cents: i64, checked: i64| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, checked, counterparty) \
+                 VALUES (1, ?1, ?2, ?3, ?4, 'Laden')",
+                params![external, date, cents, checked],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        booking("T1", "2026-01-10", -1_000, 0);
+        // Parent-Betrag muss exakt der Summe der Split-Teile (-700 + -300) entsprechen.
+        let split = booking("T2", "2026-01-12", -1_000, 0);
+        let tagged = booking("T3", "2026-01-15", -500, 0);
+        booking("T4", "2026-01-16", -400, 1);
+        booking("T5", "2026-01-17", 200, 0); // Einnahme, nicht im Expense-Scope
+        (category_id, split, tagged)
     };
-    booking("T1", "2026-01-10", -1_000, 0);
-    let split = booking("T2", "2026-01-12", -2_000, 0);
-    let tagged = booking("T3", "2026-01-15", -500, 0);
-    booking("T4", "2026-01-16", -400, 1);
-    booking("T5", "2026-01-17", 200, 0); // Einnahme, nicht im Expense-Scope
     v.set_transaction_splits(
         split,
         vec![

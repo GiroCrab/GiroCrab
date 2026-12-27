@@ -3212,7 +3212,12 @@ class AppViewModel(
                 // (fehlende Kategorie) benutzt werden (#4102 review): der Tag-Filter bleibt
                 // unabhängig über `tagIds` erhalten.
                 val tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList()
-                val uncategorized = if (filter.direction != Direction.Income) {
+                // „Ohne Kategorie“ nur ohne ausgewählte Kategorie abfragen; bei gewählter
+                // Kategorie würde das Aggregat sonst unabhängig von `coreStreamCategories`
+                // fremde unkategorisierte Beträge anhängen (# CodeRabbit #4102 review).
+                // Der unabhängige Tag-Filter bleibt über `tagIds` erhalten.
+                val includeUncategorized = filter.direction != Direction.Income && filter.categoryId == null
+                val uncategorized = if (includeUncategorized) {
                     abs(vault.uncategorizedFilteredAmount(
                         dateFrom = filter.from?.toString(),
                         dateTo = filter.to?.toString(),
@@ -3245,7 +3250,7 @@ class AppViewModel(
                         filter,
                     )
                 }
-                if (filter.direction != Direction.Income && uncategorized > 0) {
+                if (includeUncategorized && uncategorized > 0) {
                     // „Ohne Kategorie“ aus dem unterstützten Kern-Aggregat mit denselben
                     // Filtern wie die Auswertungsseite (#3189, #4102 review), nicht als
                     // Differenz zum Cashflow und nicht über eine nie gelieferte ID-0-Zeile.

@@ -210,7 +210,10 @@ class AppViewModelWriteTest {
             calls += call
             if (failOn != null && call.startsWith(failOn)) throw IllegalStateException("Schreibfehler im Test")
             stored = answer(call)
+            afterSuccessfulWrite?.invoke(call)
         }
+        /** Für Batches mit Teilfehlern: Kern-Aggregate nach einem gelungenen Write umschalten. */
+        var afterSuccessfulWrite: ((String) -> Unit)? = null
 
         override fun seedDemoData(): Int = 0
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
@@ -3653,6 +3656,10 @@ class AppViewModelWriteTest {
         }
         vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
         runBlocking { vm.streamTotalsLoad?.join() }
+        // initiale Reads verwerfen, damit die Assertion ausschließlich den Filter-Load prüft
+        // (# CodeRabbit #4102 review): die Log-Zeile von listCategoriesFilteredAmount
+        // enthält tagIds nicht, ein bloßes Suchen nach "[5]" wäre ein Blindflug.
+        vault.coreReadCalls.clear()
 
         // #4102 review: der unabhängige Tag-Filter bleibt über tagId erhalten, während
         // uncategorizedOnly nicht in den Tag-Filter untaggedOnly übersetzt wird.
@@ -3664,7 +3671,7 @@ class AppViewModelWriteTest {
         assertEquals(listOf(100L), totals.topCategories.map { it.amountCents })
         assertFalse(
             "bei uncategorizedOnly wird die Kategorieliste nicht abgefragt",
-            vault.coreReadCalls.any { it.startsWith("listCategoriesFilteredAmount(") && it.contains("[5]") },
+            vault.coreReadCalls.any { it.startsWith("listCategoriesFilteredAmount(") },
         )
         assertTrue(
             "der unabhängige Tag-Filter bleibt erhalten",
@@ -3673,6 +3680,40 @@ class AppViewModelWriteTest {
             },
         )
         assertFalse(vault.coreReadCalls.any { it.endsWith("untaggedOnly=true)") })
+    }
+
+    /** #4102 review: bei gewählter Kategorie darf „Ohne Kategorie“ nicht angehängt werden. */
+    @Test
+    fun categoryFilterSkipsTheUncategorizedCoreAggregate() {
+        val month = YearMonth.now()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        val entry = booking(id = "7", accountId = "1").copy(bookingDate = month.atDay(1), amountCents = -4_20)
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            analyticsCategories = listOf(coreCategory(3L, "Wohnen", -320L))
+            analyticsUncategorizedCents = -100L
+        }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
+        runBlocking { vm.streamTotalsLoad?.join() }
+        vault.coreReadCalls.clear()
+
+        vm.setFilter(BookingFilter(direction = Direction.Expense, categoryId = "3"))
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        val totals = vm.state.value.streamCoreTotals!!
+        assertEquals(listOf("3"), totals.topCategories.map { it.id })
+        assertEquals(listOf(320L), totals.topCategories.map { it.amountCents })
+        assertFalse(
+            "bei gewählter Kategorie wird das unkategorisierte Aggregat nicht abgefragt",
+            vault.coreReadCalls.any { it.startsWith("uncategorizedFilteredAmount(") },
+        )
+        assertTrue(
+            "die Kategorieliste wird weiterhin abgefragt",
+            vault.coreReadCalls.any { it.startsWith("listCategoriesFilteredAmount(") },
+        )
     }
 
     /** #3148: eine gescheiterte Kernabfrage lässt die Summen „fehlen“, nie eine Rohsumme. */
@@ -3759,11 +3800,19 @@ class AppViewModelWriteTest {
             analyticsCategories = listOf(coreCategory(3L, "Wohnen", -320L))
             analyticsUncategorizedCents = -100L
             failCategoryWriteOn = 8L
+            // Sobald der erste Write des Batches gelungen ist, ändert sich das
+            // Kategorie-Aggregat im Kern: -420 statt -320 für „Wohnen“, kein
+            // unkategorisierter Rest mehr (# CodeRabbit #4102 review).
+            afterSuccessfulWrite = { call ->
+                if (call.startsWith("setTransactionCategory(7, 3)")) {
+                    analyticsCategories = listOf(coreCategory(3L, "Wohnen", -420L))
+                    analyticsUncategorizedCents = 0L
+                }
+            }
         }
         vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(first, second)), vault)
         runBlocking { vm.streamTotalsLoad?.join() }
         assertEquals(FlowTotals(0L, 420L), vm.state.value.streamCoreTotals!!.monthlyFlows[month])
-        val readsBefore = vault.coreReadCalls.size
 
         vm.setCategoryForBookings(listOf("7", "8"), "3")
         await(vm)
@@ -3773,12 +3822,11 @@ class AppViewModelWriteTest {
         assertNotNull("der ursprüngliche Schreibfehler bleibt sichtbar", vm.state.value.error)
         assertTrue(vm.state.value.error!!.contains("Schreibfehler im Test"))
         assertTrue("der Snapshot mit dem erfolgreichen Write wurde übernommen", vm.state.value.data.bookings.any { it.id == "7" && it.categoryId == "3" })
-        assertTrue("die Stream-Summen wurden nach dem Teilfehler neu geladen", vault.coreReadCalls.size > readsBefore)
-        vault.analyticsCashflow = listOf(
-            CorePeriodCashflow(key = month.toString(), incomeCents = 0L, expenseCents = 320L),
-        )
-        vm.reloadStreamTotals()
-        runBlocking { vm.streamTotalsLoad?.join() }
-        assertEquals(FlowTotals(0L, 320L), vm.state.value.streamCoreTotals!!.monthlyFlows[month])
+        // Der automatische Refresh nach dem Teilfehler muss die neuen Kategorie-Summen
+        // enthalten — ohne explizites reloadStreamTotals() (# CodeRabbit #4102 review).
+        val totals = vm.state.value.streamCoreTotals!!
+        assertEquals(FlowTotals(0L, 420L), totals.monthlyFlows[month])
+        assertEquals(listOf("3"), totals.topCategories.map { it.id })
+        assertEquals(listOf(420L), totals.topCategories.map { it.amountCents })
     }
 }
