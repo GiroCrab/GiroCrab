@@ -190,15 +190,20 @@ pub(crate) fn clean_needles(needles: &[String]) -> CoreResult<Vec<String>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for needle in needles {
-        let needle = without_sepa_uber_boilerplate(normalise_words(needle).trim());
+        let normalised = normalise_words(needle);
+        let needle = normalised.trim();
         if needle.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             continue;
         }
+        // Check the entered length, not the expanded one: rewriting the SEPA
+        // boilerplate adds a character per "uber"/"über" and must not reject an
+        // otherwise valid 60-character search word (#4058).
         if needle.chars().count() > MAX_NEEDLE {
             return Err(CoreError::invalid(tr(
                 "Ein Suchwort ist länger als 60 Zeichen.",
             )));
         }
+        let needle = without_sepa_uber_boilerplate(needle);
         if seen.insert(needle.clone()) {
             out.push(needle);
         }

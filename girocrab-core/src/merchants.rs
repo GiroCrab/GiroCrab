@@ -1602,15 +1602,24 @@ struct Texts {
     wctx: String,
 }
 
-/// German „Zahlung über Lastschrift“ is written without the umlaut in SEPA
-/// direct debits (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`).
-/// Spelling that boilerplate as `ueber` before matching keeps the bundled
-/// `"uber "` needle and a user's own `uber` merchant from claiming a payment
-/// service's standard wording (#4053). Raw bookings keep their original text;
-/// only the texts used for matching are normalised here.
+/// German „Zahlung über Lastschrift“ appears both with the umlaut
+/// (`ZAHLUNG ÜBER LASTSCHRIFT`) and without it in SEPA direct debits
+/// (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`). Canonicalising that
+/// boilerplate to `ueber` before matching keeps the bundled `"uber "` needle
+/// and a user's own `uber` merchant from claiming a payment service's standard
+/// wording (#4053), while a custom search word naming the boilerplate still
+/// matches (#4053, #4058). Standalone `uber`/`über` is left untouched. Raw
+/// bookings keep their original text; only the texts used for matching are
+/// normalised here.
 pub(crate) fn without_sepa_uber_boilerplate(s: &str) -> String {
-    s.replace("zahlung uber lastschrift", "zahlung ueber lastschrift")
+    if !s.contains("lastschrift") {
+        return s.to_string();
+    }
+    s.replace("zahlung über lastschrift", "zahlung ueber lastschrift")
+        .replace("zahlung uber lastschrift", "zahlung ueber lastschrift")
+        .replace("zahlungüberlastschrift", "zahlungueberlastschrift")
         .replace("zahlunguberlastschrift", "zahlungueberlastschrift")
+        .replace("überlastschrift", "ueberlastschrift")
         .replace("uberlastschrift", "ueberlastschrift")
 }
 
@@ -2332,24 +2341,41 @@ mod tests {
 
     #[test]
     fn sepa_zahlung_ueber_lastschrift_never_matches_uber_brand() {
-        // #4053: the German SEPA boilerplate "Zahlung über Lastschrift" is written
-        // without the umlaut ("UBER"). With a space it matched the bundled
-        // "uber " needle, and a custom "uber" merchant matched both spellings.
-        // All strings here are invented examples.
+        // #4053: the German SEPA boilerplate "Zahlung über Lastschrift" appears
+        // with and without the umlaut ("UBER" / "ÜBER"). With a space the ASCII
+        // spelling matched the bundled "uber " needle, and a custom "uber"
+        // merchant matched both spellings. All strings here are invented examples.
         let cp = "PayPal Test S.a.r.l.";
+        let uber = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
         for purpose in [
             "12345/.PAYPAL-ZAHLUNG UBER LASTSCHRIFT an example-issuing.paypal.com",
             "12345/.PAYPAL-ZAHLUNGUBERLASTSCHRIFT an example-issuing.paypal.com",
             "12345/.PAYPAL-ZAHLUNG ÜBER LASTSCHRIFT an example-issuing.paypal.com",
+            "12345/.PAYPAL-ZAHLUNGÜBERLASTSCHRIFT an example-issuing.paypal.com",
             "ZAHLUNG UBER LASTSCHRIFT",
+            "ZAHLUNG ÜBER LASTSCHRIFT",
+            "ZAHLUNGUBERLASTSCHRIFT",
+            "ZAHLUNGÜBERLASTSCHRIFT",
         ] {
             let m = resolve_merchant(cp.into(), purpose.into());
             assert_eq!(m.key, "paypal", "bundled: {purpose}");
             assert_ne!(m.domain, "uber.com", "bundled: {purpose}");
-            let custom = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
-            let m = custom.resolve(cp, purpose);
+            let m = uber.resolve(cp, purpose);
             assert_eq!(m.key, "paypal", "custom: {purpose}");
             assert_ne!(m.domain, "uber.com", "custom: {purpose}");
+        }
+        // ASCII and umlaut spellings of the boilerplate resolve identically.
+        for (ascii, umlaut) in [
+            ("ZAHLUNG UBER LASTSCHRIFT", "ZAHLUNG ÜBER LASTSCHRIFT"),
+            ("ZAHLUNGUBERLASTSCHRIFT", "ZAHLUNGÜBERLASTSCHRIFT"),
+        ] {
+            assert_eq!(
+                resolve_merchant(cp.into(), ascii.into()),
+                resolve_merchant(cp.into(), umlaut.into())
+            );
+            assert_eq!(uber.resolve(cp, ascii), uber.resolve(cp, umlaut));
+            // A bare counterparty keeps its raw spelling (display name/key), so
+            // only the resolved merchant of the boilerplate purpose is compared.
         }
         // A real ride still resolves to Uber, bundled and custom.
         assert_eq!(
@@ -2360,36 +2386,74 @@ mod tests {
             resolve_merchant("PAYPAL *UBER".into(), String::new()).key,
             "uber"
         );
-        let custom = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
-        assert_eq!(custom.resolve("UBER *TRIP", "").key, "u:u1");
+        assert_eq!(uber.resolve("UBER *TRIP", "").key, "u:u1");
 
         // A user's own search word naming the boilerplate keeps matching after
-        // the rewrite, both in the counterparty and in the purpose (CodeRabbit).
-        let boilerplate_word = rules(
-            &[(
-                "p1",
-                "PayPal Direct Debit",
-                &["zahlung uber lastschrift"],
-                "",
-            )],
-            &[],
-            true,
-        );
-        assert_eq!(
-            boilerplate_word
-                .resolve("ZAHLUNG UBER LASTSCHRIFT", "ZAHLUNG UBER LASTSCHRIFT")
-                .key,
-            "u:p1"
-        );
-        assert_eq!(
-            boilerplate_word
-                .resolve(
-                    cp,
-                    "12345/.PAYPAL-ZAHLUNG UBER LASTSCHRIFT an example-issuing.paypal.com"
-                )
-                .key,
-            "u:p1"
-        );
+        // the rewrite, for both the counterparty and the purpose rewrite
+        // (CodeRabbit 5066268679 / 5066595195), in every spelling.
+        let spaced_words = [
+            "zahlung uber lastschrift",
+            "zahlung über lastschrift",
+            "zahlung ueber lastschrift",
+        ];
+        let spaced_boilerplates = [
+            "ZAHLUNG UBER LASTSCHRIFT",
+            "ZAHLUNG ÜBER LASTSCHRIFT",
+            "ZAHLUNG UEBER LASTSCHRIFT",
+        ];
+        for word in spaced_words {
+            let boilerplate_word = rules(&[("p1", "PayPal Direct Debit", &[word], "")], &[], true);
+            for boilerplate in spaced_boilerplates {
+                // Counterparty rewrite (cp / wcp).
+                assert_eq!(
+                    boilerplate_word.resolve(boilerplate, "").key,
+                    "u:p1",
+                    "counterparty: {word} / {boilerplate}"
+                );
+                // Purpose rewrite (pu / wpu), bare and with payment context.
+                assert_eq!(
+                    boilerplate_word.resolve(cp, boilerplate).key,
+                    "u:p1",
+                    "purpose: {word} / {boilerplate}"
+                );
+                assert_eq!(
+                    boilerplate_word
+                        .resolve(
+                            cp,
+                            &format!("12345/.PAYPAL-{boilerplate} an example-issuing.paypal.com")
+                        )
+                        .key,
+                    "u:p1",
+                    "purpose with context: {word} / {boilerplate}"
+                );
+                // Standalone "uber" must never claim the boilerplate.
+                assert_ne!(uber.resolve(boilerplate, "").key, "u:u1");
+                assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
+            }
+        }
+        for word in [
+            "zahlunguberlastschrift",
+            "zahlungüberlastschrift",
+            "zahlungueberlastschrift",
+        ] {
+            let boilerplate_word = rules(&[("p1", "PayPal Direct Debit", &[word], "")], &[], true);
+            for boilerplate in [
+                "ZAHLUNGUBERLASTSCHRIFT",
+                "ZAHLUNGÜBERLASTSCHRIFT",
+                "ZAHLUNGUEBERLASTSCHRIFT",
+            ] {
+                assert_eq!(
+                    boilerplate_word.resolve(boilerplate, "").key,
+                    "u:p1",
+                    "compact counterparty: {word} / {boilerplate}"
+                );
+                assert_eq!(
+                    boilerplate_word.resolve(cp, boilerplate).key,
+                    "u:p1",
+                    "compact purpose: {word} / {boilerplate}"
+                );
+            }
+        }
     }
 
     #[test]

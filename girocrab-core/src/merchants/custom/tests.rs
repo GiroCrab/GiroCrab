@@ -153,6 +153,48 @@ fn saving_cleans_and_checks_the_input() {
 }
 
 #[test]
+fn sixty_char_needle_with_sepa_boilerplate_is_accepted_and_matches() {
+    // CodeRabbit 5066700008: the length belongs to the entered search word,
+    // checked before rewriting "uber"/"über" to "ueber" expands it past 60 chars.
+    let dir = TempDir::new("merchant-custom-sepa-length");
+    let v = open(&dir, "v.db");
+    let entered = format!("zahlung uber lastschrift {}", "x".repeat(35));
+    assert_eq!(entered.chars().count(), 60);
+    let m = v
+        .save_custom_merchant(
+            None,
+            "PayPal Direct Debit".into(),
+            strings(&[&entered]),
+            None,
+        )
+        .unwrap();
+    let stored = format!("zahlung ueber lastschrift {}", "x".repeat(35));
+    assert_eq!(m.needles, [stored]);
+    assert!(
+        v.save_custom_merchant(
+            None,
+            "Zu lang".into(),
+            strings(&[&format!("{entered}x")]),
+            None
+        )
+        .is_err()
+    );
+    // Reload from the database: normalising once keeps the word matching both
+    // spellings of the boilerplate in counterparty and purpose.
+    let rules = v.merchant_rules(&v.db().unwrap()).unwrap();
+    let key = format!("u:{}", m.uuid);
+    for boilerplate in ["ZAHLUNG UBER LASTSCHRIFT", "ZAHLUNG ÜBER LASTSCHRIFT"] {
+        let text = format!("{boilerplate} {}", "x".repeat(35));
+        assert_eq!(rules.resolve("", &text).key, key, "purpose: {boilerplate}");
+        assert_eq!(
+            rules.resolve(&text, "").key,
+            key,
+            "counterparty: {boilerplate}"
+        );
+    }
+}
+
+#[test]
 fn unchanged_saves_and_switches_write_nothing() {
     let dir = TempDir::new("merchant-custom-noop");
     let v = open(&dir, "v.db");
