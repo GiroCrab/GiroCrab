@@ -610,6 +610,25 @@ fn editor_saves_new_parts_and_tag_edits_atomically() {
     assert_eq!(saved.tags_by_uuid[&saved.parts[0].uuid], [trip]);
     assert!(!saved.tags_by_uuid.contains_key(&saved.parts[1].uuid));
     assert!(totals(&v, BookingFilter::default()).contains(&(Some(trip), 1, -70)));
+
+    // a failed save also leaves existing parts as they were
+    let state = || {
+        let s = v.split_editor_state(id).unwrap();
+        let parts: Vec<_> = s
+            .parts
+            .into_iter()
+            .map(|p| (p.uuid, p.amount_cents))
+            .collect();
+        (parts, s.tags_by_uuid)
+    };
+    let before = state();
+    let edit = |i: usize, amount, tag_ids| TaggedSplitInput {
+        part: part(Some(&saved.parts[i].uuid), None, amount),
+        tag_ids,
+    };
+    let edits = vec![edit(0, -60, Some(vec![])), edit(1, -40, Some(vec![-1]))];
+    assert!(v.save_tagged_splits(id, edits).is_err());
+    assert_eq!(state(), before);
 }
 
 #[test]
