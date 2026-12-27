@@ -26,6 +26,14 @@ enum Bank {
     HangsAtTheEnd,
     /// Wants the login approved in its app, then a typed TAN for the order.
     LoginPush,
+    /// Never answers the order.
+    HangsOnOrder,
+    /// Asks for a TAN to type and never answers it.
+    HangsOnTan,
+    /// Asks for a TAN to type and says it is wrong.
+    RefusesTan,
+    /// The connection drops before the order left.
+    DropsBeforeOrder,
 }
 
 fn challenge(kind: ChallengeKind) -> Phase {
@@ -49,22 +57,37 @@ impl BankConnector for Bank {
             _ => Ok(Phase::Ready),
         }
     }
-    async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
-        Ok(Phase::Ready)
+    async fn respond(&mut self, _: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        match self {
+            Bank::HangsOnTan => std::future::pending().await,
+            Bank::RefusesTan => Err(CoreError::Authentication {
+                message: "wrong TAN".into(),
+            }),
+            Bank::AsksPush if matches!(r, ChallengeResponse::Poll) => {
+                match challenge(ChallengeKind::DecoupledPush) {
+                    Phase::Challenge(c) => Ok(Phase::Pending(c)),
+                    other => Ok(other),
+                }
+            }
+            _ => Ok(Phase::Ready),
+        }
     }
     async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
         Ok(FetchResult::default())
     }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
         match self {
-            Bank::Drops => Err(CoreError::Network {
+            Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
                 message: "connection lost".into(),
             }),
             Bank::Refuses => Err(CoreError::Bank {
                 code: "9010".into(),
                 message: "refused".into(),
             }),
-            Bank::AsksTan | Bank::LoginPush => Ok(challenge(ChallengeKind::Code)),
+            Bank::HangsOnOrder => std::future::pending().await,
+            Bank::AsksTan | Bank::LoginPush | Bank::HangsOnTan | Bank::RefusesTan => {
+                Ok(challenge(ChallengeKind::Code))
+            }
             Bank::AsksPush | Bank::HangsAtTheEnd => Ok(challenge(ChallengeKind::DecoupledPush)),
             _ => Ok(Phase::Ready),
         }
@@ -81,7 +104,7 @@ impl BankConnector for Bank {
         }
     }
     fn order_submitted(&self) -> bool {
-        *self != Bank::Refuses
+        !matches!(self, Bank::Refuses | Bank::DropsBeforeOrder)
     }
 }
 
@@ -465,4 +488,162 @@ async fn another_device_learns_of_it_and_of_its_end() {
     assert_eq!(unclear(&b, "M-2"), None);
     merge(&a, &b);
     assert_eq!(unclear(&a, "M-2"), None);
+}
+
+/// What the app finds at its next start if it is killed right now: a copy of the files on disk.
+pub(in crate::connectors) fn after_a_kill(v: &Vault) -> (Arc<Vault>, TempDir) {
+    let dir = TempDir::new("girocrab-debit-killed");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    for part in ["", "-wal"] {
+        let _ = std::fs::copy(v.file_path() + part, path.clone() + part);
+    }
+    (Vault::open(path, vec![6u8; 32]).unwrap(), dir)
+}
+
+/// Gives up on `step` once it waits for a bank that does not answer.
+async fn cut(step: impl Future<Output = CoreResult<TransferStep>>) {
+    let limit = std::time::Duration::from_secs(1);
+    let _ = tokio::time::timeout(limit, step).await;
+}
+
+/// Every point of a dialog at which the app can end, and whether the bank may have the collection.
+async fn at_each_point(check: impl Fn(&str, Arc<Vault>, TransferSession, bool)) {
+    for (point, bank, steps, open) in [
+        ("not started", Bank::AsksPush, 0, false),
+        ("login approval", Bank::LoginPush, 1, false),
+        ("order on its way", Bank::HangsOnOrder, 1, true),
+        ("TAN asked", Bank::AsksTan, 1, false),
+        ("TAN on its way", Bank::HangsOnTan, 2, true),
+        ("app approval", Bank::AsksPush, 1, true),
+        ("app approval, asked again", Bank::AsksPush, 2, true),
+    ] {
+        let (v, _dir) = vault();
+        let s = session(&v, "M-1", &day(5), bank);
+        if steps > 0 {
+            cut(s.start()).await;
+        }
+        if steps > 1 && bank == Bank::AsksPush {
+            cut(s.poll()).await;
+        } else if steps > 1 {
+            cut(s.submit_code("123456".into())).await;
+        }
+        check(point, v, s, open);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_collection_open_when_the_app_is_killed_is_unclear_at_the_next_start() {
+    at_each_point(|point, v, session, open| {
+        let due = open.then(|| day(5));
+        let (next, _dir) = after_a_kill(&v);
+        assert_eq!(unclear(&next, "M-1"), due, "{point}");
+        assert_eq!(unclear(&next, "M-2"), None, "{point}: not in that file");
+        assert_eq!(mandate(&next, "M-1").last_collected, None, "{point}");
+        // while the dialog runs, neither this device nor another one calls it unclear
+        assert_eq!(unclear(&v, "M-1"), None, "{point}: too early");
+        let (other, _dir) = vault();
+        merge(&other, &v);
+        assert_eq!(unclear(&other, "M-1"), None, "{point}: other device");
+        // but the other one learns of it after the next start
+        merge(&other, &next);
+        assert_eq!(unclear(&other, "M-1"), due, "{point}: other device later");
+        drop(session);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_collection_open_when_its_session_is_dropped_is_unclear() {
+    at_each_point(|point, v, session, open| {
+        drop(session);
+        assert_eq!(unclear(&v, "M-1"), open.then(|| day(5)), "{point}");
+    })
+    .await;
+}
+
+/// The caller gave up while the TAN was on its way; it may have arrived.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_after_a_tan_without_an_answer_is_unclear() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::HangsOnTan);
+    s.start().await.unwrap();
+    cut(s.submit_code("123456".into())).await;
+    unclear_cancel(s.cancel().await);
+    assert_eq!(unclear(&v, "M-1"), Some(day(5)));
+}
+
+/// Everything the vault keeps about open collections.
+fn stored(v: &Vault) -> Vec<(String, String)> {
+    v.db()
+        .unwrap()
+        .prepare("SELECT key, value FROM settings WHERE key LIKE 'mandate.%' ORDER BY key")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_collection_the_bank_did_not_take_leaves_no_trace() {
+    for older in [None, Some(3), Some(9)] {
+        for bank in [
+            Bank::Refuses,
+            Bank::DropsBeforeOrder,
+            Bank::RefusesTan,
+            Bank::AsksTan,
+        ] {
+            let (v, _dir) = vault();
+            if let Some(due) = older {
+                submit(&v, "M-1", &day(due), Bank::Drops).await.unwrap();
+            }
+            let before = stored(&v);
+            let s = session(&v, "M-1", &day(5), bank);
+            let step = s.start().await;
+            assert_eq!(
+                step.is_err(),
+                matches!(bank, Bank::Refuses | Bank::DropsBeforeOrder)
+            );
+            if bank == Bank::RefusesTan {
+                assert!(s.submit_code("123456".into()).await.is_err());
+            }
+            assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+            drop(s);
+            assert_eq!(stored(&v), before);
+            assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), older.map(day));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_collection_is_not_unclear_at_the_next_start() {
+    for older in [None, Some(9)] {
+        let (v, _dir) = vault();
+        if let Some(due) = older {
+            submit(&v, "M-1", &day(due), Bank::Drops).await.unwrap();
+        }
+        let s = session(&v, "M-1", &day(5), Bank::AsksTan);
+        s.start().await.unwrap();
+        s.submit_code("123456".into()).await.unwrap();
+        drop(s);
+        let (next, _dir) = after_a_kill(&v);
+        assert_eq!(unclear(&next, "M-1"), None);
+        assert_eq!(mandate(&next, "M-1").last_collected, Some(day(5)));
+    }
+}
+
+/// The user did not ask for payments to depend on this note.
+#[tokio::test]
+async fn a_collection_goes_out_although_its_note_cannot_be_stored() {
+    let (v, _dir) = vault();
+    v.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON settings
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let step = submit(&v, "M-1", &day(5), Bank::Accepts).await.unwrap();
+    assert!(matches!(step, TransferStep::Finished { .. }));
+    assert_eq!(mandate(&v, "M-1").last_collected, Some(day(5)));
 }

@@ -557,6 +557,8 @@ impl Vault {
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
         // depot activity in bookings an older version stored
         let _ = crate::connectors::derive_stored_activities(conn);
+        // direct debits the app was handing to the bank when it ended (#4044)
+        let _ = crate::mandates::recover_sending(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
