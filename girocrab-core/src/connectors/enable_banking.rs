@@ -170,6 +170,8 @@ pub struct EnableBankingConnector {
     aspsp_default: String,
     country_setting: &'static str,
     country_default: String,
+    /// [`API`]; tests put a local server here.
+    api: String,
     client: Option<reqwest::Client>,
     jwt: String,
     expected_state: String,
@@ -721,6 +723,26 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
     out
 }
 
+/// Whether every posted booking of a listing carries a date. One without is stored under
+/// the day of the fetch, so its date says nothing about the period asked for (#4051).
+fn all_dated(items: &[Value]) -> bool {
+    let day = |v: &Value| v.as_str().and_then(crate::dates::parse_iso);
+    items
+        .iter()
+        .filter(|t| !matches!(t["status"].as_str(), Some("PDNG" | "HOLD")))
+        .all(|t| {
+            // the date `map_transaction` takes, then `store_dates`' value date
+            let booked = ["booking_date", "transaction_date", "value_date"]
+                .iter()
+                .map(|k| &t[*k])
+                .find(|v| v.is_string());
+            booked
+                .and_then(day)
+                .or_else(|| day(&t["value_date"]))
+                .is_some()
+        })
+}
+
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
 /// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
 fn is_placeholder_ref(r: &str) -> bool {
@@ -838,6 +860,7 @@ impl EnableBankingConnector {
             aspsp_default: aspsp_default.to_string(),
             country_setting,
             country_default: "DE".to_string(),
+            api: API.to_string(),
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
@@ -854,6 +877,7 @@ impl EnableBankingConnector {
             aspsp_default: aspsp.to_string(),
             country_setting: "",
             country_default: country.to_uppercase(),
+            api: API.to_string(),
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
@@ -999,7 +1023,7 @@ impl EnableBankingConnector {
     ) -> CoreResult<Value> {
         let client = self.client.as_ref().ok_or(CoreError::SessionClosed)?;
         let mut req = client
-            .request(method, format!("{API}{path}"))
+            .request(method, format!("{}{path}", self.api))
             .bearer_auth(&self.jwt)
             .header("Accept", "application/json");
         if let Some(b) = body {
@@ -1086,6 +1110,8 @@ impl EnableBankingConnector {
             crate::dates::today(),
         );
         let since_query = format!("date_from={since}");
+        // false: `strategy=longest`, how far back it reached is not known
+        let mut from_since = true;
         let (listed, every_list) = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
                 .await?
@@ -1095,7 +1121,10 @@ impl EnableBankingConnector {
                 .list_transactions(&acc.uid, "strategy=longest", TX_MAX_PAGES)
                 .await
             {
-                Ok(v) => v,
+                Ok(v) => {
+                    from_since = false;
+                    v
+                }
                 Err(e @ CoreError::Authentication { .. }) => return Err(e),
                 Err(e) if is_rate_limit(&e) => return Err(e),
                 Err(e) => {
@@ -1139,6 +1168,9 @@ impl EnableBankingConnector {
             balance_date: ref_date.unwrap_or_else(super::today),
         });
         out.transactions.extend(txs);
+        if from_since && all_dated(&items) {
+            out.bookings_since.insert(acc.ext_ref.clone(), since);
+        }
         // a page without a list does not show an account without bookings (#3342)
         Ok((complete, records_day && every_list))
     }
@@ -1771,6 +1803,10 @@ impl EnableBankingConnector {
             // a cut-off listing may lack pending entries of its later pages
             let complete = listed.stopped.is_none();
             let booked = listed.items;
+            if all_dated(&booked) {
+                out.bookings_since
+                    .insert(external_ref.clone(), booked_since.to_string());
+            }
             // pending authorisations the default listing already carries (generic mode)
             let mut listed_pending: Vec<Value> = Vec::new();
             for t in &booked {
@@ -2435,6 +2471,82 @@ mod tests {
     }
 
     use super::*;
+
+    /// The start recorded for `store_fetch` is the one the bank was asked for (#4051), and
+    /// none where it is not known.
+    #[tokio::test]
+    async fn the_start_asked_for_is_recorded_per_account() {
+        use std::io::Write as _;
+        let old = "2020-01-01";
+        let dated = r#"[{"entry_reference":"R","booking_date":"2026-04-02","transaction_amount":{"amount":"1"}}]"#;
+        let undated = r#"[{"entry_reference":"R","transaction_amount":{"amount":"1"}}]"#;
+        let hold =
+            r#"[{"entry_reference":"R","status":"PDNG","transaction_amount":{"amount":"1"}}]"#;
+        // (card, history read, longest refused, chosen start, items) -> start known
+        for (card, done, refused, bounded, items, known) in [
+            (false, true, false, None, dated, true),
+            (false, true, false, None, hold, true),
+            (false, true, false, None, undated, false),
+            (false, true, false, Some(old), dated, true),
+            (false, false, false, None, dated, false),
+            (false, false, true, None, dated, true),
+            (true, true, false, None, dated, true),
+            (true, true, false, Some(old), dated, true),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut c = EnableBankingConnector::for_aspsp("Testbank", "DE");
+            c.api = format!("http://{}", listener.local_addr().unwrap());
+            c.client = Some(reqwest::Client::new());
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let log = asked.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut s) = stream else { break };
+                    let mut buf = [0u8; 8192];
+                    let n = std::io::Read::read(&mut s, &mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let from = req
+                        .split_once("date_from=")
+                        .map(|(_, r)| r.chars().take(10).collect::<String>());
+                    if let Some(from) = from
+                        && !req.contains("transaction_status=PDNG")
+                    {
+                        *log.lock().unwrap() = Some(from);
+                    }
+                    let (status, body) = if req.contains("strategy=longest") && refused {
+                        ("400 Bad Request", "{}".to_string())
+                    } else if req.contains("/transactions") {
+                        ("200 OK", format!(r#"{{"transactions":{items}}}"#))
+                    } else {
+                        ("200 OK", "{}".to_string())
+                    };
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            c.st.accounts = vec![EbAccount {
+                uid: "u".into(),
+                ext_ref: "konto".into(),
+                history_done: done,
+                details_done: true,
+                cash_account_type: if card { "CARD" } else { "CACC" }.into(),
+                ..Default::default()
+            }];
+            let ctx = ConnectContext {
+                since: "2026-04-01".into(),
+                bounded_history_from: bounded.map(str::to_owned),
+                ..Default::default()
+            };
+            let out = c.fetch(&ctx).await.unwrap();
+            let asked = asked.lock().unwrap().clone().filter(|_| known);
+            assert_eq!(asked.is_some(), known);
+            let case = (card, done, refused, bounded, items);
+            assert_eq!(out.bookings_since.get("konto"), asked.as_ref(), "{case:?}");
+        }
+    }
 
     #[test]
     fn pending_history_starts_at_the_selected_date_during_incremental_sync() {

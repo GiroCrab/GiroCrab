@@ -701,6 +701,9 @@ pub struct FetchResult {
     /// Bookings of older versions that were holds are looked for from that day (#2155);
     /// without an entry, from the earliest reported booking.
     pub holds_since: HashMap<String, String>,
+    /// Account (external ref) → first booking day (ISO) the request of its posted bookings
+    /// asked for (Enable Banking). Without an entry the start is not known (#4051).
+    pub bookings_since: HashMap<String, String>,
     /// `(account external ref, external_id)` of entries the bank lists that move
     /// no money (e.g. PayPal's internal offsetting pairs): not stored, and a
     /// stored one is removed (soft delete, stays deleted).
@@ -770,6 +773,7 @@ impl FetchResult {
         self.name_updates.retain(|(r, ..)| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
         self.holds_since.retain(|r, _| keep(r));
+        self.bookings_since.retain(|r, _| keep(r));
         self.mt940_accounts.retain(|r| keep(r));
     }
 

@@ -30,6 +30,12 @@ fn booking(reference: &str, cents: i64) -> RemoteTransaction {
 }
 
 fn fetch(v: &Vault, conn: i64, transactions: Vec<RemoteTransaction>) {
+    fetch_since(v, conn, "", transactions);
+}
+
+/// `since`: first day the bank was asked for ("" = not known).
+fn fetch_since(v: &Vault, conn: i64, since: &str, transactions: Vec<RemoteTransaction>) {
+    let start = Some(("giro".to_string(), since.to_string()));
     let data = FetchResult {
         accounts: vec![RemoteAccount {
             external_ref: "giro".into(),
@@ -43,6 +49,7 @@ fn fetch(v: &Vault, conn: i64, transactions: Vec<RemoteTransaction>) {
             balance_date: "2026-05-20".into(),
         }],
         transactions,
+        bookings_since: start.into_iter().filter(|_| !since.is_empty()).collect(),
         ..Default::default()
     };
     store_fetch(v, ConnectorKind::EnableBanking, conn, data).unwrap();
@@ -772,6 +779,248 @@ fn a_booking_without_a_currency_does_not_take_the_row_of_another_currency() {
                 (c.to_string(), note.to_string())
             });
             assert_eq!(kept, expected, "{stored:?} then {fetched:?}");
+        }
+    }
+}
+
+/// A booking of reference `R` on this day of the year 2026 (`MM-DD`).
+fn on(day: &str, cents: i64) -> RemoteTransaction {
+    let mut b = booking("R", cents);
+    b.booking_date = format!("2026-{day}");
+    b.value_date = b.booking_date.clone();
+    b
+}
+
+/// `MM-DD amount note` of every booking not deleted, by date.
+fn dated(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT trim(substr(booking_date, 6) || ' ' || amount_cents || ' ' || note)
+               FROM transactions WHERE deleted_ms IS NULL ORDER BY booking_date, id",
+        )
+        .unwrap();
+    let rows = q.query_map([], |r| r.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn note_on(v: &Vault, day: &str, note: &str) {
+    let sql = "SELECT id FROM transactions WHERE booking_date = '2026-' || ?1";
+    let id = v.db().unwrap().query_row(sql, [day], |r| r.get(0)).unwrap();
+    v.update_transaction_note(id, note.into()).unwrap();
+}
+
+/// #4051: equal refunds, each fetch listing only what lies after its start.
+#[test]
+fn an_equal_refund_of_a_later_window_is_another_booking() {
+    let (v, conn, _dir) = setup();
+    fetch_since(&v, conn, "2026-03-01", vec![on("03-10", -60_000)]);
+    fetch_since(&v, conn, "2026-03-01", vec![on("03-20", 10_000)]);
+    note_on(&v, "03-10", "Kauf");
+    note_on(&v, "03-20", "erste");
+    for _ in 0..5 {
+        fetch_since(&v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
+    }
+    assert_eq!(
+        dated(&v),
+        ["03-10 -60000 Kauf", "03-20 10000 erste", "04-05 10000"]
+    );
+    note_on(&v, "04-05", "zweite");
+    for _ in 0..5 {
+        fetch_since(&v, conn, "2026-05-01", vec![on("05-05", 10_000)]);
+    }
+    note_on(&v, "05-05", "dritte");
+
+    // everything at once, in any order, with and without a known start
+    let mut all = vec![
+        on("05-05", 10_000),
+        on("04-05", 10_000),
+        on("03-20", 10_000),
+        on("03-10", -60_000),
+    ];
+    for since in ["2026-01-01", ""] {
+        fetch_since(&v, conn, since, all.clone());
+        all.reverse();
+    }
+    assert_eq!(
+        dated(&v),
+        [
+            "03-10 -60000 Kauf",
+            "03-20 10000 erste",
+            "04-05 10000 zweite",
+            "05-05 10000 dritte"
+        ]
+    );
+}
+
+/// What the bank corrects within the period asked for stays the same booking.
+#[test]
+fn a_correction_within_the_window_adds_no_booking() {
+    for (stored, start) in [("04-05", "2026-04-01"), ("04-01", "2026-04-01")] {
+        for new_day in [stored, "04-07"] {
+            let (v, conn, _dir) = setup();
+            fetch_since(&v, conn, "2026-03-01", vec![on("03-10", 10_000)]);
+            fetch_since(&v, conn, start, vec![on(stored, 10_000)]);
+            assert_eq!(dated(&v).len(), 2);
+            note_on(&v, stored, "zweite");
+            let mut corrected = on(new_day, 10_000);
+            corrected.purpose = "berichtigt".into();
+            for _ in 0..5 {
+                fetch_since(&v, conn, start, vec![corrected.clone()]);
+            }
+            let second = format!("{stored} 10000 zweite");
+            assert_eq!(dated(&v), ["03-10 10000", second.as_str()], "{new_day}");
+        }
+    }
+}
+
+/// A changed text and a new refund in one fetch: the new one gets the new row.
+#[test]
+fn a_corrected_text_does_not_hand_its_row_to_a_new_refund() {
+    let (v, conn, _dir) = setup();
+    fetch_since(&v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
+    let mut corrected = on("04-05", 10_000);
+    corrected.purpose = "berichtigt".into();
+    let listing = vec![on("04-08", 10_000), corrected];
+    fetch_since(&v, conn, "2026-04-01", listing);
+    assert_eq!(dated(&v), ["04-05 10000", "04-08 10000"]);
+}
+
+/// The limit: a booking whose date moves from before the start into the period cannot be told
+/// from a new one. One more row, however often it is fetched.
+#[test]
+fn a_date_that_moves_across_the_start_adds_one_booking_at_most() {
+    let (v, conn, _dir) = setup();
+    fetch_since(&v, conn, "2026-03-01", vec![on("03-30", 10_000)]);
+    let both = ["03-30 10000", "04-02 10000"];
+    for start in ["2026-04-01", "2026-04-02", "2026-01-01", ""] {
+        for _ in 0..3 {
+            fetch_since(&v, conn, start, vec![on("04-02", 10_000)]);
+            assert_eq!(dated(&v), both, "{start}");
+        }
+    }
+    // the outdated one deleted: it stays away
+    let old = "SELECT id FROM transactions WHERE booking_date = '2026-03-30'";
+    let old = v.db().unwrap().query_row(old, [], |r| r.get(0)).unwrap();
+    v.delete_bookings(vec![old]).unwrap();
+    fetch_since(&v, conn, "2026-01-01", vec![on("04-02", 10_000)]);
+    assert_eq!(dated(&v), ["04-02 10000"]);
+}
+
+/// Where the start proves nothing, the row stays the booking's own.
+#[test]
+fn a_booking_the_start_does_not_rule_out_keeps_its_row() {
+    // a bank that lists more than asked for, with a changed text
+    let mut early = on("03-30", 10_000);
+    early.purpose = "berichtigt".into();
+    // a card payment stored under its payment day
+    let mut card = on("04-02", 10_000);
+    card.value_date = "2026-03-30".into();
+    for again in [early, card.clone()] {
+        let (v, conn, _dir) = setup();
+        fetch_since(&v, conn, "2026-03-01", vec![on("03-30", 10_000)]);
+        fetch_since(&v, conn, "2026-04-01", vec![again]);
+        assert_eq!(dated(&v), ["03-30 10000"]);
+    }
+    // a row taken over from a file import lies up to two days beside the bank's date
+    for (day, rows) in [("03-30", 1), ("03-29", 2)] {
+        let (v, conn, _dir) = setup();
+        fetch_since(&v, conn, "2026-03-01", vec![on(day, 10_000)]);
+        let import = "UPDATE transactions SET import_fp = 'fp'";
+        v.db().unwrap().execute(import, []).unwrap();
+        fetch_since(&v, conn, "2026-04-01", vec![on("04-01", 10_000)]);
+        assert_eq!(dated(&v).len(), rows, "{day}");
+    }
+}
+
+/// A deleted refund keeps its row: another one is stored, the deleted one stays away.
+#[test]
+fn a_deleted_refund_stays_deleted_beside_a_later_equal_one() {
+    let (v, conn, _dir) = setup();
+    fetch_since(&v, conn, "2026-03-01", vec![on("03-20", 10_000)]);
+    delete_amount(&v, 10_000);
+    fetch_since(&v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
+    assert_eq!(dated(&v), ["04-05 10000"]);
+    let mut first = on("03-20", 10_000);
+    first.purpose = "berichtigt".into();
+    fetch_since(&v, conn, "2026-01-01", vec![on("04-05", 10_000), first]);
+    assert_eq!(dated(&v), ["04-05 10000"]);
+}
+
+/// Two devices, each with another of two equal refunds: both have both after the merge.
+#[test]
+fn devices_with_different_windows_keep_both_equal_refunds() {
+    let (a, conn_a, _da) = setup();
+    let (b, conn_b, _db) = setup();
+    for (v, conn) in [(&a, conn_a), (&b, conn_b)] {
+        fetch_since(v, conn, "2026-03-01", vec![on("03-10", -60_000)]);
+    }
+    fetch_since(&a, conn_a, "2026-03-01", vec![on("03-20", 10_000)]);
+    fetch_since(&b, conn_b, "2026-04-01", vec![on("04-05", 10_000)]);
+    note_on(&a, "03-20", "erste");
+    note_on(&b, "04-05", "zweite");
+    for (into, from) in [(&a, &b), (&b, &a), (&a, &b)] {
+        into.merge_other_vault(from.file_path(), vec![6u8; 32])
+            .unwrap();
+    }
+    for (v, conn) in [(&a, conn_a), (&b, conn_b)] {
+        fetch_since(v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
+        assert_eq!(
+            dated(v),
+            ["03-10 -60000", "03-20 10000 erste", "04-05 10000 zweite"]
+        );
+    }
+}
+
+/// Random fetches against a model of the bank: stored is what was listed at least once.
+#[test]
+fn random_windows_store_every_listed_refund_once() {
+    for seed in 1..=12u64 {
+        let (v, conn, _dir) = setup();
+        let mut state = seed;
+        let mut below = move |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % n
+        };
+        let day = |n: u64| {
+            crate::dates::iso(jiff::civil::date(2026, 1, 1) + crate::dates::days(n as i64))
+        };
+        // (day, text, listed before) of every refund at the bank
+        let mut bank: Vec<(u64, u64, bool)> = Vec::new();
+        let mut today = 0;
+        for step in 0..60 {
+            today += below(5);
+            match below(3) {
+                0 => bank.push((today, 0, false)),
+                // the bank corrects a text
+                1 if !bank.is_empty() => {
+                    let i = below(bank.len() as u64) as usize;
+                    bank[i].1 += 1;
+                }
+                _ => {}
+            }
+            let start = today.saturating_sub([4, 10, 400][below(3) as usize]);
+            let mut listing = Vec::new();
+            for (date, text, listed) in bank.iter_mut().filter(|b| b.0 >= start) {
+                let mut b = booking("R", 10_000);
+                b.booking_date = day(*date);
+                b.value_date = day(*date);
+                b.purpose = format!("Text {text}");
+                *listed = true;
+                listing.push(b);
+            }
+            if below(2) == 0 {
+                listing.reverse();
+            }
+            fetch_since(&v, conn, &day(start), listing);
+            let expected: Vec<String> = bank
+                .iter()
+                .filter(|b| b.2)
+                .map(|b| format!("{} 10000", &day(b.0)[5..]))
+                .collect();
+            assert_eq!(dated(&v), expected, "seed {seed}, step {step}");
         }
     }
 }
