@@ -1417,7 +1417,7 @@ fn copy_beside_the_same_text(stored: &str) -> (Vec<(String, String)>, String) {
     let whole = "123/456/78901 EINKG2025";
     let (v, conn, mut bank) = adopted(
         "2026-11-05",
-        &format!("Abschlag Strom Vertrag 4711 EREF: {whole}"),
+        &format!("Abschlag Strom Vertrag 4711 EREF: {whole} MREF: M-1 CRED: C-1"),
     );
     bank.end_to_end_id = whole.into();
     let copy = stored_copy(&v, &bank, "");
@@ -1455,23 +1455,62 @@ fn equal_payment_beside_a_whole_end_to_end_reference_stays() {
     );
 }
 
-/// The bank gives the reference of the adopted row to a payment to somebody else with the
-/// same day, amount and text, and delivers the adopted booking without one: the better fit
-/// keeps the row, and the other payment, stored by an earlier fetch, is no copy of it.
+/// The adopted booking comes under its reference again but now names the ultimate party
+/// (#1721); a payment without a reference shows the stored payee. The ordinary name counts
+/// as well, so the adopted row (note, category) stays with its booking.
 #[test]
-fn payment_to_another_payee_under_a_cut_end_to_end_reference_stays() {
+fn cut_end_to_end_reference_stays_with_the_booking_naming_the_payee_as_original() {
     let (v, conn, mut bank) = adopted(
         "2026-11-05",
         "Abschlag Strom Vertrag 4711 EREF: 123/456/78901 EINKG2025",
     );
-    bank.end_to_end_id = "123/456/78901 EINKG2025".into();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = '123/456/78901'
+              WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
     let mut other = bank.clone();
-    other.counterparty = "Wasserwerk".into();
     other.end_to_end_id = "123/456/78901 EINKG2026".into();
-    let stored = stored_copy(&v, &other, "");
+    other.external_id = ContentIds::default().next(&other);
+    bank.end_to_end_id = "123/456/78901 EINKG2025".into();
+    bank.original_counterparty = std::mem::replace(&mut bank.counterparty, "Hausverwaltung".into());
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![bank, other.clone()]),
+    )
+    .unwrap();
+    assert_eq!(
+        live(&v),
+        [
+            ("camt:REF0001".into(), "Notiz".into()),
+            (other.external_id, String::new()),
+        ]
+    );
+}
+
+/// The adopted row (payee "Stadtwerke", first word `cut` of its reference, whole one `whole`
+/// in its purpose) gets its camt reference reused by `others`; the first of them was stored
+/// by an earlier fetch under its content id. `(external_id, end_to_end_id)` of the live rows
+/// after a fetch of `others`.
+fn reused_beside_a_cut_reference(
+    cut: &str,
+    whole: &str,
+    edited_purpose: Option<&str>,
+    others: &[RemoteTransaction],
+) -> Vec<(String, String)> {
+    let (v, conn, _) = adopted(
+        "2026-11-05",
+        &format!("Abschlag Strom Vertrag 4711 EREF: {whole} MREF: M-1"),
+    );
+    let stored = stored_copy(&v, &others[0], "");
     for (e2e, id) in [
-        ("123/456/78901", "camt:REF0001"),
-        (other.end_to_end_id.as_str(), stored.as_str()),
+        (cut, "camt:REF0001"),
+        (others[0].end_to_end_id.as_str(), stored.as_str()),
     ] {
         v.db()
             .unwrap()
@@ -1481,23 +1520,170 @@ fn payment_to_another_payee_under_a_cut_end_to_end_reference_stays() {
             )
             .unwrap();
     }
-    bank.external_id = ContentIds::default().next(&bank);
-    for _ in 0..2 {
-        store_fetch(
-            &v,
-            ConnectorKind::Comdirect,
-            conn,
-            fetch(vec![other.clone(), bank.clone()]),
+    if let Some(purpose) = edited_purpose {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET purpose = ?1, text_ms = 1 WHERE external_id = 'camt:REF0001'",
+                [purpose],
+            )
+            .unwrap();
+    }
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(others.to_vec())).unwrap();
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare(
+            "SELECT external_id, end_to_end_id FROM transactions WHERE deleted_ms IS NULL ORDER BY id",
         )
         .unwrap();
-        assert_eq!(
-            live(&v),
-            [
-                ("camt:REF0001".into(), "Notiz".into()),
-                (stored.clone(), String::new()),
-            ]
-        );
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn reusing(who: &str, purpose: &str, e2e: &str) -> RemoteTransaction {
+    let mut t = tx("2026-11-05", -4_990, who);
+    t.external_id = "camt:REF0001".into();
+    t.purpose = purpose.into();
+    t.end_to_end_id = e2e.into();
+    t
+}
+
+/// The stored payment `t` is still there under its content id.
+fn keeps(rows: &[(String, String)], t: &RemoteTransaction) -> bool {
+    let id = ContentIds::default().next(t);
+    rows.iter().any(|(stored, _)| *stored == id)
+}
+
+/// Also when it names the whole reference of the adopted row, and with or without the
+/// adopted booking in the fetch.
+#[test]
+fn payment_to_another_payee_under_a_cut_reference_stays() {
+    let text = "Abschlag Strom Vertrag 4711";
+    let mut own = reusing("Stadtwerke", text, "123/456/78901 EINKG2025");
+    own.external_id = ContentIds::default().next(&own);
+    for theirs in ["123/456/78901 EINKG2026", "123/456/78901 EINKG2025"] {
+        let other = reusing("Wasserwerk", text, theirs);
+        for others in [vec![other.clone()], vec![other.clone(), own.clone()]] {
+            let rows = reused_beside_a_cut_reference(
+                "123/456/78901",
+                "123/456/78901 EINKG2025",
+                None,
+                &others,
+            );
+            assert!(keeps(&rows, &other), "{theirs}: {rows:?}");
+        }
     }
+}
+
+/// Also when the longer reference only continues the one the row names.
+#[test]
+fn payment_with_the_same_generic_first_word_stays() {
+    for (whole, theirs) in [
+        ("RE 1001", "RE 1002"),
+        ("RE 1001", "RE 100"),
+        ("RE 100", "RE 1001"),
+    ] {
+        let other = reusing("Stadtwerke", "Abschlag Strom Vertrag 4711", theirs);
+        let rows = reused_beside_a_cut_reference("RE", whole, None, std::slice::from_ref(&other));
+        assert!(keeps(&rows, &other), "{whole} / {theirs}: {rows:?}");
+    }
+}
+
+#[test]
+fn payment_delivered_first_under_a_reference_that_came_twice_stays() {
+    let text = "Abschlag Strom Vertrag 4711";
+    let other = reusing("Wasserwerk", text, "123/456/78901 EINKG2026");
+    let own = reusing("Stadtwerke", text, "123/456/78901 EINKG2025");
+    let rows = reused_beside_a_cut_reference(
+        "123/456/78901",
+        "123/456/78901 EINKG2025",
+        None,
+        &[other.clone(), own],
+    );
+    assert!(keeps(&rows, &other), "{rows:?}");
+}
+
+#[test]
+fn payment_beside_an_edited_row_with_a_cut_reference_stays() {
+    let other = reusing("Stadtwerke", "Wartung Heizung", "RE 1002");
+    let rows = reused_beside_a_cut_reference(
+        "RE",
+        "RE 1001",
+        Some("Strom November"),
+        std::slice::from_ref(&other),
+    );
+    assert!(keeps(&rows, &other), "{rows:?}");
+}
+
+/// The bank renamed the payee (same IBAN); a payment without a reference shows the old name.
+/// The adopted row with its note stays with its booking.
+#[test]
+fn cut_reference_stays_with_a_renamed_payee_of_the_same_iban() {
+    let (v, conn, mut bank) = adopted(
+        "2026-11-05",
+        "Abschlag Strom Vertrag 4711 EREF: RE 1001 MREF: M-1",
+    );
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = 'RE', counterparty_iban = 'DE02120300000000202051'
+              WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    let mut other = bank.clone();
+    other.external_id = ContentIds::default().next(&other);
+    bank.counterparty = "Stadtwerke Energie GmbH".into();
+    bank.counterparty_iban = "DE02120300000000202051".into();
+    bank.end_to_end_id = "RE 1001".into();
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![bank, other.clone()]),
+    )
+    .unwrap();
+    assert_eq!(
+        live(&v),
+        [
+            ("camt:REF0001".into(), "Notiz".into()),
+            (other.external_id, String::new()),
+        ]
+    );
+}
+
+/// Of two bookings without a reference the one displaying the stored payee gets the row back,
+/// not one that names it only as the ordinary payee.
+#[test]
+fn reference_goes_back_to_the_booking_displaying_the_payee() {
+    let (v, conn, bank) = adopted("2026-11-04", "Abschlag Strom Vertrag 4711");
+    let mut later = bank.clone();
+    later.booking_date = "2026-12-05".into();
+    later.value_date = "2026-12-05".into();
+    let mut own = bank.clone();
+    own.external_id = ContentIds::default().next(&own);
+    let mut other = bank;
+    other.original_counterparty =
+        std::mem::replace(&mut other.counterparty, "Hausverwaltung".into());
+    other.external_id = ContentIds::default().next(&other);
+    store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![later, other.clone(), own]),
+    )
+    .unwrap();
+    let rows = live(&v);
+    assert!(
+        rows.contains(&("camt:REF0001".into(), "Notiz".into())),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&(other.external_id, String::new())),
+        "{rows:?}"
+    );
 }
 
 #[test]
