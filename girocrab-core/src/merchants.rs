@@ -1803,6 +1803,26 @@ pub(crate) fn classify_with_reason(
     )
 }
 
+/// Whether a booking reads as an investment by its text and bundled merchant alone, as one
+/// without a category does.
+pub(crate) fn reads_as_investment(
+    amount_cents: i64,
+    counterparty: &str,
+    purpose: &str,
+    booking_text: &str,
+) -> bool {
+    let merchant = MerchantRules::builtin().bundled(counterparty, purpose);
+    classify_by_kind(
+        amount_cents,
+        counterparty,
+        purpose,
+        booking_text,
+        merchant.kind,
+        None,
+        AccountKind::Checking,
+    ) == FlowKind::Investment
+}
+
 /// Facts shared by all parts of a booking, independent of amounts and categories.
 #[derive(Clone, Copy)]
 pub(crate) struct TextSignals {

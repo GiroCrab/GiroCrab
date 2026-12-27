@@ -38,7 +38,7 @@ fn is_account_number_query(compact: &str) -> bool {
 
 /// The specific MoneyMoney category used for security purchases. Match complete
 /// category components to avoid reclassifying unrelated purchases or savings.
-fn is_imported_security_purchase_category(path: &str) -> bool {
+pub(super) fn is_imported_security_purchase_category(path: &str) -> bool {
     let parts: Vec<_> = path.split('›').map(|p| p.trim()).collect();
     parts.len() >= 2
         && parts.last().is_some_and(|p| {
@@ -52,7 +52,7 @@ fn is_imported_security_purchase_category(path: &str) -> bool {
 }
 
 /// Explicit custom category for security sale proceeds.
-fn is_security_sale_category(path: &str) -> bool {
+pub(super) fn is_security_sale_category(path: &str) -> bool {
     path.rsplit('›')
         .next()
         .is_some_and(|p| p.trim().to_lowercase() == "wertpapierverkäufe")

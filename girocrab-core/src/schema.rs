@@ -160,6 +160,9 @@
 //!   older build would read one as a keyword rule, so it must not open or merge them.
 //! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
 //!   booking's `transactions.tags_ms`.
+//! - 83: investment roles (#3667): categories nobody gave a role whose bookings all count as
+//!   investments, and those known by name as securities categories, get `role = 'investment'`
+//!   with stamp 0 ([`investment_roles`], `Vault::seed_investment_roles`).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -258,6 +261,7 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
+    Step::Hook(investment_roles),               // 83 (#3667)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -325,6 +329,12 @@ CREATE INDEX IF NOT EXISTS categories_sibling_name
 fn income_roles(conn: &Connection) -> CoreResult<()> {
     crate::vault::Vault::seed_income_roles(conn, None)?;
     Ok(())
+}
+
+/// Step 83 (#3667, ADR 0003): categories whose bookings count as investments because of their
+/// text, merchant or category name get the role that says so, before the role decides alone.
+fn investment_roles(conn: &Connection) -> CoreResult<()> {
+    crate::vault::Vault::seed_investment_roles(conn, None)
 }
 
 /// Step 48 (#931): user-editable financial role on categories (`categories.role`, NULL = inherit
@@ -1760,7 +1770,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 82);
+        assert_eq!(SCHEMA_VERSION, 83);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
