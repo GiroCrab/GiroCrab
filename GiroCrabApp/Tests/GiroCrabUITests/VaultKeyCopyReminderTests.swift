@@ -108,6 +108,33 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertTrue(clipboard.isEmpty)
     }
 
+    /// Switched on and off again while Touch ID is asked: the earlier request no longer counts.
+    func testPrivacyModeDuringThePromptDropsTheCopyForGood() async {
+        defer { AppDefaults.store.removeObject(forKey: PrivacyMode.enabledKey) }
+        let model = makeModel()
+        let copy = await startHeldCopy(model)
+        AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
+        AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
+        waiting?.resume()
+        let error = await copy.value
+        XCTAssertNil(error)
+        XCTAssertTrue(clipboard.isEmpty)
+        XCTAssertTrue(model.canCopyVaultKey, "a new request works again")
+    }
+
+    /// Privacy mode by launch option hides secrets as well, without the saved switch.
+    func testLaunchPrivacyBlocksTheCopy() async {
+        for option in ["--privacy", "--redact"] {
+            let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault", option], environment: [:]))
+            model.exportVaultKey = { [unowned self] in exports += 1; return key }
+            model.putVaultKeyOnClipboard = { [unowned self] in clipboard.append($0); return true }
+            XCTAssertFalse(model.canCopyVaultKey, option)
+            _ = await model.copyVaultKey()
+        }
+        XCTAssertEqual(exports, 0)
+        XCTAssertTrue(clipboard.isEmpty)
+    }
+
     /// Lock or demo while Touch ID is asked: the key is not copied afterwards.
     func testChangeDuringThePromptDropsTheCopy() async {
         let changes: [(String, (AppModel) -> Void)] = [
