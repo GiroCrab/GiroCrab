@@ -13860,6 +13860,17 @@
         }
       }
     },
+    "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The status of a mandate has changed. Please check your selection."
+          }
+        }
+      }
+    },
     "Der Tag hat danach keinen gespeicherten Kurs mehr. Ein neuer Import kann ihn zurückbringen." : {
       "extractionState" : "manual",
       "localizations" : {

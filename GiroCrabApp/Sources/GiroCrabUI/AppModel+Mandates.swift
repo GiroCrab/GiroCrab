@@ -35,7 +35,7 @@ extension AppModel {
         guard load > mandatesShown else { return true } // a newer load is already shown
         mandatesShown = load
         mandates = r.0
-        refreshCollectionLines()
+        refreshCollectionLines(from: mandates)
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
@@ -43,13 +43,35 @@ extension AppModel {
         return true
     }
 
-    /// The open form shows what became of its mandates (a hint after an unclear outcome, the next sequence type);
-    /// ticks and entries stay.
-    private func refreshCollectionLines() {
+    static var collectionStatusChanged: String {
+        String(localized: "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
+    }
+
+    /// The form shows what became of its mandates (a hint, the next sequence type). Entries stay, and so does a tick
+    /// unless the bank has or may have a collection the user was not told about when ticking (#4044).
+    func refreshCollectionLines(from mandates: [Mandate]) {
         let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
+        var unticked = false
         for i in collectionLines.indices {
-            if let m = current[collectionLines[i].id] { collectionLines[i].mandate = m }
+            guard let m = current[collectionLines[i].id] else { continue }
+            if collectionLines[i].included, let hint = m.openCollectionHint, hint != collectionLines[i].mandate.openCollectionHint {
+                collectionLines[i].included = false
+                unticked = true
+            }
+            collectionLines[i].mandate = m
         }
+        guard unticked, showCollectionSheet, debitRun == nil else { return }
+        dropOutdatedFiles()
+        collectionBuild &+= 1  // files still being built have the old selection
+        if mandateError == nil { mandateError = Self.collectionStatusChanged }
+    }
+
+    func isTicked(_ file: DebitFile) -> Bool {
+        Set(file.mandateIds).isSubset(of: collectionLines.filter(\.included).map(\.id))
+    }
+
+    private func dropOutdatedFiles() {
+        if !collectionFiles.allSatisfy(isTicked) { collectionFiles = [] }
     }
 
     /// Open returns of one mandate, newest first.
@@ -242,6 +264,7 @@ extension AppModel {
             collectionDue = Date()
             collectionFiles = []
         }
+        dropOutdatedFiles()
         showCollectionSheet = true
         mandatesVersion += 1
     }
