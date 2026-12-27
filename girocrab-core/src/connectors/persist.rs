@@ -4993,7 +4993,7 @@ fn take_over_hold_entries(
     let mut linked: HashMap<i64, i64> = HashMap::new();
     if let Some(prefix) = reference_prefix {
         for &hold in vanished {
-            if let Some(booking) = booking_of_hold(tx, hold, prefix)? {
+            if let Some(booking) = booking_of_hold(tx, hold, inserted, prefix)? {
                 linked.insert(hold, booking);
             }
         }
@@ -5036,9 +5036,14 @@ fn take_over_hold_entries(
 }
 
 /// The booking with the bank reference of a hold, in the same direction and at most a week
-/// older than the hold (banks reuse references). `None` when the id holds no reference of the bank or
-/// several holds or bookings share it.
-fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreResult<Option<i64>> {
+/// older than the hold, a booking stored before not older at all (banks reuse references). `None` when
+/// the id holds no reference of the bank or several holds or bookings share it.
+fn booking_of_hold(
+    tx: &rusqlite::Connection,
+    hold: i64,
+    inserted: &HashSet<i64>,
+    prefix: &str,
+) -> CoreResult<Option<i64>> {
     let id: String = tx
         .prepare_cached("SELECT external_id FROM transactions WHERE id = ?1")?
         .query_row([hold], |r| r.get(0))?;
@@ -5055,7 +5060,7 @@ fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreRe
     // `separate_reversals`
     Ok(tx
         .prepare_cached(
-            "SELECT b.id FROM transactions h JOIN transactions b
+            "SELECT b.id, b.booking_date < h.booking_date FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
               WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= date(h.booking_date, '-7 days')
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
@@ -5065,17 +5070,20 @@ fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreRe
                        AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
                          OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
         )?
-        .query_row(params![hold, reference, id], |r| r.get(0))
-        .optional()?)
+        .query_row(params![hold, reference, id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+        })
+        .optional()?
+        .filter(|(booking, older)| !older || inserted.contains(booking))
+        .map(|(booking, _)| booking))
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
     // SET expressions see the old values of the booking
-    // a category or note the user cleared on the booking later stays cleared
+    // a category or note the user cleared on the booking stays cleared
     const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
-        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > h.category_ms)";
-    const TAKE_NOTE: &str =
-        "transactions.note = '' AND h.note <> '' AND transactions.note_ms <= h.note_ms";
+        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 0)";
+    const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
     tx.execute(
         &format!(
             "UPDATE transactions SET

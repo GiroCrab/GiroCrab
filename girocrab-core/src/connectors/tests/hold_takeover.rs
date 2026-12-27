@@ -330,19 +330,40 @@ fn an_id_that_names_no_single_payment_is_no_reference() {
 /// The bank lists hold and booking together for a while (#4045).
 #[test]
 fn what_the_user_cleared_on_the_booking_stays_cleared() {
-    let s = Sync::enable_banking();
-    s.fetch(vec![eb("R", -50_00)]);
-    s.categorise("pending-hold-eb-R", "Hotel");
-    let posted = || booking("R", "2026-05-19", -47_30);
-    s.fetch(vec![eb("R", -50_00), posted()]);
-    s.categorise("R", "x");
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    let id = s.id("R");
-    s.v.set_transaction_category(id, None).unwrap();
-    s.v.update_transaction_note(id, String::new()).unwrap();
-    s.fetch(vec![posted()]);
-    assert_eq!(s.live(), ["R"]);
-    assert_eq!(s.entries("R"), (None, String::new()));
+    for hold_edited_later in [false, true] {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(2));
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        let posted = || booking("R", "2026-05-19", -47_30);
+        s.fetch(vec![eb("R", -50_00), posted()]);
+        s.categorise("R", "x");
+        pause();
+        let id = s.id("R");
+        s.v.set_transaction_category(id, None).unwrap();
+        s.v.update_transaction_note(id, String::new()).unwrap();
+        if hold_edited_later {
+            pause();
+            s.categorise("pending-hold-eb-R", "Hotel Nord");
+        }
+        s.fetch(vec![posted()]);
+        assert_eq!(s.live(), ["R"]);
+        assert_eq!(s.entries("R"), (None, String::new()), "{hold_edited_later}");
+    }
+}
+
+/// The hold went, its booking is not listed yet, and an older payment had the same reference.
+#[test]
+fn an_older_stored_booking_that_shares_the_reference_takes_nothing() {
+    for (day, taken) in [("2026-05-16", ""), ("2026-05-18", "Hotel")] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![booking("R", day, -12_00)]);
+        s.fetch(vec![booking("R", day, -12_00), eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.fetch(vec![booking("R", day, -12_00)]);
+        assert_eq!(s.live(), ["R"]);
+        assert_eq!(s.entries("R").1, taken, "{day}");
+    }
 }
 
 /// The bank may date the booking before the day its hold was first seen.
