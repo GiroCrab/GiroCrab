@@ -43,7 +43,7 @@ struct KindAddForm: View {
     static func loginRequired(_ kind: ConnectorKind) -> Bool {
         [.comdirect, .tradeRepublic, .advanzia, .volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .alteLeipziger,
          // their connectors refuse to sign in without it (customer number, user name, token)
-         .hanseaticBank, .easybank, .ibkr, .trading212, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .ethereum].contains(kind)
+         .hanseaticBank, .easybank, .ibkr, .trading212, .bitcoinDe, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .ethereum].contains(kind)
     }
 
     /// Page where the bank hands out the API credentials GiroCrab asks for.
@@ -51,6 +51,8 @@ struct KindAddForm: View {
         switch kind {
         case .comdirect:
             return ("API-Zugangsdaten bei comdirect erstellen", URL(string: "https://kunde.comdirect.de/itx/oauth/privatkunden")!)
+        case .bitcoinDe:
+            return ("API-Schlüssel bei Bitcoin.de erstellen", URL(string: "https://www.bitcoin.de/de/userprofile/tapi")!)
         default:
             return nil
         }

@@ -327,6 +327,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr.").into(),
         },
+        ConnectorKind::BitcoinDe => BankDescriptor {
+            kind,
+            name: "Bitcoin.de".into(),
+            protocol: tr("Bitcoin.de Trading-API v4 (API-Schlüssel und Secret)").into(),
+            bank_code: String::new(),
+            sf_symbol: "bitcoinsign.circle".into(),
+            login_label: tr("API-Schlüssel").into(),
+            secret_label: tr("API-Secret").into(),
+            required_settings: vec![],
+            note: tr("Bitcoin.de: Krypto-Bestände als Depot mit aktuellen Euro-Kursen sowie Depot-Aktivitäten aus dem Kontoauszug. API-Schlüssel und Secret unter „mein Bitcoin.de → Trading-API“ anlegen, nur mit den lesenden Berechtigungen „showAccountInfo“, „showRates“ und „showAccountLedger“ (keine Handels- oder Auszahlungsrechte).").into(),
+        },
         ConnectorKind::Bhw => BankDescriptor {
             kind,
             name: "BHW Bausparkasse".into(),
@@ -991,6 +1002,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Bitcoin.de",
+        kind: Some(ConnectorKind::BitcoinDe),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[
+            Capability::Balances,
+            Capability::Securities,
+            Capability::SecurityTransactions,
+        ],
+        status: Status::TestingWanted,
+        issues: &[4084],
+    },
+    MatrixEntry {
         name: "Bitpanda",
         kind: Some(ConnectorKind::Bitpanda),
         interface: Interface::RestApi,
@@ -1362,6 +1386,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::VolkswagenBank => Box::new(volkswagen_bank::VolkswagenBankConnector::new()),
         ConnectorKind::Uberspace => Box::new(uberspace::UberspaceConnector::new()),
         ConnectorKind::BitcoinCore => Box::new(bitcoin_core::BitcoinCoreConnector::new()),
+        ConnectorKind::BitcoinDe => Box::new(bitcoin_de::BitcoinDeConnector::new()),
         ConnectorKind::Bitpanda => Box::new(bitpanda::BitpandaConnector::new()),
         ConnectorKind::Ffb => Box::new(ffb::FfbConnector::new()),
         ConnectorKind::FordMoney => Box::new(fordmoney::FordMoneyConnector::new()),
@@ -1512,6 +1537,7 @@ mod matrix_tests {
             kinds,
             [
                 "Bitcoin",
+                "BitcoinDe",
                 "Comdirect",
                 "Ffb",
                 "Fnz",

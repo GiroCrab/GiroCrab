@@ -462,7 +462,7 @@ Sheet {
             // KindAddForm.loginRequired: these connectors refuse to sign in without it
             // (customer number, user name, token, API key)
             readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "AlteLeipziger",
-                                                   "HanseaticBank", "Easybank", "Ibkr", "Trading212", "Kontist", "VolkswagenBank", "Uberspace", "FordMoney",
+                                                   "HanseaticBank", "Easybank", "Ibkr", "Trading212", "BitcoinDe", "Kontist", "VolkswagenBank", "Uberspace", "FordMoney",
                                                    "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "LbsSued", "Ethereum"].indexOf(kind) >= 0
             readonly property bool canAdd: !loginRequired || login.text.trim() !== ""
             function commit() {

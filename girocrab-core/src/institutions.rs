@@ -42,6 +42,7 @@ fn connector_domain(connector: ConnectorKind) -> Option<&'static str> {
         Edenred => "edenred.de",
         // no institution behind a wallet: the logo of the Bitcoin project itself
         Bitcoin | BitcoinCore => "bitcoin.org",
+        BitcoinDe => "bitcoin.de",
         _ => return None,
     })
 }

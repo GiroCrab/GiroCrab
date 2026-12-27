@@ -498,6 +498,7 @@ pub fn display_name(id: &str) -> String {
         "bwbank" => "BW-Bank Kreditkarte",
         "lbssued" => "LBS Süd",
         "bitpanda" => "Bitpanda",
+        "bitcoinde" => "Bitcoin.de",
         "ethereum" => "Ethereum-Adressen",
         other => other,
     };

@@ -2036,6 +2036,51 @@ fn english(de: &str) -> Option<&'static str> {
         "{0} zu {1} {2}" => "{0} at {1} {2}",
         "{0}, Gebühr {1} {2}" => "{0}, fee {1} {2}",
         "{0} (Gebühr {1} {2})" => "{0} (fee {1} {2})",
+        // ------------------------------------------------------------ connectors/bitcoin_de.rs
+        "Bitcoin.de: Unerwartete Antwort der API (HTTP {0})." => {
+            "Bitcoin.de: Unexpected API response (HTTP {0})."
+        }
+        "Bitcoin.de: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen." => {
+            "Bitcoin.de: Incomplete data in the response. No data was taken over."
+        }
+        "Affiliate-Provision" => "Affiliate commission",
+        "Willkommensbonus" => "Welcome bonus",
+        "Gebührenerstattung" => "Fee rebate",
+        "Netzwerkgebühr" => "Network fee",
+        "Kauf (Shop)" => "Purchase (shop)",
+        "Bitcoin.de: API-Limit (Credits) erreicht. Bitte in einigen Sekunden erneut synchronisieren." => {
+            "Bitcoin.de: API credit limit reached. Please sync again in a few seconds."
+        }
+        "Bitcoin.de: Zugriff wegen IP-Adressbeschränkung des API-Schlüssels abgelehnt. Bitte die Einstellungen unter „mein Bitcoin.de → Trading-API“ prüfen." => {
+            "Bitcoin.de: Access denied due to IP address restriction on the API key. Please check the settings under “mein Bitcoin.de → Trading-API”."
+        }
+        "Bitcoin.de: API-Schlüssel oder API-Secret ungültig oder gesperrt. Bitte unter „mein Bitcoin.de → Trading-API“ prüfen." => {
+            "Bitcoin.de: API key or API secret is invalid or blocked. Please check under “mein Bitcoin.de → Trading-API”."
+        }
+        "Bitcoin.de: Die API ist vorübergehend nicht erreichbar (HTTP {0}). Bitte später erneut versuchen." => {
+            "Bitcoin.de: The API is temporarily unavailable (HTTP {0}). Please try again later."
+        }
+        "Bitcoin.de: Dem API-Schlüssel fehlt die Berechtigung „showAccountInfo“. Bitte unter „mein Bitcoin.de → Trading-API“ aktivieren." => {
+            "Bitcoin.de: The API key lacks the “showAccountInfo” permission. Please enable it under “mein Bitcoin.de → Trading-API”."
+        }
+        "Bitcoin.de: Für {0} ist kein Euro-Kurs verfügbar; die Position wird mit 0,00 € bewertet." => {
+            "Bitcoin.de: No EUR price is available for {0}; the position is valued at €0.00."
+        }
+        "Bitcoin.de: Die aktuellen Kurse konnten nicht abgerufen werden ({0}). Der gespeicherte Depotstand bleibt." => {
+            "Bitcoin.de: Current rates could not be fetched ({0}). The stored depot state stays."
+        }
+        "Bitcoin.de: Ohne die API-Berechtigung „showAccountLedger“ werden nur Bestände abgerufen, keine Depot-Aktivitäten." => {
+            "Bitcoin.de: Without the “showAccountLedger” API permission only balances are fetched, no depot activities."
+        }
+        "Bitcoin.de: Der Kontoauszug für {0} konnte nicht abgerufen werden ({1})." => {
+            "Bitcoin.de: The account ledger for {0} could not be fetched ({1})."
+        }
+        "Bitcoin.de Trading-API v4 (API-Schlüssel und Secret)" => {
+            "Bitcoin.de Trading API v4 (API key and secret)"
+        }
+        "Bitcoin.de: Krypto-Bestände als Depot mit aktuellen Euro-Kursen sowie Depot-Aktivitäten aus dem Kontoauszug. API-Schlüssel und Secret unter „mein Bitcoin.de → Trading-API“ anlegen, nur mit den lesenden Berechtigungen „showAccountInfo“, „showRates“ und „showAccountLedger“ (keine Handels- oder Auszahlungsrechte)." => {
+            "Bitcoin.de: Crypto balances as a depot with current EUR rates plus depot activities from the account ledger. Create the API key and secret under “mein Bitcoin.de → Trading-API”, with read-only permissions “showAccountInfo”, “showRates” and “showAccountLedger” only (no trading or withdrawal rights)."
+        }
         // ------------------------------------------------------------ connectors/goandgrow.rs
         "Go & Grow: Anmeldeseite nicht erkannt (Seite geändert?)." => {
             "Go & Grow: Login page not recognised (page changed?)."

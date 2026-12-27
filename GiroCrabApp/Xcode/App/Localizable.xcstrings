@@ -3822,6 +3822,17 @@
         }
       }
     },
+    "API-Schlüssel bei Bitcoin.de erstellen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create API key at Bitcoin.de"
+          }
+        }
+      }
+    },
     "API-Schlüssel im Tresor speichern" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -112,6 +112,8 @@ pub enum ConnectorKind {
     LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    /// Bitcoin.de crypto balances and account ledger via the official Trading API v4 (API key + secret).
+    BitcoinDe,
     Dab,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
@@ -167,6 +169,7 @@ impl ConnectorKind {
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
+            ConnectorKind::BitcoinDe => "bitcoinde",
             ConnectorKind::Ethereum => "ethereum",
         }
     }
@@ -248,6 +251,7 @@ impl ConnectorKind {
             ConnectorKind::BwBankCard,
             ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
+            ConnectorKind::BitcoinDe,
             ConnectorKind::Ethereum,
         ]
     }

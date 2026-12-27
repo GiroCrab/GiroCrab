@@ -159,6 +159,7 @@ CONNECTOR_DOCS = {
     "ayvens-bank": ("Ayvens Bank", "Ayvens Bank"),
     "berghauscie": ("Berghaus & Cie (Weindepot)", "Berghaus & Cie"),
     "bitcoin-core": ("Bitcoin Core", "Bitcoin Core"),
+    "bitcoin-de": ("Bitcoin.de", "Bitcoin.de"),
     "bitpanda": ("Bitpanda", "Bitpanda"),
     "bwbank": ("BW-Bank Kreditkarte (Kartenservice online)", "BW-Bank"),
     "consorsbank": ("Consorsbank", "Consorsbank"),

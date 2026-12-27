@@ -28,6 +28,7 @@ pub mod berghauscie;
 pub mod bhw;
 pub mod bitcoin;
 pub mod bitcoin_core;
+pub mod bitcoin_de;
 pub mod bitpanda;
 pub mod broker_documents;
 pub mod bunq;
