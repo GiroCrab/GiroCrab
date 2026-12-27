@@ -12,12 +12,14 @@ extension AppModel {
     /// Returns the error to show; nil when it worked, was cancelled or the vault was
     /// locked or changed meanwhile.
     func copyVaultKey() async -> String? {
-        guard canCopyVaultKey, !isCopyingVaultKey, let pin = pinVault() else { return nil }
+        guard canCopyVaultKey, !isCopyingVaultKey else { return nil }
         isCopyingVaultKey = true
         defer { isCopyingVaultKey = false }
+        // no pin: it would keep the vault's file locked while the prompt is open
+        let revision = vaultRevision
         do {
             let key = try await exportVaultKey()
-            guard !Task.isCancelled, isCurrent(pin), canCopyVaultKey else { return nil }
+            guard !Task.isCancelled, revision == vaultRevision, canCopyVaultKey else { return nil }
             guard putVaultKeyOnClipboard(key) else {
                 vaultKeyCopiedUntil = nil // an earlier copy is gone from the clipboard as well
                 return String(localized: "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal.")

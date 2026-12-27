@@ -1,4 +1,5 @@
 import XCTest
+import GiroCrabCore
 @testable import GiroCrabUI
 
 /// „Tresor-Schlüssel kopieren“ (#3032): only from the own, open vault, also without the
@@ -121,6 +122,23 @@ final class VaultKeyCopyReminderTests: XCTestCase {
             XCTAssertNil(error, name)
             XCTAssertTrue(clipboard.isEmpty, name)
         }
+    }
+
+    /// Locked while Touch ID is asked: the file is free at once, or unlocking again would fail.
+    func testPromptDoesNotKeepTheVaultOpen() async throws {
+        let model = makeModel()
+        let path = try XCTUnwrap(model.vaultFilePath)
+        let copy = await startHeldCopy(model)
+        model.lock()
+        var reopened: Vault?
+        for _ in 0..<50 where reopened == nil {
+            reopened = try? Vault.open(path: path, key: Data(repeating: 0x5A, count: 32))
+            if reopened == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertNotNil(reopened)
+        waiting?.resume()
+        _ = await copy.value
+        XCTAssertTrue(clipboard.isEmpty)
     }
 
     func testCancelledTaskDropsTheCopy() async {
