@@ -294,14 +294,15 @@ final class BookingDensityTests: XCTestCase {
                 .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width))
         }
 
-        func amountFrame(_ cents: Int64, in row: DrawnContent) throws -> CGRect {
+        /// `last`: nothing is right of this amount, so it ends the row.
+        func amountFrame(_ cents: Int64, in row: DrawnContent, last: Bool = true) throws -> CGRect {
             let formatted = Money.format(cents, currency: booking.currency)
             XCTAssertTrue(row.contains(formatted), row.text)
             // Exclude the currency and its nonbreaking space when looking up the PDF selection.
-            let first = try XCTUnwrap(formatted.firstIndex(where: \.isNumber))
-            let last = try XCTUnwrap(formatted.lastIndex(where: \.isNumber))
-            let frame = try row.frame(of: String(formatted[first...last]))
-            XCTAssertGreaterThan(frame.midX, row.size.width - 180)
+            let start = try XCTUnwrap(formatted.firstIndex(where: \.isNumber))
+            let end = try XCTUnwrap(formatted.lastIndex(where: \.isNumber))
+            let frame = try row.frame(of: String(formatted[start...end]))
+            if last { XCTAssertGreaterThan(frame.midX, row.size.width - 180) }
             return frame
         }
         let narrow = try drawn(width: 560, showsBalance: true)
@@ -314,7 +315,7 @@ final class BookingDensityTests: XCTestCase {
         _ = try amountFrame(12_345, in: without)
         for cents: Int64 in [23_456, 98_765] {
             let wide = try drawn(width: 850, showsBalance: true, cents: cents)
-            let amount = try amountFrame(12_345, in: wide)
+            let amount = try amountFrame(12_345, in: wide, last: false)
             let running = try amountFrame(cents, in: wide)
             XCTAssertLessThan(amount.maxX, running.minX)
         }
