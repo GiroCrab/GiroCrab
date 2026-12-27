@@ -4,9 +4,9 @@
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>` =
 //! `<stamp ms>|<due date>`. Once settled the date is empty and the stamp stays, so the vault merge
-//! (newest stamp wins) does not bring the open state back from another device.
+//! does not bring the open state back from another device.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
 use crate::connectors::DebitSubmission;
@@ -18,18 +18,48 @@ use crate::vault::Vault;
 pub(super) const DUE_COLUMN: &str = "(SELECT substr(value, instr(value, '|') + 1) FROM settings
       WHERE key = 'mandate.unclear.' || mandates.id)";
 
+/// Stamp and due date (`""` = settled).
+type Marker = (i64, String);
+
+fn parse(value: &str) -> Marker {
+    let (stamp, due) = value.split_once('|').unwrap_or_default();
+    (stamp.parse().unwrap_or(0), due.to_string())
+}
+
+fn read(db: &Connection, mandate_id: i64) -> CoreResult<Option<Marker>> {
+    let value: Option<String> = db
+        .query_row(
+            "SELECT value FROM main.settings WHERE key = 'mandate.unclear.' || ?1",
+            [mandate_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value.as_deref().map(parse))
+}
+
+fn write(db: &Connection, mandate_id: i64, (stamp, due): &Marker) -> CoreResult<()> {
+    db.execute(
+        "INSERT INTO main.settings(key, value) VALUES ('mandate.unclear.' || ?1, ?2 || '|' || ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![mandate_id, stamp, due],
+    )?;
+    Ok(())
+}
+
+/// A stamp newer than the stored one, even if that came from a clock that ran ahead.
+fn next_stamp(stored: i64) -> i64 {
+    now_ms().max(stored + 1)
+}
+
 impl Vault {
     /// Remembers the mandates of `d`; of two unclear collections the later due date counts.
     pub(crate) fn record_unclear_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
-            tx.execute(
-                "INSERT INTO settings(key, value) VALUES ('mandate.unclear.' || ?1, ?2 || '|' || ?3)
-                 ON CONFLICT(key) DO UPDATE SET
-                   value = ?2 || '|' || max(substr(value, instr(value, '|') + 1), ?3)",
-                params![id, now_ms(), d.job.collection_date],
-            )?;
+            let (stamp, due) = read(&tx, *id)?.unwrap_or_default();
+            let due = due.max(d.job.collection_date.clone());
+            write(&tx, *id, &(next_stamp(stamp), due))?;
         }
         tx.commit()?;
         Ok(())
@@ -38,15 +68,25 @@ impl Vault {
 
 /// The mandate was collected for certain: nothing is unclear any more.
 pub(crate) fn settle(db: &Connection, mandate_id: i64) -> CoreResult<()> {
-    db.execute(
-        "UPDATE settings SET value = ?2 || '|'
-         WHERE key = 'mandate.unclear.' || ?1 AND value NOT LIKE '%|'",
-        params![mandate_id, now_ms()],
-    )?;
-    Ok(())
+    match read(db, mandate_id)? {
+        Some((stamp, due)) if !due.is_empty() => {
+            write(db, mandate_id, &(next_stamp(stamp), String::new()))
+        }
+        _ => Ok(()),
+    }
 }
 
-/// Vault merge, after the mandates themselves: the newest stamp per mandate wins.
+/// Both sides reach the same result: of two open markers the later due date, else the newer one
+/// (on an equal stamp the open one).
+fn merged(a: Marker, b: Marker) -> Marker {
+    if a.1.is_empty() || b.1.is_empty() {
+        a.max(b)
+    } else {
+        (a.0.max(b.0), a.1.max(b.1))
+    }
+}
+
+/// Vault merge, after the mandates themselves.
 pub(super) fn merge(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     let rows: Vec<(i64, String, String)> = conn
         .prepare(
@@ -56,18 +96,22 @@ pub(super) fn merge(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResul
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     for (account, reference, value) in rows {
-        let Some(local) = acc_map.get(&account) else {
+        let Some(account) = acc_map.get(&account) else {
             continue;
         };
-        // CAST reads the stamp in front of the `|`
-        conn.execute(
-            "INSERT INTO main.settings(key, value)
-             SELECT 'mandate.unclear.' || id, ?3 FROM main.mandates
-              WHERE account_id = ?1 AND reference = ?2
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value
-              WHERE CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER)",
-            params![local, reference, value],
-        )?;
+        let id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM main.mandates WHERE account_id = ?1 AND reference = ?2",
+                params![account, reference],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { continue };
+        let (mine, theirs) = (read(conn, id)?, parse(&value));
+        let new = merged(mine.clone().unwrap_or_default(), theirs);
+        if mine.as_ref() != Some(&new) {
+            write(conn, id, &new)?;
+        }
     }
     Ok(())
 }

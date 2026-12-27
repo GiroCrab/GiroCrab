@@ -18,7 +18,7 @@ enum Bank {
     /// The connection drops after the order was sent.
     Drops,
     Refuses,
-    /// Asks for a TAN.
+    /// Asks for a TAN to type: without it the bank executes nothing.
     AsksTan,
 }
 
@@ -43,7 +43,7 @@ impl BankConnector for Bank {
                 message: "refused".into(),
             }),
             Bank::AsksTan => Ok(Phase::Challenge(Challenge {
-                kind: ChallengeKind::DecoupledPush,
+                kind: ChallengeKind::Code,
                 title: String::new(),
                 message: "TAN".into(),
                 method_name: String::new(),
@@ -66,7 +66,7 @@ impl BankConnector for Bank {
     }
 }
 
-fn day(offset: i64) -> String {
+pub(in crate::connectors) fn day(offset: i64) -> String {
     (crate::dates::today() + crate::dates::days(offset)).to_string()
 }
 
@@ -80,7 +80,7 @@ fn account(v: &Vault) -> i64 {
 }
 
 /// A vault with the mandates M-1, M-2 and the one-off M-ONCE.
-fn vault() -> (Arc<Vault>, TempDir) {
+pub(in crate::connectors) fn vault() -> (Arc<Vault>, TempDir) {
     let dir = TempDir::new("girocrab-debit-unclear");
     let path = dir.join("v.db").to_string_lossy().to_string();
     let v = Vault::open(path, vec![6u8; 32]).unwrap();
@@ -118,7 +118,7 @@ fn mandate(v: &Vault, reference: &str) -> Mandate {
 
 /// The unclear due date a front end gets. Read from the printed record, so this file compiles
 /// without the field and the tests fail there for their reason (fix-proof).
-fn unclear(v: &Vault, reference: &str) -> Option<String> {
+pub(in crate::connectors) fn unclear(v: &Vault, reference: &str) -> Option<String> {
     let text = format!("{:?}", mandate(v, reference));
     let (_, rest) = text.split_once("unclear_due: Some(\"")?;
     Some(rest[..10].to_string())
@@ -126,6 +126,21 @@ fn unclear(v: &Vault, reference: &str) -> Option<String> {
 
 /// A session that hands one mandate to `bank`.
 fn session(v: &Arc<Vault>, reference: &str, due: &str, bank: Bank) -> TransferSession {
+    let ctx = ConnectContext {
+        connection_id: 1,
+        since: "2020-01-01".into(),
+        ..Default::default()
+    };
+    session_with(v, reference, due, Box::new(bank), ctx)
+}
+
+pub(in crate::connectors) fn session_with(
+    v: &Arc<Vault>,
+    reference: &str,
+    due: &str,
+    bank: Box<dyn BankConnector>,
+    ctx: ConnectContext,
+) -> TransferSession {
     let account_id = account(v);
     let item = CollectionItem {
         mandate_id: mandate(v, reference).id,
@@ -146,13 +161,8 @@ fn session(v: &Arc<Vault>, reference: &str, due: &str, bank: Bank) -> TransferSe
         collections,
         batch_booking: true,
     };
-    let ctx = ConnectContext {
-        connection_id: 1,
-        since: "2020-01-01".into(),
-        ..Default::default()
-    };
     let order = OrderKind::Debit(DebitSubmission { job, mandate_ids });
-    TransferSession::new(Arc::clone(v), Box::new(bank), ctx, order, account_id)
+    TransferSession::new(Arc::clone(v), bank, ctx, order, account_id)
 }
 
 async fn submit(
@@ -255,15 +265,105 @@ async fn an_executed_collection_that_could_not_be_stored_is_unclear() {
 }
 
 #[tokio::test]
+async fn of_two_unclear_collections_the_later_due_date_counts() {
+    for dues in [[5, 20], [20, 5]] {
+        let (v, _dir) = vault();
+        for due in dues {
+            submit(&v, "M-1", &day(due), Bank::Drops).await.unwrap();
+        }
+        assert_eq!(unclear(&v, "M-1"), Some(day(20)), "{dues:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_user_hears_that_it_could_not_be_remembered() {
+    let (v, _dir) = vault();
+    let reason = |step| match step {
+        TransferStep::OutcomeUnknown { reason, .. } => reason,
+        _ => panic!("unclear"),
+    };
+    let step = submit(&v, "M-1", &day(5), Bank::AnswersUnclear).await;
+    assert_eq!(reason(step.unwrap()), "x");
+    v.db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON settings
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let step = submit(&v, "M-2", &day(5), Bank::AnswersUnclear).await;
+    assert!(reason(step.unwrap()).contains("nicht merken"));
+    assert_eq!(unclear(&v, "M-2"), None);
+}
+
+fn merge(into: &Vault, from: &Vault) {
+    into.merge_other_vault(from.file_path(), vec![6u8; 32])
+        .unwrap();
+    // stamps are milliseconds: the next change is strictly newer
+    std::thread::sleep(std::time::Duration::from_millis(3));
+}
+
+/// The vault of a device whose clock ran ten minutes ahead when it last wrote a marker.
+fn clock_was_ahead(v: &Vault) {
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = (CAST(value AS INTEGER) + 600000) || substr(value, instr(value, '|'))
+             WHERE key LIKE 'mandate.unclear.%'",
+            [],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_clock_that_ran_ahead_does_not_undo_later_changes() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    submit(&a, "M-1", &day(5), Bank::Drops).await.unwrap();
+    submit(&a, "M-2", &day(5), Bank::Drops).await.unwrap();
+    submit(&a, "M-2", &day(6), Bank::Accepts).await.unwrap();
+    clock_was_ahead(&a);
+    merge(&b, &a);
+    assert_eq!(unclear(&b, "M-1"), Some(day(5)));
+    // on b, later: M-1 settled, M-2 unclear again
+    submit(&b, "M-1", &day(5), Bank::Accepts).await.unwrap();
+    submit(&b, "M-2", &day(9), Bank::Drops).await.unwrap();
+    merge(&b, &a);
+    merge(&a, &b);
+    for v in [&a, &b] {
+        assert_eq!(unclear(v, "M-1"), None);
+        assert_eq!(unclear(v, "M-2"), Some(day(9)));
+    }
+}
+
+#[tokio::test]
+async fn two_devices_agree_on_their_unclear_collections() {
+    for a_first in [true, false] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        // M-1 unclear on both, the later due date in the older marker;
+        // M-2 settled on b after it was unclear on a
+        submit(&a, "M-1", &day(20), Bank::Drops).await.unwrap();
+        submit(&a, "M-2", &day(20), Bank::Drops).await.unwrap();
+        assert_eq!(unclear(&a, "M-2"), Some(day(20)));
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        submit(&b, "M-1", &day(5), Bank::Drops).await.unwrap();
+        submit(&b, "M-2", &day(3), Bank::Drops).await.unwrap();
+        submit(&b, "M-2", &day(3), Bank::Accepts).await.unwrap();
+        let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+        merge(first, second);
+        merge(second, first);
+        for v in [&a, &b] {
+            assert_eq!(unclear(v, "M-1"), Some(day(20)));
+            assert_eq!(unclear(v, "M-2"), None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn another_device_learns_of_it_and_of_its_end() {
     let (a, _da) = vault();
     let (b, _db) = vault();
-    let merge = |into: &Vault, from: &Vault| {
-        into.merge_other_vault(from.file_path(), vec![6u8; 32])
-            .unwrap();
-        // stamps are milliseconds: the next change is strictly newer
-        std::thread::sleep(std::time::Duration::from_millis(3));
-    };
     submit(&a, "M-2", &day(5), Bank::Drops).await.unwrap();
     merge(&b, &a);
     assert_eq!(unclear(&b, "M-2"), Some(day(5)));

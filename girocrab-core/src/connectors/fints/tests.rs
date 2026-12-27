@@ -5946,3 +5946,43 @@ fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
     let sent = String::from_utf8(client.hkidn(&ctx, 3)).unwrap();
     assert!(sent.contains("+KUNDE42+"), "{sent}");
 }
+
+/// A direct debit handed to the mock bank over a whole session; `answer` is its reply to the order.
+/// Returns whether the refusal reached the caller and the due date the mandate remembers as unclear.
+async fn refused_debit(answer: &'static str) -> (bool, Option<String>) {
+    use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
+    let (url, seen) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HISPA:3:1:3+J:DE02120300000000202051:BYLADEM1001:202051::280:12030000'",
+        answer,
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
+    ]);
+    let mut ctx = test_ctx();
+    ctx.state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSPA": [1], "HKTAN": [6], "HKDME": [1]}, "tan_required": {}}).into();
+    for (key, value) in [
+        ("fints.url.50010517", url.as_str()),
+        ("fints.product_id", "TESTPRODUCT"),
+    ] {
+        ctx.settings
+            .insert(key.into(), SecretString::new(value.into()));
+    }
+    let (v, _dir) = vault();
+    let bank = Box::new(FinTsConnector::new("50010517"));
+    let step = session_with(&v, "M-1", &day(10), bank, ctx).start().await;
+    let sent = seen.lock().unwrap().clone();
+    assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
+    (
+        matches!(step, Err(CoreError::Bank { .. })),
+        unclear(&v, "M-1"),
+    )
+}
+
+#[tokio::test]
+async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclear() {
+    let day = crate::connectors::tests::direct_debit_unclear::day(10);
+    // the caller still hears a refusal (the run keeps its files)
+    let open = refused_debit("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'").await;
+    assert_eq!(open, (true, Some(day)));
+    let plain = refused_debit("HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'").await;
+    assert_eq!(plain, (true, None));
+}

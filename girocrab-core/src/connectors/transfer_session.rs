@@ -159,6 +159,13 @@ impl TransferSession {
                     if unknown {
                         return Ok(self.outcome_unknown(st, e.to_string()));
                     }
+                    // still a refusal (the run keeps its files), but the mandates remember it
+                    if let OrderKind::Debit(d) = &st.order
+                        && st.connector.refused_debit_may_be_open()
+                        && let Err(e) = self.vault.record_unclear_debit(d)
+                    {
+                        eprintln!("transfer: unclear direct debit, not recorded: {e}");
+                    }
                     st.stage = Stage::Closed;
                     return Err(e);
                 }
@@ -258,7 +265,7 @@ impl TransferSession {
 
     /// Stores a booking marked "Status unklar" so the possibly executed order
     /// stays visible (until the bank's booking arrives or 14 days pass).
-    fn outcome_unknown(&self, st: &mut TransferState, reason: String) -> TransferStep {
+    fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
         let recorded = match &st.order {
             // A standing order is no booking: nothing to show until the next
@@ -286,6 +293,14 @@ impl TransferSession {
         // order): the user checks the account either way.
         if let Err(e) = recorded {
             eprintln!("transfer: outcome unknown, not recorded: {e}");
+            if matches!(st.order, OrderKind::Debit(_)) {
+                reason = format!(
+                    "{reason} {}",
+                    tr(
+                        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht."
+                    )
+                );
+            }
         }
         TransferStep::OutcomeUnknown {
             reason,

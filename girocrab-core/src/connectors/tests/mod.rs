@@ -4350,7 +4350,7 @@ mod batch_transfer;
 mod body_limit;
 mod content_id;
 mod direct_debit;
-mod direct_debit_unclear;
+pub(super) mod direct_debit_unclear;
 mod distribution_credits;
 mod document_matching;
 mod easybank_listing;
