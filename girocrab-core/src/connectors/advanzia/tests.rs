@@ -716,6 +716,108 @@ fn an_empty_profile_is_never_listed() {
     }
 }
 
+/// The app has removed what a login left behind; before it says so, the login comes back (with
+/// a restore, or a merge into a vault that no longer knows it) and is deleted again. The old
+/// acknowledgement does not cover the new data, whether or not there is a password.
+#[test]
+fn an_old_acknowledgement_leaves_a_newer_order() {
+    for merged in [false, true] {
+        let (peer, id, dir) = setup();
+        let profile = peer.advanzia_profile(id).unwrap().profile_id;
+        let other = crate::test_support::TempDir::new("advanzia-order");
+        let v = if merged {
+            Vault::open(other.join("v.db").display().to_string(), vec![9; 32]).unwrap()
+        } else {
+            peer.clone()
+        };
+        let backup = dir.path().join("a.bak").display().to_string();
+        v.write_backup(backup.clone(), "password-123".into())
+            .unwrap();
+        if merged {
+            v.queue_portal_store_removal(profile.clone()).unwrap();
+        } else {
+            v.delete_bank_connection(id).unwrap();
+        }
+        let done = v.portal_store_removals().unwrap();
+        assert_eq!(done.len(), 1, "merged: {merged}");
+
+        if merged {
+            v.merge_other_vault(peer.file_path(), vec![7; 32]).unwrap();
+        } else {
+            v.restore_backup(backup, "password-123".into()).unwrap();
+        }
+        assert_eq!(v.portal_store_removals().unwrap(), []);
+        let back = v.list_bank_connections().unwrap()[0].id;
+        v.delete_bank_connection(back).unwrap();
+        v.queue_portal_store_removal("of-another-login".into())
+            .unwrap();
+        let newer = v.portal_store_removals().unwrap();
+        assert_eq!(newer[0].store_id, profile);
+
+        v.acknowledge_portal_store_removals(done).unwrap();
+        assert_eq!(v.portal_store_removals().unwrap(), newer);
+        for _ in 0..2 {
+            // the second time there is nothing left to take off
+            v.acknowledge_portal_store_removals(newer[..1].to_vec())
+                .unwrap();
+            assert_eq!(v.portal_store_removals().unwrap(), newer[1..]);
+        }
+    }
+}
+
+/// A password written while its profile waits on the list needs a removal of its own.
+#[test]
+fn a_password_written_meanwhile_outlives_the_acknowledgement() {
+    let (v, id, _dir) = setup();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    v.delete_bank_connection(id).unwrap();
+    let done = v.portal_store_removals().unwrap();
+    assert!(v.advanzia_password_written(profile.clone()).unwrap());
+    v.acknowledge_portal_store_removals(done).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap()[0].store_id, profile);
+}
+
+/// Entries of an app version without orders are kept, worked off and renewed like others, and
+/// a restore leaves the orders of this device alone.
+#[test]
+fn entries_without_an_order_are_worked_off() {
+    let (v, _id, dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    let backup = dir.path().join("a.bak").display().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "store-a\nstore-b".into()).unwrap();
+    let old = v.portal_store_removals().unwrap();
+    assert!(old.len() == 2 && old.iter().all(|r| r.order.is_none()));
+
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    let renewed = v.portal_store_removals().unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap(), renewed);
+    v.acknowledge_portal_store_removals(old).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap(), renewed[..1]);
+    assert_eq!(v.get_setting(key()).unwrap().as_deref(), Some("store-a"));
+}
+
+/// The database fails halfway through the acknowledgement: every entry stays with its order.
+#[test]
+fn a_failed_acknowledgement_keeps_every_entry() {
+    let (v, _id, _dir) = setup();
+    for store in ["store-a", "store-b"] {
+        v.queue_portal_store_removal(store.into()).unwrap();
+    }
+    let listed = v.portal_store_removals().unwrap();
+    let sql = |sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
+    sql("CREATE TEMP TRIGGER fail BEFORE UPDATE ON main.settings
+         WHEN OLD.key = 'web.portal_store.removed' BEGIN SELECT RAISE(ABORT, 'disk'); END");
+    let done = listed[..1].to_vec();
+    assert!(v.acknowledge_portal_store_removals(done.clone()).is_err());
+    assert_eq!(v.portal_store_removals().unwrap(), listed);
+    sql("DROP TRIGGER fail");
+    v.acknowledge_portal_store_removals(done).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap(), listed[1..]);
+}
+
 /// A stored state the app cannot read in full still names its profile: a live login keeps what
 /// is stored under it, a deleted one hands it to the clean-up, other entries stay listed.
 #[test]

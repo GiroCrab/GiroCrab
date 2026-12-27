@@ -24,21 +24,64 @@ pub(crate) const IN_TOTAL_SQL: &str =
 /// Setting with the browser data stores of deleted logins (one identifier per line,
 /// #3001): the app removes them and takes them off the list.
 pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
+/// Which order put each of them there (`<identifier> <order>` per line). Kept apart from the
+/// list: an app version without orders takes a line it cannot read off without removing anything.
+const PORTAL_STORE_ORDERS: &str = "web.portal_store.removed_orders";
+
+/// A browser data store the app still has to remove.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PortalStoreRemoval {
+    pub store_id: String,
+    /// New each time the store is listed, so that a finished removal takes off only what it was
+    /// asked for. `None`: listed by an app version without orders.
+    pub order: Option<String>,
+}
 
 impl Vault {
-    /// Adds a browser-store identifier to the removal list, without duplicates.
+    /// Puts a browser-store identifier on the removal list, or renews its order if it is there.
     /// Caller holds the database lock (and transaction): purge and app queueing
     /// both use this, so neither overwrites the other's entry (#3001, #3805).
     pub(crate) fn add_portal_store_removal(db: &Connection, store_id: &str) -> CoreResult<()> {
-        let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-        if !removed.lines().any(|l| l == store_id) {
-            if !removed.is_empty() {
-                removed.push('\n');
-            }
-            removed.push_str(store_id);
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+        if store_id.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut listed = Self::portal_store_removals_inner(db)?;
+        let order = Some(uuid::Uuid::new_v4().to_string());
+        match listed.iter_mut().find(|r| r.store_id == store_id) {
+            Some(removal) => removal.order = order,
+            None => listed.push(PortalStoreRemoval {
+                store_id: store_id.to_string(),
+                order,
+            }),
+        }
+        Self::set_portal_store_removals(db, &listed)
+    }
+
+    fn portal_store_removals_inner(db: &Connection) -> CoreResult<Vec<PortalStoreRemoval>> {
+        let listed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let orders = Self::setting_inner(db, PORTAL_STORE_ORDERS)?.unwrap_or_default();
+        let orders: HashMap<&str, &str> =
+            orders.lines().filter_map(|l| l.rsplit_once(' ')).collect();
+        Ok(listed
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|store| PortalStoreRemoval {
+                store_id: store.to_string(),
+                order: orders.get(store).map(|o| o.to_string()),
+            })
+            .collect())
+    }
+
+    fn set_portal_store_removals(db: &Connection, listed: &[PortalStoreRemoval]) -> CoreResult<()> {
+        let stores: Vec<&str> = listed.iter().map(|r| r.store_id.as_str()).collect();
+        let orders: Vec<String> = listed
+            .iter()
+            .filter_map(|r| Some(format!("{} {}", r.store_id, r.order.as_ref()?)))
+            .collect();
+        // the list last: an order without its entry does no harm
+        Self::set_setting_inner(db, PORTAL_STORE_ORDERS, &orders.join("\n"))?;
+        Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &stores.join("\n"))
     }
 
     /// Fills `initial_balance_cents` from the largest historical absolute
@@ -199,9 +242,10 @@ impl Vault {
     /// After a restore or merge: a login that came back keeps its browser data (and password), so
     /// what it uses is no longer to be removed.
     pub(crate) fn keep_stores_in_use(db: &Connection) -> Result<(), CoreError> {
-        let listed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let listed = Self::portal_store_removals_inner(db)?;
         let mut left = Vec::new();
-        for store in listed.lines().filter(|l| !l.is_empty()) {
+        for removal in &listed {
+            let store = removal.store_id.as_str();
             let own_store: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM settings
                   WHERE key LIKE 'web.portal_store.%' AND key <> ?1 AND value = ?2)",
@@ -209,12 +253,11 @@ impl Vault {
                 |r| r.get(0),
             )?;
             if !own_store && !crate::connectors::advanzia::profile_in_use(db, store)? {
-                left.push(store);
+                left.push(removal.clone());
             }
         }
-        let left = left.join("\n");
         if left != listed {
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &left)?;
+            Self::set_portal_store_removals(db, &left)?;
         }
         Ok(())
     }
@@ -404,20 +447,37 @@ impl Vault {
         Ok(())
     }
 
-    /// Takes the store identifiers the app removed off the list in one transaction;
-    /// identifiers queued meanwhile stay listed.
+    /// The browser data stores the app still has to remove, each with the order that listed it.
+    pub fn portal_store_removals(&self) -> Result<Vec<PortalStoreRemoval>, CoreError> {
+        Self::portal_store_removals_inner(&*self.db()?)
+    }
+
+    /// Takes what the app removed off the list in one transaction. An entry listed anew
+    /// meanwhile has another order and stays: its login may have left new data behind.
+    pub fn acknowledge_portal_store_removals(
+        &self,
+        removals: Vec<PortalStoreRemoval>,
+    ) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let mut listed = Self::portal_store_removals_inner(&tx)?;
+        listed.retain(|r| !removals.contains(r));
+        Self::set_portal_store_removals(&tx, &listed)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes store identifiers off the list in one transaction, whatever order listed them;
+    /// others stay. After a removal use [`Self::acknowledge_portal_store_removals`].
     pub fn forget_portal_store_removals(&self, store_ids: Vec<String>) -> Result<(), CoreError> {
         if store_ids.is_empty() {
             return Ok(());
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let removed = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-        let kept: Vec<&str> = removed
-            .lines()
-            .filter(|line| !store_ids.iter().any(|id| id.as_str() == *line))
-            .collect();
-        Self::set_setting_inner(&tx, PORTAL_STORES_REMOVED, &kept.join("\n"))?;
+        let mut listed = Self::portal_store_removals_inner(&tx)?;
+        listed.retain(|r| !store_ids.contains(&r.store_id));
+        Self::set_portal_store_removals(&tx, &listed)?;
         tx.commit()?;
         Ok(())
     }
