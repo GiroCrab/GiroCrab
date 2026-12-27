@@ -488,6 +488,34 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged, "once")
     }
 
+    /// Ticked although one is unclear, and then another device reports a second one. The row names only the latest.
+    func testASecondUnclearCollectionUnticksWhicheverIsDueFirst() async throws {
+        await model.reloadMandates()
+        let day = { (n: Int) in DateText.iso(Calendar.current.date(byAdding: .day, value: n, to: Date())!) }
+        let id = try XCTUnwrap(model.mandates.first { $0.active }).id
+        let store = { [vault = try XCTUnwrap(model.vault)] (dues: [Int]) in
+            try vault.setSetting(key: "mandate.unclear.\(id)", value: dues.map { "\(day($0)) 1 open" }.joined(separator: ","))
+        }
+        for (second, unticks) in [(8, true), (25, true), (nil, false)] as [(Int?, Bool)] {
+            try store([20])
+            await model.reloadMandates()
+            model.openCollection()
+            let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.id == id })
+            XCTAssertFalse(model.collectionLines[i].included, "control: known when the form opened")
+            model.collectionLines[i].included = true
+            try store([second, 20].compactMap { $0 })
+            await model.reloadMandates()
+            XCTAssertEqual(model.collectionLines[i].included, !unticks, "due in \(second ?? 0) days")
+            XCTAssertEqual(model.mandateError, unticks ? AppModel.collectionStatusChanged : nil)
+            // one of them is over or settled: nothing the user has to hear
+            model.collectionLines[i].included = true
+            try store([20])
+            await model.reloadMandates()
+            XCTAssertTrue(model.collectionLines[i].included)
+            model.showCollectionSheet = false
+        }
+    }
+
     /// The change arrives while the files are being built.
     func testFilesBuiltFromTheOldSelectionAreNotOffered() async throws {
         _ = await model.reloadMandates()

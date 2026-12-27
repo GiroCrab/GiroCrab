@@ -351,7 +351,7 @@ extension Mandate {
 
     /// Whether the bank has, or may have, a collection that `known`, an earlier state of this mandate, does not show.
     func hasCollectionUnknown(to known: Mandate) -> Bool {
-        (lastCollected ?? "") > (known.lastCollected ?? "") || (unclearDue != nil && unclearDue != known.unclearDue)
+        (lastCollected ?? "") > (known.lastCollected ?? "") || !Set(unclearDues).isSubset(of: known.unclearDues)
     }
 
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
