@@ -422,7 +422,7 @@ struct RuleForm: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    TextField("Name", text: $rule.name)
+                    TextField("Name", text: $rule.name).sensitive()
                     Picker("Kategorie", selection: $rule.categoryId) {
                         // a rule may only add tags (#580)
                         Text("Keine (nur Tags)").tag(Int64(0))
@@ -478,6 +478,7 @@ struct RuleForm: View {
                         .appFont(.body, design: .monospaced)
                         .autocorrectionDisabled()
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .sensitive()
                 } header: {
                     Text("Muster").appSectionHeader()
                 } footer: {
@@ -513,6 +514,7 @@ struct RuleForm: View {
                 Section {
                     if let err = preview.error {
                         Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                            .sensitive() // quotes the pattern
                     } else {
                         Text("\(preview.matches.count >= 200 ? "200+" : String(preview.matches.count)) passende Buchungen")
                             .appFont(.headline)
