@@ -213,11 +213,11 @@ final class ViewOptionTests: XCTestCase {
         let bar = show(MacWindowToolbar(columns: .constant(.all), geometry: MacToolbarGeometry()).environment(model),
                        size: NSSize(width: 1100, height: 40))
         defer { main.close(); bar.close() }
-        XCTAssertEqual(try tabsOpened(in: main, model), [.header])
+        XCTAssertEqual(try tabsOpened(in: main, model), [.sidebar, .header])
         XCTAssertEqual(try tabsOpened(in: bar, model), [.toolbar])
     }
 
-    /// Menu „Darstellung“ names no tab.
+    /// Menu „Darstellung“ and Einstellungen › Darstellung name no tab.
     func testEntryWithoutATabOpensTheOneForTheOpenPage() throws {
         let model = makeModel()
         let entry = show(Color.white.contextMenu { CustomizeViewButton(model: model) }, size: NSSize(width: 100, height: 40))

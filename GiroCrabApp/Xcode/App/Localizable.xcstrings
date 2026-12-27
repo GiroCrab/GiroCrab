@@ -38137,6 +38137,17 @@
         }
       }
     },
+    "Seitenleiste, Leisten, Buchungsliste und Infospalte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sidebar, bars, transaction list and inspector"
+          }
+        }
+      }
+    },
     "Selbst hinzugefügte Rechnungen, Kassenbons und Fotos. PDF oder Foto hierher ziehen: GiroCrab sucht den passenden Umsatz." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48450,6 +48461,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens the brokerage account"
+          }
+        }
+      }
+    },
+    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the “Customize View” window: what each area shows, in which order, and how dense. Changes show at once."
           }
         }
       }

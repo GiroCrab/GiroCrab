@@ -87,7 +87,7 @@ final class SidebarPartsTests: XCTestCase {
             menus.append(hits[1])
         }
         let sidebarMenu = host.menuTitles(at: NSPoint(x: 90, y: 6), in: window) // footer, below the text
-        XCTAssertGreaterThan(sidebarMenu.count, SidebarPart.allCases.count)
+        XCTAssertEqual(sidebarMenu, ["Ansicht anpassen …"])
         XCTAssertFalse(menus.contains([]), "a row without any menu")
         XCTAssertTrue(menus.contains(sidebarMenu))
         // „Neue Umsätze“ is the first row; the other two titles belong to one kind of row only

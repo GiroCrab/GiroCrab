@@ -41,7 +41,7 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 
 ## Seitenleiste auf dem Mac
 
-Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu sehen (`SidebarParts.swift`). Sein Menü enthält sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. Zu Beginn sind alle Häkchen an, die Konten selbst bleiben immer sichtbar.
+Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu sehen (`SidebarParts.swift`). Er öffnet das Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste**: sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. Zu Beginn sind alle Häkchen an, die Konten selbst bleiben immer sichtbar.
 
 | Häkchen | Blendet aus |
 | --- | --- |
@@ -52,7 +52,7 @@ Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu 
 | Dokumente | „Belege & Postbox“ |
 | Kategorien | „Ohne Kategorie“ und alle Kategorien |
 
-Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) öffnet dasselbe Menü, ebenso **Darstellung › Seitenleiste anpassen** in der Menüleiste. Die Dichte steht weiter auch unter **Einstellungen › Darstellung › Buchungen › Seitenleiste**.
+Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
 
 Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
 

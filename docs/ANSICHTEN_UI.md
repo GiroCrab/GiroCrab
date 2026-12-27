@@ -10,7 +10,7 @@ Was das Hauptfenster zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen
 | Buchungsliste | Diagramm, Auswertungen, Budgets; Buchungsdichte, Kategorie in Buchungen, Saldo |
 | Infospalte | ein- oder ausgeblendet, Detailgrad, Abschnitte |
 
-- Es öffnet über **Darstellung › Ansicht anpassen …**, einen Rechtsklick auf die Symbolleiste oder die Kopfleiste und ⌘K. Dort hat jede Einstellung aus dem [Verzeichnis](#verzeichnis-viewoptionswift) einen Eintrag, etwa „Saldo anzeigen“, und führt zum richtigen Reiter. Die Häkchen der Seitenleiste und die Elemente von Symbol- und Kopfleiste stehen je hinter einem gemeinsamen Eintrag; „Archivierte Konten anzeigen“ hat keinen.
+- Es öffnet über **Darstellung › Ansicht anpassen …**, den Knopf neben „+“ in der Fußzeile der Seitenleiste, einen Rechtsklick auf freie Flächen der Seitenleiste, auf die Symbolleiste oder die Kopfleiste, die Zeile oben in **Einstellungen › Darstellung** und ⌘K. Dort hat jede Einstellung aus dem [Verzeichnis](#verzeichnis-viewoptionswift) einen Eintrag, etwa „Saldo anzeigen“, und führt zum richtigen Reiter. Die Häkchen der Seitenleiste und die Elemente von Symbol- und Kopfleiste stehen je hinter einem gemeinsamen Eintrag; „Archivierte Konten anzeigen“ hat keinen.
 - Ohne genannten Bereich öffnet es in Buchungslisten beim Reiter **Buchungsliste**, sonst bei **Seitenleiste**.
 - Reiter, die auf der geöffneten Seite nichts bewirken, sind blass. Ein Satz darin nennt den Grund oder das Wenige, was wirkt.
 - Die Abschnitte der Infospalte ordnet man in der Infospalte selbst; **Abschnitte ordnen …** startet das für eine einzelne ausgewählte Buchung.
@@ -22,6 +22,8 @@ Was das Hauptfenster zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen
 | Was wird gezeigt? | Ansicht anpassen |
 | Wie sieht es aus (Farben, Schrift, Logos)? | Einstellungen › Darstellung |
 | Was mache ich mit diesem Eintrag? | Rechtsklick |
+
+Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet: Symbolleiste (⌥⌘T) und Informationen (⌥⌘I) im Menü **Darstellung**, Diagramm und Informationen in der Symbolleiste, Detailgrad im Kopf der Infospalte, Gruppierung und Archiv neben „Konten“. Die Diagrammart wechselt man am Diagramm, „Transparenz reduzieren“ in den Einstellungen.
 
 **Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. Der Detailgrad der Infospalte geht auf „Einfach“, wie bei einer neuen Installation. Ohne Zurücksetzen behält jeder seinen Detailgrad.
 
