@@ -91,7 +91,8 @@ for (const [name, d] of Object.entries(dialogs)) {
         const w = world();
         d.start(w);
         const click = w.waitingOrder;
-        w.cancelOrderStart();
+        assert.equal(w.cancelOrderStart(), true);
+        assert.equal(w.cancelOrderStart(), false, "nothing waits any more");
         assert.equal(w.transferBusy, false);
         assert.deepEqual([click.approved, click.action], [null, null], "order and PIN are dropped at once");
         d.start(w);
@@ -130,11 +131,12 @@ test("closing a sheet, a lock, another vault and a late cancellation result end 
 
 test("„Zurück“, Esc and a withdrawn confirmation reach the waiting click in every dialog", () => {
     const sheets = Object.fromEntries(["TransferSheet", "BatchTransferSheet", "StandingOrderSheet", "CollectionSheet"].map(f => [f, read(f + ".qml")]));
-    assert.match(fn(sheets.TransferSheet, "goBack()"), /AppModel\.cancelOrderStart\(\)/);
+    // the PIN typed for the cancelled click leaves the form; without one „Zurück“ keeps it
+    assert.match(fn(sheets.TransferSheet, "goBack()"), /if \(AppModel\.cancelOrderStart\(\)\) AppModel\.setDraft\(\{ pin: "" \}\)/);
     assert.match(sheets.TransferSheet, /text: qsTr\("Zurück"\); onClicked: sheet\.goBack\(\)/);
     assert.match(sheets.TransferSheet, /sequence: "Escape"\n\s*enabled: [^\n]*!AppModel\.orderRunning[^\n]*\n\s*onActivated: sheet\.goBack\(\)/);
-    for (const f of ["BatchTransferSheet", "StandingOrderSheet"])
-        assert.match(sheets[f], /text: qsTr\("Zurück"\); onClicked: \{ AppModel\.cancelOrderStart\(\)/, f);
+    for (const [f, set] of [["BatchTransferSheet", "setBatch"], ["StandingOrderSheet", "setStanding"]])
+        assert.ok(sheets[f].includes(`text: qsTr("Zurück"); onClicked: { if (AppModel.cancelOrderStart()) Payments.${set}({ pin: "" })`), f);
     // no „Zurück“ here: the confirmation can be taken back
     assert.match(sheets.CollectionSheet, /onB2bConfirmedChanged: AppModel\.cancelOrderStart\(\)/);
     // Esc closes the other dialogs while a click waits (closing ends it, see above), never a running order

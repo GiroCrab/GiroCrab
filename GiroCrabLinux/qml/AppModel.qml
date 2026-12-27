@@ -5636,14 +5636,16 @@ QtObject {
             else changed(qsTr("Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben."))
         })
     }
-    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault.
+    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault. True when one did:
+    /// „Zurück“ then clears the PIN typed for it from the form too.
     function cancelOrderStart() {
-        if (waitingOrder === null) return
+        if (waitingOrder === null) return false
         // the check still on its way holds this click: PIN and order go now, not with its answer
         waitingOrder.approved = null
         waitingOrder.action = null
         waitingOrder = null
         transferBusy = false
+        return true
     }
 
     function startTransfer() {
