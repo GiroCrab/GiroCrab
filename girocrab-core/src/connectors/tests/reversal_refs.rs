@@ -721,7 +721,13 @@ fn a_hold_keeps_its_note_when_its_amount_changes() {
 /// A bank that leaves the currency empty in one fetch still means the same booking.
 #[test]
 fn an_empty_or_differently_written_currency_adds_no_second_booking() {
-    for currencies in [["EUR", ""], ["EUR", " "], ["EUR", "eur"], ["", "EUR"]] {
+    for currencies in [
+        ["EUR", ""],
+        ["EUR", " "],
+        ["EUR", "eur"],
+        [" EUR", "EUR "],
+        ["", "EUR"],
+    ] {
         let (v, conn, _dir) = setup();
         for (currency, purpose) in currencies.into_iter().zip(["alt", "neu"]) {
             let mut b = booking("R", 10_000);
@@ -730,5 +736,34 @@ fn an_empty_or_differently_written_currency_adds_no_second_booking() {
             fetch(&v, conn, vec![b]);
         }
         assert_eq!(amounts(&v), [10_000], "{currencies:?}");
+    }
+}
+
+/// Two bookings of one amount, one of them without a currency, the second only in the next fetch:
+/// whatever the order, the stored one keeps its row and the new one is added with its own currency.
+#[test]
+fn a_booking_without_a_currency_does_not_take_the_row_of_another_currency() {
+    let refund = |currency: &str, purpose: &str| {
+        let mut b = booking("R", 10_000);
+        b.currency = currency.into();
+        b.purpose = purpose.into();
+        b
+    };
+    for stored in ["", "USD"] {
+        for fetched in [["", "USD"], ["USD", ""]] {
+            let (v, conn, _dir) = setup();
+            fetch(&v, conn, vec![refund(stored, "alt")]);
+            fetch(&v, conn, fetched.map(|c| refund(c, "neu")).to_vec());
+            let db = v.db().unwrap();
+            let mut q = db
+                .prepare("SELECT currency FROM transactions WHERE deleted_ms IS NULL ORDER BY 1")
+                .unwrap();
+            let kept: Vec<String> = q
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(kept, ["", "USD"], "{stored:?} then {fetched:?}");
+        }
     }
 }

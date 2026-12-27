@@ -34,6 +34,10 @@ fn content_of(
     )
 }
 
+fn same_currency(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
 /// A stored row that shares a bank reference with the fetched bookings.
 struct StoredRow {
     id: String,
@@ -165,6 +169,27 @@ pub(super) fn separate_reversals(
             matched[i] = true;
         }
     }
+    let by_amount = |t: &RemoteTransaction| {
+        kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
+    };
+    // Then the slots of the same amount and currency, before a booking without a currency
+    // may take one of them.
+    for (i, t) in transactions.iter_mut().enumerate() {
+        if matched[i] || !by_amount(t) {
+            continue;
+        }
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        let row = by_base[&key].iter().find(|r| {
+            r.cents == t.amount_cents
+                && same_currency(&r.currency, &t.currency)
+                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+        });
+        if let Some(row) = row {
+            t.external_id = row.id.clone();
+            taken.insert((t.account_ref.clone(), row.id.clone()));
+            matched[i] = true;
+        }
+    }
     // Unmatched bookings (the bank or the user changed a text or date) take a still-free
     // stored slot first, then a fresh id (plain before direction-specific suffixes).
     // A card portal's id names one booking whose amount may change on posting, so the
@@ -172,11 +197,10 @@ pub(super) fn separate_reversals(
     // one reference: there another amount is another booking, also when the fetch no longer
     // lists the earlier one.
     let same_slot = |r: &StoredRow, t: &RemoteTransaction| {
-        if kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-") {
+        if by_amount(t) {
+            // the same currency was matched above
             r.cents == t.amount_cents
-                && (r.currency.trim().is_empty()
-                    || t.currency.trim().is_empty()
-                    || r.currency.eq_ignore_ascii_case(&t.currency))
+                && (r.currency.trim().is_empty() || t.currency.trim().is_empty())
         } else {
             (r.cents < 0) == (t.amount_cents < 0)
         }
