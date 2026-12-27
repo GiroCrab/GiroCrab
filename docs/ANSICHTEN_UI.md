@@ -1,6 +1,16 @@
-# Ansicht anpassen (macOS)
+# Ansichten (macOS)
 
-Was das Hauptfenster zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen** (`ViewCustomizeWindow.swift`), nach Bereichen in fünf festen Reitern. Das Fenster schwebt über dem Hauptfenster, jede Änderung ist dort sofort zu sehen.
+Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang, mit ihm beginnt, wer noch keine Ansicht gewählt hat. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
+
+- Umschalten geht über **Darstellung** (⌥⌘E), ⌘K und den Schalter oben in **Ansicht anpassen**. Menü und Schalter wechseln nicht, solange ein Dialog an einem Fenster hängt.
+- Zu einer Ansicht gehört alles aus dem [Verzeichnis](#verzeichnis-viewoptionswift). Alles andere gilt für beide: Farben, Schriftgröße, Logos, Privatmodus und alles, was Listen oder Summen ändert, etwa „Archivierte Konten anzeigen“.
+- **Einfach** beginnt so: Seitenleiste ohne Zahlungen, Dokumente und die Knöpfe bei „Konten“; Symbolleiste mit Navigation, Umschaltern, Überweisen, Abrufen, Informationen und Suche; Kopfleiste mit Zeitraum, Eingänge / Ausgänge und Filter, ohne Kontoinhaber; Buchungen kompakt mit mehr Abstand; Auswertungen und „Ausführliche Infospalte“ aus. Ausgeblendetes bleibt über Menüs und ⌘K erreichbar.
+- Eine laufende Kontensuche behält beim Umschalten ihr Feld, bis sie leer ist.
+- iPhone und iPad haben nur eine Ansicht.
+
+## Ansicht anpassen
+
+Was die aktive Ansicht zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen** (`ViewCustomizeWindow.swift`), nach Bereichen in fünf festen Reitern. Das Fenster schwebt über dem Hauptfenster, jede Änderung ist dort sofort zu sehen.
 
 | Reiter | Werte |
 | --- | --- |
@@ -25,12 +35,18 @@ Was das Hauptfenster zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen
 
 Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet: Symbolleiste (⌥⌘T) und Informationen (⌥⌘I) im Menü **Darstellung**, Diagramm und Informationen in der Symbolleiste, „Ausführliche Infospalte“ im Kopf der Infospalte, Gruppierung und Archiv neben „Konten“. Die Diagrammart wechselt man am Diagramm, „Transparenz reduzieren“ in den Einstellungen.
 
-**Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. „Ausführliche Infospalte“ geht dabei aus, wie bei einer neuen Installation. Ohne Zurücksetzen behält jeder seine Einstellung.
+**Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Es gilt nur für die aktive Ansicht. Die andere, Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. „Ausführliche Infospalte“ geht dabei aus, wie bei einer neuen Installation. Ohne Zurücksetzen behält jeder seine Einstellung.
 
 iPhone und iPad haben das Fenster nicht. Dort stehen die Werte in den Einstellungen und im Menü [Seitenleiste anpassen](EINSTELLUNGEN_UI.md#seitenleiste-auf-iphone-und-ipad).
 
 ## Verzeichnis (`ViewOption.swift`)
 
-Je Option ein Eintrag: Speicherschlüssel, Reiter, Seiten, auf denen sie wirkt, Name und Vorgabe. Daraus entstehen die blassen Reiter, das Zurücksetzen und die Einträge in ⌘K. Eine neue Einstellung, die nur die Anzeige betrifft, kommt dort hinein und als Zeile in ihren Reiter. Hält die App ihren Wert im Speicher, liest `AppModel.restoreViewStandard()` ihn neu. Die Bildschirme lesen ihren Wert wie gewohnt selbst; `ViewOptionTests` vergleicht ihre Vorgaben mit dem Verzeichnis.
+Je Option ein Eintrag: Speicherschlüssel, Reiter, Seiten, auf denen sie wirkt, Name und Vorgabe. Daraus entstehen die blassen Reiter, das Zurücksetzen und die Einträge in ⌘K. Eine neue Einstellung, die nur die Anzeige betrifft, kommt dort hinein und als Zeile in ihren Reiter. Hält die App ihren Wert im Speicher, liest `AppModel.reloadViewSet()` ihn neu. Die Bildschirme lesen ihren Wert wie gewohnt selbst; `ViewOptionTests` vergleicht ihre Vorgaben mit dem Verzeichnis.
 
-Prüfen: `--demo-seed --demo-sheet customize:<sidebar|toolbar|header|list|inspector> --screenshot <png> --screenshot-window customize`, auch mit `--text-size larger`.
+Weicht „Einfach“ ab, steht die Vorgabe in `simple`. Für das Verzeichnis gilt die Vorlage einer Ansicht (`ViewMode.template`), nicht die Ansicht selbst. Den Namen einer Ansicht liefert nur `ViewMode.title`, Sätze setzen ihn ein.
+
+## Speichern (`ViewMode.swift`)
+
+Die gewohnten Schlüssel enthalten immer die aktive Ansicht. Beim Umschalten sichert `ViewSets` ihre Werte unter dem Namen der Ansicht (`view.sets`) und schreibt die der anderen hinein; `view.active` nennt die aktive. Eine ältere App-Version zeigt damit die zuletzt aktive Ansicht. `view.switchingTo` steht nur während des Wechsels, damit der nächste Start einen abgebrochenen Wechsel zu Ende führt.
+
+Prüfen: `--demo-seed --demo-sheet customize:<sidebar|toolbar|header|list|inspector> --screenshot <png> --screenshot-window customize`, auch mit `--text-size larger`. `--demo-view-mode simple|advanced` startet in dieser Ansicht.

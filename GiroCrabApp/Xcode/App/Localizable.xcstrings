@@ -6931,17 +6931,6 @@
         }
       }
     },
-    "Ansicht auf Standard zurücksetzen?" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reset the view to its defaults?"
-          }
-        }
-      }
-    },
     "Ansicht wählen (⌘1, ⌘2, ⌘3)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6949,6 +6938,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choose View (⌘1, ⌘2, ⌘3)"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” View"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“ auf Standard zurücksetzen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset the “%@” view to its defaults?"
           }
         }
       }
@@ -8436,17 +8447,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save selection"
-          }
-        }
-      }
-    },
-    "Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Selection, filters, archived accounts, and data stay as they are."
           }
         }
       }
@@ -15675,6 +15675,17 @@
         }
       }
     },
+    "Die andere Ansicht, Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other view, selection, filters, archived accounts, and data stay as they are."
+          }
+        }
+      }
+    },
     "Die bestehende Aufteilung konnte nicht geladen werden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21778,6 +21789,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Applies to positions classified as Real estate with instrument Direct holding."
+          }
+        }
+      }
+    },
+    "Gilt für beide Ansichten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to both views"
+          }
+        }
+      }
+    },
+    "Gilt nur für die Ansicht „%@“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to the “%@” view only."
           }
         }
       }
@@ -48520,13 +48553,13 @@
         }
       }
     },
-    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen." : {
+    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opens the “Customize View” window: what each area shows, in which order, and how dense. Changes show at once."
+            "value" : "Opens the “Customize View” window: what each area shows, in which order and how densely. Changes show at once. There are two views, each remembers its own adjustments. ⌥⌘E switches."
           }
         }
       }

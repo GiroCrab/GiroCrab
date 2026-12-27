@@ -116,6 +116,11 @@ struct CommandPaletteView: View {
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: action, symbol: "gearshape") { model.showSettings = true })
         #endif
         #if os(macOS)
+        for mode in ViewMode.allCases where mode != model.viewMode {
+            out.append(Item(title: mode.menuTitle, subtitle: String(localized: "Ansicht") + " · ⌥⌘E", symbol: "switch.2") {
+                model.switchView(to: mode)
+            })
+        }
         out += Self.customizeItems(model) { openWindow(id: ViewCustomizeWindow.id) }
         #endif
         out.append(Item(title: String(localized: "Alle Konten"), subtitle: String(localized: "Konten"), symbol: "square.grid.2x2") { model.interactiveSidebarSelection = .allAccounts })

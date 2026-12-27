@@ -763,8 +763,6 @@ public final class AppModel {
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
             SidebarPart.saveHidden(hiddenSidebarParts)
-            // without its field a search would keep accounts out of the list unseen
-            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
         }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
@@ -788,6 +786,8 @@ public final class AppModel {
         didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: AccountSidebarMode.defaultsKey) }
     }
     #if os(macOS)
+    /// „Einfach“ or „Erweitert“; changed by `switchView(to:)`.
+    var viewMode: ViewMode = .advanced
     /// The tab „Ansicht anpassen“ shows.
     var viewTab: ViewTab = .sidebar
     /// Counted up by „Abschnitte ordnen …“ there: the inspector starts its edit mode.
@@ -1372,6 +1372,9 @@ public final class AppModel {
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }

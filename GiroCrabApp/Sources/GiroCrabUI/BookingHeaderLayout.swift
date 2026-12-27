@@ -55,6 +55,16 @@ struct BookingHeaderLayout: Equatable, Codable {
 
     init() {}
 
+    #if os(macOS)
+    /// „Einfach“: period, direction and filters.
+    static let simple: BookingHeaderLayout = {
+        var layout = BookingHeaderLayout()
+        for item in Item.allCases { layout.setShown([.period, .direction, .filters].contains(item), for: item) }
+        layout.removeSeparator(.separator("standard"))
+        return layout
+    }()
+    #endif
+
     init(from decoder: Decoder) throws {
         let saved = try decoder.container(keyedBy: CodingKeys.self)
         order = try saved.decode([String].self, forKey: .order)
@@ -145,7 +155,7 @@ final class BookingHeaderLayoutStore {
         layout = Self.load(from: defaults)
     }
 
-    /// The stored layout is another one now (`AppModel.restoreViewStandard`).
+    /// The stored layout is another one now (another view, or a reset).
     func reload() {
         let stored = Self.load(from: defaults)
         if stored != layout { layout = stored }

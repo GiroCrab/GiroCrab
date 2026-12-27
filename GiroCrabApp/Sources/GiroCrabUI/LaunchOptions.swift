@@ -112,6 +112,11 @@ public struct LaunchOptions: Sendable {
     public var inspectorEdit = false
     /// (demo) `--demo-inspector-detail simple|advanced`: sets the inspector's level of detail (stored, the switch still works)
     var inspectorDetail: InspectorDetail?
+    #if os(macOS)
+    /// (demo) `--demo-view-mode simple|advanced`: starts in that view (stored, the switch still works), so that
+    /// `scripts/ui-shots.py --arg` can record both
+    var demoViewMode: ViewMode?
+    #endif
     /// (demo) "transfer", "moneymoney", "moneymoney-db" or "print": open that sheet with fictional data
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
     /// "transfer-clipboard": the empty form with the clipboard banner, "transfer-recipients":
@@ -177,6 +182,10 @@ public struct LaunchOptions: Sendable {
         inspectorEdit = arguments.contains("--demo-inspector-edit")
         inspectorDetail = arguments.firstIndex(of: "--demo-inspector-detail")
             .flatMap { $0 + 1 < arguments.count ? InspectorDetail(rawValue: arguments[$0 + 1]) : nil }
+        #if os(macOS)
+        demoViewMode = arguments.firstIndex(of: "--demo-view-mode")
+            .flatMap { $0 + 1 < arguments.count ? ViewMode(rawValue: arguments[$0 + 1]) : nil }
+        #endif
         if let i = arguments.firstIndex(of: "--demo-logos"), i + 1 < arguments.count,
            ["duckduckgo", "google"].contains(arguments[i + 1].lowercased()) {
             demoLogos = arguments[i + 1].lowercased()

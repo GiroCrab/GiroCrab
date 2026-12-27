@@ -90,10 +90,10 @@ final class ViewOptionTests: XCTestCase {
         let store = InMemoryDefaults()
         InspectorDetail.migrate(store: store, hasData: true)
         XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.advanced.rawValue)
-        ViewOption.restore(.list, in: store)
+        ViewOption.restore(.list, to: .advanced, in: store)
         XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.advanced.rawValue)
 
-        ViewOption.restore(.inspector, in: store)
+        ViewOption.restore(.inspector, to: .advanced, in: store)
         let new = InMemoryDefaults()
         InspectorDetail.migrate(store: new, hasData: false)
         XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.simple.rawValue)

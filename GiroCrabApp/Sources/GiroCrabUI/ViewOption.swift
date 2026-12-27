@@ -18,8 +18,8 @@ enum ViewTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// The directory of what „Ansicht anpassen“ changes: one entry per stored value. The window with its pale tabs and its
-/// reset, and ⌘K all read it. The screens go on reading their value where they need it; `ViewOptionTests` compares their
+/// The directory of what „Ansicht anpassen“ changes: one entry per stored value. The two views (`ViewSets`), the window
+/// with its pale tabs and its reset, and ⌘K all read it. The screens go on reading their value where they need it; `ViewOptionTests` compares their
 /// defaults with the ones here. Colours, text size and logos do not belong here. Rules: docs/ANSICHTEN_UI.md.
 struct ViewOption: Identifiable {
     /// The pages an option changes something on.
@@ -31,17 +31,21 @@ struct ViewOption: Identifiable {
     let name: String
     /// What the reset stores; nil: no value, the screen decides.
     let standard: Any?
+    /// The same for „Einfach“, where it differs.
+    let simple: Any?
     /// The stored switch means the opposite of its name.
     let isInverted: Bool
 
     var id: String { key }
 
-    private init(_ key: String, _ tab: ViewTab, _ pages: Pages, _ name: String, _ standard: Any?, inverted: Bool = false) {
+    private init(_ key: String, _ tab: ViewTab, _ pages: Pages, _ name: String, _ standard: Any?,
+                 simple: Any? = nil, inverted: Bool = false) {
         self.key = key
         self.tab = tab
         self.pages = pages
         self.name = name
         self.standard = standard
+        self.simple = simple ?? standard
         isInverted = inverted
     }
 
@@ -51,19 +55,20 @@ struct ViewOption: Identifiable {
     }
 
     static let all: [ViewOption] = [
-        .init(SidebarPart.hiddenKey, .sidebar, .all, String(localized: "In der Seitenleiste anzeigen"), [String]()),
+        .init(SidebarPart.hiddenKey, .sidebar, .all, String(localized: "In der Seitenleiste anzeigen"), [String](),
+              simple: [SidebarPart.accountTools, .payments, .documents].map(\.rawValue).sorted()),
         .init(AccountSidebarMode.defaultsKey, .sidebar, .all, String(localized: "Konten anzeigen"), nil),
         .init(SidebarDensity.defaultsKey, .sidebar, .all, String(localized: "Dichte der Seitenleiste"),
               SidebarDensity.defaultValue.rawValue),
 
         .init(ToolbarLayout.defaultsKey, .toolbar, .all, String(localized: "Symbolleiste anpassen"),
-              try? JSONEncoder().encode(ToolbarLayout.standard)),
+              try? JSONEncoder().encode(ToolbarLayout.standard), simple: try? JSONEncoder().encode(ToolbarLayout.simple)),
 
         .init(BookingHeaderLayoutStore.defaultsKey, .header, .bookings, String(localized: "Kopfleiste anpassen"),
-              try? JSONEncoder().encode(BookingHeaderLayout())),
+              try? JSONEncoder().encode(BookingHeaderLayout()), simple: try? JSONEncoder().encode(BookingHeaderLayout.simple)),
         .init(ViewLayout.headerBankNameKey, .header, .bookings, String(localized: "Bankname"), true),
         .init(ViewLayout.headerAccountIdentifierKey, .header, .bookings, String(localized: "IBAN / Kontonummer"), true),
-        .init(ViewLayout.headerAccountHolderKey, .header, .bookings, String(localized: "Kontoinhaber"), true),
+        .init(ViewLayout.headerAccountHolderKey, .header, .bookings, String(localized: "Kontoinhaber"), true, simple: false),
         .init(ViewLayout.lastFetchKey, .header, .bookings, String(localized: "Letzten Abruf anzeigen"), false),
         .init(ViewLayout.headerAccountNoteKey, .header, .bookings, String(localized: "Kontonotiz"), true),
         .init(ViewLayout.headerCardAvailabilityKey, .header, .bookings, String(localized: "Verfügbarer Kartenbetrag"), true),
@@ -71,10 +76,11 @@ struct ViewOption: Identifiable {
               CardAvailabilityPlacement.trailing.rawValue),
 
         .init(ViewLayout.compactHeaderKey, .list, .diagram, String(localized: "Diagramm anzeigen"), false, inverted: true),
-        .init(ViewLayout.statisticsKey, .list, .bookings, String(localized: "Auswertungen anzeigen"), true),
+        .init(ViewLayout.statisticsKey, .list, .bookings, String(localized: "Auswertungen anzeigen"), true, simple: false),
         .init(ViewLayout.budgetsKey, .list, .bookings, String(localized: "Budgets anzeigen"), true),
-        .init(BookingDensity.defaultsKey, .list, .bookings, String(localized: "Buchungsdichte"), BookingDensity.standard.rawValue),
-        .init(ViewLayout.roomyRowsKey, .list, .bookings, String(localized: "Mehr Abstand zwischen den Zeilen"), false),
+        .init(BookingDensity.defaultsKey, .list, .bookings, String(localized: "Buchungsdichte"), BookingDensity.standard.rawValue,
+              simple: BookingDensity.compact.rawValue),
+        .init(ViewLayout.roomyRowsKey, .list, .bookings, String(localized: "Mehr Abstand zwischen den Zeilen"), false, simple: true),
         .init(ViewLayout.categoryChipsKey, .list, .bookings, String(localized: "Kategorie in Buchungen anzeigen"), true),
         .init(ViewLayout.runningBalanceKey, .list, .bookings, String(localized: "Saldo anzeigen"), false),
 
@@ -84,30 +90,21 @@ struct ViewOption: Identifiable {
         .init(InspectorLayout.defaultsKey, .inspector, .bookings, String(localized: "Abschnitte der Infospalte ordnen"), ""),
     ]
 
-    /// „Auf Standard zurücksetzen …“: one tab or (nil) all. Only what differs, every write re-renders the views that read the key.
-    static func restore(_ tab: ViewTab? = nil, in defaults: UserDefaults = AppDefaults.store) {
+    /// What a view of this kind starts with: one tab or (nil) all.
+    static func restore(_ tab: ViewTab? = nil, to template: ViewTemplate, in defaults: UserDefaults = AppDefaults.store) {
         for option in all where tab == nil || option.tab == tab {
-            if option.standard as? NSObject == defaults.object(forKey: option.key) as? NSObject { continue }
-            if let standard = option.standard { defaults.set(standard, forKey: option.key) }
-            else { defaults.removeObject(forKey: option.key) }
+            option.store(template == .simple ? option.simple : option.standard, in: defaults)
         }
+    }
+
+    /// nil: no value. Only what differs, every write re-renders the views that read the key.
+    func store(_ value: Any?, in defaults: UserDefaults) {
+        if value as? NSObject == defaults.object(forKey: key) as? NSObject { return }
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 }
 
 extension AppModel {
-    /// „Auf Standard zurücksetzen …“: one tab of „Ansicht anpassen“ or (nil) all. Selection and filters stay.
-    func restoreViewStandard(_ tab: ViewTab? = nil) {
-        withTransaction(Transaction(animation: nil)) {
-            ViewOption.restore(tab)
-            // held in memory; assigned only when they differ, because each assignment writes
-            let hidden = SidebarPart.loadHidden(), accounts = AccountSidebarMode.loadChoice()
-            if hidden != hiddenSidebarParts { hiddenSidebarParts = hidden }
-            if accounts != accountViewChoice { accountViewChoice = accounts }
-            ToolbarLayoutStore.shared.reload()
-            BookingHeaderLayoutStore.shared.reload()
-        }
-    }
-
     /// Where „Ansicht anpassen“ opens without a tab named.
     var tabForOpenPage: ViewTab { shows(.bookings) ? .list : .sidebar }
 

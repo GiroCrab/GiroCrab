@@ -171,7 +171,7 @@ struct AppearanceSettings: View {
         Form {
             Section {
                 #if os(macOS)
-                SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen.")) {
+                SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt.")) {
                     CustomizeViewButton(model: model)
                 }
                 #endif
