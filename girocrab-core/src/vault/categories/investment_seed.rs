@@ -63,10 +63,10 @@ impl Vault {
             children.entry(parent).or_default().push(id);
         }
 
-        // From the roots down, each with the role it inherits by now. The depth bound is the
-        // one of `category_roles`.
-        let mut open = vec![(None, CategoryRole::Consumption, 0)];
-        while let Some((parent, inherited, depth)) = open.pop() {
+        // From the roots down, each with the role it inherits by now. Every category has one
+        // parent, so each is seen once at most and a malformed cycle is never reached.
+        let mut open = vec![(None, CategoryRole::Consumption)];
+        while let Some((parent, inherited)) = open.pop() {
             for &id in children.get(&parent).into_iter().flatten() {
                 let (own, stamp) = explicit.get(&id).copied().unwrap_or((None, 0));
                 let (before, chosen) = effective[&id];
@@ -92,9 +92,7 @@ impl Vault {
                     )?;
                     now = wanted;
                 }
-                if depth < 32 {
-                    open.push((Some(id), now, depth + 1));
-                }
+                open.push((Some(id), now));
             }
         }
         Ok(())

@@ -223,6 +223,23 @@ fn sub_category_with_other_bookings_keeps_its_role() {
     assert_eq!(flows(&v)[&expense], FlowKind::Investment);
 }
 
+/// An import does not limit how deep categories go: the last one keeps its role too.
+#[test]
+fn deep_sub_category_keeps_its_role() {
+    let dir = TempDir::new("invest-deep");
+    let v = vault(&dir);
+    let mut path = vec![cat(&v, "Ebene 0", None)];
+    for level in 1..34 {
+        path.push(cat(&v, &format!("Ebene {level}"), path.last().copied()));
+    }
+    tx(&v, -100_00, "Sparplan", Some(path[32]));
+    let fee = tx(&v, -5_00, "Entgelt", Some(path[33]));
+
+    let v = upgrade(v, &dir);
+    assert_eq!(roles(&v)[&path[32]], INVESTMENT);
+    assert_eq!(flows(&v)[&fee], FlowKind::Consumption);
+}
+
 /// An upgraded vault with the default categories, a linked refund and savings plans: the
 /// default roles, the link and every figure stay, also when the step runs again.
 #[test]
