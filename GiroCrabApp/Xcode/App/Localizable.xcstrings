@@ -15680,6 +15680,17 @@
         }
       }
     },
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
+          }
+        }
+      }
+    },
     "Dienstreise" : {
       "extractionState" : "manual",
       "localizations" : {

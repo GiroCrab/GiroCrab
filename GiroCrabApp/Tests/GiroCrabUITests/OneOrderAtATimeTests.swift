@@ -311,7 +311,7 @@ final class OneOrderAtATimeTests: XCTestCase {
     /// An unclear single or batch transfer: the notice names the reference and the booking „Status unklar“, whichever
     /// answer comes first, also after a check. The other kinds have no such booking.
     func testTheNoticeNamesTheReferenceOfAnUnclearTransfer() async throws {
-        for order in Order.allCases {
+        for order in Order.allCases where order != .collection {
             for startFirst in [true, false] {
                 let what = "\(order), start answered first: \(startFirst)"
                 try await reset()
@@ -338,6 +338,29 @@ final class OneOrderAtATimeTests: XCTestCase {
         model.cancelSync()
         try await answer(session, .finished)
         XCTAssertEqual(model.transferCancelNotice?.message.contains("Referenz"), false, "\(told)")
+    }
+
+    /// A collection cancelled while the bank's app waited for the approval: its notice does not speak of a transfer,
+    /// offers no check that cannot tell more, and names the files that were not sent.
+    func testTheNoticeOfAnUnclearCollection() async throws {
+        let reason = "Der Einzug kann bei der Bank schon freigegeben sein."
+        for more in [false, true] {
+            try await reset()
+            let session = try await run(.collection)
+            if more { model.debitRun?.remaining.append(contentsOf: model.collectionFiles) }
+            model.cancelSync()
+            if more { try await answer(session, .unknown, cancelToo: false) }
+            session.cancelled.open(.cancellationUnknown(reason: reason))
+            try await cancelEnded()
+            let notice = try XCTUnwrap(model.transferCancelNotice)
+            for text in [notice.message, notice.formMessage] {
+                XCTAssertTrue(text.contains("Ob die Bank den Einzug angenommen hat, ist unklar") && text.contains(reason), text)
+                XCTAssertFalse(text.contains("Überweisung") || text.contains("bunq") || text.contains("Status erneut") || text.contains("GC1"), text)
+                XCTAssertEqual(text.contains("übrigen Dateien dieses Einzugs wurden nicht gesendet"), more, text)
+            }
+            XCTAssertNil(notice.session, "no button to check again")
+            XCTAssertTrue(model.collectionFiles.isEmpty && !model.showCollectionSheet)
+        }
     }
 
     /// After a lock, or in another vault (demo), the notice names no reference and no button that is gone.
