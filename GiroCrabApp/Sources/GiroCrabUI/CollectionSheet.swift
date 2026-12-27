@@ -17,6 +17,19 @@ struct CollectionSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
+    @Environment(\.reportRedaction) private var redaction
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var heightClass
+    /// The largest text sizes: everything below each other, title and buttons scroll with the list.
+    private var largeText: Bool { typeSize.isAccessibilitySize }
+    /// iPhone in portrait and the iPad's sheet: purpose and amount go below the debtor, beside the name they leave it no width.
+    private var stacked: Bool { largeText || (sizeClass == .compact && heightClass == .regular) }
+    #else
+    private let largeText = false
+    private let stacked = false
+    #endif
     @State private var due = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
     @State private var exporting: DebitFile?
     @State private var b2bConfirmed = false
@@ -29,19 +42,18 @@ struct CollectionSheet: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            HStack {
-                Text("Einzug vorbereiten").appFont(.title2, weight: .semibold)
-                Spacer()
-                DatePicker("Fälligkeit", selection: $due, in: Date()..., displayedComponents: .date)
-                    .onChange(of: due) { _, _ in model.collectionFiles = [] }
+            if !largeText {
+                HStack { header }.padding(20)
+                Divider()
             }
-            .padding(20)
-            Divider()
             if model.collectionFiles.isEmpty {
                 List {
+                    if largeText { header }
                     ForEach($model.collectionLines) { $line in
-                        HStack(spacing: 10) {
-                            Toggle("", isOn: $line.included).labelsHidden()
+                        let row = largeText ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                            : AnyLayout(HStackLayout(alignment: stacked ? .top : .center, spacing: 10))
+                        row {
+                            Toggle(redaction.masking(line.mandate.debtorName), isOn: $line.included).labelsHidden()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(line.mandate.debtorName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                                 Text("\(line.mandate.reference) · \(line.mandate.sequenceText)")
@@ -50,23 +62,16 @@ struct CollectionSheet: View {
                                     Text("bereits eingereicht, fällig am \(DateText.medium(pending))")
                                         .appFont(.caption).foregroundStyle(Theme.warning)
                                 }
+                                if stacked { fields($line).padding(.top, 6) }
                             }
-                            Spacer()
-                            if line.mandate.nextSequence == "RCUR" {
-                                Toggle("Letzter Einzug", isOn: $line.lastCollection)
-                                    #if os(macOS)
-                                    .toggleStyle(.checkbox)
-                                    #endif
-                                    .help("Setzt den Folgetyp FNAL; danach wird das Mandat deaktiviert.")
+                            if !stacked {
+                                Spacer()
+                                fields($line)
                             }
-                            TextField("Zweck", text: $line.purpose)
-                                .textFieldStyle(.roundedBorder).frame(width: 180 * textScale)
-                            TextField("Betrag", text: $line.amountText)
-                                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
-                                .frame(width: 90 * textScale)
-                                .foregroundStyle(line.included && line.cents == nil ? Theme.negative : Theme.text)
                         }
+                        .fixedSize(horizontal: false, vertical: stacked)  // the list must not squeeze the hint
                     }
+                    if largeText { footer.buttonStyle(.borderless) }
                 }
                 .listStyle(.inset)
             } else {
@@ -78,8 +83,10 @@ struct CollectionSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
             if model.orderStartWaiting { OrderStartWaitingLine() }
-            Divider()
-            footer
+            if !largeText {
+                Divider()
+                HStack { footer }.padding(14)
+            }
         }
         #if os(macOS)
         .frame(minWidth: 720 * textScale, idealWidth: 820 * textScale, minHeight: 460 * textScale, idealHeight: 560 * textScale)
@@ -89,17 +96,45 @@ struct CollectionSheet: View {
                       defaultFilename: exporting?.fileName ?? "lastschrift.xml") { _ in exporting = nil }
     }
 
+    @ViewBuilder private var header: some View {
+        Text("Einzug vorbereiten").appFont(.title2, weight: .semibold)
+        if !largeText { Spacer() }
+        DatePicker("Fälligkeit", selection: $due, in: Date()..., displayedComponents: .date)
+            .onChange(of: due) { _, _ in model.collectionFiles = [] }
+    }
+
+    @ViewBuilder private func fields(_ line: Binding<CollectionLine>) -> some View {
+        if line.wrappedValue.mandate.nextSequence == "RCUR" {
+            Toggle("Letzter Einzug", isOn: line.lastCollection)
+                #if os(macOS)
+                .toggleStyle(.checkbox)
+                #endif
+                .help("Setzt den Folgetyp FNAL; danach wird das Mandat deaktiviert.")
+        }
+        let layout = largeText ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            TextField("Zweck", text: line.purpose)
+                .textFieldStyle(.roundedBorder).frame(width: stacked ? nil : 180 * textScale)
+            TextField("Betrag", text: line.amountText)
+                .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .frame(width: largeText ? nil : 90 * textScale)
+                .foregroundStyle(line.wrappedValue.included && line.wrappedValue.cents == nil ? Theme.negative : Theme.text)
+        }
+    }
+
     private var filesList: some View {
         List {
+            if largeText { header }
             Section {
                 ForEach(model.collectionFiles, id: \.fileName) { f in
-                    HStack {
+                    let row = largeText ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                    row {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(f.fileName).fontWeight(ViewLayout.rowTitleWeight)
                             Text("\(f.scheme.title) · \(f.sequence) · \(f.count) Lastschriften · \(Money.format(f.totalCents))")
                                 .appFont(.caption).foregroundStyle(Theme.secondary).sensitive(.amounts)
                         }
-                        Spacer()
+                        if !largeText { Spacer() }
                         Button("Sichern …", systemImage: "square.and.arrow.down") { exporting = f }
                     }
                 }
@@ -126,16 +161,18 @@ struct CollectionSheet: View {
                 Text("Alternativ reichst du die Dateien selbst bei deiner Bank ein (Banking-Portal, Datei-Upload) und markierst die Mandate danach als eingezogen, damit der nächste Einzug als Folgeeinzug läuft.")
                     .appFont(.callout).foregroundStyle(Theme.secondary)
             }
+            if largeText { footer.buttonStyle(.borderless) }
         }
         .listStyle(.inset)
     }
 
+    /// Rows of the list with the largest text (`Group`: one row per button), else a bar.
     private var footer: some View {
-        HStack {
+        Group {
             if model.collectionFiles.isEmpty {
                 Text("\(included.count) Lastschriften · \(Money.format(totalCents))").appFont(.callout).foregroundStyle(Theme.secondary).sensitive(.amounts)
             }
-            Spacer()
+            if !largeText { Spacer() }
             Button("Schließen", role: .cancel) { model.showCollectionSheet = false; dismiss() }.keyboardShortcut(.cancelAction)
             if model.collectionFiles.isEmpty {
                 Button("Dateien erzeugen") { model.buildCollection(dueDate: due) }
@@ -154,6 +191,5 @@ struct CollectionSheet: View {
                 }
             }
         }
-        .padding(14)
     }
 }
