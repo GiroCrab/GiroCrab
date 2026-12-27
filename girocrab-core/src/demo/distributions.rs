@@ -27,6 +27,9 @@ struct Payer {
 }
 
 const FIRST_YEAR: i16 = 2022;
+/// The fund's payments up to this year are known only net, as from a bank whose credit names no
+/// gross amount and no tax.
+const NET_ONLY_UNTIL: i16 = 2023;
 const US_DAYS: &[(i8, i8)] = &[(2, 15), (5, 16), (8, 14), (11, 13)];
 
 const PAYERS: &[Payer] = &[
@@ -128,6 +131,9 @@ pub(super) fn seed(
                 let quantity = (shares * 10_000.0).round() / 10_000.0;
                 let per_share = rates[i.min(rates.len() - 1)];
                 let gross = (quantity * per_share as f64).round() as i64;
+                let tax = (gross * payer.tax_bp + 5_000) / 10_000;
+                let fund = payer.tax_bp == FUND_TAX_BP;
+                let net_only = fund && year <= NET_ONLY_UNTIL;
                 crate::security_transactions::upsert(
                     conn,
                     acc_ids[security.account],
@@ -139,17 +145,21 @@ pub(super) fn seed(
                         name: security.name.into(),
                         direction: SecurityDirection::Dividend,
                         quantity,
-                        price_cents: per_share,
+                        price_cents: if net_only { 0 } else { per_share },
                         currency: payer.currency.into(),
-                        value_cents: gross,
-                        taxes_cents: (gross * payer.tax_bp + 5_000) / 10_000,
+                        value_cents: if net_only { gross - tax } else { gross },
+                        taxes_cents: if net_only { 0 } else { tax },
                         fx_rate: (payer.currency == "USD").then_some(1.08),
-                        booking_text: if payer.tax_bp == FUND_TAX_BP {
-                            "Ausschüttung"
-                        } else {
-                            "Dividende"
-                        }
-                        .into(),
+                        booking_text: match (fund, net_only) {
+                            (true, true) => {
+                                format!(
+                                    "Ausschüttung{}",
+                                    crate::security_transactions::NET_ONLY_SUFFIX
+                                )
+                            }
+                            (true, false) => "Ausschüttung".into(),
+                            _ => "Dividende".into(),
+                        },
                         ..Default::default()
                     },
                 )?;

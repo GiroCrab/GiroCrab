@@ -33,7 +33,7 @@ final class DistributionRedactionTests: XCTestCase {
         // chart per year and table open, whatever this Mac remembers
         let defaults = try XCTUnwrap(UserDefaults(suiteName: testDefaultsSuite("redaction")))
         let state = DistributionsState()
-        let content = DistributionsView(depots: [depot], until: "2026-12-15", assets: [], state: state, wide: true, yearPick: .constant(2026))
+        let content = DistributionsView(page: .account(depot.id), depots: [depot], until: "2026-12-15", assets: [], state: state, wide: true, yearPick: .constant(2026))
         let page = content.environment(model).defaultAppStorage(defaults).frame(width: 1100, height: 1500, alignment: .top)
         // the page loads from the demo vault first; its figures are then replaced by these
         try await host(page) { state.loadedKey != nil }

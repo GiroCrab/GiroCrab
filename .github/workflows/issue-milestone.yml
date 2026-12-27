@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   milestone:
-    if: github.event.label.name == 'severity: critical' || github.event.label.name == 'post-1.0'
+    if: >-
+      github.event.label.name == 'severity: critical' || github.event.label.name == 'post-1.0'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:

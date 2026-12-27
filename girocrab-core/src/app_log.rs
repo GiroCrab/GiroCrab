@@ -15,7 +15,7 @@ use std::cmp::Reverse;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::CoreError;
 use crate::dates::now_ms;
@@ -41,6 +41,16 @@ pub enum AppLogEvent {
         step: AppLogSyncStep,
         cause: AppLogCause,
     },
+    /// The user's vault could not be opened.
+    VaultUnlockFailed { cause: AppLogCause },
+    /// A backup could not be restored; the vault is unchanged or incomplete.
+    BackupRestoreFailed { cause: AppLogCause },
+    /// The Enable Banking key could not be shared with the user's other devices.
+    KeySyncFailed { cause: AppLogCause },
+    /// The core made no safety copy of the vault before an upgrade.
+    SafetyBackupFailed { cause: AppLogCause },
+    /// The core reset the vault's connection after one of its calls crashed.
+    VaultRecovered,
 }
 
 /// The step of a vault sync that failed.
@@ -76,6 +86,14 @@ pub enum AppLogCause {
     File {
         code: Option<i32>,
     },
+    /// The system's key store has no key for an existing vault.
+    KeyMissing,
+    /// The system's key store refused; `code` is its error number.
+    KeyStore {
+        code: i32,
+    },
+    /// Neither biometrics nor a device passcode can be used.
+    DeviceAuthUnavailable,
     /// Stopped before it was done, e.g. by the system or a timeout.
     Interrupted,
     Unknown,
@@ -120,8 +138,13 @@ impl AppLogEvent {
             Self::VaultSyncFailed {
                 cause: AppLogCause::Interrupted,
                 ..
-            } => AppLogSeverity::Warning,
-            Self::VaultSyncFailed { .. } => AppLogSeverity::Error,
+            }
+            | Self::SafetyBackupFailed { .. }
+            | Self::VaultRecovered => AppLogSeverity::Warning,
+            Self::VaultSyncFailed { .. }
+            | Self::VaultUnlockFailed { .. }
+            | Self::BackupRestoreFailed { .. }
+            | Self::KeySyncFailed { .. } => AppLogSeverity::Error,
         }
     }
 
@@ -131,6 +154,23 @@ impl AppLogEvent {
                 "Tresor-Abgleich: {0} nicht abgeschlossen ({1})",
                 &[&step.text(), &cause.text()],
             ),
+            Self::VaultUnlockFailed { cause } => {
+                trf("Tresor nicht geöffnet ({0})", &[&cause.text()])
+            }
+            Self::BackupRestoreFailed { cause } => {
+                trf("Sicherung nicht wiederhergestellt ({0})", &[&cause.text()])
+            }
+            Self::KeySyncFailed { cause } => trf(
+                "Enable-Banking-Schlüssel nicht abgeglichen ({0})",
+                &[&cause.text()],
+            ),
+            Self::SafetyBackupFailed { cause } => trf(
+                "Sicherheitskopie des Tresors nicht angelegt ({0})",
+                &[&cause.text()],
+            ),
+            Self::VaultRecovered => {
+                tr("Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt").into()
+            }
         }
     }
 }
@@ -162,6 +202,9 @@ impl AppLogCause {
             Self::NotFound => tr("nicht gefunden oder nicht erreichbar").into(),
             Self::File { code: Some(code) } => trf("Dateifehler, Code {0}", &[&code]),
             Self::File { code: None } => tr("Dateifehler").into(),
+            Self::KeyMissing => tr("Schlüssel fehlt im Schlüsselspeicher").into(),
+            Self::KeyStore { code } => trf("Fehler im Schlüsselspeicher, Code {0}", &[&code]),
+            Self::DeviceAuthUnavailable => tr("Geräteanmeldung nicht verfügbar").into(),
             Self::Interrupted => tr("unterbrochen").into(),
             Self::Unknown => tr("Ursache unbekannt").into(),
         }
@@ -177,10 +220,29 @@ pub struct AppLog {
     file: Mutex<()>,
 }
 
+/// The logs in use, for what the core records itself: see [`record_beside`].
+static OPEN_LOGS: Mutex<Vec<Weak<AppLog>>> = Mutex::new(Vec::new());
+
+/// Records what the core notices about the vault at `vault_path`, in the log the app
+/// opened for the same directory. Without one (demo and test vaults elsewhere, a
+/// front end that keeps no log) nothing is recorded.
+pub(crate) fn record_beside(vault_path: &str, event: AppLogEvent) {
+    let log = {
+        let open = OPEN_LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+        open.iter()
+            .filter_map(Weak::upgrade)
+            .find(|log| Path::new(vault_path).parent() == Some(log.dir.as_path()))
+    };
+    if let Some(log) = log {
+        log.record(event);
+    }
+}
+
 #[uniffi::export]
 impl AppLog {
     /// `data_dir`: the app's local data directory, never a synced folder.
-    /// Removes expired entries.
+    /// Removes expired entries. From then on the core also records here what it
+    /// notices about a vault in this directory.
     #[uniffi::constructor]
     pub fn open(data_dir: String) -> Arc<Self> {
         let log = Self {
@@ -188,7 +250,11 @@ impl AppLog {
             file: Mutex::new(()),
         };
         log.prune_at(now_ms());
-        Arc::new(log)
+        let log = Arc::new(log);
+        let mut open = OPEN_LOGS.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|log| log.strong_count() > 0);
+        open.push(Arc::downgrade(&log));
+        log
     }
 
     /// Adds `event`, or counts it as a repetition of the same one.

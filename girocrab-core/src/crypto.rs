@@ -122,7 +122,7 @@ fn require_crypto(conn: &Connection, account_id: i64) -> CoreResult<()> {
 }
 
 /// `BTC`, `eth ` → `ETH`; letters and digits only, at most 10.
-fn normalize_symbol(symbol: &str) -> CoreResult<String> {
+pub(crate) fn normalize_symbol(symbol: &str) -> CoreResult<String> {
     let s = symbol.trim().to_ascii_uppercase();
     if s.is_empty() || s.len() > 10 || !s.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(CoreError::invalid(tr(

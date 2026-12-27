@@ -47,7 +47,7 @@ fn entry_date(mmdd: &str, value: Date) -> Option<Date> {
 
 /// Splits the statement into (tag, value) fields; continuation lines are
 /// appended to the previous field.
-fn fields(text: &str) -> Vec<(String, String)> {
+pub(super) fn fields(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.split(['\n']) {
         let line = line.trim_end_matches('\r');
@@ -75,6 +75,14 @@ fn fields(text: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The debit/credit mark a `:61:` goes on with after its dates (`RC`/`RD` = reversal of a
+/// credit/debit), and what follows it.
+pub(super) fn mark(rest: &str) -> Option<(&'static str, &str)> {
+    ["RC", "RD", "C", "D"]
+        .into_iter()
+        .find_map(|m| rest.strip_prefix(m).map(|r| (m, r)))
 }
 
 /// Parsed ":86:" content.
@@ -233,17 +241,10 @@ pub fn parse(
                     booking_date = entry_date(mmdd, value_date).unwrap_or(value_date);
                     rest = &rest[4..];
                 }
-                let (sign, rest) = if let Some(r) = rest.strip_prefix("RC") {
-                    (-1, r)
-                } else if let Some(r) = rest.strip_prefix("RD") {
-                    (1, r)
-                } else if let Some(r) = rest.strip_prefix('C') {
-                    (1, r)
-                } else if let Some(r) = rest.strip_prefix('D') {
-                    (-1, r)
-                } else {
+                let Some((mark, rest)) = mark(rest) else {
                     continue;
                 };
+                let sign = if matches!(mark, "C" | "RD") { 1 } else { -1 };
                 // optional funds code (third currency letter)
                 let rest = if rest
                     .chars()

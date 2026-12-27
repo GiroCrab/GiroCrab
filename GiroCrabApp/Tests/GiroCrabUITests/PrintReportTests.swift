@@ -1,4 +1,3 @@
-// test: serial-defaults
 import GiroCrabCore
 import JavaScriptCore
 import SwiftUI

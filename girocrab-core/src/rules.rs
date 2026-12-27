@@ -299,6 +299,15 @@ impl RuleSet {
         &self.released
     }
 
+    /// The bookings a counter-booking rule matches or gives back.
+    pub(crate) fn counter_bookings(&self) -> impl Iterator<Item = i64> + '_ {
+        let hits = self.rules.iter().filter_map(|r| match &r.matcher {
+            Matcher::Counter { hits, .. } => Some(hits.keys()),
+            _ => None,
+        });
+        hits.flatten().chain(&self.released).copied()
+    }
+
     /// Fills in what the counter-booking rule at `index` matches (booking id to category).
     pub(crate) fn set_counter_hits(
         &mut self,

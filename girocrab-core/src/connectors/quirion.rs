@@ -1,5 +1,7 @@
 //! quirion's authenticated portal API. Requests and authorization stay inside
 //! WKWebView; only the selected account/portfolio data crosses the bridge.
+pub(super) mod activities;
+
 use std::{collections::HashSet, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -8,52 +10,69 @@ use serde_json::Value;
 
 use super::{FetchResult, RemoteAccount, RemoteHolding, RemoteTransaction, SyncSummary};
 use crate::{
+    depot_debug,
     error::{CoreError, CoreResult},
     i18n::tr,
     models::{AccountKind, ConnectorKind, Holding},
     vault::Vault,
 };
 
-fn invalid() -> CoreError {
+#[track_caller]
+fn invalid(check: &str) -> CoreError {
+    depot_debug::check_failed("quirion", check);
     CoreError::InvalidInput { message: tr("quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen.").into() }
 }
 
-fn text<'a>(v: &'a Value, key: &str) -> CoreResult<&'a str> {
-    v[key]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(invalid)
+/// The debug log names the check and the line that asked for the value.
+#[track_caller]
+fn required<T>(value: Option<T>, check: &str) -> CoreResult<T> {
+    match value {
+        Some(value) => Ok(value),
+        None => Err(invalid(check)),
+    }
 }
 
+#[track_caller]
+fn text<'a>(v: &'a Value, key: &str) -> CoreResult<&'a str> {
+    required(v[key].as_str().filter(|s| !s.trim().is_empty()), key)
+}
+
+#[track_caller]
 fn date(v: &Value, key: &str) -> CoreResult<String> {
-    let s = text(v, key)?.get(..10).ok_or_else(invalid)?;
-    jiff::civil::Date::strptime("%Y-%m-%d", s).map_err(|_| invalid())?;
+    let s = required(text(v, key)?.get(..10), key)?;
+    required(jiff::civil::Date::strptime("%Y-%m-%d", s).ok(), key)?;
     Ok(s.into())
 }
 
+#[track_caller]
 fn number(v: &Value, key: &str) -> CoreResult<f64> {
-    v[key]
-        .as_f64()
-        .filter(|n| n.is_finite() && n.abs() < 1e12)
-        .ok_or_else(invalid)
+    required(
+        v[key].as_f64().filter(|n| n.is_finite() && n.abs() < 1e12),
+        key,
+    )
 }
 
 // The portal returns binary-float artefacts (e.g. 8398.279999999999).
 // Round monetary values once at the boundary, never quantities.
+#[track_caller]
 fn cents(v: &Value, key: &str) -> CoreResult<i64> {
-    crate::money::json_number_to_cents_rounded(&v[key]).map_err(|_| invalid())
+    required(
+        crate::money::json_number_to_cents_rounded(&v[key]).ok(),
+        key,
+    )
 }
 
+#[track_caller]
 fn id(v: &Value, key: &str) -> CoreResult<String> {
-    v[key]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .map(|n| n.to_string())
-        .ok_or_else(invalid)
+    required(
+        v[key].as_u64().filter(|n| *n > 0).map(|n| n.to_string()),
+        key,
+    )
 }
 
+#[track_caller]
 fn rows<'a>(v: &'a Value, key: &str) -> CoreResult<&'a Vec<Value>> {
-    v[key].as_array().ok_or_else(invalid)
+    required(v[key].as_array(), key)
 }
 
 fn cash(
@@ -64,7 +83,7 @@ fn cash(
 ) -> CoreResult<RemoteAccount> {
     let iban = text(v, "iban")?;
     if text(v, "currency")? != "EUR" || number(v, "exchangeRate")? != 1.0 {
-        return Err(invalid());
+        return Err(invalid("account currency"));
     }
     Ok(RemoteAccount {
         external_ref: account_ref,
@@ -74,7 +93,7 @@ fn cash(
         account_number: text(v, "sortKey")?
             .rsplit('#')
             .next()
-            .ok_or_else(invalid)?
+            .ok_or_else(|| invalid("account number"))?
             .into(),
         currency: "EUR".into(),
         kind: AccountKind::Checking,
@@ -93,7 +112,7 @@ fn transactions(
         .iter()
         .map(|t| {
             if text(t, "status")? != "CLOSED" || text(t, "currency")? != account.currency {
-                return Err(invalid());
+                return Err(invalid("booking status or currency"));
             }
             let amount = cents(t, "amount")?;
             let (party, iban) = if amount >= 0 {
@@ -121,11 +140,37 @@ fn transactions(
         .collect()
 }
 
+/// Structure of the answer for the debug log: names and kinds of fields, no content.
+fn log_layouts(root: &Value) {
+    use depot_debug::{layouts, rows};
+    let partners = || rows(&root["partners"]);
+    let products = || partners().flat_map(|p| rows(&p["products"]));
+    layouts(
+        "quirion: accounts",
+        partners()
+            .map(|p| &p["clearing"])
+            .filter(|c| !c.is_null())
+            .chain(products().map(|p| &p["detail"]["liquid"])),
+    );
+    layouts("quirion: depots", products().map(|p| &p["summary"]));
+    layouts(
+        "quirion: holdings",
+        products().flat_map(|p| rows(&p["detail"]["depotItems"])),
+    );
+    layouts(
+        "quirion: bookings",
+        partners()
+            .flat_map(|p| rows(&p["clearingTransactions"]))
+            .chain(products().flat_map(|p| rows(&p["transactions"]))),
+    );
+}
+
 fn snapshot(json: &str) -> CoreResult<FetchResult> {
-    let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
+    let root: Value = serde_json::from_str(json).map_err(|_| invalid("json"))?;
     if root["version"].as_u64() != Some(1) {
-        return Err(invalid());
+        return Err(invalid("version"));
     }
+    log_layouts(&root);
     let mut result = FetchResult {
         bank_name: Some("quirion".into()),
         ..Default::default()
@@ -134,7 +179,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     for partner in rows(&root, "partners")? {
         let bp = id(partner, "businessPartnerId")?;
         if !seen.insert(format!("bp:{bp}")) {
-            return Err(invalid());
+            return Err(invalid("repeated partner"));
         }
         let owner = text(partner, "name")?;
         let partner_date = date(partner, "balanceDate")?;
@@ -154,11 +199,11 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             let summary = &product["summary"];
             let ips = id(summary, "ipsId")?;
             if id(summary, "businessPartnerId")? != bp || text(summary, "status")? != "OPEN" {
-                return Err(invalid());
+                return Err(invalid("partner or status of a depot"));
             }
             let depot_ref = format!("depot:{bp}:{ips}");
             if !seen.insert(depot_ref.clone()) {
-                return Err(invalid());
+                return Err(invalid("repeated depot"));
             }
             let name = text(summary, "name")?;
             let balance_date = date(summary, "balanceDate")?;
@@ -172,7 +217,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             )?;
             let depot_value = cents(summary, "depotBalance")?;
             if depot_value + liquid.balance_cents != cents(summary, "balance")? {
-                return Err(invalid());
+                return Err(invalid("depot and cash against the total"));
             }
             result.accounts.push(RemoteAccount {
                 external_ref: depot_ref.clone(),
@@ -195,7 +240,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                     || number(item, "quantity")? < 0.0
                     || number(item, "exchangeRate")? != 1.0
                 {
-                    return Err(invalid());
+                    return Err(invalid("isin, quantity or exchange rate"));
                 }
                 let value = cents(item, "value")?;
                 total += value;
@@ -226,7 +271,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                 });
             }
             if total != depot_value {
-                return Err(invalid());
+                return Err(invalid("sum of the holdings against the total"));
             }
             result.holdings_fetched.push(depot_ref);
             result
@@ -236,7 +281,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
         }
     }
     if result.accounts.is_empty() {
-        return Err(invalid());
+        return Err(invalid("no accounts"));
     }
     Ok(result)
 }
@@ -249,14 +294,14 @@ impl Vault {
         snapshot_json: String,
     ) -> CoreResult<SyncSummary> {
         if self.portal_connection(connection_id)?.0 != ConnectorKind::Quirion {
-            return Err(invalid());
+            return Err(invalid("connection"));
         }
         crate::banking_gate::check_connector("quirion")?;
         let summary = super::store_fetch(
             &self,
             ConnectorKind::Quirion,
             connection_id,
-            snapshot(&snapshot_json)?,
+            depot_debug::outcome("quirion", snapshot(&snapshot_json))?,
         )?;
         let _ = self.checkpoint();
         Ok(summary)
@@ -274,7 +319,9 @@ impl Vault {
         if !super::documents_fetch_on(&*self.db()?, connection_id)? {
             return Ok(Vec::new());
         }
-        let docs: Vec<Value> = serde_json::from_str(&documents_json).map_err(|_| invalid())?;
+        let docs: Vec<Value> =
+            serde_json::from_str(&documents_json).map_err(|_| invalid("document list"))?;
+        depot_debug::layouts("quirion: documents", &docs);
         let db = self.db()?;
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
@@ -299,9 +346,9 @@ impl Vault {
     ) -> CoreResult<bool> {
         self.check_quirion(connection_id)?;
         if !bytes.starts_with(b"%PDF-") {
-            return Err(invalid());
+            return Err(invalid("pdf"));
         }
-        let doc: Value = serde_json::from_str(&document_json).map_err(|_| invalid())?;
+        let doc: Value = serde_json::from_str(&document_json).map_err(|_| invalid("document"))?;
         let key = text(&doc, "id")?;
         let bp = id(&doc, "businessPartnerId")?;
         let created = date(&doc, "createdAt")?;
@@ -322,7 +369,7 @@ impl Vault {
                 |r| r.get(0),
             )
             .optional()?
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| invalid("account of the document"))?;
         Ok(crate::documents::insert_doc(
             &db,
             None,
@@ -342,7 +389,7 @@ impl Vault {
 impl Vault {
     fn check_quirion(&self, connection_id: i64) -> CoreResult<()> {
         if self.portal_connection(connection_id)?.0 != ConnectorKind::Quirion {
-            return Err(invalid());
+            return Err(invalid("connection"));
         }
         crate::banking_gate::check_connector("quirion")
     }
@@ -397,6 +444,58 @@ mod tests {
                 "notRealGUV":10.14,"notRealGUVPercentage":11.2501,"referenceDate":"2026-11-13"}]},
             "transactions":[tx.clone(),tx]
         }]}]})
+    }
+
+    #[test]
+    fn the_debug_log_names_layout_and_check_but_no_value() {
+        let mut v = fixture();
+        let loud = v
+            .to_string()
+            .replace("Test Owner", "Geheimname")
+            .replace("DE0001234567", "DE0007777777");
+        v = serde_json::from_str(&loud).unwrap();
+        let detail = &mut v["partners"][0]["products"][0]["detail"];
+        detail["depotItems"][0]["shape"] =
+            json!({"isin":"","quantity":0,"?assetClass1":"","?DE0007777777":{"name":""}});
+        let accepted = depot_debug::captured(|| {
+            assert!(depot_debug::outcome("quirion", snapshot(&v.to_string())).is_ok());
+        });
+        assert!(accepted.contains(&"quirion: holdings: 1 rows".into()));
+        assert!(
+            accepted.contains(
+                &"quirion: holdings: 1x {<id>:{name:str},?assetClass1:str,isin:str,quantity:num}"
+                    .into()
+            )
+        );
+        assert!(accepted.contains(&"quirion: bookings: 3 rows".into()));
+        assert_eq!(
+            accepted.last().unwrap(),
+            "quirion: accepted: 3 accounts, 1 holdings, 3 bookings"
+        );
+        // two different checks behind the same message
+        let mut lines = accepted;
+        let mut places = HashSet::new();
+        for key in ["quantity", "value"] {
+            let mut broken = v.clone();
+            broken["partners"][0]["products"][0]["detail"]["depotItems"][0][key] =
+                json!("geheim 7777");
+            let log = depot_debug::captured(|| {
+                let error = depot_debug::outcome("quirion", snapshot(&broken.to_string()));
+                assert_eq!(error.err().unwrap().to_string(), invalid("").to_string());
+            });
+            let place = log[log.len() - 3].clone();
+            assert!(
+                place.starts_with(&format!("quirion: check failed: {key} (quirion.rs:")),
+                "{place}"
+            );
+            places.insert(place);
+            lines.extend(log);
+        }
+        assert_eq!(places.len(), 2);
+        for line in lines {
+            assert!(!line.to_lowercase().contains("geheim"), "{line}");
+            assert!(!line.contains("777"), "{line}");
+        }
     }
 
     #[test]

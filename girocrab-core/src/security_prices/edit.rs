@@ -3,19 +3,21 @@
 
 use rusqlite::{Connection, params};
 
-use super::csv::{changed_meanwhile, checked_isin, is_currency, stored_imports};
-use super::{IMPORT, MANUAL, PriceCoverage};
-use crate::dates::{iso, now_ms, parse_iso, today};
+use super::coins::storage_keys;
+use super::csv::{changed_meanwhile, checked_key, is_currency, stored_from};
+use super::{CURRENT, IMPORT, MANUAL, NewPrice, PriceCoverage, SERVICE, lookup_key, put, remove};
+use crate::dates::{iso, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::vault::Vault;
 
-fn imported(conn: &Connection, isin: &str) -> CoreResult<PriceCoverage> {
-    let mut q = conn.prepare(
-        "SELECT currency, COUNT(*), MIN(date), MAX(date) FROM security_prices
-         WHERE key = ?1 AND source = ?2 AND price_micros > 0 GROUP BY currency ORDER BY currency",
-    )?;
-    let mut rows = q.query([isin, IMPORT])?;
+fn imported(conn: &Connection, key: &str) -> CoreResult<PriceCoverage> {
+    let mut q = conn.prepare(&format!(
+        "SELECT currency, COUNT(*), MIN(date), MAX(date) FROM {CURRENT}
+         WHERE source = ?3 GROUP BY currency ORDER BY currency"
+    ))?;
+    let [first, second] = storage_keys(key);
+    let mut rows = q.query(params![first, second, IMPORT])?;
     let mut out = PriceCoverage {
         days: 0,
         date_from: None,
@@ -34,15 +36,15 @@ fn imported(conn: &Connection, isin: &str) -> CoreResult<PriceCoverage> {
 
 #[uniffi::export]
 impl Vault {
-    /// Stores the user's own price of the security `isin` for `date` (`YYYY-MM-DD`).
+    /// Stores the user's own price of the security `key` for `date` (`YYYY-MM-DD`).
     pub fn set_security_price(
         &self,
-        isin: String,
+        key: String,
         date: String,
         price_micros: i64,
         currency: String,
     ) -> CoreResult<()> {
-        let isin = checked_isin(&isin)?;
+        let key = checked_key(&key)?;
         let refuse = |why: &'static str| Err(CoreError::invalid(tr(why)));
         let day = match parse_iso(&date) {
             None => return refuse("Datum nicht lesbar"),
@@ -55,55 +57,71 @@ impl Vault {
         if !is_currency(&currency) {
             return refuse("Währung ist kein Code aus drei Großbuchstaben");
         }
-        self.db()?.execute(
-            "INSERT INTO security_prices(key, date, price_micros, currency, source, imported_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(key, date, source) DO UPDATE SET
-                 price_micros = excluded.price_micros, currency = excluded.currency,
-                 imported_ms = MAX(excluded.imported_ms, imported_ms + 1)",
-            params![isin, day, price_micros, currency, MANUAL, now_ms()],
-        )?;
-        Ok(())
+        let price = NewPrice {
+            date: &day,
+            micros: price_micros,
+            currency: &currency,
+            source: MANUAL,
+            units_date: "",
+        };
+        put(&*self.db()?, &key, &price)
     }
 
-    /// Deletes the stored prices of `isin` for `date`, imported and typed in. What a depot fetch
+    /// Deletes the stored prices of `key` for `date`, imported and typed in. What a depot fetch
     /// states for the day is not stored here and stays.
-    pub fn delete_security_price(&self, isin: String, date: String) -> CoreResult<()> {
-        self.db()?.execute(
-            "UPDATE security_prices SET price_micros = 0, imported_ms = MAX(?3, imported_ms + 1)
-             WHERE key = ?1 AND date = ?2 AND price_micros > 0",
-            params![checked_isin(&isin)?, date, now_ms()],
-        )?;
-        Ok(())
+    pub fn delete_security_price(&self, key: String, date: String) -> CoreResult<()> {
+        let key = checked_key(&key)?;
+        remove(&*self.db()?, &key, Some(&date), None)
     }
 
-    /// The days of `isin` with an imported price and their span, also where a typed-in one is shown.
-    pub fn imported_price_coverage(&self, isin: String) -> CoreResult<PriceCoverage> {
-        imported(&*self.db()?, &isin.trim().to_uppercase())
+    /// The days of `key` with an imported price and their span, also where a typed-in one is shown.
+    pub fn imported_price_coverage(&self, key: String) -> CoreResult<PriceCoverage> {
+        imported(&*self.db()?, &lookup_key(&key))
     }
 
     /// Those days, oldest first: what [`Self::delete_imported_prices`] takes as confirmed.
-    pub fn imported_price_days(&self, isin: String) -> CoreResult<Vec<String>> {
-        let stored = stored_imports(&*self.db()?, &isin.trim().to_uppercase())?;
-        Ok(stored.into_keys().collect())
+    pub fn imported_price_days(&self, key: String) -> CoreResult<Vec<String>> {
+        self.days_from(&key, IMPORT)
     }
 
-    /// Deletes every imported price of `isin`, all or nothing, and returns how many days that were.
+    /// The days of a coin with a loaded price, like [`Self::imported_price_days`].
+    pub fn loaded_price_days(&self, key: String) -> CoreResult<Vec<String>> {
+        self.days_from(&key, SERVICE)
+    }
+
+    /// Deletes every imported price of `key`, all or nothing, and returns how many days that were.
     /// Typed-in prices and what depot fetches state stay; a new import brings the days back.
     /// `confirmed` are the days the user was asked about (`imported_price_days`): if they are others
     /// by now, nothing is deleted.
-    pub fn delete_imported_prices(&self, isin: String, confirmed: Vec<String>) -> CoreResult<u32> {
-        let isin = checked_isin(&isin)?;
+    pub fn delete_imported_prices(&self, key: String, confirmed: Vec<String>) -> CoreResult<u32> {
+        self.delete_from(&key, IMPORT, &confirmed)
+    }
+
+    /// Deletes every loaded price of a coin, on the same terms as [`Self::delete_imported_prices`];
+    /// `load_missing_prices` brings the days back.
+    pub fn delete_loaded_prices(&self, key: String, confirmed: Vec<String>) -> CoreResult<u32> {
+        self.delete_from(&key, SERVICE, &confirmed)
+    }
+}
+
+impl Vault {
+    fn days_from(&self, key: &str, source: &str) -> CoreResult<Vec<String>> {
+        let stored = stored_from(&*self.db()?, &lookup_key(key), source)?;
+        Ok(stored.into_keys().collect())
+    }
+
+    fn delete_from(&self, key: &str, source: &str, confirmed: &[String]) -> CoreResult<u32> {
+        let key = checked_key(key)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        if !stored_imports(&tx, &isin)?.keys().eq(&confirmed) {
+        if !stored_from(&tx, &key, source)?.keys().eq(confirmed) {
             return Err(changed_meanwhile());
         }
-        tx.execute(
-            "UPDATE security_prices SET price_micros = 0, imported_ms = MAX(?3, imported_ms + 1)
-             WHERE key = ?1 AND source = ?2 AND price_micros > 0",
-            params![isin, IMPORT, now_ms()],
-        )?;
+        if source == SERVICE {
+            // with the connection held: a running load writes nothing after the deletion
+            self.cancel_price_load();
+        }
+        remove(&tx, &key, None, Some(source))?;
         tx.commit()?;
         Ok(u32::try_from(confirmed.len()).unwrap_or(u32::MAX))
     }

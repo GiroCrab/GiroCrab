@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -118,34 +119,83 @@ public final class VaultKeyManager: @unchecked Sendable {
 
     private static let devKey = Data(repeating: 0x42, count: 32)
 
-    /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off
-    /// (the key is then stored without a biometric access flag); iOS always asks.
+    /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;
+    /// iOS always asks. On macOS the choice lives in the keychain next to the key
+    /// (`biometricsOffAccount`) and is read with it on every unlock (after the
+    /// owner authenticated; it also controls auto-lock); until the first unlock it
+    /// counts as on. Only the developer bypass, which has no key, keeps it in the
+    /// preferences (`requireBiometricsDefaultsKey`).
     public static let requireBiometricsDefaultsKey = "girocrab.requireBiometrics"
     public var requireBiometrics: Bool {
         #if os(macOS)
-        AppDefaults.store.object(forKey: Self.requireBiometricsDefaultsKey) as? Bool ?? true
+        if Self.keychainBypassed {
+            return AppDefaults.store.object(forKey: Self.requireBiometricsDefaultsKey) as? Bool ?? true
+        }
+        return !biometricsOff
         #else
         true
         #endif
     }
 
-    /// Re-stores the existing key with or without the biometric requirement.
+    /// The last value read from or written to the keychain item.
+    private var biometricsOff = false
+
+    /// Keychain item that says "do not ask for Touch ID". Its value is derived from the
+    /// vault key, so it belongs to this key and only the app that holds the key writes it.
+    private let biometricsOffAccount = "unlock-without-biometrics"
+
+    static func biometricsOffValue(for key: Data) -> Data {
+        Data(HMAC<SHA256>.authenticationCode(for: Data("girocrab.requireBiometrics=false".utf8), using: SymmetricKey(data: key)))
+    }
+
+    /// Whether `stored` (the keychain item, if any) switches the prompt off for `key`.
+    static func isBiometricsOff(stored: Data?, key: Data) -> Bool {
+        guard let stored else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(stored, authenticating: Data("girocrab.requireBiometrics=false".utf8), using: SymmetricKey(data: key))
+    }
+
+    private func biometricsOffQuery() -> [String: Any] {
+        var q = baseQuery()
+        q[kSecAttrAccount as String] = biometricsOffAccount
+        q[kSecUseDataProtectionKeychain as String] = false
+        return q
+    }
+
+    private func readBiometricsOff(key: Data) -> Bool {
+        var q = biometricsOffQuery()
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return false }
+        return Self.isBiometricsOff(stored: out as? Data, key: key)
+    }
+
+    private func writeBiometricsOff(_ off: Bool, key: Data) throws {
+        // An item that stays would switch the prompt off again at the next unlock.
+        let removed = SecItemDelete(biometricsOffQuery() as CFDictionary)
+        guard removed == errSecSuccess || removed == errSecItemNotFound else { throw KeyError.keychain(removed) }
+        if off {
+            var q = biometricsOffQuery()
+            q[kSecValueData as String] = Self.biometricsOffValue(for: key)
+            q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let status = SecItemAdd(q as CFDictionary, nil)
+            guard status == errSecSuccess else { throw KeyError.keychain(status) }
+        }
+        biometricsOff = off
+    }
+
+    /// Saves the Touch ID choice next to the key (after authenticating as it is set now).
+    /// On macOS the key still stays in the login keychain without a biometric ACL, so
+    /// unlock always authenticates before reading it; the marker controls auto-lock.
     public func setRequireBiometrics(_ enabled: Bool) async throws {
         if Self.keychainBypassed {
-            // Dev bypass: no stored key to re-protect, only the preference changes.
+            // Dev bypass: no stored key, only the preference changes.
             AppDefaults.store.set(enabled, forKey: Self.requireBiometricsDefaultsKey)
             return
         }
         var key = try await unlock()
         defer { key.resetBytes(in: 0..<key.count) }
-        let previous = requireBiometrics
-        AppDefaults.store.set(enabled, forKey: Self.requireBiometricsDefaultsKey)
-        do {
-            try replaceStoredKey(with: key, previous: key, syncing: syncViaICloudKeychain)
-        } catch {
-            AppDefaults.store.set(previous, forKey: Self.requireBiometricsDefaultsKey)
-            throw error
-        }
+        try writeBiometricsOff(!enabled, key: key)
     }
 
     /// Re-stores the existing key with the chosen synchronizable setting.
@@ -196,19 +246,28 @@ public final class VaultKeyManager: @unchecked Sendable {
             if Self.biometricsPromptInBypass { try await authenticate(context: context, reason: reason) }
             return Self.devKey
         }
-        if !requireBiometrics {
-            // No Touch ID prompt: the key sits in the keychain without a biometric flag.
-            if let key = try read(context: context) {
-                lastUnlockCreatedKey = false
-                return key
-            }
-            guard allowCreate else { throw KeyError.keyMissing }
-            let key = GiroCrabCore.generateMasterKey()
-            lastUnlockCreatedKey = true
-            try store(key)
+        #if os(macOS)
+        // macOS builds without a keychain entitlement keep the key in the login
+        // keychain without a biometric ACL (`store`), so the owner has to be
+        // authenticated before the key is read at all. The `biometricsOff` marker
+        // lives in that same keychain and cannot authorize a read: it is evaluated
+        // only after authentication, when the key is already in memory.
+        try await authenticate(context: context, reason: reason)
+        if let key = try read(context: context, mirroring: false) {
+            biometricsOff = readBiometricsOff(key: key)
+            // Only now, with the owner's consent: the copy for builds without the entitlement
+            // (nothing happens where the login keychain has the key already).
+            if !syncViaICloudKeychain { mirrorToLoginKeychainIfNeeded(key) }
+            // The preference older versions read: gone, so one of them asks as well.
+            AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
+            lastUnlockCreatedKey = false
             return key
         }
+        // no key found: it is pasted next, without coming through here again
+        AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
+        #else
         try await authenticate(context: context, reason: reason)
+        #endif
         if let key = try read(context: context) {
             lastUnlockCreatedKey = false
             return key
@@ -305,14 +364,18 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// error is reported. Only if even that fails, `keyNotRestored` says so.
     private func replaceStoredKey(with key: Data, previous: Data, syncing: Bool) throws {
         let previousMode = syncViaICloudKeychain
+        // the choice belongs to the key: it is written again for the key stored below
+        let off = biometricsOff
         destroyKey()
         syncViaICloudKeychain = syncing
         do {
             try store(key, strictSync: syncing && !previousMode)
+            if off { try? writeBiometricsOff(true, key: key) }
         } catch {
             syncViaICloudKeychain = previousMode
             do {
                 try store(previous)
+                if off { try? writeBiometricsOff(true, key: previous) }
             } catch let restoreError as KeyError {
                 if case .keychain(let status) = restoreError { throw KeyError.keyNotRestored(status) }
                 throw restoreError
@@ -412,6 +475,8 @@ public final class VaultKeyManager: @unchecked Sendable {
             q[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
             SecItemDelete(q as CFDictionary)
         }
+        SecItemDelete(biometricsOffQuery() as CFDictionary)
+        biometricsOff = false
     }
 
     // MARK: - Keychain
@@ -436,7 +501,8 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
     #endif
 
-    private func read(context: LAContext) throws -> Data? {
+    /// `mirroring`: also copy a key found only in the data-protection keychain to the login one.
+    private func read(context: LAContext, mirroring: Bool = true) throws -> Data? {
         #if os(macOS)
         let order = syncViaICloudKeychain ? [true, false] : [false, true]
         #else
@@ -455,7 +521,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             case errSecSuccess:
                 let data = out as? Data
                 #if os(macOS)
-                if dataProtection, !syncViaICloudKeychain, let data {
+                if mirroring, dataProtection, !syncViaICloudKeychain, let data {
                     mirrorToLoginKeychainIfNeeded(data)
                 }
                 #endif

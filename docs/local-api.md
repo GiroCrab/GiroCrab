@@ -102,7 +102,8 @@ einem Absturz liegen, erkennt der nächste Start sie über `girocrab.sock.lock` 
 ```
 
 Fehler: `{"v":1,"error":{"code":"…","message":"…"}}` mit `disabled`, `unauthorized`, `locked`,
-`unsupported_version`, `unknown_method`, `invalid_params`, `not_shared`, `read_only` (Änderungen sind
+`unsupported_version`, `unknown_method`, `invalid_params`, `not_shared`, `conflict` (die Änderung beruht
+auf einem veralteten Stand, nichts wurde geändert), `read_only` (Änderungen sind
 nicht erlaubt), `busy` (zu viele Verbindungen, später erneut versuchen), `internal`. Ohne gültigen Schlüssel verrät keine Antwort etwas über die
 Freigabe oder die Daten: Anfragen mit gültigem Format erhalten `unauthorized`, auch wenn die Freigabe
 ausgeschaltet ist. Fehlerhafte oder zu große Anfragen, eine fremde Version, `busy` und `locked` werden vor der
@@ -120,7 +121,7 @@ Schlüsselprüfung beantwortet.
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
-| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`; `[]` hebt die Aufteilung auf), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
+| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`, `tags`; `[]` hebt die Aufteilung auf), `expected_split_state` (Pflicht bei einer aufgeteilten Buchung), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
@@ -144,7 +145,9 @@ mit `uuid`, `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow
 optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelassen), so wie
 `summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
 Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
-ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
+ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`. Dazu nennt eine
+aufgeteilte Buchung `split_state`, den Stand ihrer Aufteilung. Der Wert ist nur zum Zurückschicken an
+`set_splits` gedacht und gilt bis zum nächsten Start der App.
 
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
@@ -181,9 +184,17 @@ App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
   seiner maskierten Form zurückgeschickt), bleibt die gespeicherte Notiz unverändert erhalten
   (`"note": null` oder `""` löscht sie). Ein Teil ohne `category_id` übernimmt die Kategorie, die die
   Buchung vor dem Aufteilen hatte (`"category_id": null` lässt den Teil ohne Kategorie). Neue Teile erben
-  die gemeinsamen Tags der Buchung; `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
+  die gemeinsamen Tags der Buchung. Mit `tags: ["Urlaub"]` ersetzt der Client die Tags dieses Teils
+  durch vorhandene Namen (Groß-/Kleinschreibung egal), mit `tags: []` entfernt er sie. Beides erfordert
+  zusätzlich „Kategorien und Tags ändern erlauben“ (`allow_edits`), sonst `read_only`. Unbekannte oder nicht eindeutige
+  Namen und `tags: null` führen zu `invalid_params`. Dann bleibt die gesamte Aufteilung unverändert.
+  `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
   Kategorien oder UUIDs sowie vorgemerkte oder einem Darlehen zugeordnete Buchungen ergeben
   `invalid_params`. Antwort ist die geänderte Buchung im Format von `transactions`.
+  Ist die Buchung schon aufgeteilt, muss `expected_split_state` dem `split_state` entsprechen, mit dem sie
+  gelesen wurde. Fehlt der Wert, ist er `null` oder haben sich Teile, Notizen, Tags oder Verknüpfungen seitdem geändert,
+  antwortet `set_splits` mit `conflict` und ändert nichts. Dann die Buchung neu lesen und die Änderung
+  auf dieser Grundlage wiederholen (#4049).
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
 
@@ -192,7 +203,8 @@ Nach einer Änderung lädt GiroCrab die Anzeige neu.
 `rules` braucht keinen Schalter. Jede Regel nennt `id`, `name`, `category_id` (`null`: die Regel vergibt
 nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `counterparty`, `purpose`,
 `booking_text`, `counterparty_iban`), `match_kind` (`keyword` = Wörter getrennt durch `|`, `regex`,
-`expression` = Suchausdruck), `pattern`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`,
+`expression` = Suchausdruck, `counter_booking` = Umbuchungen zwischen eigenen Konten, nur lesbar),
+`pattern`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`,
 `account_ids`, `priority` (kleiner = früher), `enabled`, `match_count` und `tags` (Namen).
 
 - Aufgeführt wird eine Regel, die ein geteiltes Konto erreicht: ohne Kontobeschränkung (`account_ids`
@@ -203,6 +215,13 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
   Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
   und wird nur mit Empfänger und Verwendungszweck geteilt, sonst `null`.
+
+- Umbuchungsregeln (`counter_booking`) berücksichtigen alle eigenen Konten, auch nicht geteilte. An
+  Kategorie und `flow` einer geteilten Buchung lässt sich deshalb erkennen, dass es eine Gegenbuchung
+  auf einem eigenen Konto gibt. Trägt sie eine neutrale Kategorie, übernimmt die geteilte Buchung sie;
+  ihr Name kann auf das Konto hinweisen. Steht die Umbuchungsregel nicht am Ende der Liste, kann auch
+  `changed_transactions` von nicht geteilten Konten abhängen. Eine geänderte Kategorie kann beim nächsten Abruf
+  auch die Zuordnung der Gegenbuchung zurücknehmen.
 
 `create_rule` nur mit „Regeln anlegen erlauben“, sonst `read_only`:
 
@@ -215,8 +234,12 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   Zeichen. Ein ungültiges Muster, eine unbekannte Kategorie, ein unbekannter Tag (`tags` nennt
   vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und
   ohne Tags ergibt `invalid_params`.
-- Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers;
-  sie gilt auch für künftig abgerufene Buchungen.
+- Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers.
+  Ausnahme: Steht am Ende der Liste eine Umbuchungsregel wie die Startregel „Umbuchungen erkennen“,
+  kommt die neue Regel davor.
+  Die neue Regel gilt auch für künftig abgerufene Buchungen. Vorhandene Buchungen ändert ein Abruf
+  nur in Ausnahmen, etwa wenn die Bank den Empfänger nachliefert oder die Gegenbuchung einer Umbuchung
+  eintrifft; für alle anderen gibt es `apply`.
 - `apply`: `none` (Standard) oder `uncategorized`: Die Regel ordnet dann sofort die passenden Buchungen
   ohne Kategorie zu und vergibt ihre Tags, wie „Regeln jetzt anwenden“; gesetzte Kategorien bleiben.
   `changed_transactions` nennt, wie viele Buchungen sich geändert haben.

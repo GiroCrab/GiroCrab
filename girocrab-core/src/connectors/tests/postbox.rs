@@ -455,3 +455,161 @@ fn ffb_postfach_documents_in_the_vault_are_known_by_id() {
     let other = connection(&v, "ffb");
     assert!(newest(other).is_empty());
 }
+
+#[test]
+fn ing_postbox_switches_without_api_credentials() {
+    let (_dir, v) = vault("girocrab-postbox-ing");
+    let ing = connection(&v, "fints:50010517");
+    v.set_comdirect_postbox(ing, true).unwrap();
+    assert!(v.comdirect_postbox_enabled(ing).unwrap());
+    v.set_comdirect_postbox(ing, false).unwrap();
+    assert!(!v.comdirect_postbox_enabled(ing).unwrap());
+}
+
+#[test]
+fn ing_known_documents_come_from_the_source_url() {
+    let (_dir, v) = vault("girocrab-postbox-ing-known");
+    let mut d = doc("", "x");
+    d.source_url = format!("{}abc123", crate::connectors::ing_postbox::SOURCE_PREFIX);
+    let mut other = doc("", "y");
+    other.source_url = "comdirect:postbox:y".into();
+    {
+        let db = v.db().unwrap();
+        for d in [&d, &other] {
+            db.execute(
+                "INSERT INTO booking_documents(title, doc_type, mime_type, file_name, pdf_bytes, source_url, doc_date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![d.title, d.doc_type, d.mime_type, d.file_name, d.bytes, d.source_url, d.date],
+            )
+            .unwrap();
+        }
+    }
+    let known = v.ing_known_documents().unwrap();
+    assert_eq!(known.len(), 1);
+    assert!(known.contains("abc123"));
+}
+
+#[test]
+fn a_document_that_never_downloads_does_not_keep_the_postbox_due() {
+    let (_dir, v) = vault("girocrab-postbox-tries");
+    let c = connection(&v, "fints:50010517");
+    v.set_comdirect_postbox(c, true).unwrap();
+    let sync = |failed: &[&str]| {
+        let data = FetchResult {
+            postbox_fetched: failed.is_empty(),
+            postbox_failed: failed.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let s = store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+        assert_eq!(s.postbox_documents, Some(0), "the PostBox was read");
+        v.get_setting(postbox_last_key(c)).unwrap().is_some()
+    };
+    assert!(!sync(&["ing:postbox:a"]));
+    assert!(!sync(&["ing:postbox:a"]));
+    // another one fails for the first time: it gets its own tries
+    assert!(!sync(&["ing:postbox:a", "ing:postbox:b"]));
+    assert!(!sync(&["ing:postbox:a", "ing:postbox:b"]));
+    assert!(sync(&["ing:postbox:a", "ing:postbox:b"]), "given up");
+    v.set_comdirect_postbox(c, false).unwrap();
+    assert!(!sync(&["ing:postbox:a"]), "switching off forgets the tries");
+    assert!(sync(&[]));
+    assert!(
+        !v.get_setting(postbox_last_key(c))
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_stored_document_is_not_waited_for() {
+    let (_dir, v) = vault("girocrab-postbox-stored");
+    let c = connection(&v, "fints:20041155");
+    let first = FetchResult {
+        documents: vec![doc("", "a")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, first).unwrap();
+    let again = FetchResult {
+        postbox_failed: vec![doc("", "a").source_url],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, again).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), Some(today()));
+}
+
+#[test]
+fn stored_comdirect_documents_are_known_by_the_key_the_wrapper_asks_for() {
+    let (_dir, v) = vault("girocrab-postbox-comdirect-known");
+    let c = connection(&v, "fints:20041155");
+    let stored = doc("", "a");
+    let mut other = doc("", "b");
+    other.source_url = "ing:postbox:b".into();
+    let data = FetchResult {
+        documents: vec![stored.clone(), other.clone()],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+    let source = crate::connectors::comdirect::ComdirectConnector::new().with_postbox_known(
+        v.comdirect_known_documents().unwrap(),
+        v.comdirect_unassigned_bytes().unwrap(),
+    );
+    assert!(source.knows_postbox(&stored.source_url));
+    assert_eq!(
+        source.postbox_bytes(&stored.source_url),
+        Some(&stored.bytes[..])
+    );
+    assert!(!source.knows_postbox(&other.source_url));
+}
+
+#[test]
+fn a_partial_listing_stays_due_when_a_download_is_given_up() {
+    let (_dir, v) = vault("girocrab-postbox-partial");
+    let c = connection(&v, "fints:50010517");
+    for _ in 0..4 {
+        let data = FetchResult {
+            postbox_partial: true,
+            postbox_failed: vec!["ing:postbox:x".into()],
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+        assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    }
+}
+
+#[test]
+fn a_partial_listing_keeps_the_tries_of_documents_it_left_out() {
+    let (_dir, v) = vault("girocrab-postbox-partial-tries");
+    let c = connection(&v, "fints:50010517");
+    let sync = |partial: bool, failed: &[&str]| {
+        let data = FetchResult {
+            postbox_partial: partial,
+            postbox_failed: failed.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+        v.get_setting(postbox_last_key(c)).unwrap()
+    };
+    assert_eq!(sync(false, &["ing:postbox:a"]), None);
+    assert_eq!(sync(false, &["ing:postbox:a"]), None);
+    // the box of the document cannot be read this time
+    assert_eq!(sync(true, &[]), None);
+    assert_eq!(sync(false, &["ing:postbox:a"]), Some(today()), "third try");
+}
+
+#[test]
+fn documents_switched_off_during_the_sync_keep_the_postbox_due() {
+    let (_dir, v) = vault("girocrab-postbox-off-meanwhile");
+    let c = connection(&v, "fints:50010517");
+    v.set_documents_fetch(c, false).unwrap();
+    let mut d = doc("", "a");
+    d.source_url = "ing:postbox:a".into();
+    let data = FetchResult {
+        documents: vec![d],
+        postbox_fetched: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+    assert!(v.ing_known_documents().unwrap().is_empty());
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}

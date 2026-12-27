@@ -3,7 +3,9 @@
 //! receipts (HKQTG).
 
 use super::syntax::{self, SegmentBuilder};
-use super::{FinTsConnector, SepaAccount, UpdAccount, camt, fints_date, kku, mt940};
+use super::{
+    FinTsConnector, SepaAccount, UpdAccount, camt, fints_date, kku, mt940, statement_shape,
+};
 use crate::connectors::{ConnectContext, RemoteTransaction, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::trf;
@@ -179,12 +181,33 @@ pub(super) fn partial_warning(label: &str) -> String {
     )
 }
 
+/// Warning of a statements answer with bookings the parser could not read (#3707).
+pub(super) fn unreadable_warning(label: &str) -> String {
+    trf(
+        "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen.",
+        &[&label],
+    )
+}
+
 /// Period of a statements request (HKCAZ/HKKAZ): from `since` (YYYY-MM-DD), open end.
 /// An explicit "bis" date of today cuts off entries a bank already dates on the
 /// next business day, e.g. weekend card holds and credits dated Monday (#1570);
 /// an empty "bis" means "up to the current state".
 pub(super) fn request_period(since: &str) -> (String, String) {
     (since.replace('-', ""), String::new())
+}
+
+/// Logs the marks of one camt value of a HICAZ (opt-in debug log).
+fn log_camt(part: &str, v: &syntax::Value) {
+    if !crate::depot_debug::enabled() {
+        return;
+    }
+    let shape = match v {
+        syntax::Value::Binary(xml) => statement_shape::camt(&crate::text::decode_xml_bytes(xml)),
+        syntax::Value::Text(t) if t.is_empty() => "empty".into(),
+        syntax::Value::Text(_) => "text instead of a document, not read".into(),
+    };
+    crate::depot_debug::log(&format!("fints HICAZ {part}: {shape}"));
 }
 
 #[test]
@@ -252,6 +275,7 @@ impl FinTsConnector {
             for s in r.all("HICAZ") {
                 // element 3: booked camt documents (one or more binaries)
                 for v in s.element(3) {
+                    log_camt("booked", v);
                     if let syntax::Value::Binary(xml) = v {
                         // raw @len@ slice, decoded as the XML's own encoding (UTF-8) – never via the Latin-1 envelope
                         let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
@@ -268,6 +292,7 @@ impl FinTsConnector {
                 }
                 // element 4: not yet booked entries (one camt document)
                 for v in s.element(4) {
+                    log_camt("not booked", v);
                     if let syntax::Value::Binary(xml) = v {
                         add_pending(camt::parse_notbooked(
                             &crate::text::decode_xml_bytes(xml),
@@ -448,7 +473,16 @@ impl FinTsConnector {
             }
         }
         self.truncated_statements |= touchdown.is_some();
-        let (txs, stmt) = mt940::parse(&crate::text::decode_bank_bytes(&data), label, currency);
+        let text = crate::text::decode_bank_bytes(&data);
+        let (txs, stmt) = mt940::parse(&text, label, currency);
+        if crate::depot_debug::enabled() {
+            crate::depot_debug::log(&format!(
+                "fints HIKAZ: parsed={} unreadable={} {}",
+                txs.len(),
+                stmt.unreadable,
+                statement_shape::mt940(&text)
+            ));
+        }
         self.unreadable_statements |= stmt.unreadable;
         let closing = stmt.closing_balance_cents.map(|cents| Closing {
             cents,

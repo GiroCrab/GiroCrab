@@ -21,6 +21,7 @@ Item {
     readonly property bool isExpression: rule !== null && rule.match_kind === "Expression"
     readonly property int direction: rule === null ? 0 : (rule.max_amount_cents === 0 ? 1 : (rule.min_amount_cents === 1 ? 2 : 0))
     readonly property string placeholder: rule === null ? "" : rule.match_kind === "Keyword" ? "REWE | EDEKA | ALDI"
+        : rule.match_kind === "CounterBooking" ? "Umbuchung | Übertrag"
         : rule.match_kind === "Regex" ? "^DB\\s+(Fernverkehr|Vertrieb)" : "name:REWE OR purpose:\"Bahn AG\""
 
     // model.preview(rule): debounced, so typing a pattern stays fluid on big vaults
@@ -113,7 +114,7 @@ Item {
                         Item { Layout.fillWidth: true }
                         Segmented {
                             options: [{ id: "Keyword", title: qsTr("Stichwörter") }, { id: "Regex", title: qsTr("Regulärer Ausdruck") },
-                                      { id: "Expression", title: qsTr("Suchausdruck") }]
+                                      { id: "Expression", title: qsTr("Suchausdruck") }, { id: "CounterBooking", title: qsTr("Umbuchungen") }]
                             current: form.rule ? form.rule.match_kind : ""
                             onActivated: id => form.set("match_kind", id)
                         }
@@ -167,6 +168,8 @@ Item {
                         Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                         text: form.isExpression
                               ? qsTr("Mit AND, OR, NOT, Klammern, „Wortgruppen“, * und ?, /Regex/, Feldern wie name: oder purpose: und Beträgen wie amount<0.")
+                              : form.rule !== null && form.rule.match_kind === "CounterBooking"
+                              ? qsTr("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter oder eine neutrale Kategorie auf einer der beiden Seiten. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
                               : qsTr("Stichwörter mit | trennen oder eines pro Zeile.")
                     }
                 }

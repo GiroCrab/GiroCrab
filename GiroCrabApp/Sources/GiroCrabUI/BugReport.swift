@@ -559,6 +559,10 @@ enum BugReport {
         return lines.joined(separator: "\n")
     }
 
+    /// Customer IDs replaced since the app started: a fetch that was running may
+    /// still have logged one.
+    @MainActor static var formerCustomerIDs: [String] = []
+
     /// Counterparty names read from the vault at most (newest first).
     static let maxCounterpartyTerms: UInt32 = 5000
 
@@ -570,11 +574,14 @@ enum BugReport {
     static func knownTerms(model: AppModel, counterparties: [String],
                            catalog: [BankDescriptor] = bankCatalog()) -> [String] {
         let accounts = model.accountsByID.values.flatMap { [$0.name, $0.owner, $0.iban, $0.accountNumber] }
-        let connections = model.connections.flatMap { [$0.displayName, $0.loginName] }
+        let connections = model.connections.flatMap {
+            [$0.displayName, $0.loginName, model.revealSetting("fints.customer_id.\($0.id)")]
+        }
         // Bank and connector names are not personal, and an account named like
         // its bank ("PayPal") must not blank the bank out of every message.
         let banks = Set((catalog.map(\.name) + model.accountsByID.values.map(\.bankName)).map(normalizedTerm))
-        return publicTermsRemoved(accounts + connections + counterpartyTerms(counterparties), banks: banks)
+        return publicTermsRemoved(accounts + connections + formerCustomerIDs
+                                  + counterpartyTerms(counterparties), banks: banks)
     }
 
     /// Booking texts that stand where a payee would ("VISA", "Zinsen",
