@@ -1593,7 +1593,7 @@ struct BookingRow: View {
         let purpose = visiblePurpose
         #endif
         let hasPurpose = amazonRef == nil && !purpose.isEmpty
-        if (showsDetails || density == .standard), hasPurpose {
+        if (showsDetails || density == .standard), hasPurpose, !isStacked {
             BookingRowText(purpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
                 .fixedSize(horizontal: false, vertical: true)
                 .bookingNoteOccupied()
@@ -1682,9 +1682,17 @@ struct BookingRow: View {
                     if !visiblePurpose.isEmpty {
                         BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
                     }
-                } else if !showsDetails {
-                    VStack(alignment: .leading, spacing: 2) { metaItems }
-                        .bookingNoteOccupied()
+                } else {
+                    if !showsDetails {
+                        VStack(alignment: .leading, spacing: 2) { metaItems }
+                            .bookingNoteOccupied()
+                    }
+                    // above the amount; `fullBody` leaves it out for a stacked row
+                    if showsDetails || density == .standard, amazonRef == nil, !visiblePurpose.isEmpty {
+                        BookingRowText(visiblePurpose, wraps: showsDetails, onSingleClick: onTextSingleClick)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .bookingNoteOccupied()
+                    }
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {

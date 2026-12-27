@@ -8,9 +8,15 @@ final class LargeTextListTests: XCTestCase {
         let app = launchApp(extraArguments: ["--select", "Girokonto", "-compactHeader", "YES",
                                              "-UIPreferredContentSizeCategoryName",
                                              "UICTContentSizeCategoryAccessibilityXL"])
-        let name = app.buttons["Tim Hoffmann"].firstMatch
-        for _ in 0..<6 where !name.exists { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(name.exists, "Empfängername fehlt")
-        XCTAssertGreaterThan(name.frame.width, app.windows.firstMatch.frame.width / 3)
+        func frame(of payee: String) -> CGRect {
+            let name = app.buttons[payee].firstMatch
+            for _ in 0..<6 where !name.exists { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(name.exists, "Empfängername „\(payee)“ fehlt")
+            return name.frame
+        }
+        let long = frame(of: "Bäckerei Konditorei König")
+        let short = frame(of: "Tim Hoffmann")
+        XCTAssertGreaterThan(short.width, app.windows.firstMatch.frame.width / 3)
+        XCTAssertGreaterThan(long.height, short.height * 1.5, "Langer Name bricht nicht um")
     }
 }
