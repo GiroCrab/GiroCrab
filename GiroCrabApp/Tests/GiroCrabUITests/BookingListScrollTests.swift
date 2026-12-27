@@ -156,8 +156,10 @@ final class BookingListScrollTests: XCTestCase {
                 XCTAssertEqual(try offset(), start, accuracy: 1, "\(size), row \(index)")
             }
             model.moveSelectionToEnd()
-            let last = try XCTUnwrap(model.selectedBookingID)
-            try await wait(for: "last row") { self.visibleIDs.contains(last) }
+            try await wait(for: "last row") { // the rest of the list loads first
+                guard !self.model.hasMoreBookings, let last = self.model.visibleBookings.last?.id else { return false }
+                return self.model.selectedBookingID == last && self.visibleIDs.contains(last)
+            }
             model.moveSelection(-.max)
             try await wait(for: "first row") { self.visibleIDs.contains(ids[0]) }
         }

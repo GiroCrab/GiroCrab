@@ -176,7 +176,7 @@ private struct BookingListCustomizeTab: View {
                 ViewOptionToggle("Saldo", ViewLayout.runningBalanceKey)
                     .help("Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen.")
             }
-            Text("Für ein einzelnes Konto steht „Kategorie ausblenden“ im Kontextmenü des Kontos.")
+            Text("Für ein einzelnes Konto steht „Kategorie in der Buchungszeile anzeigen“ im Kontextmenü des Kontos.")
                 .appFont(.caption)
                 .foregroundStyle(Theme.secondary)
         }

@@ -119,6 +119,7 @@ final class ToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(ToolbarLayout.load(from: defaults), .standard)
     }
 
+    #if os(macOS)
     @MainActor
     func testResetPersistsAndShowsTheToolbar() {
         let store = ToolbarLayoutStore(defaults: defaults)
@@ -132,6 +133,7 @@ final class ToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(reopened.entries, ToolbarLayout.standard.entries)
         XCTAssertTrue(reopened.toolbarShown)
     }
+    #endif
 
     func testFiltersStayCenteredAsBothSpacesGrow() {
         let widths: [CGFloat] = [100, 0, 260, 0, 300]

@@ -20825,13 +20825,13 @@
         }
       }
     },
-    "Für ein einzelnes Konto steht „Kategorie ausblenden“ im Kontextmenü des Kontos." : {
+    "Für ein einzelnes Konto steht „Kategorie in der Buchungszeile anzeigen“ im Kontextmenü des Kontos." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For a single account, “Hide category” is in the account's context menu."
+            "value" : "For a single account, “Show category in transaction row” is in the account's context menu."
           }
         }
       }
