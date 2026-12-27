@@ -862,6 +862,7 @@ struct MainSplitView: View {
             // In a tab, the detail pane shares the content, leaving the full top bar for navigation.
             if !usesSplitSidebar { mobileInspectorColumn }
         }
+        .environment(\.toolbarActionSlots, toolbarActionSlots)
         .toolbar {
             if !usesSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -885,6 +886,13 @@ struct MainSplitView: View {
                 ToolbarItem(placement: .primaryAction) { inspectorToggle }
             }
         }
+    }
+
+    /// On an upright iPad the tabs share the bar with the buttons. Below 1000 pt not all of them fit beside the tabs,
+    /// and the system would move „Mehr“ into a second ⋯ menu.
+    private var toolbarActionSlots: Int {
+        guard isPad, !usesSplitSidebar, span.full < 1000 else { return 2 }
+        return inspectorFits || span.full < 800 ? 0 : 1
     }
 
     /// Konten, Kategorien, Zahlungsansichten and Belege: the sidebar as a sheet over every tab.

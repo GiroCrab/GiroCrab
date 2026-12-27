@@ -2766,30 +2766,42 @@ struct WindowTitle: ViewModifier {
 
 /// The booking list's native iOS toolbar.
 #if os(iOS)
+extension EnvironmentValues {
+    /// How many of „Abrufen“ and „Neu“ the bar has room for; the rest moves into „Mehr“, which stays visible.
+    @Entry var toolbarActionSlots = 2
+}
+
 struct MainToolbar: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.toolbarActionSlots) private var slots
 
-    private var syncInMenu: Bool { sizeClass == .compact && dynamicTypeSize.isAccessibilitySize }
+    // A compact window has its tabs at the bottom, so nothing competes with the actions there.
+    private var newInMenu: Bool { sizeClass != .compact && slots < 2 }
+    private var syncInMenu: Bool { sizeClass == .compact ? dynamicTypeSize.isAccessibilitySize : slots < 1 }
 
     private var syncButton: some View {
         Button("Abrufen", systemImage: "arrow.triangle.2.circlepath") { model.requestSyncAll() }
             .disabled(model.bankingBlocksAll)
     }
 
+    @ViewBuilder
+    private var newItems: some View {
+        Button("Überweisen", systemImage: "paperplane") { model.openTransfer() }
+            .disabled(!model.canTransfer)
+        Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking() }
+            .disabled(!model.canAddManualBooking)
+    }
+
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !syncInMenu { syncButton }
-                Menu {
-                    Button("Überweisen", systemImage: "paperplane") { model.openTransfer() }
-                        .disabled(!model.canTransfer)
-                    Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking() }
-                        .disabled(!model.canAddManualBooking)
-                } label: { Label("Neu", systemImage: "plus") }
+                if !newInMenu { Menu { newItems } label: { Label("Neu", systemImage: "plus") } }
                 Menu {
                     if syncInMenu { syncButton }
+                    if newInMenu { newItems }
                     Button("Umsätze exportieren …", systemImage: "square.and.arrow.up") { model.openBookingExport() }
                     Button("Drucken …", systemImage: "printer") { model.showPrintSheet = true }
                     Button("Regeln", systemImage: "wand.and.stars") { model.openRuleEditor() }
