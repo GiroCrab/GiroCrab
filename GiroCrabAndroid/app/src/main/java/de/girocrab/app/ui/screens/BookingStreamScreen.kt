@@ -287,7 +287,12 @@ fun BookingStreamScreen(
         item {
             BookingDensityBar(
                 compact = compact,
-                onCompact = { compact = it; onClearSelection() },
+                onCompact = { requested ->
+                    if (shouldChangeBookingDensity(compact, requested)) {
+                        compact = requested
+                        onClearSelection()
+                    }
+                },
                 count = shown.size,
             )
         }
@@ -620,7 +625,7 @@ private fun BookingDensityBar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "$count Buchungen",
+                bookingCountLabel(count),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1082,4 +1087,12 @@ internal fun bookingRowAvatarSize(compact: Boolean): Dp = if (compact) 28.dp els
 
 internal fun bookingRowShowsPurpose(compact: Boolean, purposeLine: String?): Boolean =
     !compact && !purposeLine.isNullOrBlank()
+
+/** Matches the German singular/plural style used elsewhere in the UI (e.g. SyncFlow). */
+internal fun bookingCountLabel(count: Int): String =
+    if (count == 1) "1 Buchung" else "$count Buchungen"
+
+/** A tap on the already selected density segment is a no-op and must not clear selection. */
+internal fun shouldChangeBookingDensity(current: Boolean, requested: Boolean): Boolean =
+    requested != current
 

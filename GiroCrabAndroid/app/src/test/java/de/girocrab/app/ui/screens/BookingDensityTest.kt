@@ -36,4 +36,20 @@ class BookingDensityTest {
         assertFalse(bookingRowShowsPurpose(compact = false, purposeLine = null))
         assertFalse(bookingRowShowsPurpose(compact = true, purposeLine = ""))
     }
+
+    @Test
+    fun bookingCountUsesSingularOnlyForOne() {
+        assertEquals("0 Buchungen", bookingCountLabel(0))
+        assertEquals("1 Buchung", bookingCountLabel(1))
+        assertEquals("2 Buchungen", bookingCountLabel(2))
+        assertEquals("137 Buchungen", bookingCountLabel(137))
+    }
+
+    @Test
+    fun tappingSelectedDensitySegmentIsIgnored() {
+        assertFalse(shouldChangeBookingDensity(current = false, requested = false))
+        assertFalse(shouldChangeBookingDensity(current = true, requested = true))
+        assertTrue(shouldChangeBookingDensity(current = false, requested = true))
+        assertTrue(shouldChangeBookingDensity(current = true, requested = false))
+    }
 }
