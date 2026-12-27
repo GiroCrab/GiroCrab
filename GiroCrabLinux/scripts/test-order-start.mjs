@@ -33,7 +33,8 @@ function world() {
             return w.begun.length;
         },
         coreAsync: (method, a) => { if (method === "session_start") w.sent.push(a.session); },
-        waitingOrder: null, activeTransfer: null, transferBusy: false, transferError: "", showTransferSheet: true,
+        waitingOrder: null, orderEnding: false, transferCancelNotice: null, noticeToldAt: 0, activeTransfer: null,
+        activeTransferIsBatch: false, activeTransferIsStanding: false, activeTransferIsDebit: false, transferBusy: false, transferError: "", showTransferSheet: true,
         transferDraft: { account_id: 1, amountText: "12,34", bic: "", name: "Anna", iban: "DE1", purpose: "", pin: "" },
         batchDraft: { account_id: 1, pin: "", singleBookings: false }, rows: [{ name: "Anna", iban: "DE1", bic: "", purpose: "", amountText: "12,34" }],
         batchRowList: () => w.rows.map(r => ({ ...r })), copyDraft: d => ({ ...d }), showBatchSheet: true,
@@ -43,7 +44,7 @@ function world() {
         collectionFiles: [{ mandate_ids: [1], sequence: "RCUR" }], cents: 1234, collectionItems: () => [{ mandate_id: 1, amount_cents: w.cents }]
     });
     for (const [source, signatures] of [
-        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)"]],
+        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)", "orderKind()", "sendOrder(session, connection)"]],
         [payments, ["startBatch()", "startBatchChecked(d, rows, executionDate)", "sessionTarget(accountID, pin)", "startStandingOrder()", "startStandingOrderChecked(d)"]],
         [debits, ["submitCollection(due, b2bConfirmed, pin)", "startNextGroup()"]]
     ]) for (const s of signatures) vm.runInContext(fn(source, s), w);
@@ -121,11 +122,11 @@ test("two different orders do not start side by side", () => {
     assert.deepEqual(w.begun.map(b => b.method), ["begin_transfer"]);
 });
 
-test("closing a sheet, a lock, another vault and a late cancellation result end the click", () => {
+test("closing a sheet, a lock and another vault end the click", () => {
     for (const flag of ["showTransferSheet", "Payments.showBatchSheet", "Payments.showStandingSheet"])
         assert.match(model, new RegExp(`if \\(!(model\\.)?${flag.replace(".", "\\.")}\\) \\{ model\\.cancelOrderStart\\(\\)`));
     assert.match(debits, /onShowCollectionSheetChanged: if \(!showCollectionSheet\) AppModel\.cancelOrderStart\(\)/);
-    for (const s of ["vaultSwitched()", "endTransferForLock()", "settleTransferCancel(session, outcome, confirmedMessage)"])
+    for (const s of ["vaultSwitched()", "endTransferForLock()"])
         assert.match(fn(model, s), /cancelOrderStart\(\)/);
 });
 

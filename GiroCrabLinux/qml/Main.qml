@@ -535,6 +535,22 @@ ApplicationWindow {
                    color: Theme.secondary; font.pixelSize: Theme.body; font.features: { "tnum": 1 } } }
     }
 
+    // RootView.swift: the form closes on sending; until the bank answers (a TAN request, the name check),
+    // or a cancelled order has ended, nothing else would show that the app is working
+    Rectangle {
+        visible: AppModel.isUnlocked && (AppModel.orderRunning || AppModel.orderEnding) && !AppModel.orderFormShown
+                 && AppModel.activeChallenge === null && AppModel.payeeCheck === null
+        anchors.centerIn: parent
+        width: orderRow.implicitWidth + 32; height: orderRow.implicitHeight + 24
+        radius: 10
+        color: Theme.card; border.color: Theme.border
+        z: 100
+        RowLayout { id: orderRow; anchors.centerIn: parent; spacing: 10
+            BusyIndicator { running: parent.visible; implicitWidth: 18; implicitHeight: 18; padding: 0 }
+            Text { text: AppModel.orderEnding ? qsTr("Der abgebrochene Auftrag wird noch beendet …") : qsTr("Auftrag wird an die Bank übermittelt …")
+                   color: Theme.text; font.pixelSize: Theme.callout } }
+    }
+
     // Sheets of MainSplitView
     PinSheet {}
     // Settings & recurring: sheets of the main window, separate windows.
@@ -751,8 +767,9 @@ ApplicationWindow {
         id: transferCancelDialog
         reportCapturable: false   // an alert on the Mac (ReportDialogs.qml)
         sheetWidth: 460
-        visible: AppModel.transferCancelNotice !== null
-        onClosed: AppModel.transferCancelNotice = null
+        visible: AppModel.transferCancelShown
+        // closed by the user, not by a lock: then it comes back after unlocking
+        onClosed: if (AppModel.transferCancelShown) AppModel.transferCancelNotice = null
         ColumnLayout {
             width: transferCancelDialog.availableWidth
             spacing: 12
@@ -760,12 +777,13 @@ ApplicationWindow {
                    wrapMode: Text.WordWrap; Layout.fillWidth: true }
             TextEdit {
                 Layout.fillWidth: true; readOnly: true; selectByMouse: true; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: Theme.body
-                text: AppModel.transferCancelNotice ? AppModel.transferCancelMessage(AppModel.transferCancelNotice.outcome) : ""
+                text: AppModel.transferCancelMessage(AppModel.transferCancelNotice)
             }
             RowLayout {
                 Item { Layout.fillWidth: true }
                 Button { text: qsTr("Schließen"); onClicked: transferCancelDialog.close() }
                 Button { text: qsTr("Status erneut prüfen"); highlighted: true
+                         visible: AppModel.transferCancelNotice !== null && AppModel.transferCancelNotice.session !== null
                          enabled: AppModel.transferCancelNotice !== null && !AppModel.transferCancelNotice.busy
                          onClicked: AppModel.recheckTransferCancel() }
             }

@@ -6,7 +6,7 @@ import QtQuick
 // AppModel+DirectDebitSubmit.swift (submitting the files via FinTS, one TAN each) and
 // DirectDebitTypes.swift (MandateDraft, CollectionLine, DebitRun). The submission runs as a
 // TransferSession through AppModel.runPaymentSession(…, "debit"); AppModel.qml calls back
-// here (finishGroup, outcomeUnknown, cancelRun, failRun, endForLock).
+// here (finishGroup, outcomeUnknown, dropCollection, failRun, endForLock).
 QtObject {
     id: dd
 
@@ -282,7 +282,7 @@ QtObject {
     /// canSubmitDebits: the creditor account is a FinTS account that can send now.
     readonly property bool canSubmit: { void AppModel.bankingPolicy
         return account !== null && ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric"].indexOf(account.connector) >= 0
-            && AppModel.canSendTransfer(account.id) && AppModel.activeTransfer === null }
+            && AppModel.canSendTransfer(account.id) && AppModel.activeTransfer === null && !AppModel.orderEnding }
     /// debitPinStored: the bank connection of the creditor account has a stored PIN.
     readonly property bool pinStored: {
         if (!account || account.connection_id === null) return false
@@ -360,9 +360,12 @@ QtObject {
         showCollectionSheet = true
         changed()
     }
-    /// cancelSync for a collection run: its sheet comes back with a notice.
-    function cancelRun() {
-        failRun(qsTr("Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen."))
+    /// dropOrderForm: cancelled, but the bank may have accepted it. The page says so.
+    function dropCollection() {
+        debitRun = null
+        collectionFiles = []
+        error = qsTr("Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.")
+        if (AppModel.isUnlocked) changed()
     }
     /// endBankDialogsForLock: no sheet stays open, no PIN stays in memory.
     function endForLock() {

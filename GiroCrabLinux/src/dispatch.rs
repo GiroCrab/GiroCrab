@@ -1291,32 +1291,10 @@ fn call(method: &str, a: &Value) -> R {
         | "session_poll"
         | "session_confirm_payee"
         | "session_skip" => session_step(method, a),
-        // AppModel.cancelTransferSession: for a transfer the bank's answer comes back as
-        // `{"outcome": CancelOutcome}`. Anything but `Cancelled` keeps the session
-        // registered, so "Status erneut prüfen" can call session_cancel again (the core
-        // re-checks the bank before it resends anything).
+        // AppModel.cancelSession: `{"outcome": CancelOutcome}` for an order, null for a sync
         "session_cancel" => {
             let id: u64 = arg(a, "session")?;
-            let outcome = match crate::sessions::get(id) {
-                Ok(s) => crate::sessions::RUNTIME.block_on(async {
-                    match s {
-                        crate::sessions::Session::Sync(s) => {
-                            s.cancel().await;
-                            None
-                        }
-                        crate::sessions::Session::Transfer(t) => Some(t.cancel().await),
-                    }
-                }),
-                Err(_) => None,
-            };
-            let settled = !matches!(
-                outcome,
-                Some(ref o) if *o != girocrab_core::connectors::CancelOutcome::Cancelled
-            );
-            if settled {
-                crate::sessions::remove(id);
-            }
-            ok(json!({ "outcome": outcome }))
+            ok(json!({ "outcome": crate::sessions::RUNTIME.block_on(crate::sessions::cancel(id)) }))
         }
         // --- transfer ---
         "validate_iban" => ok(girocrab_core::connectors::validate_iban(arg(a, "iban")?)),
@@ -1780,7 +1758,21 @@ fn session_step(method: &str, a: &Value) -> R {
             }
             let last = ["Finished", "Done", "InstantDeclined", "OutcomeUnknown"];
             if last.iter().any(|k| step.get(k).is_some()) {
-                crate::sessions::remove(id);
+                let outcome = match &s {
+                    // executed: answers at once, without the bank
+                    Session::Transfer(t) if step.get("Finished").is_some() => {
+                        Some(RUNTIME.block_on(t.cancel()))
+                    }
+                    Session::Transfer(_) if step.get("OutcomeUnknown").is_some() => Some(
+                        girocrab_core::connectors::CancelOutcome::CancellationUnknown {
+                            reason: crate::i18n::tr(
+                                "Ob die Überweisung ausgeführt wurde, ist unklar.",
+                            ),
+                        },
+                    ),
+                    _ => None,
+                };
+                crate::sessions::ended(id, outcome);
             }
             ok(crate::sessions::with_image_url(step))
         }
@@ -1802,7 +1794,7 @@ fn session_error(
     {
         return Ok(json!({ "RetryPoll": true }));
     }
-    crate::sessions::remove(id);
+    crate::sessions::ended(id, None);
     Err(core_error_json(error))
 }
 
@@ -2874,13 +2866,8 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// TAN-Abgleich (#949): every step of a transfer says whether its challenge is the TAN of
-    /// the order itself. The demo bank asks for a push at the login first (`false`), then for
-    /// the order's push once it was sent (`true`).
-    #[test]
-    fn transfer_step_carries_order_approval() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        call_ok("open_demo", json!({}));
+    /// A transfer on the open demo vault, not started: its session handle.
+    fn begin_demo_transfer() -> u64 {
         let pushes: Vec<Value> = call_ok("list_bank_connections", json!({}))
             .as_array()
             .unwrap()
@@ -2907,7 +2894,89 @@ mod tests {
                 break;
             }
         }
-        let id = session.expect("a demo account accepts a transfer");
+        session.expect("a demo account accepts a transfer")
+    }
+
+    /// #4048: a cancellation that reaches the registry after the order left it tells what became
+    /// of the order, not „cancelled“: after its last step, and after a lock.
+    #[test]
+    fn a_late_cancel_still_tells_what_became_of_the_order() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let cancel =
+            |id: u64| call_ok("session_cancel", json!({ "session": id }))["outcome"].clone();
+        let executed = |id: u64| {
+            let mut step = call_ok("session_start", json!({ "session": id }));
+            for _ in 0..20 {
+                if step.get("Finished").is_some() {
+                    return;
+                }
+                step = call_ok("session_poll", json!({ "session": id }));
+            }
+            panic!("the demo bank executes the order: {step}");
+        };
+
+        let id = begin_demo_transfer();
+        executed(id);
+        assert!(crate::sessions::get(id).is_err(), "it left the registry");
+        assert!(cancel(id).get("CancellationFailed").is_some());
+        assert!(
+            cancel(id).get("CancellationFailed").is_some(),
+            "also when asked again"
+        );
+        crate::sessions::cancel_all();
+        assert!(
+            cancel(id).get("CancellationFailed").is_some(),
+            "and after a lock"
+        );
+
+        // the lock comes first: the order is found all the same, and its session is let go
+        let id = begin_demo_transfer();
+        call_ok("session_start", json!({ "session": id }));
+        let crate::sessions::Session::Transfer(t) = crate::sessions::get(id).unwrap() else {
+            panic!("a transfer");
+        };
+        crate::sessions::cancel_all();
+        assert!(crate::sessions::get(id).is_err());
+        assert_eq!(cancel(id), json!("Cancelled"));
+        for _ in 0..200 {
+            if std::sync::Arc::strong_count(&t) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::sync::Arc::strong_count(&t),
+            1,
+            "no one keeps the vault open"
+        );
+        assert_eq!(cancel(id), json!("Cancelled"));
+    }
+
+    /// #4048: a step that ends after the cancellation leaves the session to it, so „Status erneut
+    /// prüfen“ still reaches the bank.
+    #[test]
+    fn a_step_ending_after_the_cancel_keeps_the_order_reachable() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = begin_demo_transfer();
+        crate::sessions::give_up(id);
+        crate::sessions::ended(id, None);
+        assert!(crate::sessions::get(id).is_ok());
+        let next = begin_demo_transfer();
+        crate::sessions::ended(next, None);
+        assert!(crate::sessions::get(next).is_err());
+        crate::sessions::remove(id);
+    }
+
+    /// TAN-Abgleich (#949): every step of a transfer says whether its challenge is the TAN of
+    /// the order itself. The demo bank asks for a push at the login first (`false`), then for
+    /// the order's push once it was sent (`true`).
+    #[test]
+    fn transfer_step_carries_order_approval() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = begin_demo_transfer();
         let mut step = call_ok("session_start", json!({ "session": id }));
         assert!(step.get("NeedsChallenge").is_some(), "{step}");
         // the login's push: nothing to compare yet
