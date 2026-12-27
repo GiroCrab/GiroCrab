@@ -201,6 +201,26 @@ test("a late answer leaves the next order alone", () => {
     assert.deepEqual(w.unrecorded, [["voll", false]], "but an order that could not be stored is told");
 });
 
+for (const [name, k] of Object.entries(kinds)) test(`${name}: refused by the bank after the cancel`, () => {
+    for (const nextRuns of [false, true]) {
+        const w = world();
+        approve(w, k);
+        w.cancelTransfer();
+        const refuse = w.calls.find(c => c.method === "session_start").failed;
+        if (!nextRuns) refuse("abgelehnt");
+        assert.equal(w.orderEnding, true);
+        w.answer("session_cancel", { outcome: "Cancelled" });
+        assert.ok(k.shown(w) && k.filled(w), "nothing was sent: the form comes back");
+        assert.equal(w.transferCancelNotice, null);
+        if (!nextRuns) continue;
+        const b = approve(w, k);
+        refuse("abgelehnt");
+        assert.equal(w.activeTransfer, b, "the next order stays the running one");
+        assert.equal(k.shown(w) && w.transferBusy === false, false);
+        assert.doesNotMatch(w.message(), /abgelehnt/);
+    }
+});
+
 test("cancelled while the TAN or the name check is with the bank", () => {
     for (const [method, act] of [
         ["session_submit", w => { w.activeChallenge = { connection: { id: 9 } }; w.submitTransferCode("1"); }],
