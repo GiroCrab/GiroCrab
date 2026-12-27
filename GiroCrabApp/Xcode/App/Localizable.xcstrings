@@ -13130,6 +13130,17 @@
         }
       }
     },
+    "DAB: Alle Produkte bewusst übersprungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB: All products intentionally skipped."
+          }
+        }
+      }
+    },
     "DAB: Konto oder Depot übersprungen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22509,6 +22520,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stored PIN (empty = unchanged)"
+          }
+        }
+      }
+    },
+    "Gespeicherte Zugangsnummer endet auf %@. Bitte mit der Anmeldung bei der Bank vergleichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved access number ends in %@. Please compare it with the bank sign-in."
           }
         }
       }

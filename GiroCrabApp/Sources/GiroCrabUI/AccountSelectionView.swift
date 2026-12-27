@@ -13,8 +13,9 @@ final class AccountSelectionDraft {
     /// What was on when the list was loaded.
     private var original: Set<String> = []
     private var snapshot: ConnectionAccountSelectionSnapshot?
+    private var needsReplayRetry = false
 
-    var hasChanges: Bool { loaded && enabled != original }
+    var hasChanges: Bool { loaded && (enabled != original || needsReplayRetry) }
 
     /// Held-back accounts start as "Abrufen" off: the user has to opt in.
     func adopt(_ rows: [ConnectionAccountChoice]) {
@@ -59,6 +60,7 @@ final class AccountSelectionDraft {
             }
             if switchedOff { model.showArchivedAccounts = false }
             original = Set(refs)
+            needsReplayRetry = false
             await reload(model: model, connectionId: connectionId)
             error = nil
             model.reloadAll()
@@ -66,10 +68,15 @@ final class AccountSelectionDraft {
         } catch {
             self.error = describe(error)
             // The choice can be stored although a held-back import failed afterwards: go on from there.
-            if let fresh = await stored(model: model, connectionId: connectionId),
-               Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs) {
+            if let prior = snapshot, let fresh = await stored(model: model, connectionId: connectionId),
+               fresh.dabIncarnation == prior.dabIncarnation,
+               Set(fresh.choices.map(\.accountRef)) == Set(prior.choices.map(\.accountRef)),
+               Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs),
+               Set(fresh.archivedRefs).isDisjoint(with: Set(refs)),
+               Set(prior.archivedRefs).subtracting(refs).isSubset(of: Set(fresh.archivedRefs)) {
                 snapshot = fresh
                 adopt(fresh.choices)
+                needsReplayRetry = true
             }
             return false
         }

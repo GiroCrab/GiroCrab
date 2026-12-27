@@ -9,7 +9,7 @@ extension AppModel {
     /// and allows this login; otherwise explains why not.
     func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
         guard !dabConflictsWithActiveSync(connection) else {
-            toast = String(localized: "Abruf läuft")
+            refuseDABConflict(connection)
             return
         }
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
@@ -104,9 +104,27 @@ extension AppModel {
                 || (syncingConnectionID != nil && syncingConnectionID != connection.id))
     }
 
+    private func refuseDABConflict(_ connection: BankConnection) {
+        let reason = String(localized: "Abruf läuft")
+        // A scheduled head may already have been removed from the queue.
+        // Leave the unrelated active prompt untouched; never strand its waiting row.
+        if syncRunActive, syncRun?.status(of: connection.id) == .waiting,
+           !syncQueue.contains(where: { $0.id == connection.id }) {
+            syncRun?.skip(connection.id, reason: reason)
+            if syncRun?.running == nil {
+                // There is an unrelated prompt, not a running entry of this batch.
+                // Do not advance to another login and replace that prompt.
+                syncRun?.skipRemaining(reason: reason)
+                syncQueue = []
+                syncNextInQueue()
+            }
+        }
+        toast = reason
+    }
+
     private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
         guard !dabConflictsWithActiveSync(connection) else {
-            toast = String(localized: "Abruf läuft")
+            refuseDABConflict(connection)
             return
         }
         syncRun?.start(connection.id)
@@ -488,8 +506,11 @@ extension AppModel {
     /// Runs `logins` one after another; read once the banking policy is fresh.
     private func requestSyncBatch(_ logins: @escaping @MainActor () -> [BankConnection]) {
         // a batch waiting for its browser login keeps its queue: no second batch over it
-        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-                  webLoginConnection?.connector != .dab else { return }
+        guard webLoginConnection?.connector != .dab, !syncRunPromptShown else {
+            toast = String(localized: "Abruf läuft")
+            return
+        }
+        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
@@ -498,8 +519,11 @@ extension AppModel {
         }
         refreshAssetPrices()
         withFreshBankingPolicy { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
-                  webLoginConnection?.connector != .dab else { return }
+            guard webLoginConnection?.connector != .dab, !syncRunPromptShown else {
+                toast = String(localized: "Abruf läuft")
+                return
+            }
+            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }
@@ -607,6 +631,18 @@ extension AppModel {
         endPortalBatch(for: connection)
         syncRunBrowserImports[connection.id] = nil
         syncRun?.fail(connection.id, message: String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen."))
+        webLoginConnection = nil
+        clearSyncTargets()
+        syncNextInQueue()
+    }
+
+    /// No active product needed a fetch. Close as an intentional skip, not as imported.
+    func skipDABLogin(_ connection: BankConnection) {
+        guard connection.connector == .dab, webLoginConnection?.id == connection.id else { return }
+        guard syncRun?.running?.connectionID == connection.id else { cancelWebLogin(); return }
+        endPortalBatch(for: connection)
+        syncRunBrowserImports[connection.id] = nil
+        syncRun?.skip(connection.id, reason: String(localized: "DAB: Alle Produkte bewusst übersprungen."))
         webLoginConnection = nil
         clearSyncTargets()
         syncNextInQueue()

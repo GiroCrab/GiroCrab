@@ -201,6 +201,7 @@ struct ConnectionEditSheet: View {
     @State private var status: ConnectionStatus?
     @State private var confirmRemove: BankConnection?
     @State private var selection = AccountSelectionDraft()
+    @State private var savingSelection = false
     /// Document retrieval of this connection (only for banks that deliver documents).
     @State private var documentsSupported = false
     @State private var confirmResort = false
@@ -602,7 +603,7 @@ struct ConnectionEditSheet: View {
                                     dismiss()
                                     model.fetchComdirectPostbox(model.connections.first { $0.id == connection.id } ?? connection)
                                 } label: { Label("Postbox jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                    .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                                    .disabled(model.syncingConnectionID != nil || documentsBlocked || savingSelection || selection.saving)
                             }
                         } header: {
                             Text("Postbox").appSectionHeader()
@@ -632,7 +633,7 @@ struct ConnectionEditSheet: View {
                                 dismiss()
                                 model.fetchComdirectPostbox(model.connections.first { $0.id == connection.id } ?? connection)
                             } label: { Label("Online-Archiv jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || savingSelection || selection.saving)
                         }
                     } header: {
                         Text("Online-Archiv").appSectionHeader()
@@ -657,12 +658,14 @@ struct ConnectionEditSheet: View {
                         }
                         if postbox {
                             Button {
-                                guard save() else { return }
+                                guard !savingSelection, !selection.saving, save() else { return }
+                                savingSelection = true
                                 // a changed account selection first, as for the normal fetch
                                 let id = connection.id
                                 let draft = selection
                                 // the sheet stays open until it is saved: a failed save keeps the edits
                                 Task { @MainActor in
+                                    defer { savingSelection = false }
                                     if await draft.saveIfChanged(model: model, connectionId: id) {
                                         dismiss()
                                         model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
@@ -671,7 +674,7 @@ struct ConnectionEditSheet: View {
                                     }
                                 }
                             } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || savingSelection || selection.saving)
                         }
                     } header: {
                         Text("Post-Box").appSectionHeader()
@@ -964,12 +967,13 @@ struct ConnectionEditSheet: View {
 
     private var cancelBtn: some View {
         Button(hasChanges ? "Abbrechen" : "Schließen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+            .disabled(savingSelection || selection.saving)
     }
     private var saveBtn: some View {
         Button("Speichern") { saveAll() }
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
             .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            .disabled(!hasChanges)
+            .disabled(!hasChanges || savingSelection || selection.saving)
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
@@ -1007,6 +1011,7 @@ struct ConnectionEditSheet: View {
         Button { saveAll(thenSync: true) } label: { Image(systemName: "arrow.triangle.2.circlepath") }
             .help("Speichern & abrufen")
             .accessibilityLabel(Text("Speichern & abrufen"))
+            .disabled(savingSelection || selection.saving)
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
     }
 
@@ -1047,6 +1052,7 @@ struct ConnectionEditSheet: View {
     /// The login's settings and the account selection, saved together; a fetch only starts after
     /// the selection is stored (a switched-off account must not be fetched).
     private func saveAll(thenSync: Bool = false) {
+        guard !savingSelection, !selection.saving else { return }
         guard saveTanChoiceIfChanged(), !thenSync || saveFullHistoryIfChanged(force: true) else { return }
         if connection.connector == .advanzia {
             guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return }
@@ -1058,16 +1064,18 @@ struct ConnectionEditSheet: View {
             return
         }
         guard save() else { return }
+        savingSelection = true
         let id = connection.id
         let draft = selection
         Task { @MainActor in
+            defer { savingSelection = false }
             if await draft.saveIfChanged(model: model, connectionId: id) {
+                dismiss()
                 if thenSync, let c = model.connections.first(where: { $0.id == id }) { model.requestFullSync(c) }
             } else if let message = draft.error {
                 model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
             }
         }
-        dismiss()
     }
 
     private func load() {
