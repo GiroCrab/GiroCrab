@@ -689,16 +689,20 @@ fn a_changed_amount_of_one_card_booking_does_not_add_a_second() {
             visa_capture(&v, conn, "-20", first);
             visa_capture(&v, conn, "-25", second);
             visa_capture(&v, conn, "-25", POSTED);
-            let live: i64 = v
+            let (live, cents): (i64, i64) = v
                 .db()
                 .unwrap()
                 .query_row(
-                    "SELECT COUNT(*) FROM transactions WHERE deleted_ms IS NULL",
+                    "SELECT COUNT(*), SUM(amount_cents) FROM transactions WHERE deleted_ms IS NULL",
                     [],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .unwrap();
             assert_eq!(live, 1, "{first} then {second}");
+            // one first stored as posted keeps its amount, which is not this test's subject
+            if first == HOLD {
+                assert_eq!(cents, -2_500, "{first} then {second}");
+            }
         }
     }
 }
