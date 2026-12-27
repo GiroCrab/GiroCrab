@@ -190,7 +190,7 @@ pub(crate) fn clean_needles(needles: &[String]) -> CoreResult<Vec<String>> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for needle in needles {
-        let needle = without_sepa_uber_boilerplate(&normalise_words(needle).trim().to_string());
+        let needle = without_sepa_uber_boilerplate(normalise_words(needle).trim());
         if needle.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             continue;
         }
