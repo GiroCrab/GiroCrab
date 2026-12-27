@@ -1132,7 +1132,8 @@ struct BookingRow: View {
         #if os(macOS)
         return isLedger ? ledgerColumns.detailInset : CompactBookingColumns.textInset(scale: textScale)
         #else
-        return 36 * textScale + 12 + (density == .compact ? 80 * textScale + 4 : 0)
+        // a stacked row has its date above the name, not in a column of its own
+        return 36 * textScale + 12 + (density == .compact && !isStacked ? 80 * textScale + 4 : 0)
         #endif
     }
     private var isSingleLine: Bool { density == .compact && !showsDetails }
@@ -1148,9 +1149,12 @@ struct BookingRow: View {
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var compactChip: Bool { sizeClass == .compact }
+    private var isStacked: Bool { ViewLayout.stacksBookingRow(phone: ViewLayout.isPhone, typeSize: typeSize) }
     #else
     private var compactChip: Bool { density == .compact }
+    private var isStacked: Bool { false }
     #endif
 
     var body: some View {
@@ -1468,6 +1472,9 @@ struct BookingRow: View {
         let centered = isSingleLine
         #endif
         return VStack(alignment: .leading, spacing: 0) {
+            if isStacked {
+                stackedHead
+            } else {
             HStack(alignment: centered ? .center : .top, spacing: density == .compact ? 8 : 12) {
             if density == .compact {
                 #if os(macOS)
@@ -1488,25 +1495,7 @@ struct BookingRow: View {
                                    prominent: true, wraps: wrapsMerchantName, onSingleClick: onTextSingleClick)
                         .fixedSize(horizontal: false, vertical: true)
                         .layoutPriority(1)
-                    if booking.documentCount > 0 {
-                        Image(systemName: "doc.text.fill")
-                            .appFont(.caption)
-                            #if os(macOS)
-                            .foregroundStyle(isSelected ? palette.primary : Theme.accent.opacity(0.8))
-                            #else
-                            .foregroundStyle(Theme.accent.opacity(0.8))
-                            #endif
-                            .help("\(booking.documentCount) Beleg(e) – Leertaste für Vorschau")
-                    }
-                    if model.recurringSeries(for: booking) != nil {
-                        Image(systemName: "repeat")
-                            .appFont(.caption, weight: .semibold)
-                            .foregroundStyle(RowText.symbol)
-                            .help("Wiederkehrende Buchung")
-                            .accessibilityLabel("Wiederkehrend")
-                    }
-                    if booking.splitCount > 0 && !categoryInSummary { splitMarker }
-                    RefundLinkMarker(booking: booking)
+                    nameMarks
                     #if !os(macOS)
                     if isSingleLine && showsCategoryChip {
                         ViewThatFits(in: .horizontal) {
@@ -1560,27 +1549,7 @@ struct BookingRow: View {
             }
             #else
             Spacer(minLength: isSingleLine ? 0 : 8)
-            HStack(spacing: 4) {
-                BookingNoteIndicator(booking: booking)
-                    .bookingNoteOccupied()
-                // Reserve both slots so the note stays beside the checkmark even on unchecked rows.
-                ZStack {
-                    if booking.checked, model.lingeringBookingID != booking.id {
-                        Image(systemName: "checkmark")
-                            .appFont(.caption, weight: .semibold)
-                            .foregroundStyle(Theme.tertiary)
-                            .help("Geprüft")
-                    }
-                }
-                .frame(width: 14 * textScale, height: 16 * textScale)
-            }
-            if booking.isPending {
-                Image(systemName: "clock")
-                    .appFont(.caption, weight: .semibold)
-                    .foregroundStyle(Theme.tertiary)
-                    .help("Vorgemerkt – noch nicht gebucht")
-                    .accessibilityLabel("Vorgemerkt")
-            }
+            stateMarks
             #endif
             #if os(macOS)
             let amountLayout = AnyLayout(VStackLayout(alignment: .trailing, spacing: 1))
@@ -1588,66 +1557,7 @@ struct BookingRow: View {
             let amountLayout = isSingleLine ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .trailing, spacing: 1))
             #endif
             amountLayout {
-                if let ref = amazonRef {
-                    // Order account: the direction is never colour alone — charges get a
-                    // minus, refunds a plus (and a spoken label); both are badged
-                    // symmetrically (same padding, same alignment).
-                    Text(ref.isRefund ? Money.signed(booking.amountCents, currency: booking.currency) : Money.format(-abs(booking.amountCents), currency: booking.currency))
-                        .sensitive(.amounts)
-                        .appFont(.body, weight: .semibold, monospacedDigit: true)
-                        .foregroundStyle(ref.isRefund ? Theme.inflow : Theme.charge)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(ref.isRefund ? Theme.inflowBadge : Theme.outflowBadge))
-                        .lineLimit(1).fixedSize()
-                        #if os(macOS)
-                        .help(compactBalanceHelp ?? (ref.isRefund ? String(localized: "Gutschrift (Erstattung)") : String(localized: "Bestellung")))
-                        #else
-                        .help(ref.isRefund ? "Gutschrift (Erstattung)" : "Bestellung")
-                        #endif
-                        .accessibilityLabel(Text(verbatim: "\(ref.isRefund ? String(localized: "Erstattung") : String(localized: "Belastung")): \(redaction.masking(Money.format(abs(booking.amountCents), currency: booking.currency), .amounts))"))
-                } else {
-                    // under a category or a scope only the parts that belong there (#1662)
-                    AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency)
-                        #if os(macOS)
-                        .bookingRowInsets(pending: booking.isPending)
-                        #endif
-                        .lineLimit(1)
-                        .fixedSize()
-                        #if os(macOS)
-                        .help((density == .compact ? compactBalanceHelp : balanceHelp) ?? "")
-                        #else
-                        .help(isSingleLine ? "" : balanceHelp ?? "")
-                        #endif
-                        #if !os(macOS)
-                        .padding(.horizontal, booking.isPending ? 6 : 0)
-                        .padding(.vertical, booking.isPending ? 2 : 0)
-                        #endif
-                        .overlay {
-                            if booking.isPending {
-                                Capsule().strokeBorder(RowText.symbol, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            }
-                        }
-                    #if !os(macOS)
-                    if booking.shownCents != nil {
-                        wholeAmountLabel(tint: RowText.tertiary)
-                    }
-                    #endif
-                }
-                #if !os(macOS)
-                if let balance {
-                    rowBalanceLabel(balance).lineLimit(1).fixedSize()
-                }
-                #endif
-                #if os(macOS)
-                if isLedger {
-                    rowIndicators()
-                        .padding(.trailing, 8)
-                    if booking.shownCents != nil {
-                        wholeAmountLabel(tint: RowText.tertiary)
-                            .padding(.trailing, 8)
-                    }
-                }
-                #endif
+                amountContent
             }
             #if os(macOS)
             .modifier(BookingAmountColumn(reservesWidth: isLedger || !compactColumns.packsTrailingColumns))
@@ -1670,6 +1580,7 @@ struct BookingRow: View {
             }
             #endif
         }
+            }
         #if os(macOS)
         if isLedger {
             spaciousMetadata
@@ -1749,6 +1660,171 @@ struct BookingRow: View {
         }
     }
 
+    /// iPhone at accessibility text sizes (#4082): the name gets the whole width beside the
+    /// signet, amount and marks stand below it instead of squeezing it away.
+    private var stackedHead: some View {
+        HStack(alignment: .top, spacing: 12) {
+            rowSignet
+            VStack(alignment: .leading, spacing: 4) {
+                if density == .compact {
+                    Text(DateText.medium(booking.bookingDate))
+                        .appFont(.callout, monospacedDigit: true)
+                        .foregroundStyle(RowText.secondary)
+                        .bookingNoteOccupied()
+                }
+                BookingRowText(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name,
+                               prominent: true, wraps: true, onSingleClick: onTextSingleClick)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .bookingNoteOccupied()
+                if isSingleLine {
+                    if showsCategoryChip { BookingCategoryLabel(booking: booking, asTag: true) }
+                    BookingTagPills(tags: booking.tags)
+                    if !visiblePurpose.isEmpty {
+                        BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
+                    }
+                } else if !showsDetails {
+                    VStack(alignment: .leading, spacing: 2) { metaItems }
+                        .bookingNoteOccupied()
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        nameMarks
+                        stateMarks
+                        Spacer(minLength: 8)
+                        stackedAmounts
+                    }
+                    VStack(alignment: .trailing, spacing: 4) {
+                        HStack(spacing: 8) {
+                            nameMarks
+                            stateMarks
+                        }
+                        stackedAmounts
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var stackedAmounts: some View {
+        VStack(alignment: .trailing, spacing: 1) { amountContent }
+            .bookingNoteOccupied()
+    }
+
+    /// Receipt, recurring, split and refund, behind the name.
+    @ViewBuilder private var nameMarks: some View {
+        if booking.documentCount > 0 {
+            Image(systemName: "doc.text.fill")
+                .appFont(.caption)
+                #if os(macOS)
+                .foregroundStyle(isSelected ? palette.primary : Theme.accent.opacity(0.8))
+                #else
+                .foregroundStyle(Theme.accent.opacity(0.8))
+                #endif
+                .help("\(booking.documentCount) Beleg(e) – Leertaste für Vorschau")
+        }
+        if model.recurringSeries(for: booking) != nil {
+            Image(systemName: "repeat")
+                .appFont(.caption, weight: .semibold)
+                .foregroundStyle(RowText.symbol)
+                .help("Wiederkehrende Buchung")
+                .accessibilityLabel("Wiederkehrend")
+        }
+        if booking.splitCount > 0 && !categoryInSummary { splitMarker }
+        RefundLinkMarker(booking: booking)
+    }
+
+    /// Note, reviewed and pending (iPhone and iPad).
+    @ViewBuilder private var stateMarks: some View {
+        #if !os(macOS)
+        HStack(spacing: 4) {
+            BookingNoteIndicator(booking: booking)
+                .bookingNoteOccupied()
+            // Reserve both slots so the note stays beside the checkmark even on unchecked rows.
+            ZStack {
+                if booking.checked, model.lingeringBookingID != booking.id {
+                    Image(systemName: "checkmark")
+                        .appFont(.caption, weight: .semibold)
+                        .foregroundStyle(Theme.tertiary)
+                        .help("Geprüft")
+                }
+            }
+            .frame(width: 14 * textScale, height: 16 * textScale)
+        }
+        if booking.isPending {
+            Image(systemName: "clock")
+                .appFont(.caption, weight: .semibold)
+                .foregroundStyle(Theme.tertiary)
+                .help("Vorgemerkt – noch nicht gebucht")
+                .accessibilityLabel("Vorgemerkt")
+        }
+        #endif
+    }
+
+    @ViewBuilder private var amountContent: some View {
+        if let ref = amazonRef {
+            // Order account: the direction is never colour alone — charges get a
+            // minus, refunds a plus (and a spoken label); both are badged
+            // symmetrically (same padding, same alignment).
+            Text(ref.isRefund ? Money.signed(booking.amountCents, currency: booking.currency) : Money.format(-abs(booking.amountCents), currency: booking.currency))
+                .sensitive(.amounts)
+                .appFont(.body, weight: .semibold, monospacedDigit: true)
+                .foregroundStyle(ref.isRefund ? Theme.inflow : Theme.charge)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(ref.isRefund ? Theme.inflowBadge : Theme.outflowBadge))
+                .lineLimit(1).fixedSize()
+                #if os(macOS)
+                .help(compactBalanceHelp ?? (ref.isRefund ? String(localized: "Gutschrift (Erstattung)") : String(localized: "Bestellung")))
+                #else
+                .help(ref.isRefund ? "Gutschrift (Erstattung)" : "Bestellung")
+                #endif
+                .accessibilityLabel(Text(verbatim: "\(ref.isRefund ? String(localized: "Erstattung") : String(localized: "Belastung")): \(redaction.masking(Money.format(abs(booking.amountCents), currency: booking.currency), .amounts))"))
+        } else {
+            // under a category or a scope only the parts that belong there (#1662)
+            AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency)
+                #if os(macOS)
+                .bookingRowInsets(pending: booking.isPending)
+                #endif
+                .lineLimit(1)
+                .fixedSize()
+                #if os(macOS)
+                .help((density == .compact ? compactBalanceHelp : balanceHelp) ?? "")
+                #else
+                .help(isSingleLine ? "" : balanceHelp ?? "")
+                #endif
+                #if !os(macOS)
+                .padding(.horizontal, booking.isPending ? 6 : 0)
+                .padding(.vertical, booking.isPending ? 2 : 0)
+                #endif
+                .overlay {
+                    if booking.isPending {
+                        Capsule().strokeBorder(RowText.symbol, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    }
+                }
+            #if !os(macOS)
+            if booking.shownCents != nil {
+                wholeAmountLabel(tint: RowText.tertiary)
+            }
+            #endif
+        }
+        #if !os(macOS)
+        if let balance {
+            rowBalanceLabel(balance).lineLimit(1).fixedSize()
+        }
+        #endif
+        #if os(macOS)
+        if isLedger {
+            rowIndicators()
+                .padding(.trailing, 8)
+            if booking.shownCents != nil {
+                wholeAmountLabel(tint: RowText.tertiary)
+                    .padding(.trailing, 8)
+            }
+        }
+        #endif
+    }
+
     private var splitParts: some View {
         #if os(macOS)
         let parts = SplitPartList(booking: booking, columns: isLedger ? ledgerColumns : nil)
@@ -1803,6 +1879,8 @@ struct BookingRow: View {
         #endif
     }
 
+    private var metaSeparator: String { isLedger || isStacked ? "" : "· " }
+
     /// Order items, compact purpose, counter account or payment method.
     @ViewBuilder
     private var secondaryMeta: some View {
@@ -1812,7 +1890,7 @@ struct BookingRow: View {
             let refundSource = ref.isRefund ? model.amazonRefundSource(booking, requiresItems: true) : nil
             // Refund rows start flush like every other row ("· item…");
             // the ↩ marker goes at the end of the item text.
-            let lead = isLedger ? "" : "· "
+            let lead = metaSeparator
             let itemsText = refundSource.map { "\(lead)\($0.items)  ↩" }
                 ?? (ref.items.isEmpty ? nil : "\(lead)\(ref.items)")
             if let itemsText {
@@ -1838,7 +1916,7 @@ struct BookingRow: View {
                     .foregroundStyle(RowText.tertiary)
                     .help("Abonnement (Spar-Abo) – wiederkehrende Abbuchung")
             }
-            Text("· #\(ref.code)")
+            Text(verbatim: "\(isStacked ? "" : "· ")#\(ref.code)")
                 .sensitive()
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(RowText.tertiary)
@@ -1861,14 +1939,14 @@ struct BookingRow: View {
             BookingRowText(density.purpose(for: booking), onSingleClick: onTextSingleClick)
                 .layoutPriority(-1)
         } else if let counter = model.counterAccount(for: booking) {
-            Text(verbatim: "\(isLedger ? "" : "· ")⇄ \(counter.name)")
+            Text(verbatim: "\(metaSeparator)⇄ \(counter.name)")
                 .sensitive()
                 .appFont(.callout)
                 .foregroundStyle(RowText.secondary)
                 .lineLimit(1)
                 .layoutPriority(-1)
         } else if !booking.paymentMethod.isEmpty {
-            Text(verbatim: "\(isLedger ? "" : "· ")\(booking.paymentMethod)")
+            Text(verbatim: "\(metaSeparator)\(booking.paymentMethod)")
                 .appFont(.callout)
                 .foregroundStyle(RowText.secondary)
                 .lineLimit(1)
@@ -3249,6 +3327,10 @@ struct SplitPartList: View {
     let booking: Booking
     #if os(macOS)
     var columns: BookingLedgerColumns? = nil
+    private var isStacked: Bool { false }
+    #else
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var isStacked: Bool { ViewLayout.stacksBookingRow(phone: ViewLayout.isPhone, typeSize: typeSize) }
     #endif
 
     var body: some View {
@@ -3273,7 +3355,11 @@ struct SplitPartList: View {
         #else
         let alignment: VerticalAlignment = .center
         #endif
-        return HStack(alignment: alignment, spacing: 6) {
+        // #4082: the amount below the category, which would otherwise be cut to a letter
+        let layout = isStacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: alignment, spacing: 6))
+        return layout {
             #if os(macOS)
             if let columns {
                 columns.metadataLayout {
@@ -3291,15 +3377,20 @@ struct SplitPartList: View {
                 partDetails(part)
             }
             #else
-            partCategory(part)
+            if isStacked {
+                HStack(spacing: 6) { partCategory(part) }
+            } else {
+                partCategory(part)
+            }
             partDetails(part)
             #endif
-            Spacer(minLength: 8)
+            if !isStacked { Spacer(minLength: 8) }
             Text(Money.format(part.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(onSelection ? palette.primary : Theme.secondary)
                 .fixedSize()
+                .frame(maxWidth: isStacked ? .infinity : nil, alignment: .trailing)
         }
         #if os(macOS)
         .padding(.trailing, columns == nil ? 0 : 8)
