@@ -70,7 +70,7 @@ const CONNECTORS: &[Contract] = &[
     },
     Contract {
         kind: ConnectorKind::AlteLeipziger,
-        connector: "alteleipziger",
+        connector: "fin4u",
         prefix: "fin4u:document:",
     },
     Contract {
@@ -256,13 +256,22 @@ fn every_document_connector_keeps_the_storage_rules() {
 
 #[test]
 fn a_failed_download_does_not_stop_the_others() {
-    // rule 8: a document without bytes (download failed) is left out, the rest is stored
+    // rule 8: a document without bytes (download failed) is left out with a warning, the rest
+    // is stored
+    const WARNING: &str = "Ein Dokument konnte nicht geladen werden.";
     for c in CONNECTORS {
         let (_dir, v, login_id) = login(c);
         let mut data = FakeBank::new(c.prefix).fetch();
         data.documents[1].bytes.clear();
+        data.warnings.push(WARNING.into());
         let summary = store_fetch(&v, c.kind, login_id, data).unwrap();
         assert_eq!(summary.documents_imported, 3, "{}", c.prefix);
+        assert!(
+            summary.warnings.iter().any(|w| w == WARNING),
+            "{}: {:?}",
+            c.prefix,
+            summary.warnings
+        );
         assert!(!stored(&v).contains_key(&format!("{}2", c.prefix)));
     }
 }
