@@ -1455,6 +1455,51 @@ fn equal_payment_beside_a_whole_end_to_end_reference_stays() {
     );
 }
 
+/// The bank gives the reference of the adopted row to a payment to somebody else with the
+/// same day, amount and text, and delivers the adopted booking without one: the better fit
+/// keeps the row, and the other payment, stored by an earlier fetch, is no copy of it.
+#[test]
+fn payment_to_another_payee_under_a_cut_end_to_end_reference_stays() {
+    let (v, conn, mut bank) = adopted(
+        "2026-11-05",
+        "Abschlag Strom Vertrag 4711 EREF: 123/456/78901 EINKG2025",
+    );
+    bank.end_to_end_id = "123/456/78901 EINKG2025".into();
+    let mut other = bank.clone();
+    other.counterparty = "Wasserwerk".into();
+    other.end_to_end_id = "123/456/78901 EINKG2026".into();
+    let stored = stored_copy(&v, &other, "");
+    for (e2e, id) in [
+        ("123/456/78901", "camt:REF0001"),
+        (other.end_to_end_id.as_str(), stored.as_str()),
+    ] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET end_to_end_id = ?1 WHERE external_id = ?2",
+                [e2e, id],
+            )
+            .unwrap();
+    }
+    bank.external_id = ContentIds::default().next(&bank);
+    for _ in 0..2 {
+        store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            conn,
+            fetch(vec![other.clone(), bank.clone()]),
+        )
+        .unwrap();
+        assert_eq!(
+            live(&v),
+            [
+                ("camt:REF0001".into(), "Notiz".into()),
+                (stored.clone(), String::new()),
+            ]
+        );
+    }
+}
+
 #[test]
 fn another_first_word_of_the_end_to_end_reference_is_another_payment() {
     let (v, conn, mut bank) = adopted_with_cut_e2e();

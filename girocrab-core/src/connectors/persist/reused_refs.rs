@@ -347,15 +347,13 @@ pub(super) fn separate_reused_camt_refs(
                 // reference went to another booking and goes back to that one below. With the same
                 // day and text only a cut end-to-end reference left a copy beside it (#4071).
                 let adopted_here = row.as_ref().is_some_and(|row| {
-                    if !fetched.differs(&row.content) {
-                        return row.ids.cut_from(&ids) && !row.ids.conflict(&ids);
-                    }
-                    adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
-                        !unreferenced.iter().any(|(a, c, payee, other)| {
-                            a == &t.account_ref
-                                && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
+                    (fetched.differs(&row.content) || row.ids.cut_from(&ids))
+                        && adopted_fit(row, &fetched, &t.counterparty, &ids).is_some_and(|fit| {
+                            !unreferenced.iter().any(|(a, c, payee, other)| {
+                                a == &t.account_ref
+                                    && adopted_fit(row, c, payee, other).is_some_and(|f| f < fit)
+                            })
                         })
-                    })
                 });
                 match (row, account_id) {
                     (Some(row), Some(account_id)) if adopted_here => {
@@ -376,8 +374,13 @@ pub(super) fn separate_reused_camt_refs(
                     }
                     // also with the same content: a stored row that names another counterparty
                     // IBAN or SEPA reference is another payment (#2585), adopted, edited or not;
-                    // refreshing it would turn it into this one
-                    (Some(row), _) if fetched.differs(&row.content) || row.ids.conflict(&ids) => {
+                    // refreshing it would turn it into this one. So is an adopted row with a cut
+                    // reference that another booking of the fetch fits better (#4071)
+                    (Some(row), _)
+                        if fetched.differs(&row.content)
+                            || row.ids.conflict(&ids)
+                            || row.ids.cut_from(&ids) =>
+                    {
                         displaced.push((key.0, key.1, row));
                         true
                     }
