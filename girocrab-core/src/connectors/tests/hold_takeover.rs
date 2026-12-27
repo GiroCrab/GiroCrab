@@ -586,8 +586,16 @@ fn a_booking_long_after_the_hold_or_in_another_currency_is_another_payment() {
 /// hold: a hotel that booked less, or a reference used again? Nobody gets the entries.
 #[test]
 fn reference_and_amount_that_name_two_bookings_leave_doubt() {
-    // `T` a week after the hold, or later than the amount rule looks
-    for (day, taken) in [("2026-05-25", false), ("2026-05-26", true)] {
+    // `T` counts on the days and in the currency in which a reference would
+    for (day, currency, taken) in [
+        ("2026-05-10", "EUR", true),
+        ("2026-05-11", "EUR", false),
+        ("2026-05-19", "EUR", false),
+        ("2026-06-18", "EUR", false),
+        ("2026-06-19", "EUR", true),
+        ("2026-05-19", "", false),
+        ("2026-05-19", "CHF", true),
+    ] {
         for reversed in [false, true] {
             let s = Sync::enable_banking();
             s.fetch(vec![eb("R", -50_00)]);
@@ -595,7 +603,10 @@ fn reference_and_amount_that_name_two_bookings_leave_doubt() {
             s.wait();
             let mut list = vec![
                 booking("R", "2026-05-19", -47_30),
-                booking("T", day, -50_00),
+                RemoteTransaction {
+                    currency: currency.into(),
+                    ..booking("T", day, -50_00)
+                },
             ];
             if reversed {
                 list.reverse();
@@ -606,10 +617,21 @@ fn reference_and_amount_that_name_two_bookings_leave_doubt() {
             } else {
                 (None, String::new())
             };
-            assert_eq!(s.entries("R"), expected, "{day}, {reversed}");
-            assert_eq!(s.entries("T"), (None, String::new()), "{day}, {reversed}");
+            assert_eq!(s.entries("R"), expected, "{day}, {currency:?}, {reversed}");
+            assert_eq!(
+                s.entries("T"),
+                (None, String::new()),
+                "{day}, {currency:?}, {reversed}"
+            );
         }
     }
+    // no doubt from another open hold
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    s.fetch(vec![booking("R", "2026-05-19", -47_30), eb("N", -50_00)]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
     // no doubt when the second one has a hold of its own
     let s = Sync::enable_banking();
     s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
@@ -619,4 +641,50 @@ fn reference_and_amount_that_name_two_bookings_leave_doubt() {
     s.fetch(vec![booking("R", day, -47_30), booking("S", day, -50_00)]);
     assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
     assert_eq!(s.entries("S"), (None, String::new()));
+}
+
+/// Hold R is in another currency or too old for the booking with its reference: that booking still
+/// is no other hold's, even with the amount of one.
+#[test]
+fn a_booking_that_names_one_hold_never_takes_the_entries_of_another() {
+    let day = "2026-05-19";
+    // the reference, currency and day of hold R, and whether hold B's entries are taken over
+    for (reference, currency, held, taken) in [
+        ("R", "USD", "2026-05-18", false),
+        ("R", "EUR", "2026-04-17", false),
+        // controls: no reference at all, then only the amount counts
+        ("0", "USD", "2026-05-18", true),
+        ("0", "EUR", "2026-04-17", true),
+    ] {
+        let s = Sync::enable_banking();
+        let other = RemoteTransaction {
+            currency: currency.into(),
+            booking_date: held.into(),
+            ..eb(reference, -50_00)
+        };
+        s.fetch(vec![other, eb("B", -47_30)]);
+        s.categorise("pending-hold-eb-B", "Kino");
+        s.wait();
+        s.fetch(vec![booking(reference, day, -47_30)]);
+        let note = if taken { "Kino" } else { "" };
+        assert_eq!(
+            s.entries(reference).1,
+            note,
+            "{reference} {currency} {held}"
+        );
+    }
+    // a reference on several bookings names none of them
+    let s = Sync::enable_banking();
+    let other = RemoteTransaction {
+        currency: "USD".into(),
+        ..eb("R", -50_00)
+    };
+    s.fetch(vec![other, eb("B", -47_30)]);
+    s.categorise("pending-hold-eb-B", "Kino");
+    s.wait();
+    s.fetch(vec![booking("R", day, -47_30), booking("R", day, -9_00)]);
+    let sql =
+        "SELECT SUM(amount_cents) FROM transactions WHERE note = 'Kino' AND deleted_ms IS NULL";
+    let noted: Option<i64> = s.v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(noted, Some(-47_30));
 }

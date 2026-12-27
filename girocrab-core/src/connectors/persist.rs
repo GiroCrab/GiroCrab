@@ -4958,12 +4958,18 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
     Ok(())
 }
 
+/// SQL: booking `b` can be hold `h` of account `a` as far as day and currency (an empty one is
+/// the account's) tell. From a week before the hold to 31 days after it: card schemes keep a
+/// reservation open for about a month, and the stored day of a hold stays that of the first fetch.
+const MAY_BE_HOLD: &str = "b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
+    AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))";
+
 /// The category and note the user set on a hold that `vanished` from one account go to the
 /// booking in its place (#3232), but only when there is no doubt which: the booking with
 /// the hold's bank reference, whatever its amount (#4045), unless that differs and another
-/// new booking has the hold's. Most banks link the two by no reference; then one vanished hold
-/// of that amount, and one new booking of it from the hold's day to a week later. What the
-/// booking already has of the user's stays.
+/// new booking that may be the hold's (`MAY_BE_HOLD`) has the hold's amount. Most banks link the
+/// two by no reference; then one vanished hold of that amount, and one new booking of it from the
+/// hold's day to a week later. What the booking already has of the user's stays.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
@@ -4995,7 +5001,8 @@ fn take_over_hold_entries(
     // First what the reference settles, also for holds without entries. In the guess by amount
     // below such a booking never takes the entries of another hold, but it and its hold still
     // count: the bank does name references, so what is left over may be another payment.
-    let mut linked: HashMap<i64, i64> = HashMap::new();
+    // `false`: day or currency do not fit. Then the hold is left to the guess too.
+    let mut linked: HashMap<i64, (i64, bool)> = HashMap::new();
     if let Some(prefix) = reference_prefix {
         for &hold in vanished {
             if let Some(booking) = booking_of_hold(tx, hold, inserted, prefix)? {
@@ -5005,6 +5012,31 @@ fn take_over_hold_entries(
     }
     for (hold, account, amount, date, has_entries) in &holds {
         if !has_entries {
+            continue;
+        }
+        if let Some(&(booking, true)) = linked.get(hold) {
+            // Another amount, while a new booking that no reference explains has the hold's:
+            // either may be the hold's, as banks reuse references.
+            let cents: i64 = read.query_row([booking], |r| r.get(1))?;
+            let doubt = cents != amount.0
+                && tx
+                    .prepare_cached(&format!(
+                        "SELECT b.id FROM transactions h
+                           JOIN transactions b ON b.account_id = h.account_id AND b.amount_cents = h.amount_cents
+                           JOIN accounts a ON a.id = h.account_id
+                          WHERE h.id = ?1 AND b.external_id NOT LIKE 'pending-%'
+                            AND {MAY_BE_HOLD}"
+                    ))?
+                    .query_map([hold], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?
+                    .iter()
+                    .any(|id| inserted.contains(id) && !linked.values().any(|b| *b == (*id, true)));
+            if !doubt {
+                copy_hold_entries(tx, *hold, booking)?;
+            }
+            continue;
+        }
+        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
             continue;
         }
         let booked: Vec<i64> = tx
@@ -5020,21 +5052,8 @@ fn take_over_hold_entries(
             })?
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
-        let by_reference = |id: &i64| linked.values().any(|b| b == id);
-        if let Some(&booking) = linked.get(hold) {
-            // Another amount, while a new booking that no reference explains has the hold's:
-            // either may be the hold's, as banks reuse references.
-            let cents: i64 = read.query_row([booking], |r| r.get(1))?;
-            if cents == amount.0 || booked.iter().all(by_reference) {
-                copy_hold_entries(tx, *hold, booking)?;
-            }
-            continue;
-        }
-        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
-            continue;
-        }
         let [booking] = booked[..] else { continue };
-        if by_reference(&booking) {
+        if linked.values().any(|b| b.0 == booking) {
             continue;
         }
         copy_hold_entries(tx, *hold, booking)?;
@@ -5042,10 +5061,8 @@ fn take_over_hold_entries(
     Ok(())
 }
 
-/// The booking with the bank reference of a hold, in the same direction and currency (an empty
-/// one is the account's), dated from a week before the hold to 31 days after it: card schemes
-/// keep a reservation open for about a month at most, and the stored date of a hold stays that
-/// of the first fetch. A booking stored before the hold is another payment (banks reuse
+/// The booking with the bank reference of a hold, in the same direction, and whether it
+/// `MAY_BE_HOLD`. A booking stored before the hold is another payment (banks reuse
 /// references), unless this fetch gave it the id; so is one stored in the same fetch with
 /// another amount. The row id does not tell the order: a vault merge gives out new ones.
 /// `None` when the id holds no reference of the bank or several holds or bookings share it.
@@ -5054,7 +5071,7 @@ fn booking_of_hold(
     hold: i64,
     inserted: &HashSet<i64>,
     prefix: &str,
-) -> CoreResult<Option<i64>> {
+) -> CoreResult<Option<(i64, bool)>> {
     let id: String = tx
         .prepare_cached("SELECT external_id FROM transactions WHERE id = ?1")?
         .query_row([hold], |r| r.get(0))?;
@@ -5070,26 +5087,25 @@ fn booking_of_hold(
     // further bookings of one reference have ids `<reference>` + U+001F + …, see
     // `separate_reversals`
     Ok(tx
-        .prepare_cached(
-            "SELECT b.id, b.imported_unix < h.imported_unix + (b.amount_cents <> h.amount_cents) FROM transactions h JOIN transactions b
+        .prepare_cached(&format!(
+            "SELECT b.id, b.imported_unix < h.imported_unix + (b.amount_cents <> h.amount_cents), {MAY_BE_HOLD}
+               FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
                JOIN accounts a ON a.id = h.account_id
               WHERE h.id = ?1 AND b.deleted_ms IS NULL
-                AND b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
-                AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
                 AND NOT EXISTS (SELECT 1 FROM transactions o
                      WHERE o.account_id = h.account_id
                        AND (o.amount_cents < 0) = (h.amount_cents < 0)
                        AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
                          OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
-        )?
+        ))?
         .query_row(params![hold, reference, id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()?
-        .filter(|(booking, before): &(i64, bool)| !before || inserted.contains(booking))
-        .map(|(booking, _)| booking))
+        .filter(|(booking, before, _): &(i64, bool, bool)| !before || inserted.contains(booking))
+        .map(|(booking, _, fits)| (booking, fits)))
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
