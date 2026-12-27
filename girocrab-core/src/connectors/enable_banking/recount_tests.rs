@@ -24,6 +24,8 @@ enum Second {
     CutOff,
     /// Nothing from before the first listing, without saying so.
     Shorter,
+    /// Only from this day on, which lies between the stored booking and the first listing.
+    From(i64),
     /// Without the newest booking.
     Lacking,
     /// Complete, and the pending bookings were posted since the first listing.
@@ -74,6 +76,7 @@ impl Bank {
                 return (status, json!({ "error": code }).to_string());
             }
             (Second::Shorter, Some(first)) => first,
+            (Second::From(start), Some(_)) => day(start),
             _ => from.to_string(),
         };
         if second == Second::Posted {
@@ -305,6 +308,32 @@ async fn a_refund_moved_back_is_not_taken_for_the_new_one() {
     d.settles("moved back").await;
 }
 
+/// The booking before the corrected refund is weeks older: only it shows that the answer reaches
+/// back far enough.
+#[tokio::test]
+async fn a_corrected_date_is_recognised_after_a_long_pause() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(30, "R", REFUND);
+    d.next_start(42).await;
+    d.redate(30, 45);
+    d.settles("long pause").await;
+}
+
+/// A refund of more than 90 days ago is not asked about: the bank would not show it.
+#[tokio::test]
+async fn a_refund_older_than_the_bank_shows_is_not_asked_about() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    d.next_start(20).await;
+    let sql = "UPDATE transactions SET booking_date = ?1, date_ms = strftime('%s', ?1) * 1000
+                WHERE external_id LIKE 'R%'";
+    d.vault.db().unwrap().execute(sql, [day(-5)]).unwrap();
+    d.book(25, "R", REFUND);
+    assert_eq!((d.sync().await, d.stored().len()), (1, 3));
+}
+
 /// The second listing also shows what nobody asked about: bookings without a reference whose text
 /// or date the bank changed after they were fetched, and one that was never fetched.
 #[tokio::test]
@@ -422,12 +451,14 @@ async fn a_failed_second_listing_changes_nothing() {
         Second::Fails("422 Unprocessable Entity", "WRONG_TRANSACTIONS_PERIOD"),
         Second::CutOff,
         Second::Shorter,
+        Second::From(6),
         Second::Lacking,
     ] {
         for (days, stored) in [(3, 2), (10, 3)] {
             let mut d = Device::new();
             d.book(3, "R", PURCHASE);
             d.book(5, "R", REFUND);
+            d.book(6, "S6", -500);
             d.next_start(5 + days).await;
             d.book(5 + days, "R", REFUND);
             d.book(5 + days + 11, "S", -700);
@@ -446,6 +477,20 @@ async fn a_failed_second_listing_changes_nothing() {
             assert_eq!(new, 1, "{second:?}, {days}");
         }
     }
+}
+
+/// Without a usable second answer a corrected date goes to the refund of the period, not to the
+/// older one that is no longer listed.
+#[tokio::test]
+async fn a_corrected_date_goes_to_the_refund_still_listed() {
+    let mut d = Device::new();
+    d.book(6, "R", REFUND);
+    d.book(11, "R", REFUND);
+    d.next_start(8).await;
+    d.redate(11, 12);
+    d.bank.lock().unwrap().second = Second::Shorter;
+    assert_eq!(d.sync().await, 2);
+    assert_eq!(d.stored(), d.at_the_bank());
 }
 
 /// The second question comes after the listings of all accounts, and not at all once the bank
