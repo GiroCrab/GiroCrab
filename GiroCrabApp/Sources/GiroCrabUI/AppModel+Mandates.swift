@@ -306,7 +306,14 @@ extension AppModel {
         let ids = files.flatMap(\.mandateIds)
         let due = DateText.iso(dueDate)
         Task { @MainActor in
-            _ = try? await vaultOffMain { try $0.markCollected(mandateIds: ids, dueDate: due) }
+            do {
+                _ = try await vaultOffMain { try $0.markCollected(mandateIds: ids, dueDate: due) }
+                mandateError = nil
+            } catch {
+                // nothing was marked: the form stays open, else the mandates are ticked again next time
+                mandateError = describe(error)
+                return
+            }
             // after the final collection the mandate is done
             for file in files where file.sequence == "FNAL" {
                 for id in file.mandateIds { if let m = mandates.first(where: { $0.id == id }) { setMandateActive(m, false) } }

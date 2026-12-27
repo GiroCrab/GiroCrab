@@ -107,6 +107,26 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.mandates.first { $0.reference == "M-2025-014" }?.nextSequence, "RCUR")
     }
 
+    func testAFailedMarkingKeepsTheFormAndItsFilesOpen() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        let files = model.collectionFiles.count
+        XCTAssertGreaterThan(files, 0)
+        // the core refuses a year with five digits
+        model.markCollected(model.collectionFiles, dueDate: Date(timeIntervalSince1970: 300_000_000_000))
+        await settle()
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertEqual(model.collectionFiles.count, files)
+
+        model.markCollected(model.collectionFiles, dueDate: Date())
+        await settle()
+        XCTAssertNil(model.mandateError)
+        XCTAssertFalse(model.showCollectionSheet)
+    }
+
     private func day(_ offset: Int) -> String {
         DateText.iso(Calendar.current.date(byAdding: .day, value: offset, to: Date())!)
     }
