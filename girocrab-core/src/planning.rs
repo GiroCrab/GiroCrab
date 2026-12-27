@@ -157,8 +157,8 @@ impl Vault {
         }
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE categories SET budget_cents = ?1, budget_ms = ?3 WHERE id = ?2",
-            params![budget_cents, category_id, crate::dates::now_ms()],
+            "UPDATE categories SET budget_cents = ?1, budget_ms = next_version_stamp(budget_ms) WHERE id = ?2",
+            params![budget_cents, category_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -250,7 +250,42 @@ impl Vault {
         splits: Vec<TransactionSplitInput>,
     ) -> Result<(), CoreError> {
         let mut db = self.db()?;
-        set_transaction_splits_on(&mut db, transaction_id, &splits)
+        set_transaction_splits_on(&mut db, transaction_id, &splits, Vec::new())
+    }
+
+    /// Read draft defaults together so opening the editor never writes tags.
+    pub fn split_editor_state(&self, transaction_id: i64) -> Result<SplitEditorState, CoreError> {
+        let db = self.db()?;
+        let amount_cents = split_booking_amount(&db, transaction_id)?;
+        let parts = read_transaction_splits(&db, transaction_id)?;
+        let tags_by_uuid = crate::tags::part_tags_for_bookings(&db, &[transaction_id])?
+            .into_iter()
+            .map(|((_, uuid), tags)| (uuid, tags.into_iter().map(|t| t.id).collect()))
+            .collect();
+        Ok(SplitEditorState {
+            amount_cents,
+            parts,
+            tags_by_uuid,
+            common_tag_ids: crate::tags::common_tags(&db, transaction_id)?,
+        })
+    }
+
+    /// Save draft tags and amounts in one transaction, even for parts without a UUID.
+    pub fn save_tagged_splits(
+        &self,
+        transaction_id: i64,
+        rows: Vec<TaggedSplitInput>,
+    ) -> Result<(), CoreError> {
+        let mut parts = Vec::with_capacity(rows.len());
+        let mut edits = Vec::new();
+        for (i, row) in rows.into_iter().enumerate() {
+            parts.push(row.part);
+            if let Some(tags) = row.tag_ids {
+                edits.push((i, tags));
+            }
+        }
+        let mut db = self.db()?;
+        set_transaction_splits_on(&mut db, transaction_id, &parts, edits)
     }
 
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
@@ -617,18 +652,6 @@ pub(crate) fn cashflow_for(
         .collect())
 }
 
-impl Vault {
-    /// Read the exact booking amount and its stored splits for the split editor.
-    pub fn split_editor_data(
-        &self,
-        transaction_id: i64,
-    ) -> Result<(i64, Vec<TransactionSplit>), CoreError> {
-        let db = self.db()?;
-        let amount = split_booking_amount(&db, transaction_id)?;
-        Ok((amount, read_transaction_splits(&db, transaction_id)?))
-    }
-}
-
 fn split_booking_amount(db: &rusqlite::Connection, transaction_id: i64) -> Result<i64, CoreError> {
     db.query_row(
         "SELECT amount_cents FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
@@ -776,6 +799,7 @@ pub(crate) fn set_transaction_splits_on(
     db: &mut rusqlite::Connection,
     transaction_id: i64,
     splits: &[TransactionSplitInput],
+    tags_by_position: Vec<(usize, Vec<i64>)>,
 ) -> Result<(), CoreError> {
     let amount = split_booking_amount(db, transaction_id)?;
     validate_splits(amount, splits)?;
@@ -791,6 +815,15 @@ pub(crate) fn set_transaction_splits_on(
     }
     let tx = db.transaction()?;
     store_splits(&tx, transaction_id, splits)?;
+    // Resolve the final identities after UUID inheritance and tag normalization.
+    for (position, tags) in tags_by_position {
+        let uuid: String = tx.query_row(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 AND position=?2",
+            params![transaction_id, position as i64],
+            |r| r.get(0),
+        )?;
+        crate::tags::replace_entry_tags_in(&tx, transaction_id, &uuid, tags)?;
+    }
     if !splits.is_empty() {
         // the parts carry the categories now: the booking keeps no category and no loan
         // link of its own (#1662); only this booking changed, not every split booking
@@ -957,8 +990,11 @@ pub(crate) fn store_splits(
             )?;
         }
     }
-    if crate::tags::normalize_part_tags(conn, Some(id))? || tags_changed > 0 {
+    if crate::tags::normalize_part_tags(conn, Some(id))? {
         crate::tags::stamp_tags(conn, id)?;
+    } else if tags_changed > 0 {
+        // the parts that stay kept their tags: only the new ones are an edit
+        crate::tags::stamp_parts(conn, id, &added)?;
     }
     if loans_changed {
         crate::loans::refresh_all(conn)?;
@@ -1262,11 +1298,11 @@ mod tests {
             )
             .unwrap();
         }
-        let (amount, parts) = v.split_editor_data(id).unwrap();
-        assert_eq!(amount, i64::MIN);
+        let state = v.split_editor_state(id).unwrap();
+        assert_eq!(state.amount_cents, i64::MIN);
         assert!(split_amounts_match(
-            amount,
-            parts.iter().map(|part| part.amount_cents)
+            state.amount_cents,
+            state.parts.iter().map(|part| part.amount_cents)
         ));
         drop(v);
         let _ = std::fs::remove_dir_all(dir);

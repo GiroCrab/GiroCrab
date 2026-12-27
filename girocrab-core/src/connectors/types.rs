@@ -51,6 +51,10 @@ pub struct Challenge {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SyncSummary {
     pub accounts_updated: u32,
+    /// Delivered accounts explicitly disabled, archived or deleted; pending approval is not an exclusion.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub accounts_excluded: u32,
     pub transactions_imported: u32,
     pub transactions_categorized: u32,
     /// New bookings the bank delivered for archived accounts (not stored).
@@ -682,6 +686,12 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// `source_url` of PostBox documents that were listed but could not be downloaded
+    /// (`postbox_fetched` is false then): their tries are counted per login.
+    pub postbox_failed: Vec<String>,
+    /// The PostBox listing had to leave something out: the documents above are stored,
+    /// and the PostBox stays due.
+    pub postbox_partial: bool,
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,
@@ -897,7 +907,8 @@ pub trait BankConnector: Send {
         false
     }
     /// true while the bank may still hold an order that could be paid
-    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry.
+    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry. false after
+    /// `CancellationFailed` means the bank had already accepted the order.
     fn has_open_order(&self) -> bool {
         false
     }

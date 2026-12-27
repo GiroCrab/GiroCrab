@@ -9,6 +9,8 @@ Die [Messwerte](#belege-nachprüfen) beziehen sich auf `main` `25c374ea` (23.12.
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
 
+**Stand 25.12.2026 (Ergänzung, Zählungen oben weiterhin gegen `25c374ea`):** Auf `main` sind inzwischen zusätzlich 4.1 Dokumente (#3669/#3670/#3808), 4.4 Zahlungsarten (#3742/#3748), 4.5 Rest (#3738), 4.8 Rest (#3741/#3747), die Tresor-Verwaltung über `vault_manager` (#3743/#1472), der Demo→Setup-Einstieg (#3719) und die Banking-Richtlinie (#3821) gemergt. Für die verbleibenden Punkte liegen offene PRs vor: 4.7a Depot (#3688), „Neues Offline-Konto“ (#3676) und 3.3 Keyset-Cursor-Paging (#3878, Kern + Android). Der Aufteilen-Dialog und die drei nicht transfer-aware Kernaggregate (`tag_totals`, `list_categories_filtered_amount`, `list_category_budget_progress`) sind in #3148/#1431 dokumentiert; WorkManager/#3032 bleibt eine bewusste Sicherheitsentscheidung.
+
 Seit dem 20.12.2026 sind die Blöcke 4.2 (Konten pflegen, #3584/#3585/#3586), 4.3 (Konto-Gruppen,
 #3599), 4.5a/4.5b (Buchungstext, Wiederkehrend, manuelle Buchungen, #3597/#3498/#3600),
 4.6a (Reihenfolge von Tags/Kategorien/Gruppen, #3598), 3.4 (Tag-Summen #3469,
@@ -282,7 +284,7 @@ Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entscheidung
 Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
 -> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
 
-**3.4 Analysesummen über den Kern (#3148).** *Abgeschlossen auf `main` (`25c374ea`):*
+**3.4 Analysesummen über den Kern (#3148).** *Kernanbindung abgeschlossen auf `main` (`25c374ea`):*
 `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`,
 `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` (tresorweit wie iOS,
 kein Kern-Change), `bookingKpiShares` (Lesebrücke, ID-Loader und Mehrfachauswahl-UI),
@@ -303,6 +305,28 @@ läuft über Long-Press mit `SelectionSummaryBar` (Summen je Währung, bewusster
   App-Typ `CoreKpiShare`/`SelectionKpi` und den ID-Loader `loadSelectionKpi` mit
   Generations-/Tresor-Guard. Die Auswahl-UI ist mit Long-Press und Bottom-Leiste umgesetzt;
   Filter-/Such-/Scope-/Moduswechsel leeren die Auswahl.
+
+### Buchungsliste im eigenen Tresor (#3148)
+
+Bei der Codeprüfung auf `54cb1311` blieben neben der angebundenen Auswertungsseite
+drei lokale Rechnungen in `BookingStreamScreen.kt` sichtbar.
+
+| Anzeige | Berechnung | Prüffall |
+|---|---|---|
+| Monatskopf (`groupByMonth`) | Positive und negative Beträge der sichtbaren Zeilen getrennt summiert | Eine Umbuchung von 50 € zwischen zwei sichtbaren Konten erhöht beide Seiten um je 50 € im Betrag. |
+| Top-Kategorien (`AnalyticsPanel`) | Negative Gesamtbeträge nach `categoryId` der Buchung gruppiert | Eine Buchung über −100 € mit Teilen von −70 € und −30 € landet mit dem Gesamtbetrag in einer Gruppe. |
+| Einnahmen und Ausgaben im selben Panel | Normalerweise `selectionFlow`. Nach einem Fehler liefert `AppViewModel` den Wert `null` und beendet die Ladeanzeige. Das Panel summiert dann nach Vorzeichen. | Kernabfrage fehlschlagen lassen. Der Hinweis auf Kernsummen verschwindet. Die Zahlen mit dem erfolgreichen Abruf vergleichen. |
+
+Für den Vergleich denselben Zeitraum und dieselben Konten ohne weitere Filter wählen.
+Die Kernsummen berücksichtigen keine Chip- und Dokumentfilter. Der Monatskopf
+beschreibt die sichtbaren Zeilen. Zu entscheiden bleibt, ob er reine Zu- und Abflüsse
+oder die fachlichen Einnahmen und Ausgaben zeigen soll. Für die Top-Kategorien
+zusätzlich die Ansicht mit aktivem Kategoriefilter prüfen. Während einer laufenden Anfrage
+das Konto wechseln. Ein verspätetes Ergebnis für das vorige Konto darf die neue Anzeige
+nicht überschreiben.
+
+Die Betragsprüfung im `SplitEditor` (`BookingDetailSheet.kt`) betrifft das Bearbeiten
+einer Aufteilung und ist unabhängig von den Summen der Auswertungsseite.
 
 ## Entscheidungen (Stand 19.12.2026)
 
@@ -421,22 +445,14 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    `policy/announcements.json` (#3747) und Dokument-Export (PRs unter 4.1). Kommandopalette und
    Hilfe/Bugreport sind Oberflächen ohne Kern-Bedarf; iOS-only kann für sie eine bewusste
    Entscheidung sein.
-8. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
-   (`girocrab-core/src/vault/bookings.rs:1456`), und die App liest dort schon seitenweise über
-   `offset` und `limit` **als Felder des Filters** in Blöcken à 1.000 ab Offset 0, bis die
-   `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
-   `MAX_PAGES = 100` ⇒ 100.000 Buchungen; darüber meldet die Liste den Rest als fehlend).
-   Wichtig: `BookingPage` trägt **keinen Cursor** (nur `transactions`, Summen und `totalCount`),
-   der aktuelle Weg ist also kein Cursor-Paging und der Wechsel auf dieselbe API kann den Deckel
-   auch nicht aufheben. Der Plan braucht zuerst eine echte Cursor-API im Kern (z. B. ein
-   `cursor`-Feld oder ein `list_transactions_page`, das die nächste Seite samt Cursor liefert)
-   und in der App das blattweise Weiterlesen bis zur leeren Seite; erst dann entfällt der
-   `MAX_PAGES`-Deckel und der Speicherbedarf wird planbar. Grenze bleiben muss trotzdem der
-   Speicher: `BookingsPaging.readAll` hält jede gelesene Seite in einer Liste und
-   `NativeVault.snapshot()` überreicht alle Zeilen an den Mapper — ohne Deckel wächst der
-   Verbrauch mit dem Tresor. Der Schritt braucht daher auch eine begrenzte Lade- oder
-   Haltestrategie (z. B. seitenweise Verarbeiten statt Gesamtsnapshot), sonst tauscht der
-   Plan nur den harten Deckel gegen unbegrenztes Wachstum.
+8. **Cursor-Paging (3.3) — PR #3878 offen.** Der Kern liefert mit `BookingCursor` und
+   `BookingFilter::cursor` eine Keyset-Position in der Reihenfolge `booking_date DESC, id DESC`
+   und in `BookingPage::next_cursor` die Position der letzten Zeile; Cursor zusammen mit
+   `offset > 0` wird abgewiesen. `BookingsPaging.readAll` folgt dem Cursor bis `null`, leerer
+   oder wiederholter Seite; der `MAX_PAGES`-Deckel (100.000 Buchungen) entfällt damit.
+   Der Speicherbedarf bleibt bewusst begrenzt zu betrachten: `snapshot()` hält weiterhin alle
+   gelesenen Zeilen für den Mapper bereit (siehe Schritt 9), die Datenbankabfrage selbst ist
+   aber nicht mehr `OFFSET`-basiert.
 9. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).

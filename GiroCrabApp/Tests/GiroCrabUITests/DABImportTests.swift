@@ -1,4 +1,3 @@
-// test: serial-defaults
 #if os(macOS)
 import XCTest
 import GiroCrabCore
@@ -168,7 +167,7 @@ final class DABImportTests: XCTestCase {
         }
 
         let dates15 = DABTable.periodDates(ISO8601DateFormatter().date(from: "2026-12-19T13:00:00Z")!)
-        XCTAssertTrue(dates15 == ["19.12.2026","19.11.2026"])
+        XCTAssertTrue(dates15 == ["19.12.2026","19.11.2026","20.11.2026"])
         let end15 = ["Saldo per 19.12.2026","100,00","CHF"]
         let start15 = ["Buchungssaldo per 12.12.2026","100,00","CHF"]
         let empty15 = [end15,fxFixture("CHF")[1],["Keine Aufträge im ausgewählten Zeitraum vorhanden"],start15]
@@ -178,6 +177,10 @@ final class DABImportTests: XCTestCase {
         full15[3][0] = "Buchungssaldo per 19.11.2026"
         XCTAssertTrue(DABTable.coversPeriod(full15,dates15))
         XCTAssertTrue(DABTable.bookings(full15)?.isEmpty == true)
+        full15[3][0] = "Buchungssaldo per 20.11.2026"
+        XCTAssertTrue(DABTable.coversPeriod(full15,dates15))
+        full15[3][0] = "Buchungssaldo per 21.11.2026"
+        XCTAssertFalse(DABTable.coversPeriod(full15,dates15))
         full15[3][1] = "99,99"
         XCTAssertTrue(DABTable.bookings(full15) == nil)
     }

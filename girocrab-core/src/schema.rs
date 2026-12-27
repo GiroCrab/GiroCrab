@@ -156,6 +156,10 @@
 //! - 78: `advanzia_hold_matches` records transferred metadata by booking pair (#3355).
 //! - 79: distinguish initial and later Advanzia category copies and mark inherited notes (#3355).
 //! - 80: identify inherited Advanzia categories and record explicit clears on holds (#3355).
+//! - 81: no change to the tables: marks vaults that can hold counter-booking rules (#3510). An
+//!   older build would read one as a keyword rule, so it must not open or merge them.
+//! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
+//!   booking's `transactions.tags_ms`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -252,6 +256,8 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::connectors::advanzia::matches::SCHEMA), // 78 (#3355)
     Step::Hook(crate::connectors::advanzia::matches::add_transfer_provenance), // 79 (#3355)
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
+    Step::Sql(""),                              // 81: counter-booking rules (#3510)
+    Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -1754,7 +1760,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 80);
+        assert_eq!(SCHEMA_VERSION, 82);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2484,6 +2490,9 @@ pub(crate) mod tests {
     fn legacy_saveback_starter_vault_stays_untouched_across_step_75() {
         let mut conn = schema_at(72);
         crate::demo::seed_starter_on(&conn).unwrap();
+        // no vault of that time has the rule for transfers (#3510)
+        conn.execute("DELETE FROM rules WHERE match_kind = 'counter_booking'", [])
+            .unwrap();
         let invest_parent: i64 = conn
             .query_row(
                 "SELECT id FROM categories WHERE name = 'Sparen & Investieren'",

@@ -8,9 +8,11 @@ final class AccountSelectionDraft {
     var choices: [ConnectionAccountChoice] = []
     var enabled: Set<String> = []
     var loaded = false
+    private(set) var saving = false
     var error: String?
     /// What was on when the list was loaded.
     private var original: Set<String> = []
+    private var snapshot: ConnectionAccountSelectionSnapshot?
 
     var hasChanges: Bool { loaded && enabled != original }
 
@@ -24,34 +26,59 @@ final class AccountSelectionDraft {
 
     func load(model: AppModel, connectionId: Int64) async {
         guard !loaded else { return }
-        if let rows = try? await model.vaultOffMain({ try $0.connectionAccountChoices(connectionId: connectionId) }) {
-            adopt(rows)
-        } else {
-            loaded = true
-        }
+        await reload(model: model, connectionId: connectionId)
+        loaded = true
+    }
+
+    private func stored(model: AppModel, connectionId: Int64) async -> ConnectionAccountSelectionSnapshot? {
+        try? await model.vaultOffMain { try $0.connectionAccountSelectionSnapshot(connectionId: connectionId) }
+    }
+
+    /// Takes over what is stored now. Without it there is nothing a save could be checked against.
+    private func reload(model: AppModel, connectionId: Int64) async {
+        snapshot = await stored(model: model, connectionId: connectionId)
+        if let snapshot { adopt(snapshot.choices) }
     }
 
     /// Saves the selection; false (with `error`) when it failed.
     func save(model: AppModel, connectionId: Int64) async -> Bool {
+        guard !saving else { return false }
+        saving = true
+        defer { saving = false }
         let refs = Array(enabled)
         // accounts switched off by this save are archived, and archived accounts are hidden (#720)
         let switchedOff = AccountSelectionList.switchesAnythingOff(choices, enabled: enabled)
         do {
-            _ = try await model.requireVaultOffMain { try $0.setConnectionAccountChoices(connectionId: connectionId, enabledRefs: refs) }
+            guard let snapshot else {
+                await reload(model: model, connectionId: connectionId)
+                error = String(localized: "Kontenauswahl konnte nicht gelesen werden. Bitte erneut versuchen.")
+                return false
+            }
+            _ = try await model.requireVaultOffMain {
+                try $0.setConnectionAccountChoicesFromSnapshot(connectionId: connectionId, snapshot: snapshot, enabledRefs: refs)
+            }
             if switchedOff { model.showArchivedAccounts = false }
-            original = enabled
+            original = Set(refs)
+            await reload(model: model, connectionId: connectionId)
             error = nil
             model.reloadAll()
             return true
         } catch {
             self.error = describe(error)
+            // The choice can be stored although a held-back import failed afterwards: go on from there.
+            if let fresh = await stored(model: model, connectionId: connectionId),
+               Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs) {
+                snapshot = fresh
+                adopt(fresh.choices)
+            }
             return false
         }
     }
 
     /// For a sheet's "Speichern": nothing to do (true) unless the selection was changed.
     func saveIfChanged(model: AppModel, connectionId: Int64) async -> Bool {
-        hasChanges ? await save(model: model, connectionId: connectionId) : true
+        guard !saving else { return false }
+        return hasChanges ? await save(model: model, connectionId: connectionId) : true
     }
 }
 
@@ -109,6 +136,7 @@ struct AccountSelectionList: View {
                 }
             }
         }
+        .disabled(d.saving)
         .task { await d.load(model: model, connectionId: connection.id) }
     }
 

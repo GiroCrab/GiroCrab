@@ -380,6 +380,8 @@ extension AppModel {
         let actionName = checked ? String(localized: "Als geprüft markieren") : String(localized: "Als neu markieren")
         // With "Neu" / "Geprüft" active the bookings leave the list: keep the selected one in the inspector.
         if leavesListWhenChecked, let b = selectedBooking, changed.contains(b.id) { keepSticky(b) }
+        // a refresh of the change before, still loading, would bring back the old marks
+        dropPendingPage()
         patchLoadedRows(Set(changed)) { $0.checked = checked }
         let previous = checkedWriteTask
         checkedWriteTask = Task { [weak self] in

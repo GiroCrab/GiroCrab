@@ -652,6 +652,11 @@ pub(crate) fn new_connection_key(
     login: &str,
     bank: &str,
 ) -> CoreResult<String> {
+    // A real DAB login contains only a locally chosen label, not a bank
+    // principal. Independent setups must have separate creation identities.
+    if connector == ConnectorKind::Dab.as_str() && !crate::demo::is_magic_demo_login(login) {
+        return Ok(Uuid::new_v4().to_string());
+    }
     let mut key = key_of_connection(connector, login, bank);
     // includes soft-deleted rows: a peer may still send their tombstones
     let mut occupied = conn.prepare_cached(
@@ -696,6 +701,21 @@ pub(crate) fn account_key(conn: &Connection, id: i64) -> CoreResult<String> {
         None => String::new(),
     };
     Ok(format!("{prefix}|{}", unmarked(&external_ref)))
+}
+
+/// Fingerprint of an account for ids that travel between devices: from the IBAN, which every
+/// way of access and every device shares, else from [`account_key`]. Holds neither in the clear.
+pub(crate) fn account_mark(conn: &Connection, id: i64) -> CoreResult<String> {
+    let iban: String = conn.query_row("SELECT iban FROM accounts WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })?;
+    let iban: String = iban.split_whitespace().collect();
+    let key = match iban.is_empty() {
+        true => account_key(conn, id)?,
+        false => iban.to_ascii_uppercase(),
+    };
+    let mark = Uuid::new_v5(&NAMESPACE, format!("account{SEP}{key}").as_bytes());
+    Ok(mark.simple().to_string())
 }
 
 /// Separator between the account keys of a rule restricted to several accounts.
@@ -927,5 +947,7 @@ pub(crate) fn assert_converged(a: &crate::vault::Vault, b: &crate::vault::Vault)
     assert_eq!(synced_state(a), synced_state(b), "vaults did not converge");
 }
 
+#[cfg(test)]
+mod edit_stamp_tests;
 #[cfg(test)]
 mod tests;

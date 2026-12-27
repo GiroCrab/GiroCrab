@@ -28,3 +28,18 @@ Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
 - Die gespeicherte Anmeldung kann im Dialog gelöscht werden. Nach einem nicht
   bestätigten automatischen Versuch sind erneute Zugangsdaten oder die manuelle
   Anmeldung erforderlich.
+
+## Postmanager
+
+- Der optionale Sammelabruf durchsucht die aktuellen Filter des Postmanagers
+  und öffnet ungelesene Dokumente nacheinander. Dokumente können dabei bei der
+  Bank als gelesen markiert werden. Der Ex-ante-Filter überspringt passende
+  Titel vor dem Öffnen.
+- Manuell geöffnete PDFs werden nur nach Bestätigung des ausgewählten Zugangs
+  gespeichert; der automatische Abruf verwendet die gespeicherte Dokumentenauswahl.
+  Das PDF-Fenster zeigt den Speicherstatus und lässt sich während eines laufenden
+  Imports nicht versehentlich schließen. Die PDF-Vorschau enthält sensible Daten.
+- Bei unvollständiger Suche oder fehlgeschlagener Übernahme bleibt der
+  Dokumentabruf als unvollständig erkennbar, auch wenn Konten erfolgreich
+  aktualisiert wurden. Nach einer Unterbrechung zusätzlich gelesene Dokumente
+  prüfen.

@@ -1,7 +1,6 @@
 import XCTest
 @testable import GiroCrabUI
 
-// test: serial-defaults
 /// A ⌘A that waited for a new list must not hang when no list comes (natural search, #1696).
 @MainActor
 final class PendingSelectAllTests: XCTestCase {

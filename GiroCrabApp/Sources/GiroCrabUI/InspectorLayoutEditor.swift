@@ -62,7 +62,7 @@ struct InspectorSectionCard: View {
 /// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
-    /// Same setting as Einstellungen › Allgemein › Detailgrad.
+    /// Same setting as Einstellungen › Allgemein › Detailgrad (Mac: „Ansicht anpassen“ › Infospalte).
     @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void

@@ -27,8 +27,7 @@ final class VaultBackupTests: XCTestCase {
 
     /// A backup of a vault with demo accounts (another device), and its account count.
     private func demoBackup() throws -> (URL, UInt32) {
-        let other = try Vault.open(path: temp("other").path, key: Data(repeating: 9, count: 32))
-        _ = try other.seedDemoData()
+        let other = try AppModel.openSeededDemoVault(at: temp("other"), key: Data(repeating: 9, count: 32))
         let url = temp("backup")
         try other.writeBackup(destPath: url.path, password: password)
         return (url, try other.accountCount())

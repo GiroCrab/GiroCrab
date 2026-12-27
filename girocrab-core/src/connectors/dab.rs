@@ -150,6 +150,10 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                 return Err(invalid());
             }
             let value = cents(&row[10])?;
+            // Only positive positions are supported. A loss is not a negative market value.
+            if value < 0 {
+                return Err(invalid());
+            }
             // Only a genuinely absent figure may fall back to another source.
             let blank = |raw: &str| matches!(raw.trim(), "" | "-" | "–" | "—");
             let profit = if blank(&row[11]) {
@@ -227,13 +231,21 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             let value = cents(&row[1])?;
             sum = sum.checked_add(value).ok_or_else(invalid)?;
             let booking_date = iso(&row[0])?;
-            if booking_date > date {
+            // A value date may follow the closing date (weekend, settlement), but not by months.
+            let value_date = iso(&row[3])?;
+            let latest_value_date = date
+                .parse::<jiff::civil::Date>()
+                .ok()
+                .and_then(|d| d.checked_add(jiff::Span::new().days(31)).ok())
+                .ok_or_else(invalid)?
+                .to_string();
+            if booking_date > date || value_date > latest_value_date {
                 return Err(invalid());
             }
             result.transactions.push(RemoteTransaction {
                 account_ref: key.clone(),
                 booking_date,
-                value_date: iso(&row[3])?,
+                value_date,
                 amount_cents: value,
                 currency: currency.into(),
                 counterparty: row[4].clone(),
@@ -272,6 +284,60 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     });
     Ok(result)
 }
+/// DAB labels identify a local access, not a bank principal. Reject reuse in
+/// public creation and edit operations, while leaving importer matching idempotent.
+pub(crate) fn check_access_label(
+    db: &rusqlite::Connection,
+    label: &str,
+    except: Option<i64>,
+) -> CoreResult<()> {
+    let normalized = label.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Ok(());
+    }
+    let mut query = db.prepare("SELECT login_name FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL AND id IS NOT ?1")?;
+    for existing in query.query_map([except], |r| r.get::<_, String>(0))? {
+        if existing?.trim().to_lowercase() == normalized {
+            return Err(CoreError::invalid(tr(
+                "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Do not reactivate either side of an archived native/legacy DAB product pair
+/// beside its active twin.
+/// Only exact DAB adoption candidates are considered, not accounts deliberately
+/// shared by two different bank logins or accounts in different currencies.
+pub(crate) fn check_archived_restore(db: &rusqlite::Connection, account_id: i64) -> CoreResult<()> {
+    let duplicate: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts a
+          JOIN accounts b ON b.id <> a.id AND b.kind = a.kind AND upper(b.currency) = upper(a.currency)
+          LEFT JOIN bank_connections ca ON ca.id = a.connection_id AND ca.connector = 'dab' AND ca.deleted_ms IS NULL
+          LEFT JOIN bank_connections cb ON cb.id = b.connection_id AND cb.connector = 'dab' AND cb.deleted_ms IS NULL
+          WHERE a.id = ?1 AND a.deleted_ms IS NULL AND a.archived_unix IS NOT NULL
+            AND a.external_ref NOT LIKE 'retired-account:%'
+            AND b.deleted_ms IS NULL AND b.archived_unix IS NULL
+            AND b.external_ref NOT LIKE 'retired-account:%'
+            AND ltrim(replace(a.account_number, ' ', ''), '0') <> ''
+            AND ltrim(replace(a.account_number, ' ', ''), '0') = ltrim(replace(b.account_number, ' ', ''), '0')
+            AND ((cb.id IS NOT NULL AND (b.external_ref LIKE 'cash:%' OR b.external_ref LIKE 'depot:%')
+              AND ((a.connection_id = b.connection_id AND a.external_ref LIKE 'moneymoney-db:%')
+                OR (a.connection_id IS NULL AND lower(trim(a.bank_name)) = 'dab bnp paribas')))
+             OR (ca.id IS NOT NULL AND (a.external_ref LIKE 'cash:%' OR a.external_ref LIKE 'depot:%')
+              AND ((b.connection_id = a.connection_id AND b.external_ref LIKE 'moneymoney-db:%')
+                OR (b.connection_id IS NULL AND lower(trim(b.bank_name)) = 'dab bnp paribas')))))",
+        [account_id], |r| r.get(0),
+    )?;
+    if duplicate {
+        return Err(CoreError::invalid(tr(
+            "Ein aktives DAB-Konto mit derselben Kontonummer und Währung ist bereits vorhanden.",
+        )));
+    }
+    Ok(())
+}
+
 /// A DAB capture identifies only the selected product, not the entire login.
 /// Never infer its identity from the number of products in this capture.
 pub(super) fn adopt_exact(
@@ -279,44 +345,107 @@ pub(super) fn adopt_exact(
     connection_id: i64,
     bank_name: &str,
     account: &RemoteAccount,
+    retired_after: Option<i64>,
 ) -> CoreResult<Option<i64>> {
-    use rusqlite::params;
+    use rusqlite::{OptionalExtension, params};
     let number = account.account_number.trim_start_matches('0');
     if number.is_empty() {
         return Ok(None);
     }
-    let ids = db
-        .prepare(
-            "SELECT id FROM accounts
-         WHERE kind = ?2 AND upper(currency) = ?3
-           AND ltrim(replace(account_number, ' ', ''), '0') = ?4
-           AND external_ref NOT LIKE 'retired-account:%'
-           AND (archived_unix IS NULL OR deleted_ms IS NOT NULL)
-           AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
-             OR (connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
-         LIMIT 2",
-        )?
-        .query_map(
-            params![
-                connection_id,
-                account.kind.as_str(),
-                account.currency,
-                number,
-                bank_name
-            ],
-            |r| r.get::<_, i64>(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    let [id] = ids.as_slice() else {
-        return Ok(None);
+    // A linked archived legacy account represents an explicit archive choice.
+    // Return its ID without adopting or changing the reference: persistence skips it.
+    let archived = |linked_only: bool| -> CoreResult<Option<i64>> {
+        Ok(db
+            .query_row(
+                "SELECT id FROM accounts WHERE kind = ?2 AND upper(currency) = ?3
+               AND ltrim(replace(account_number, ' ', ''), '0') = ?4
+               AND deleted_ms IS NULL AND archived_unix IS NOT NULL
+               AND external_ref NOT LIKE 'retired-account:%'
+               AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
+                 OR (NOT ?6 AND connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
+               ORDER BY id LIMIT 1",
+                params![
+                    connection_id,
+                    account.kind.as_str(),
+                    account.currency,
+                    number,
+                    bank_name,
+                    linked_only
+                ],
+                |r| r.get(0),
+            )
+            .optional()?)
     };
-    if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, *id)? {
+    if let Some(id) = archived(true)? {
+        return Ok(Some(id));
+    }
+    // Search active accounts separately from tombstones. A deleted legacy
+    // duplicate must neither count toward ambiguity nor hide a live match.
+    let candidates = |deleted: bool| -> CoreResult<Vec<i64>> {
+        Ok(db
+            .prepare(
+                "SELECT id FROM accounts
+             WHERE kind = ?2 AND upper(currency) = ?3
+               AND ltrim(replace(account_number, ' ', ''), '0') = ?4
+               AND external_ref NOT LIKE 'retired-account:%'
+               AND ((NOT ?6 AND deleted_ms IS NULL AND archived_unix IS NULL)
+                 OR (?6 AND deleted_ms IS NOT NULL))
+               AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
+                 OR (connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
+             ORDER BY deleted_ms DESC, id LIMIT 2",
+            )?
+            .query_map(
+                params![
+                    connection_id,
+                    account.kind.as_str(),
+                    account.currency,
+                    number,
+                    bank_name,
+                    deleted
+                ],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?)
+    };
+    let id = match candidates(false)?.as_slice() {
+        [id] => *id,
+        [] => {
+            // An archived account remains archived. Only if no live or archived
+            // match exists does the newest deletion determine whether a later
+            // access may create a fresh account (never revive deleted history).
+            if let Some(id) = archived(false)? {
+                return Ok(Some(id));
+            }
+            // The canonical deletion has already been processed when rechecking
+            // after retirement. Do not select a second tombstone and bypass its guard.
+            if retired_after.is_some() {
+                return Ok(None);
+            }
+            let Some(id) = candidates(true)?.into_iter().next() else {
+                return Ok(None);
+            };
+            id
+        }
+        _ => {
+            // Ambiguity is not absence: never create an additional active account.
+            return Err(CoreError::invalid(tr(
+                "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf.",
+            )));
+        }
+    };
+    if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, id)? {
         db.execute(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, account.external_ref, id],
         )?;
+        if let Some(after) = retired_after {
+            db.execute(
+                "UPDATE accounts SET created_ms = max(created_ms, ?2) WHERE id = ?1",
+                params![id, crate::dates::now_ms().max(after)],
+            )?;
+        }
     }
-    Ok(Some(*id))
+    Ok(Some(id))
 }
 
 pub(super) fn live_incarnation(
@@ -564,7 +693,7 @@ fn dab_document_account(
         )?;
     // The Postmanager supplies no currency. Keep the document unassigned
     // only for distinct cash currencies under the same login and number.
-    if count > 1 && depots == 0 && currencies == count {
+    if count > 1 && depots == 0 && currencies == count && archived < count {
         return Ok(None);
     }
     if count != 1 {
@@ -839,42 +968,627 @@ mod tests {
     }
 
     #[test]
-    fn dab_adopts_live_import_without_retired_or_archived_twins() {
+    fn dab_adopts_live_import_without_deleted_retired_or_archived_twins() {
         let dir = crate::test_support::TempDir::new("dab_adopt_twins");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
         let token = v.dab_sync_incarnation_inner(id).unwrap();
-        let live = {
+        let (live, closed_twin, closed_only, linked_closed) = {
             let db = v.db().unwrap();
             db.execute(
                 "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
                 [],
             )
             .unwrap();
-            for (reference, number, archived, deleted) in [
-                ("retired-account:1:old", "1234567890", None, Some(1)),
-                ("moneymoney-db:closed", "1234567890", Some(1), None),
-                ("moneymoney-db:closed-only", "2345678901", Some(1), None),
-                ("moneymoney-db:live", "1234567890", None, None),
+            let mut ids = Vec::new();
+            for (reference, number, archived, deleted, connection) in [
+                ("retired-account:1:old", "1234567890", None, Some(1), None),
+                ("moneymoney-db:closed", "1234567890", Some(1), None, None),
+                (
+                    "moneymoney-db:closed-only",
+                    "2345678901",
+                    Some(1),
+                    None,
+                    None,
+                ),
+                ("moneymoney-db:live", "1234567890", None, None, None),
+                (
+                    "moneymoney-db:linked-closed",
+                    "3456789012",
+                    Some(1),
+                    None,
+                    Some(id),
+                ),
+                ("moneymoney-db:deleted", "1234567890", None, Some(1), None),
+                (
+                    "moneymoney-db:closed-deleted",
+                    "2345678901",
+                    None,
+                    Some(1),
+                    None,
+                ),
             ] {
-                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,deleted_ms,balance_cents)
-                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas',?2,'checking','EUR',?3,?4,500)",
-                    rusqlite::params![reference, number, archived, deleted]).unwrap();
+                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,deleted_ms,balance_cents,connection_id)
+                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas',?2,'checking','EUR',?3,?4,500,?5)",
+                    rusqlite::params![reference, number, archived, deleted, connection]).unwrap();
+                ids.push(db.last_insert_rowid());
             }
-            db.last_insert_rowid()
+            (ids[3], ids[1], ids[2], ids[4])
         };
-        for number in ["1234567890", "2345678901"] {
+        for (number, updated) in [("1234567890", 1), ("2345678901", 0), ("3456789012", 0)] {
             let summary = v
                 .clone()
                 .import_dab_snapshot_inner(id, token, cash_capture(number, "10,00"))
                 .unwrap();
-            assert_eq!(summary.accounts_updated, 1);
+            assert_eq!(summary.accounts_updated, updated);
         }
+        {
+            let db = v.db().unwrap();
+            let (actual, balance): (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!((actual, balance), (live, 1000));
+            let kept: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE (archived_unix IS NOT NULL OR deleted_ms IS NOT NULL) AND balance_cents=500", [], |r| r.get(0)).unwrap();
+            assert_eq!(kept, 6);
+        }
+        // An existing active twin cannot be double-counted by restoring its archived copy.
+        assert!(v.set_account_archived(closed_twin, false).is_err());
+        // A unique archived account, linked or unlinked, can be restored and adopted.
+        for (account_id, number) in [(closed_only, "2345678901"), (linked_closed, "3456789012")] {
+            v.set_account_archived(account_id, false).unwrap();
+            let summary = v
+                .clone()
+                .import_dab_snapshot_inner(id, token, cash_capture(number, "11,00"))
+                .unwrap();
+            assert_eq!(summary.accounts_updated, 1);
+            let db = v.db().unwrap();
+            let actual: (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref=?2", rusqlite::params![id,format!("cash:{number}")], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert_eq!(actual, (account_id, 1100));
+        }
+    }
+
+    #[test]
+    fn dab_adopts_live_import_after_deletion_without_reviving_old_rows() {
+        let dir = crate::test_support::TempDir::new("dab_multiple_deleted");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let deleted_ids = {
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE bank_connections SET created_ms=20 WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                [],
+            )
+            .unwrap();
+            let mut ids = Vec::new();
+            // The newer deletion must win, even if the older tombstone's ID is larger.
+            for (reference, deleted) in [
+                ("moneymoney-db:newer-deletion", 30),
+                ("moneymoney-db:older-deletion", 10),
+            ] {
+                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,deleted_ms,balance_cents)
+                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas','1234567890','checking','EUR',?2,500)", rusqlite::params![reference,deleted]).unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            ids
+        };
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let capture = cash_capture("1234567890", "10,00");
+        // A deletion after the current login was created keeps the product deleted.
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture.clone())
+                .unwrap()
+                .accounts_updated,
+            0
+        );
+        assert!(v.list_accounts().unwrap().is_empty());
+        {
+            let db = v.db().unwrap();
+            let preserved: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE id IN (?1,?2) AND deleted_ms IS NOT NULL AND balance_cents=500 AND external_ref LIKE 'moneymoney-db:%'", rusqlite::params![deleted_ids[0],deleted_ids[1]], |r| r.get(0)).unwrap();
+            assert_eq!(preserved, 2);
+        }
+        // Explicitly re-adding the access after both deletions allows a new
+        // account, but must not revive the deleted rows or their history.
+        v.delete_bank_connection(id).unwrap();
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let current = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(current > 30);
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot_inner(id, current, capture)
+                .unwrap()
+                .accounts_updated,
+            1
+        );
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert!(!deleted_ids.contains(&accounts[0].id));
+        assert_eq!(accounts[0].balance_cents, 1000);
         let db = v.db().unwrap();
-        let (actual, balance): (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        assert_eq!((actual, balance), (live, 1000));
-        let kept: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE connection_id IS NULL AND (archived_unix IS NOT NULL OR deleted_ms IS NOT NULL) AND balance_cents=500", [], |r| r.get(0)).unwrap();
-        assert_eq!(kept, 3);
+        let kept: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE id IN (?1,?2) AND deleted_ms IS NOT NULL",
+                rusqlite::params![deleted_ids[0], deleted_ids[1]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 2);
+    }
+
+    #[test]
+    fn dab_review_rejects_ambiguous_import_without_creating_third_account() {
+        let dir = crate::test_support::TempDir::new("dab_ambiguous_import");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let ids = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                [],
+            )
+            .unwrap();
+            // The deleted row exists before both active candidates. It must not
+            // consume a slot in the active-only ambiguity check.
+            db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,deleted_ms,balance_cents)
+                    VALUES ((SELECT MIN(id) FROM account_groups),'moneymoney-db:deleted-first','Test','DAB BNP Paribas','1234567890','checking','EUR',1,500)", []).unwrap();
+            let mut ids = Vec::new();
+            for reference in ["moneymoney-db:one", "moneymoney-db:two"] {
+                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents)
+                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas','1234567890','checking','EUR',500)", [reference]).unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            ids
+        };
+        let capture = cash_capture("1234567890", "10,00");
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture.clone())
+                .is_err()
+        );
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert!(
+            accounts
+                .iter()
+                .all(|a| a.connection_id.is_none() && a.balance_cents == 500)
+        );
+        // Once the user resolves the ambiguity, the unique live account can be adopted.
+        v.set_account_archived(ids[0], true).unwrap();
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture)
+                .unwrap()
+                .accounts_updated,
+            1
+        );
+        let db = v.db().unwrap();
+        let actual: (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(actual, (ids[1], 1000));
+        let count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn dab_review_native_restore_rejects_live_offline_twin() {
+        let dir = crate::test_support::TempDir::new("dab_native_restore");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture("1234567890", "10,00"))
+            .unwrap();
+        let native = v.list_accounts().unwrap()[0].id;
+        v.set_account_archived(native, true).unwrap();
+        let twin = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents)
+                VALUES ((SELECT MIN(id) FROM account_groups),'moneymoney-db:offline','Offline','DAB BNP Paribas','1234567890','checking','EUR',500)", []).unwrap();
+            db.last_insert_rowid()
+        };
+        assert!(v.set_account_archived(native, false).is_err());
+        v.set_account_archived(twin, true).unwrap();
+        // A different currency must not be treated as the same DAB product.
+        v.db().unwrap().execute(
+            "INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents)
+             VALUES ((SELECT MIN(id) FROM account_groups),'moneymoney-db:other-currency','Offline USD','DAB BNP Paribas','1234567890','checking','USD',500)",
+            [],
+        ).unwrap();
+        v.set_account_archived(native, false).unwrap();
+        assert_eq!(
+            v.list_accounts()
+                .unwrap()
+                .iter()
+                .filter(|a| a.archived_unix.is_none())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn dab_capture_distinguishes_excluded_products_from_pending_and_stored() {
+        let dir = crate::test_support::TempDir::new("dab_excluded");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let capture = cash_capture("1234567890", "10,00");
+        let first = v
+            .clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        assert_eq!((first.accounts_updated, first.accounts_excluded), (1, 0));
+        let account = v.list_accounts().unwrap()[0].id;
+        v.set_account_archived(account, true).unwrap();
+        let archived = v
+            .clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        assert_eq!(
+            (archived.accounts_updated, archived.accounts_excluded),
+            (0, 1)
+        );
+        v.set_account_archived(account, false).unwrap();
+        let second = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector,display_name,login_name) VALUES ('dab','Second','Second')", []).unwrap();
+            db.last_insert_rowid()
+        };
+        let second_token = v.dab_sync_incarnation_inner(second).unwrap();
+        let pending = v
+            .clone()
+            .import_dab_snapshot_inner(second, second_token, capture.clone())
+            .unwrap();
+        assert_eq!(
+            (pending.accounts_updated, pending.accounts_excluded),
+            (0, 0)
+        );
+        assert!(v.connection_account_choices(second).unwrap()[0].pending);
+        v.clone()
+            .set_connection_account_choices(second, vec![])
+            .unwrap();
+        let disabled = v
+            .clone()
+            .import_dab_snapshot_inner(second, second_token, capture)
+            .unwrap();
+        assert_eq!(
+            (disabled.accounts_updated, disabled.accounts_excluded),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn dab_review_stale_selection_keeps_unseen_product_live() {
+        let dir = crate::test_support::TempDir::new("dab_stale_selection");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture("1234567890", "10,00"))
+            .unwrap();
+        let draft = v.connection_account_selection_snapshot(id).unwrap();
+        assert_eq!(draft.choices.len(), 1);
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture("2345678901", "20,00"))
+            .unwrap();
+        let save = v
+            .clone()
+            .set_connection_account_choices_from_snapshot(id, draft, vec![]);
+        assert!(save.is_err());
+        assert!(
+            v.connection_account_choices(id)
+                .unwrap()
+                .iter()
+                .all(|c| c.enabled)
+        );
+        let current = v.connection_account_selection_snapshot(id).unwrap();
+        v.clone()
+            .set_connection_account_choices_from_snapshot(
+                id,
+                current,
+                vec!["cash:2345678901".into()],
+            )
+            .unwrap();
+        let rows = v.connection_account_choices(id).unwrap();
+        assert!(
+            !rows
+                .iter()
+                .find(|c| c.account_ref == "cash:1234567890")
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            rows.iter()
+                .find(|c| c.account_ref == "cash:2345678901")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn dab_review_stale_selection_preserves_newer_archive_decision() {
+        let dir = crate::test_support::TempDir::new("dab_stale_archive");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        for number in ["1234567890", "2345678901"] {
+            v.clone()
+                .import_dab_snapshot_inner(id, token, cash_capture(number, "10,00"))
+                .unwrap();
+        }
+        let draft = v.connection_account_selection_snapshot(id).unwrap();
+        assert_eq!(draft.choices.len(), 2);
+        assert!(draft.choices.iter().all(|c| c.enabled));
+        let accounts = v.list_accounts().unwrap();
+        let a = accounts
+            .iter()
+            .find(|a| a.account_number == "1234567890")
+            .unwrap()
+            .id;
+        let b = accounts
+            .iter()
+            .find(|a| a.account_number == "2345678901")
+            .unwrap()
+            .id;
+        // A separate action archives A while the draft is open. The user
+        // changes only B in that draft; its old enabled value of A is stale.
+        v.set_account_archived(a, true).unwrap();
+        let stale_save = v.clone().set_connection_account_choices_from_snapshot(
+            id,
+            draft,
+            vec!["cash:1234567890".into()],
+        );
+        assert!(stale_save.is_err());
+        let accounts = v.list_accounts().unwrap();
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == a)
+                .unwrap()
+                .archived_unix
+                .is_some()
+        );
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == b)
+                .unwrap()
+                .archived_unix
+                .is_none()
+        );
+
+        // Persist A as disabled, so restoring it elsewhere changes only
+        // archived_refs, not the enabled/pending tuple in the stored choice.
+        v.clone()
+            .set_connection_account_choices(id, vec!["cash:2345678901".into()])
+            .unwrap();
+        let before_restore = v.connection_account_selection_snapshot(id).unwrap();
+        v.set_account_archived(a, false).unwrap();
+        assert!(
+            !v.connection_account_choices(id)
+                .unwrap()
+                .iter()
+                .find(|c| c.account_ref == "cash:1234567890")
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(
+                    id,
+                    before_restore,
+                    vec!["cash:2345678901".into()],
+                )
+                .is_err()
+        );
+        assert!(
+            v.list_accounts()
+                .unwrap()
+                .iter()
+                .find(|row| row.id == a)
+                .unwrap()
+                .archived_unix
+                .is_none()
+        );
+        v.set_account_archived(a, true).unwrap();
+
+        // A fresh draft may intentionally restore A and archive B.
+        let fresh = v.connection_account_selection_snapshot(id).unwrap();
+        v.clone()
+            .set_connection_account_choices_from_snapshot(id, fresh, vec!["cash:1234567890".into()])
+            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == a)
+                .unwrap()
+                .archived_unix
+                .is_none()
+        );
+        assert!(
+            accounts
+                .iter()
+                .find(|row| row.id == b)
+                .unwrap()
+                .archived_unix
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn dab_review_snapshot_rejects_replaced_login_with_same_refs() {
+        let dir = crate::test_support::TempDir::new("dab_snapshot_replaced");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let capture = cash_capture("1234567890", "10,00");
+        v.clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        let old = v.connection_account_selection_snapshot(id).unwrap();
+        v.delete_bank_connection(id).unwrap();
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let new_token = v.dab_sync_incarnation_inner(id).unwrap();
+        assert_ne!(token, new_token);
+        v.clone()
+            .import_dab_snapshot_inner(id, new_token, capture)
+            .unwrap();
+        let current = v.connection_account_selection_snapshot(id).unwrap();
+        assert_eq!(
+            old.choices
+                .iter()
+                .map(|c| &c.account_ref)
+                .collect::<Vec<_>>(),
+            current
+                .choices
+                .iter()
+                .map(|c| &c.account_ref)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(id, old, vec![])
+                .is_err()
+        );
+        assert!(v.connection_account_choices(id).unwrap()[0].enabled);
+    }
+
+    #[test]
+    fn dab_race_review_deleted_login_cannot_save_account_choices() {
+        let dir = crate::test_support::TempDir::new("dab_deleted_choice");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let key = crate::connectors::account_selection::key(&v.db().unwrap(), id).unwrap();
+        v.delete_bank_connection(id).unwrap();
+        // A late save, even an empty choice, must not recreate settings under
+        // the key the deleted access and its successor can share.
+        assert!(
+            v.clone()
+                .set_connection_account_choices(id, vec![])
+                .is_err()
+        );
+        assert_eq!(Vault::setting_inner(&v.db().unwrap(), &key).unwrap(), None);
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        assert!(v.connection_account_choices(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dab_race_review_rejected_restore_does_not_commit_choices() {
+        let dir = crate::test_support::TempDir::new("dab_choice_atomic");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture("1234567890", "10,00"))
+            .unwrap();
+        let (key, before) = {
+            let db = v.db().unwrap();
+            // An archived legacy twin cannot be restored beside the native active row.
+            db.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,balance_cents)
+                VALUES (?1,(SELECT MIN(id) FROM account_groups),'moneymoney-db:archived','Old','DAB BNP Paribas','1234567890','checking','EUR',1,500)", [id]).unwrap();
+            let key = crate::connectors::account_selection::key(&db, id).unwrap();
+            let before = Vault::setting_inner(&db, &key).unwrap();
+            (key, before)
+        };
+        let refs = v
+            .connection_account_choices(id)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.account_ref)
+            .collect();
+        assert!(v.clone().set_connection_account_choices(id, refs).is_err());
+        let db = v.db().unwrap();
+        assert_eq!(Vault::setting_inner(&db, &key).unwrap(), before);
+        let still_archived: bool = db.query_row("SELECT archived_unix IS NOT NULL FROM accounts WHERE external_ref='moneymoney-db:archived'", [], |r| r.get(0)).unwrap();
+        assert!(still_archived);
+    }
+
+    #[test]
+    fn dab_race_review_readded_access_adopts_offline_import_after_native_deletion() {
+        for ambiguous in [false, true] {
+            let dir = crate::test_support::TempDir::new("dab_readd_offline");
+            let v =
+                Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+            let id = test_login(&v);
+            let token = v.dab_sync_incarnation_inner(id).unwrap();
+            let capture = cash_capture("1234567890", "10,00");
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture.clone())
+                .unwrap();
+            let native = v.list_accounts().unwrap()[0].id;
+            v.delete_bank_connection(id).unwrap();
+            let (imported, twin, stamp) = {
+                let db = v.db().unwrap();
+                let insert = |reference: &str| {
+                    db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents,note,created_ms)
+                        VALUES ((SELECT MIN(id) FROM account_groups),?1,'Offline','DAB BNP Paribas','1234567890','checking','EUR',500,'Keep imported notes',1)", [reference]).unwrap();
+                    db.last_insert_rowid()
+                };
+                let imported = insert("moneymoney-db:offline");
+                let twin = ambiguous.then(|| insert("moneymoney-db:offline-twin"));
+                let stamp: i64 = db
+                    .query_row(
+                        "SELECT deleted_ms FROM accounts WHERE id=?1",
+                        [native],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (imported, twin, stamp)
+            };
+            crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+            let current = v.dab_sync_incarnation_inner(id).unwrap();
+            assert_ne!(token, current);
+            if let Some(twin) = twin {
+                // Ambiguity must fail closed even after the canonical tombstone
+                // would be retired; retirement belongs to the same transaction.
+                assert!(
+                    v.clone()
+                        .import_dab_snapshot_inner(id, current, capture.clone())
+                        .is_err()
+                );
+                let reference: String = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT external_ref FROM accounts WHERE id=?1",
+                        [native],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(reference, "cash:1234567890");
+                v.set_account_archived(twin, true).unwrap();
+            }
+            v.clone()
+                .import_dab_snapshot_inner(id, current, capture)
+                .unwrap();
+            let db = v.db().unwrap();
+            let active: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE deleted_ms IS NULL AND archived_unix IS NULL", [], |r| r.get(0)).unwrap();
+            assert_eq!(active, 1);
+            let (actual,balance,note,created): (i64,i64,String,i64) = db.query_row("SELECT id,balance_cents,note,created_ms FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890' AND deleted_ms IS NULL", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(
+                (actual, balance, note),
+                (imported, 1000, "Keep imported notes".into())
+            );
+            // A peer merging the old retirement must recognize this as the new generation.
+            assert!(created > stamp);
+            let (deleted, reference): (bool, String) = db
+                .query_row(
+                    "SELECT deleted_ms IS NOT NULL, external_ref FROM accounts WHERE id=?1",
+                    [native],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!(deleted && reference.starts_with("retired-account:"));
+        }
     }
 
     #[test]
@@ -947,6 +1661,102 @@ mod tests {
     }
 
     #[test]
+    fn dab_replay_preserves_failed_and_unattempted_products() {
+        let dir = crate::test_support::TempDir::new("dab_replay_retry");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let numbers = ["1234567890", "2345678901", "3456789012"];
+        for number in numbers {
+            let mut data = snapshot(&cash_capture(number, "10,00")).unwrap();
+            data.confirm_new_accounts = true;
+            assert_eq!(
+                super::super::store_dab_fetch(&v, id, token, data)
+                    .unwrap()
+                    .accounts_updated,
+                0
+            );
+        }
+        // A deterministic, vault-local transient DB failure, not the global banking gate.
+        v.db().unwrap().execute_batch("CREATE TEMP TRIGGER fail_second_dab BEFORE INSERT ON accounts
+            WHEN NEW.external_ref='cash:2345678901' BEGIN SELECT RAISE(ABORT, 'test transient failure'); END;").unwrap();
+        let refs: Vec<_> = numbers.iter().map(|n| format!("cash:{n}")).collect();
+        let draft = v.connection_account_selection_snapshot(id).unwrap();
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(id, draft.clone(), refs.clone())
+                .is_err()
+        );
+        assert_eq!(v.list_accounts().unwrap().len(), 1);
+        {
+            let cache = v.pending_account_fetches.lock().unwrap();
+            assert_eq!(cache.get(&id).unwrap().len(), 2);
+        }
+        v.db()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_second_dab")
+            .unwrap();
+        // A new capture supersedes the earlier failing capture; it must not be replayed again.
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture(numbers[1], "12,00"))
+            .unwrap();
+        // The pre-commit draft is stale. Refreshing after the committed choice
+        // allows retrying just the remaining capture, not the completed one.
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(id, draft, refs.clone())
+                .is_err()
+        );
+        let current = v.connection_account_selection_snapshot(id).unwrap();
+        v.clone()
+            .set_connection_account_choices_from_snapshot(id, current, refs)
+            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 3);
+        assert_eq!(
+            accounts
+                .iter()
+                .find(|a| a.account_number == numbers[1])
+                .unwrap()
+                .balance_cents,
+            1200
+        );
+        assert!(!v.pending_account_fetches.lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
+    fn dab_delete_discards_old_queue_but_recreated_login_can_replay() {
+        let dir = crate::test_support::TempDir::new("dab_delete_pending");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let old_token = v.dab_sync_incarnation_inner(id).unwrap();
+        let mut data = snapshot(&cash_capture("1234567890", "10,00")).unwrap();
+        data.confirm_new_accounts = true;
+        super::super::store_dab_fetch(&v, id, old_token, data).unwrap();
+        assert_eq!(v.pending_account_fetches.lock().unwrap()[&id].len(), 1);
+        v.delete_bank_connection(id).unwrap();
+        assert!(!v.pending_account_fetches.lock().unwrap().contains_key(&id));
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let new_token = v.dab_sync_incarnation_inner(id).unwrap();
+        assert_ne!(old_token, new_token);
+        let mut data = snapshot(&cash_capture("2345678901", "20,00")).unwrap();
+        data.confirm_new_accounts = true;
+        super::super::store_dab_fetch(&v, id, new_token, data).unwrap();
+        assert_eq!(
+            v.pending_account_fetches.lock().unwrap()[&id][0].incarnation,
+            Some(new_token)
+        );
+        v.clone()
+            .set_connection_account_choices(id, vec!["cash:2345678901".into()])
+            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].account_number, "2345678901");
+        assert_eq!(accounts[0].balance_cents, 2000);
+        assert!(!v.pending_account_fetches.lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
     fn dab_replay_rejects_recreated_login() {
         let dir = crate::test_support::TempDir::new("dab_replay_incarnation");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -976,15 +1786,58 @@ mod tests {
         let dir = crate::test_support::TempDir::new("dab_duplicate_label");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
-        let result = v.add_bank_connection(ConnectorKind::Dab, "Other".into(), " TEST ".into());
-        assert!(
-            matches!(result, Err(CoreError::InvalidInput { message }) if message == tr("Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben."))
+        v.update_bank_connection(id, "DAB".into(), "Übung".into())
+            .unwrap();
+        let duplicate = tr(
+            "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
         );
+        for result in [
+            v.add_bank_connection(ConnectorKind::Dab, "Other".into(), " üBUNG ".into()),
+            v.add_bank_connection_with_bank_code(
+                ConnectorKind::Dab,
+                "".into(),
+                "Other".into(),
+                "Übung".into(),
+            ),
+            v.add_bank_connection_with_bank_code(
+                ConnectorKind::Dab,
+                "70120400".into(),
+                "Other".into(),
+                "Übung".into(),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(CoreError::InvalidInput { message }) if message == duplicate)
+            );
+        }
+        let second = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector,display_name,login_name) VALUES ('dab','Second','Second')", []).unwrap();
+            db.last_insert_rowid()
+        };
+        assert!(
+            matches!(v.update_bank_connection(second, "Other".into(), "übung".into()), Err(CoreError::InvalidInput { message }) if message == duplicate)
+        );
+        // A rename of the same access remains allowed.
+        v.update_bank_connection(id, "DAB renamed".into(), " Übung ".into())
+            .unwrap();
         let connections = v.list_bank_connections().unwrap();
-        assert_eq!(connections.len(), 1);
+        assert_eq!(connections.len(), 2);
         assert_eq!(
-            (connections[0].id, connections[0].display_name.as_str()),
-            (id, "DAB")
+            connections
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .display_name,
+            "DAB renamed"
+        );
+        assert_eq!(
+            connections
+                .iter()
+                .find(|c| c.id == second)
+                .unwrap()
+                .display_name,
+            "Second"
         );
     }
 
@@ -1045,6 +1898,51 @@ mod tests {
         d["rows"][0][3] = json!("Aktie");
         assert!(snapshot(&d.to_string()).is_err());
     }
+    #[test]
+    fn dab_review_rejects_negative_holding_even_when_total_reconciles() {
+        let dir = crate::test_support::TempDir::new("dab_negative_value");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
+            ["Zero value","TEST01","10","Aktie","","12,00","120,00","EUR","0,00","EUR","0,00","-120,00","-100%"],
+            ["Positive value","TEST02","10","Aktie","","12,00","120,00","EUR","10,00","EUR","100,00","-20,00","-16,67%"]
+        ]});
+        // Zero market value and negative profit/loss are valid.
+        v.clone()
+            .import_dab_snapshot_inner(id, token, d.to_string())
+            .unwrap();
+        let account = v.list_accounts().unwrap()[0].id;
+        // A corrupt negative market value can be offset by another row, leaving
+        // the total unchanged. The entire capture must be refused.
+        d["rows"][0][10] = json!("-20,00");
+        d["rows"][1][10] = json!("120,00");
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, d.to_string())
+                .is_err()
+        );
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 10000);
+        let holdings = v.list_holdings(account).unwrap();
+        assert_eq!(holdings.len(), 2);
+        assert_eq!(
+            holdings
+                .iter()
+                .find(|h| h.wkn == "TEST01")
+                .unwrap()
+                .value_cents,
+            0
+        );
+        assert_eq!(
+            holdings
+                .iter()
+                .find(|h| h.wkn == "TEST02")
+                .unwrap()
+                .value_cents,
+            10000
+        );
+    }
+
     #[test]
     fn dab_rejects_malformed_depot_prices_but_accepts_missing_figures() {
         let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
@@ -1182,6 +2080,11 @@ mod tests {
         assert!(snapshot(&c.to_string()).is_err());
         c["date"] = json!("03.02.2026");
         c["rows"][0][0] = json!("04.02.2026");
+        assert!(snapshot(&c.to_string()).is_err());
+        c["rows"][0][0] = json!("01.02.2026");
+        c["rows"][0][3] = json!("06.03.2026");
+        assert!(snapshot(&c.to_string()).is_ok());
+        c["rows"][0][3] = json!("31.12.9999");
         assert!(snapshot(&c.to_string()).is_err());
     }
 
@@ -1478,8 +2381,8 @@ mod tests {
                 let v = Vault::open(dir.join(name).to_string_lossy().into(), vec![7; 32]).unwrap();
                 let db = v.db().unwrap();
                 db.execute(
-                    "INSERT INTO bank_connections(id, connector, display_name, login_name, sync_key)
-                     VALUES (?1, 'dab', 'DAB', 'Test', 'dab|Test|70120400')",
+                    "INSERT INTO bank_connections(id, connector, display_name, login_name, sync_key, sync_origins)
+                     VALUES (?1, 'dab', 'DAB', 'Test', 'synthetic-shared-dab-key', json_array('synthetic-shared-dab-origin'))",
                     [connection],
                 ).unwrap();
                 db.execute(
@@ -1578,6 +2481,7 @@ mod tests {
             a.checkpoint().unwrap();
             b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
             for v in [&a, &b] {
+                assert_eq!(v.list_bank_connections().unwrap().len(), 1);
                 let count: i64 = v
                     .db()
                     .unwrap()
@@ -1606,6 +2510,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dab_document_account(&db, 7, number).unwrap(), None);
+        // Keep the entire ambiguous number excluded when every currency is archived.
+        db.execute("UPDATE accounts SET archived_unix=1 WHERE id=2", [])
+            .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        db.execute("UPDATE accounts SET archived_unix=NULL WHERE id=2", [])
+            .unwrap();
         db.execute_batch(
             "INSERT INTO accounts VALUES (3, 7, 'depot:000000001234', 'EUR', NULL, NULL);",
         )

@@ -200,7 +200,9 @@ const TOOLS: &[Tool] = &[
             (account_ids is required). Only works while the user allows creating rules in \
             GiroCrab, only on text fields the user shares, and only while account numbers \
             are shared too. The rule runs after all \
-            existing rules and on every later bank sync. With apply uncategorized it also \
+            existing rules, except a transfer rule (counter_booking) at the end of the list, \
+            and on later bank syncs on new bookings; on stored ones only in exceptions, for \
+            example when the bank completes them later. With apply uncategorized it also \
             categorises (and tags) the matching bookings that have no category yet and \
             reports how many changed (changed_transactions); categories already set stay. \
             Check the pattern with list_transactions first and create a rule only when the \
@@ -325,6 +327,10 @@ fn set_splits_schema() -> Value {
                         "category_id": {
                             "type": ["integer", "null"],
                             "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
+                        },
+                        "tags": {
+                            "type": "array", "items": {"type": "string"},
+                            "description": "Replace this part's tags by existing names (requires allows_edits too). [] clears, omit to retain or inherit."
                         },
                         "note": {
                             "type": ["string", "null"],

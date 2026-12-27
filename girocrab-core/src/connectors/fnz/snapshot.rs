@@ -8,13 +8,14 @@ use std::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 
-use super::{field, invalid, is_currency_code, open_rows, overview};
+use super::{filled, is_currency_code, open_rows, overview};
 use crate::{
     connectors::{
         FetchResult, RemoteHolding, RemoteSecurityTransaction, RemoteTransaction, SyncSummary,
         store_fetch,
     },
     error::{CoreError, CoreResult},
+    i18n::tr,
     models::{Holding, SecurityDirection, SecurityTransaction},
     vault::Vault,
 };
@@ -22,50 +23,67 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-fn incomplete() -> CoreError {
-    invalid(
+#[track_caller]
+fn incomplete(check: &str) -> CoreError {
+    crate::depot_debug::check_failed("fnz", check);
+    CoreError::invalid(tr(
         "FNZ: Unvollständige Konten-, Bestands- oder Umsatzdaten. Es wurden keine Daten übernommen.",
-    )
+    ))
 }
 
+/// The debug log names the check and the line that asked for the value.
+#[track_caller]
+fn required<T>(value: Option<T>, check: &str) -> CoreResult<T> {
+    match value {
+        Some(value) => Ok(value),
+        None => Err(incomplete(check)),
+    }
+}
+
+#[track_caller]
 fn text<'a>(v: &'a Value, pointer: &str) -> CoreResult<&'a str> {
-    field(v, pointer).map_err(|_| incomplete())
+    required(filled(v, pointer), pointer)
 }
 
+#[track_caller]
 fn array<'a>(v: &'a Value, key: &str) -> CoreResult<&'a [Value]> {
-    v[key].as_array().map(Vec::as_slice).ok_or_else(incomplete)
+    required(v[key].as_array().map(Vec::as_slice), key)
 }
 
+#[track_caller]
 fn date(v: &Value, key: &str) -> CoreResult<String> {
     let s = text(v, key)?;
-    jiff::civil::Date::strptime("%Y-%m-%d", s).map_err(|_| incomplete())?;
+    required(jiff::civil::Date::strptime("%Y-%m-%d", s).ok(), key)?;
     Ok(s.into())
 }
 
+#[track_caller]
 fn currency(v: &Value) -> CoreResult<&str> {
     let s = text(v, "/currencyId/id")?;
     if !is_currency_code(s) {
-        return Err(incomplete());
+        return Err(incomplete("currency code"));
     }
     Ok(s)
 }
 
+#[track_caller]
 fn amount(v: &Value) -> CoreResult<i64> {
     if v["estimatedValueFlag"].as_bool() == Some(true) {
-        return Err(incomplete());
+        return Err(incomplete("estimated amount"));
     }
-    crate::money::json_number_to_cents(&v["value"]).map_err(|_| incomplete())
+    required(
+        crate::money::json_number_to_cents(&v["value"]).ok(),
+        "amount",
+    )
 }
 
+#[track_caller]
 fn decimal(v: &Value) -> CoreResult<f64> {
     let n = v
         .as_str()
         .and_then(|s| s.parse::<f64>().ok())
-        .or_else(|| v.as_f64())
-        .ok_or_else(incomplete)?;
-    (n.is_finite() && n.abs() < 1e12)
-        .then_some(n)
-        .ok_or_else(incomplete)
+        .or_else(|| v.as_f64());
+    required(n.filter(|n| n.is_finite() && n.abs() < 1e12), "number")
 }
 
 /// Cash bookings that are still only an order. Their ID changes once the bank
@@ -82,13 +100,15 @@ fn has_value(v: &Value) -> bool {
 
 /// Internal account ID from the overview; a missing one would make the
 /// per-booking account check compare null with null.
+#[track_caller]
 fn account_id(v: &Value) -> CoreResult<&Value> {
-    has_value(v).then_some(v).ok_or_else(incomplete)
+    required(has_value(v).then_some(v), "account id in the overview")
 }
 
+#[track_caller]
 fn identifier(v: &Value, prefix: &str) -> CoreResult<String> {
     if !has_value(v) {
-        return Err(incomplete());
+        return Err(incomplete("empty booking id"));
     }
     // serde_json's sorted object keys make this independent of JSON key order.
     Ok(format!(
@@ -115,7 +135,7 @@ fn holdings(
         || currency(&data["totalInventoryValueAccountCurrency"])? != account_currency
         || amount(&data["totalInventoryValueAccountCurrency"])? != balance
     {
-        return Err(incomplete());
+        return Err(incomplete("inventory account, currency or total"));
     }
     let mut result = Vec::new();
     let mut total = 0i64;
@@ -125,16 +145,16 @@ fn holdings(
             || item["pieces"]["estimatedValueFlag"].as_bool() == Some(true)
             || currency(&item["inventory"])? != account_currency
         {
-            return Err(incomplete());
+            return Err(incomplete("holding quantity or currency"));
         }
         let value = amount(&item["inventory"])?;
-        total = total.checked_add(value).ok_or_else(incomplete)?;
+        total = required(total.checked_add(value), "sum of the holdings")?;
         if quantity == 0.0 && value == 0 {
             continue;
         }
         let quote = &item["currentFundPrice"];
         if quote["estimatedValueFlag"].as_bool() == Some(true) {
-            return Err(incomplete());
+            return Err(incomplete("estimated price"));
         }
         let mut price = decimal(&quote["value"])?;
         if currency(quote)? != account_currency {
@@ -143,7 +163,7 @@ fn holdings(
             let fx = &item["currentExchangeRate"];
             let rate = decimal(&fx["value"])?;
             if rate <= 0.0 {
-                return Err(incomplete());
+                return Err(incomplete("exchange rate"));
             }
             let base = text(fx, "/baseCurrencyId")?;
             let target = text(fx, "/targetCurrencyId")?;
@@ -152,16 +172,16 @@ fn holdings(
             } else if base == currency(quote)? && target == account_currency {
                 price *= rate;
             } else {
-                return Err(incomplete());
+                return Err(incomplete("exchange rate currencies"));
             }
         }
         if !price.is_finite() || !(0.0..1e12).contains(&price) {
-            return Err(incomplete());
+            return Err(incomplete("price range"));
         }
         date(quote, "/fundPriceDate")?;
         let isin = text(item, "/fund/isin")?;
         if isin.len() != 12 || !isin.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(incomplete());
+            return Err(incomplete("isin"));
         }
         result.push(RemoteHolding {
             classification: Default::default(),
@@ -184,7 +204,7 @@ fn holdings(
         });
     }
     if total != balance {
-        return Err(incomplete());
+        return Err(incomplete("sum of the holdings against the total"));
     }
     Ok(result)
 }
@@ -194,14 +214,22 @@ fn cash_transactions(
     account_ref: &str,
     expected_id: &Value,
 ) -> CoreResult<Vec<RemoteTransaction>> {
-    if &detail["cashAccountId"] != expected_id {
-        return Err(incomplete());
+    let answered = &detail["cashAccountId"];
+    if answered != expected_id {
+        let shape = if crate::depot_debug::enabled() {
+            crate::depot_debug::shape(answered, 2)
+        } else {
+            String::new()
+        };
+        return Err(incomplete(&format!(
+            "cash account id of the answer: {shape}"
+        )));
     }
     array(detail, "transactions")?
         .iter()
         .map(|t| {
             if &t["cashAccountId"] != expected_id {
-                return Err(incomplete());
+                return Err(incomplete("cash account id of a booking"));
             }
             let id = &t["orderOrTransactionId"];
             let transaction_id = &id["transactionId"];
@@ -215,7 +243,7 @@ fn cash_transactions(
                 // einzelgegenbuchung can be an empty discriminator; keep it in
                 // the ID without requiring a nonempty value.
                 if !transaction_id["einzelgegenbuchung"].is_string() {
-                    return Err(incomplete());
+                    return Err(incomplete("einzelgegenbuchung"));
                 }
             }
             Ok(RemoteTransaction {
@@ -338,7 +366,7 @@ fn depot_transactions(
     for (key, historical) in [("transactions", false), ("historicalTransactions", true)] {
         for t in array(detail, key)? {
             if &t["depotId"] != expected_id {
-                return Err(incomplete());
+                return Err(incomplete("depot id of a booking"));
             }
             let id_key = if historical {
                 "migratedAabTransactionId"
@@ -354,7 +382,7 @@ fn depot_transactions(
                 // Only explicitly neutral events may lack an amount; a missing
                 // amount on a purchase/sale must not become a 0.00 booking.
                 if text(t, "/numberSign")? != "0" {
-                    return Err(incomplete());
+                    return Err(incomplete("missing payment amount"));
                 }
                 // Neutral tax/dividend/fee information has no cash amount in
                 // this overview. Retain it as a zero-value journal event.
@@ -417,11 +445,37 @@ fn depot_transactions(
     Ok(result)
 }
 
+/// Structure of the answer for the debug log: names and kinds of fields, no content.
+fn log_layouts(root: &Value) {
+    use crate::depot_debug::{layouts, rows};
+    let groups = || rows(&root["overview"]["ownerGroups"]);
+    layouts("fnz: owner groups", groups());
+    let lists = groups()
+        .filter_map(Value::as_object)
+        .flat_map(|g| g.values());
+    layouts("fnz: owners and accounts", lists.flat_map(rows));
+    let details = || rows(&root["details"]);
+    let inventories = details().map(|d| &d["inventory"]);
+    layouts("fnz: inventories", inventories.filter(|i| !i.is_null()));
+    let of = |key: &'static str| details().flat_map(move |d| rows(&d[key]));
+    layouts(
+        "fnz: holdings",
+        details().flat_map(|d| rows(&d["inventory"]["investmentDepotInventories"])),
+    );
+    layouts("fnz: bookings", of("transactions"));
+    layouts("fnz: historical bookings", of("historicalTransactions"));
+}
+
 pub(super) fn snapshot(json: &str) -> CoreResult<FetchResult> {
-    let root: Value = serde_json::from_str(json).map_err(|_| incomplete())?;
+    crate::depot_debug::outcome("fnz", parse(json))
+}
+
+fn parse(json: &str) -> CoreResult<FetchResult> {
+    let root: Value = serde_json::from_str(json).map_err(|_| incomplete("json"))?;
     if root["version"].as_u64() != Some(1) {
-        return Err(incomplete());
+        return Err(incomplete("version"));
     }
+    log_layouts(&root);
     let mut result = overview(&root["overview"])?;
     let mut expected = HashMap::new();
     for (_, kind, row) in open_rows(&root["overview"])? {
@@ -435,19 +489,20 @@ pub(super) fn snapshot(json: &str) -> CoreResult<FetchResult> {
     for d in array(&root, "details")? {
         let key = text(d, "/accountRef")?;
         if !expected.contains_key(key) || details.insert(key, d).is_some() {
-            return Err(incomplete());
+            return Err(incomplete("unknown or repeated account detail"));
         }
     }
     if details.len() != expected.len() {
-        return Err(incomplete());
+        return Err(incomplete("missing account detail"));
     }
     // The complete open-order list removes stored order rows missing from it
     // (`hold_prefix`): only when every cash account was read this round.
     let mut orders_complete = true;
     for account in &mut result.accounts {
-        let (kind, remote) = expected
-            .get(account.external_ref.as_str())
-            .ok_or_else(incomplete)?;
+        let (kind, remote) = required(
+            expected.get(account.external_ref.as_str()),
+            "account in the overview",
+        )?;
         let detail = details[account.external_ref.as_str()];
         match (*kind, text(detail, "/kind")?) {
             ("cashAccounts", "cash") => {
@@ -484,13 +539,13 @@ pub(super) fn snapshot(json: &str) -> CoreResult<FetchResult> {
                     orders_complete = false;
                 }
             }
-            _ => return Err(incomplete()),
+            _ => return Err(incomplete("kind of account detail")),
         }
     }
     let mut seen = HashSet::new();
     for t in &result.transactions {
         if !seen.insert((&t.account_ref, &t.external_id)) {
-            return Err(incomplete());
+            return Err(incomplete("repeated booking id"));
         }
     }
     if orders_complete {

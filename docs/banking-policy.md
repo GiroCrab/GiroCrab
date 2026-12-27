@@ -66,7 +66,7 @@ Daneben `banking-policy.json.sig`: Ed25519-Signatur über die **exakten Bytes**.
 
 | Feld | Bedeutung |
 |---|---|
-| `distribution` | `developer-id`, `mac-app-store`, `ios`, `linux`, `windows`. Bei den Apple-Builds der Info.plist-Schlüssel `GiroCrabDistribution`; Linux (`banking_policy.rs`) und Windows (`GiroCrabWindows/src/policy.rs`) tragen ihren Wert fest im Build. Unbekannte Werte werden ignoriert. |
+| `distribution` | `developer-id`, `mac-app-store`, `ios`, `linux`, `windows`, `android`. Bei den Apple-Builds der Info.plist-Schlüssel `GiroCrabDistribution`; Linux (`banking_policy.rs`) und Windows (`GiroCrabWindows/src/policy.rs`) tragen ihren Wert fest im Build, ebenso Android (`security/BankingPolicy.kt`). Unbekannte Werte werden ignoriert. |
 | `channels` | optional; `stable`, `beta`, `nightly`. Maßgeblich ist der Kanal des **laufenden Builds** (aus `CFBundleVersion`), nicht der gewählte Update-Kanal. Fehlt das Feld: alle Kanäle. |
 | `minimumVersion` | Ältere Builds (Vergleich wie Sparkle) sind gesperrt. Achtung: `0.7.2b1` < `0.7.2` – eine Mindestversion `0.7.2` sperrt auch die Betas von 0.7.2. |
 | `connectors` | optional; Connector-Schlüssel aus `ConnectorKind::as_str`. Eine ID trifft, wenn sie gleich ist oder der Schlüssel mit `<ID>:` beginnt: `fints` = alle FinTS-Banken, `fints:50050201` = nur 1822direkt, `enablebanking` = alle PSD2-Banken; weitere: `comdirect`, `paypal`, `traderepublic`, `bunq`, `scalable`, `amazon-orders`, `fnz`, `easybank`, `fin4u` (Alte Leipziger), `volkswagenbank`, `uberspace`, `kontist`, `schwaebischhall` (Schwäbisch Hall). Fehlt das Feld: alle Connectors. |
@@ -145,7 +145,9 @@ Commit lokal; dann als Pull Request einreichen. GitHub liefert die neue Datei
 nach spätestens etwa 5 Minuten aus. Jede Sperre ist so ein nachvollziehbarer
 Commit. Es verweigert eine
 `minimumVersion` über der neuesten veröffentlichten Version des Kanals (Schutz
-vor Selbstaussperrung), außer mit `--update-not-available`.
+vor Selbstaussperrung), außer mit `--update-not-available`. Für `linux`,
+`windows` und `android` kann das Skript die veröffentlichte Version nicht selbst
+abfragen; sie wird dort mit `--store-version` angegeben.
 
 **App Store:** Sperre sofort mit `--update-not-available` setzen → Fix mit
 Expedited Review einreichen → nach Freigabe `set` ohne die Option, Mindestversion

@@ -17,6 +17,7 @@ struct Identity {
     scope: String,
     current: String,
     has_login: bool,
+    label_only: bool,
     login_ms: i64,
     live: bool,
     origins: BTreeSet<String>,
@@ -44,6 +45,7 @@ fn read(conn: &Connection, schema: &str) -> CoreResult<Vec<Identity>> {
             id: row.get(0)?,
             key,
             has_login: current != scope,
+            label_only: connector == "dab" && !crate::demo::is_magic_demo_login(&login),
             current,
             scope,
             login_ms: row.get(5)?,
@@ -181,7 +183,7 @@ fn fold_shared_origins(
 /// Translate every incoming account reference to the surviving local connection.
 pub(super) fn fold_merged_logins(conn: &Connection, map: &mut HashMap<i64, i64>) -> CoreResult<()> {
     let mut rows = read(conn, "main")?;
-    rows.retain(|r| r.live && r.has_login);
+    rows.retain(|r| r.live && r.has_login && !r.label_only);
     rows.sort_by(|a, b| {
         (Reverse(a.login_ms), &a.key, a.id).cmp(&(Reverse(b.login_ms), &b.key, b.id))
     });
@@ -252,7 +254,9 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         by_login.entry(&row.current).or_default().push(j);
     }
     for (row, pair) in peer.iter().zip(&mut pairs) {
-        if pair.is_some() {
+        // DAB's display label and legacy label-derived key cannot prove
+        // bank identity. Only the shared creation origins above can match it.
+        if pair.is_some() || row.label_only {
             continue;
         }
         let Some(candidates) = by_login.get(&row.current) else {
@@ -261,6 +265,7 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         if let Some(&j) = candidates.iter().find(|&&j| {
             let other = &local[j];
             !claimed.contains(&j)
+                && !other.label_only
                 && other.scope == row.scope
                 && ((row.has_login && row.live && other.live) || row.key == other.key)
         }) {
@@ -364,4 +369,59 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::Vault;
+
+    fn identity(id: i64, current: &str, live: bool, login_ms: i64, origins: &[&str]) -> Identity {
+        Identity {
+            id,
+            key: "fints:12345678".into(),
+            scope: "fints:12345678".into(),
+            current: current.into(),
+            has_login: true,
+            label_only: false,
+            login_ms,
+            live,
+            origins: origins.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// Another device knows two rows as one access, but here they still have different user
+    /// names: the PIN, key file and TAN medium of the one must not reach the other.
+    #[test]
+    fn another_users_secrets_do_not_reach_the_kept_login() {
+        let p = crate::test_support::thread_temp_path("fold-other-user.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
+        v.db()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES
+               (1, 'fints:12345678', 'Bank', 'max'), (2, 'fints:12345678', 'Bank', 'erika');",
+            )
+            .unwrap();
+        v.set_connection_pin(2, Some("erikas-pin".into())).unwrap();
+        for (key, value) in [
+            ("fints.rah10.private.2", "erikas-key"),
+            ("fints.tan_medium.2", "Erikas Telefon"),
+        ] {
+            v.set_setting(key.into(), value.into()).unwrap();
+        }
+        let local = vec![
+            identity(1, "max", true, 10, &["a"]),
+            identity(2, "erika", true, 0, &["b"]),
+        ];
+        let peer = vec![identity(99, "max", true, 0, &["a", "b"])];
+        assert!(fold_shared_origins(&v.db().unwrap(), &local, &peer).unwrap());
+        for part in ["pin.conn", "fints.rah10.private", "fints.tan_medium"] {
+            for id in [1, 2] {
+                let key = format!("{part}.{id}");
+                assert_eq!(v.get_setting(key.clone()).unwrap(), None, "{key}");
+            }
+        }
+        let _ = std::fs::remove_file(p);
+    }
 }
