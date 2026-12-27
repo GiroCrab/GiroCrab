@@ -708,6 +708,34 @@ async fn a_mailbox_error_in_the_weekly_fetch_costs_no_account() {
 }
 
 #[tokio::test]
+async fn a_refused_document_does_not_stop_the_other_accounts_of_the_week() {
+    let list = recent("a", DEPOT_A, 1) + &recent("b", DEPOT_B, 1);
+    let (url, asked) = bank(
+        vec![list],
+        Box::new(|_, id| {
+            Some(if id == "a-0" {
+                refused("9160")
+            } else {
+                document(id)
+            })
+        }),
+    );
+    let (mut c, ctx) = weekly(&url, None);
+    let r = c.fetch(&ctx).await.unwrap();
+    assert_eq!(
+        r.statements_fetched,
+        [GIRO, DEPOT_B],
+        "the refused one stays due"
+    );
+    assert_eq!(asked.lock().unwrap().documents(), ["a-0", "b-0"]);
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        r.documents[0].source_url,
+        "fints:hkkaa:12030000:500000002:b-0"
+    );
+}
+
+#[tokio::test]
 async fn the_weekly_fetch_never_turns_to_hkekp() {
     // nothing for the cash account, or the list refused
     for (pages, fetched) in [(vec![recent("j", JOINT, 1)], 3), (vec![], 0)] {

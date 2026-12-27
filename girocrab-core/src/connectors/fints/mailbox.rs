@@ -384,8 +384,11 @@ impl FinTsConnector {
                     }
                     Err(e) => {
                         let code = error_code(&e);
-                        log(&format!("mailbox: auto fetch stopped code={code}"));
-                        stopped = true;
+                        // a refused document says nothing about the next account, a refused list does
+                        stopped = self.mailbox.is_none() || !refused_only(&e);
+                        log(&format!(
+                            "mailbox: auto fetch code={code} stopped={stopped}"
+                        ));
                     }
                 }
             }
@@ -442,11 +445,10 @@ impl FinTsConnector {
                 if auto || !refused_only(&e) {
                     return Err(e);
                 }
-                let Some(Ok(documents)) = self.statements_instead(ctx, account, wanted).await
-                else {
+                let Some(statements) = self.statements_instead(ctx, account, wanted).await else {
                     return Err(e);
                 };
-                out.documents = documents;
+                out.documents = statements?;
                 out.warnings.push(trf(
                     "Das Postfach der Bank ließ sich nicht abrufen, nur neue Kontoauszüge wurden abgefragt ({0}).",
                     &[&e],
@@ -466,7 +468,8 @@ impl FinTsConnector {
                 }
             }
         }
-        let source = |e: &Entry| format!("{SOURCE_PREFIX}{wanted}:{}", e.id);
+        // with the bank code: a depot number alone may exist at two banks
+        let source = |e: &Entry| format!("{SOURCE_PREFIX}{}:{wanted}:{}", acc.blz, e.id);
         let is_pdf = |e: &Entry| e.formats.is_empty() || e.formats.iter().any(|f| f == "4");
         let total = own.len();
         let not_pdf = own.iter().filter(|e| !is_pdf(e)).count();
