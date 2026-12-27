@@ -35,8 +35,10 @@ final class CreditorReloadTests: XCTestCase {
 
     func testAnOlderReloadThatEndsLaterKeepsTheNewerList() async {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let before = model.mandatesLoad
         let older = Task { await model.reloadMandates() }
-        await Task.yield() // let it start
+        for _ in 0..<10_000 where model.mandatesLoad == before { await Task.yield() }
+        XCTAssertEqual(model.mandatesLoad, before + 1, "the older reload has its number")
         // what a newer reload leaves behind when it ends first
         model.mandatesLoad += 1
         model.mandatesShown = model.mandatesLoad
