@@ -131,7 +131,7 @@ struct TagFilterPopover: View {
                         .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
                         .frame(width: 8, height: 8)
                         .frame(width: 16 * textScale)
-                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 1).truncationMode(.tail).sensitive(.tagNames)
+                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 2).truncationMode(.tail).sensitive(.tagNames)
                 } toggle: {
                     model.toggleTagFilter(tag.id)
                 }
@@ -188,6 +188,7 @@ struct TagFilterPopover: View {
                 Text("Zusätzlich: \(extra)")
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
+                    .multilineTextAlignment(stacksFigures ? .leading : .trailing)
                     .fixedSize(horizontal: false, vertical: true)
                     .sensitive(.amounts)
             }
