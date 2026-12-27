@@ -791,6 +791,7 @@ struct ConnectionEditSheet: View {
                 } header: { Text("Status").appSectionHeader() }
             }
             .formStyle(.grouped)
+            .disabled(savingSelection || selection.saving)
             Divider()
             ViewThatFits(in: .horizontal) {
                 // HIG: the default button (Return) is the rightmost one.
@@ -803,6 +804,7 @@ struct ConnectionEditSheet: View {
             .padding(14)
         }
         .macFrame(minWidth: 560, minHeight: 640)
+        .interactiveDismissDisabled(savingSelection || selection.saving)
         .onAppear(perform: load)
         .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
@@ -1004,6 +1006,7 @@ struct ConnectionEditSheet: View {
     @ViewBuilder private var removeBtn: some View {
         #if !os(macOS)
         Button("Bankzugang entfernen …", role: .destructive) { confirmRemove = connection }
+            .disabled(savingSelection || selection.saving)
         #endif
     }
     /// Icon only: "Speichern & abrufen".
