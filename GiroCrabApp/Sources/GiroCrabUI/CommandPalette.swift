@@ -8,6 +8,7 @@ struct CommandPaletteView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     #endif
     @State private var query = ""
     @State private var index = 0
@@ -31,6 +32,21 @@ struct CommandPaletteView: View {
     }
 
     #if os(macOS)
+    /// „Ansicht anpassen“ and one entry per option of its directory (`ViewOption`).
+    static func customizeItems(_ model: AppModel, open: @escaping () -> Void) -> [Item] {
+        let window = String(localized: "Ansicht anpassen")
+        func item(_ title: String, _ subtitle: String, _ tab: ViewTab) -> Item {
+            Item(title: title, subtitle: subtitle, symbol: "slider.horizontal.3") {
+                model.viewTab = tab
+                open()
+            }
+        }
+        return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
+            + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
+               item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
+            + ViewOption.all.map { item($0.name, "\(window) › \($0.tab.title)", $0.tab) }
+    }
+
     /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
     static func uncategorizedItem(_ model: AppModel) -> Item {
         Item(title: model.uncategorizedLabel, subtitle: String(localized: "Kategorien"), symbol: "questionmark.folder", hides: .labels) {
@@ -98,6 +114,9 @@ struct CommandPaletteView: View {
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: "\(action) · ⌘,", symbol: "gearshape") { openSettings() })
         #else
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: action, symbol: "gearshape") { model.showSettings = true })
+        #endif
+        #if os(macOS)
+        out += Self.customizeItems(model) { openWindow(id: ViewCustomizeWindow.id) }
         #endif
         out.append(Item(title: String(localized: "Alle Konten"), subtitle: String(localized: "Konten"), symbol: "square.grid.2x2") { model.interactiveSidebarSelection = .allAccounts })
         out.append(Item(title: String(localized: "Neue Umsätze"), subtitle: String(localized: "Konten"), symbol: "tray.full") { model.interactiveSidebarSelection = .newBookings })

@@ -4361,6 +4361,39 @@
         }
       }
     },
+    "Abschnitte der Infospalte ordnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrange inspector sections"
+          }
+        }
+      }
+    },
+    "Abschnitte ordnen und ausblenden geht direkt in der ausführlichen Infospalte einer Buchung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrange and hide sections directly in the detailed inspector of a transaction."
+          }
+        }
+      }
+    },
+    "Abschnitte ordnen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrange Sections…"
+          }
+        }
+      }
+    },
     "Abweichend übernommen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5567,6 +5600,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Export All Rules …"
+          }
+        }
+      }
+    },
+    "Alle Reiter zurücksetzen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset All Tabs"
           }
         }
       }
@@ -6865,6 +6909,39 @@
         }
       }
     },
+    "Ansicht anpassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize View"
+          }
+        }
+      }
+    },
+    "Ansicht anpassen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize View…"
+          }
+        }
+      }
+    },
+    "Ansicht auf Standard zurücksetzen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset the view to its defaults?"
+          }
+        }
+      }
+    },
     "Ansicht wählen (⌘1, ⌘2, ⌘3)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7399,6 +7476,17 @@
         }
       }
     },
+    "Auf Standard zurücksetzen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset to Default…"
+          }
+        }
+      }
+    },
     "Auf die Schnittstelle der Bank umstellen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7439,6 +7527,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A different application was chosen on this and on another device. This device keeps its own until you save it again in the bank login: %@"
+          }
+        }
+      }
+    },
+    "Auf dieser Seite wirkt davon nur „Diagramm“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this page only “Chart” has an effect."
+          }
+        }
+      }
+    },
+    "Auf dieser Seite wirkt davon nur „Infospalte anzeigen“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On this page only “Show inspector” has an effect."
           }
         }
       }
@@ -8315,6 +8425,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save selection"
+          }
+        }
+      }
+    },
+    "Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selection, filters, archived accounts, and data stay as they are."
           }
         }
       }
@@ -11807,6 +11928,17 @@
         }
       }
     },
+    "Buchungsliste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaction list"
+          }
+        }
+      }
+    },
     "Buchungstext" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11847,6 +11979,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Add budget"
+          }
+        }
+      }
+    },
+    "Budgets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Budgets"
           }
         }
       }
@@ -14432,6 +14575,17 @@
         }
       }
     },
+    "Dichte der Seitenleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sidebar density"
+          }
+        }
+      }
+    },
     "Die Advanzia-API hat den Abruf abgelehnt. Bitte erneut anmelden oder den Abruf wiederholen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14984,6 +15138,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The merchant list could not be loaded"
+          }
+        }
+      }
+    },
+    "Die Infospalte gehört zu den Buchungslisten und fehlt auf dieser Seite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The inspector belongs to the transaction lists and is not on this page."
           }
         }
       }
@@ -20660,6 +20825,17 @@
         }
       }
     },
+    "Für ein einzelnes Konto steht „Kategorie ausblenden“ im Kontextmenü des Kontos." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For a single account, “Hide category” is in the account's context menu."
+          }
+        }
+      }
+    },
     "Für mehr als 90 Tage verlangen viele Banken eine TAN." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24317,6 +24493,17 @@
         }
       }
     },
+    "In der Liste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the list"
+          }
+        }
+      }
+    },
     "In der Liste: C kategorisieren · R Regel erstellen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24555,6 +24742,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Information about %@"
+          }
+        }
+      }
+    },
+    "Infospalte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inspector"
+          }
+        }
+      }
+    },
+    "Infospalte anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show inspector"
           }
         }
       }
@@ -25160,6 +25369,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Remove Category"
+          }
+        }
+      }
+    },
+    "Kategorie in Buchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Category in transactions"
           }
         }
       }
@@ -27981,6 +28201,17 @@
         }
       }
     },
+    "Kopfleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Booking header"
+          }
+        }
+      }
+    },
     "Kopfleiste anpassen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29733,6 +29964,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "More on the Web"
+          }
+        }
+      }
+    },
+    "Mehrere Buchungen sind ausgewählt. Zum Ordnen der Abschnitte eine einzelne Buchung auswählen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Several transactions are selected. Select a single transaction to arrange the sections."
           }
         }
       }
@@ -33713,6 +33955,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Only Uncategorized Transactions"
+          }
+        }
+      }
+    },
+    "Nur „%@“ zurücksetzen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset “%@” Only"
           }
         }
       }
@@ -39887,6 +40140,17 @@
         }
       }
     },
+    "Symbolleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toolbar"
+          }
+        }
+      }
+    },
     "Symbolleiste anpassen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39898,13 +40162,13 @@
         }
       }
     },
-    "Symbolleiste anpassen …" : {
+    "Symbolleiste anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Customize Toolbar…"
+            "value" : "Show toolbar"
           }
         }
       }
@@ -44907,6 +45171,28 @@
         }
       }
     },
+    "Wirkt bei Konten und Buchungslisten, nicht auf dieser Seite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Works for accounts and transaction lists, not on this page."
+          }
+        }
+      }
+    },
+    "Wirkt in Buchungslisten, nicht auf dieser Seite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Works in transaction lists, not on this page."
+          }
+        }
+      }
+    },
     "Wochen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48291,6 +48577,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Through Enable Banking (PSD2): %@ – Enable Banking is set up at the first consent"
+          }
+        }
+      }
+    },
+    "Über der Liste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Above the list"
           }
         }
       }

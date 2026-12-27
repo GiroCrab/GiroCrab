@@ -135,8 +135,6 @@ struct ToolbarLayout: Codable, Equatable {
 
     func isShown(_ item: Item) -> Bool { entries.contains { $0.item == item && $0.shown } }
 
-    var hasStandardArrangement: Bool { entries == Self.standard.entries }
-
     /// One-time takeover: when GiroCrab has no layout of its own yet, converts AppKit's saved layout of the former
     /// customizable toolbar (`TB Item Identifiers`, and `TB Is Shown` = 0 for a hidden toolbar) and deletes it
     /// (that saved layout is what crashes SwiftUI at launch, #2010).
@@ -187,8 +185,6 @@ final class ToolbarLayoutStore {
     var layout: ToolbarLayout {
         didSet { layout.save(to: defaults) }
     }
-    /// The dialog „Symbolleiste anpassen“ is open (Ansicht menu, `--demo-sheet toolbar`).
-    var isCustomizing = false
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -196,10 +192,9 @@ final class ToolbarLayoutStore {
         layout = ToolbarLayout.load(from: defaults)
     }
 
-    /// An edit from the dialog: takes the entry order and visibility, keeps whether the toolbar is shown.
-    func arrange(_ arrangement: ToolbarLayout) {
-        var new = arrangement
-        new.toolbarShown = layout.toolbarShown
-        layout = new
+    /// The stored layout is another one now (`AppModel.restoreViewStandard`).
+    func reload() {
+        let stored = ToolbarLayout.load(from: defaults)
+        if stored != layout { layout = stored }
     }
 }

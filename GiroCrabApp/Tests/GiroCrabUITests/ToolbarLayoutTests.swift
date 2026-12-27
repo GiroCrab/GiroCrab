@@ -80,7 +80,7 @@ final class ToolbarLayoutTests: XCTestCase {
         defaults.set(["TB Is Shown": false], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
         let layout = ToolbarLayout.load(from: defaults)
-        XCTAssertTrue(layout.hasStandardArrangement)
+        XCTAssertEqual(layout.entries, ToolbarLayout.standard.entries)
         XCTAssertFalse(layout.toolbarShown)
     }
 
@@ -120,16 +120,17 @@ final class ToolbarLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testResetPersistsButKeepsToolbarVisibility() {
+    func testResetPersistsAndShowsTheToolbar() {
         let store = ToolbarLayoutStore(defaults: defaults)
         store.layout.toolbarShown = false
         store.layout.entries.swapAt(0, 1)
-        XCTAssertFalse(ToolbarLayoutStore(defaults: defaults).layout.hasStandardArrangement)
+        XCTAssertNotEqual(ToolbarLayoutStore(defaults: defaults).layout.entries, ToolbarLayout.standard.entries)
 
-        store.arrange(.standard)
+        ViewOption.restore(.toolbar, in: defaults)
+        store.reload()
         let reopened = ToolbarLayoutStore(defaults: defaults).layout
-        XCTAssertTrue(reopened.hasStandardArrangement)
-        XCTAssertFalse(reopened.toolbarShown)
+        XCTAssertEqual(reopened.entries, ToolbarLayout.standard.entries)
+        XCTAssertTrue(reopened.toolbarShown)
     }
 
     func testFiltersStayCenteredAsBothSpacesGrow() {

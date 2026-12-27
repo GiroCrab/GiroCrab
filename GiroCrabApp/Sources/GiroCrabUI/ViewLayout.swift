@@ -108,7 +108,7 @@ enum ViewLayout {
         (!compact && !chartCollapsed, !compact, statistics && !compact)
     }
 
-    /// Budgets show until switched off (Ansicht › Budgets anzeigen).
+    /// Budgets show until switched off („Budgets anzeigen“).
     static func showsBudgets(_ defaults: UserDefaults = AppDefaults.store) -> Bool {
         defaults.object(forKey: budgetsKey) as? Bool ?? true
     }

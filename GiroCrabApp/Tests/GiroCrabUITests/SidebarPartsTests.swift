@@ -166,8 +166,8 @@ final class SidebarPartsTests: XCTestCase {
     }
 }
 
-private extension NSView {
-    var firstTable: NSTableView? {
+extension NSView {
+    fileprivate var firstTable: NSTableView? {
         (self as? NSTableView) ?? subviews.lazy.compactMap(\.firstTable).first
     }
 
@@ -187,7 +187,7 @@ private extension NSView {
         return nil
     }
 
-    func menuTitles(at point: NSPoint, in window: NSWindow) -> [String] {
+    fileprivate func menuTitles(at point: NSPoint, in window: NSWindow) -> [String] {
         contextMenu(at: point, in: window)?.items.map(\.title) ?? []
     }
 }

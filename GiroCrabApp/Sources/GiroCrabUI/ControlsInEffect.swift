@@ -1,8 +1,8 @@
 #if os(macOS)
 import Foundation
 
-/// Nothing works unseen: a filter or switch hidden with „Symbolleiste anpassen“ or „Kopfleiste anpassen“ shows
-/// for as long as it has an effect and leaves again afterwards. With every control switched on this changes nothing.
+/// Nothing works unseen: a filter or switch hidden with „Ansicht anpassen“ shows for as long as it has an effect
+/// and leaves again afterwards. With every control switched on this changes nothing.
 /// Rules: docs/SYMBOLLEISTE_UI.md.
 extension AppModel {
     /// `analytics`: the account's cashflow and budgets are open.

@@ -1,0 +1,146 @@
+#if os(macOS)
+import SwiftUI
+
+/// The tabs of „Ansicht anpassen“, by the area they change.
+enum ViewTab: String, CaseIterable, Identifiable {
+    case sidebar, toolbar, header, list, inspector
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sidebar: String(localized: "Seitenleiste")
+        case .toolbar: String(localized: "Symbolleiste")
+        case .header: String(localized: "Kopfleiste")
+        case .list: String(localized: "Buchungsliste")
+        case .inspector: String(localized: "Infospalte")
+        }
+    }
+}
+
+/// The directory of what „Ansicht anpassen“ changes: one entry per stored value. The window with its pale tabs and its
+/// reset, and ⌘K all read it. The screens go on reading their value where they need it; `ViewOptionTests` compares their
+/// defaults with the ones here. Colours, text size and logos do not belong here. Rules: docs/ANSICHTEN_UI.md.
+struct ViewOption: Identifiable {
+    /// The pages an option changes something on.
+    enum Pages { case all, bookings, diagram, inspector }
+
+    let key: String
+    let tab: ViewTab
+    let pages: Pages
+    let name: String
+    /// What the reset stores; nil: no value, the screen decides.
+    let standard: Any?
+    /// The stored switch means the opposite of its name.
+    let isInverted: Bool
+
+    var id: String { key }
+
+    private init(_ key: String, _ tab: ViewTab, _ pages: Pages, _ name: String, _ standard: Any?, inverted: Bool = false) {
+        self.key = key
+        self.tab = tab
+        self.pages = pages
+        self.name = name
+        self.standard = standard
+        isInverted = inverted
+    }
+
+    static subscript(key: String) -> ViewOption {
+        guard let option = all.first(where: { $0.key == key }) else { preconditionFailure("not in the directory: \(key)") }
+        return option
+    }
+
+    static let all: [ViewOption] = [
+        .init(SidebarPart.hiddenKey, .sidebar, .all, String(localized: "In der Seitenleiste anzeigen"), [String]()),
+        .init(AccountSidebarMode.defaultsKey, .sidebar, .all, String(localized: "Konten anzeigen"), nil),
+        .init(SidebarDensity.defaultsKey, .sidebar, .all, String(localized: "Dichte der Seitenleiste"),
+              SidebarDensity.defaultValue.rawValue),
+
+        .init(ToolbarLayout.defaultsKey, .toolbar, .all, String(localized: "Symbolleiste anpassen"),
+              try? JSONEncoder().encode(ToolbarLayout.standard)),
+
+        .init(BookingHeaderLayoutStore.defaultsKey, .header, .bookings, String(localized: "Kopfleiste anpassen"),
+              try? JSONEncoder().encode(BookingHeaderLayout())),
+        .init(ViewLayout.headerBankNameKey, .header, .bookings, String(localized: "Bankname"), true),
+        .init(ViewLayout.headerAccountIdentifierKey, .header, .bookings, String(localized: "IBAN / Kontonummer"), true),
+        .init(ViewLayout.headerAccountHolderKey, .header, .bookings, String(localized: "Kontoinhaber"), true),
+        .init(ViewLayout.lastFetchKey, .header, .bookings, String(localized: "Letzten Abruf anzeigen"), false),
+        .init(ViewLayout.headerAccountNoteKey, .header, .bookings, String(localized: "Kontonotiz"), true),
+        .init(ViewLayout.headerCardAvailabilityKey, .header, .bookings, String(localized: "Verfügbarer Kartenbetrag"), true),
+        .init(ViewLayout.headerCardAvailabilityPlacementKey, .header, .bookings, String(localized: "Position des Kartenbetrags"),
+              CardAvailabilityPlacement.trailing.rawValue),
+
+        .init(ViewLayout.compactHeaderKey, .list, .diagram, String(localized: "Diagramm anzeigen"), false, inverted: true),
+        .init(ViewLayout.statisticsKey, .list, .bookings, String(localized: "Auswertungen anzeigen"), true),
+        .init(ViewLayout.budgetsKey, .list, .bookings, String(localized: "Budgets anzeigen"), true),
+        .init(BookingDensity.defaultsKey, .list, .bookings, String(localized: "Buchungsdichte"), BookingDensity.standard.rawValue),
+        .init(ViewLayout.categoryChipsKey, .list, .bookings, String(localized: "Kategorie in Buchungen anzeigen"), true),
+        .init(ViewLayout.runningBalanceKey, .list, .bookings, String(localized: "Saldo anzeigen"), false),
+
+        .init(ViewLayout.inspectorKey, .inspector, .inspector, String(localized: "Infospalte anzeigen"), true),
+        // as a new installation starts; `InspectorDetail.migrate` stores „Erweitert“ for whoever has data already
+        .init(InspectorDetail.defaultsKey, .inspector, .bookings, String(localized: "Detailgrad"), InspectorDetail.simple.rawValue),
+        .init(InspectorLayout.defaultsKey, .inspector, .bookings, String(localized: "Abschnitte der Infospalte ordnen"), ""),
+    ]
+
+    /// „Auf Standard zurücksetzen …“: one tab or (nil) all. Only what differs, every write re-renders the views that read the key.
+    static func restore(_ tab: ViewTab? = nil, in defaults: UserDefaults = AppDefaults.store) {
+        for option in all where tab == nil || option.tab == tab {
+            if option.standard as? NSObject == defaults.object(forKey: option.key) as? NSObject { continue }
+            if let standard = option.standard { defaults.set(standard, forKey: option.key) }
+            else { defaults.removeObject(forKey: option.key) }
+        }
+    }
+}
+
+extension AppModel {
+    /// „Auf Standard zurücksetzen …“: one tab of „Ansicht anpassen“ or (nil) all. Selection and filters stay.
+    func restoreViewStandard(_ tab: ViewTab? = nil) {
+        withTransaction(Transaction(animation: nil)) {
+            ViewOption.restore(tab)
+            // held in memory; assigned only when they differ, because each assignment writes
+            let hidden = SidebarPart.loadHidden(), accounts = AccountSidebarMode.loadChoice()
+            if hidden != hiddenSidebarParts { hiddenSidebarParts = hidden }
+            if accounts != accountViewChoice { accountViewChoice = accounts }
+            ToolbarLayoutStore.shared.reload()
+            BookingHeaderLayoutStore.shared.reload()
+        }
+    }
+
+    /// Where „Ansicht anpassen“ opens without a tab named.
+    var tabForOpenPage: ViewTab { shows(.bookings) ? .list : .sidebar }
+
+    /// Whether the open page shows something of these options.
+    func shows(_ pages: ViewOption.Pages) -> Bool {
+        switch pages {
+        case .all: true
+        case .bookings: mainColumn == .bookings && presentation == .bookings
+        case .diagram: hasDiagram
+        case .inspector: showsBookingInspector
+        }
+    }
+
+    /// The inspector shows one booking, not the summary of several: its sections can be arranged.
+    var canArrangeInspector: Bool { shows(.bookings) && selectedBooking != nil && !isMultiSelection }
+
+    /// A tab without any effect on the open page is pale.
+    func affects(_ tab: ViewTab) -> Bool {
+        ViewOption.all.contains { $0.tab == tab && shows($0.pages) }
+    }
+
+    /// What the tab says about the open page; nil where all of it works.
+    func note(for tab: ViewTab) -> String? {
+        if shows(.bookings) { return nil }
+        switch tab {
+        case .sidebar, .toolbar: return nil
+        case .header: return String(localized: "Wirkt bei Konten und Buchungslisten, nicht auf dieser Seite.")
+        case .list:
+            return shows(.diagram) ? String(localized: "Auf dieser Seite wirkt davon nur „Diagramm“.")
+                : String(localized: "Wirkt in Buchungslisten, nicht auf dieser Seite.")
+        case .inspector:
+            return shows(.inspector) ? String(localized: "Auf dieser Seite wirkt davon nur „Infospalte anzeigen“.")
+                : String(localized: "Die Infospalte gehört zu den Buchungslisten und fehlt auf dieser Seite.")
+        }
+    }
+}
+#endif

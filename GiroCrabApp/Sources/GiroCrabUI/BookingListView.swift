@@ -2896,6 +2896,7 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
 
 /// Keep the sidebar switch in front of the scrollable controls.
 struct MacWindowToolbar: View {
+    @Environment(AppModel.self) private var model
     @Binding var columns: NavigationSplitViewVisibility
     let geometry: MacToolbarGeometry
     @State private var buttonWidth: CGFloat = 30
@@ -2910,6 +2911,7 @@ struct MacWindowToolbar: View {
             if layout.toolbarShown { MacMainToolbar(layout: layout) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu { CustomizeViewButton(model: model, tab: .toolbar) }
     }
 
     private var sidebarButton: some View {
