@@ -201,9 +201,11 @@ jobs:
       - name: JVM unit tests
         id: jvm
         working-directory: GiroCrabAndroid
-        run: gradle :app:testDebugUnitTest --rerun --console=plain --stacktrace
+        # Gradle also succeeds when it finds no test at all: require at least one result.
+        run: |
+          gradle :app:testDebugUnitTest --rerun --console=plain --stacktrace
+          grep -rq '<testcase ' app/build/test-results/testDebugUnitTest || { echo "::error::no JVM unit test ran"; exit 1; }
 
-      # No files means that no test ran (Gradle still reports success then): fail.
       - name: Upload JVM unit test reports
         if: ${{ always() && steps.jvm.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
