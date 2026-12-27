@@ -5957,15 +5957,16 @@ async fn a_debit_cancelled_during_its_app_approval_is_remembered_as_unclear() {
     ] {
         assert_eq!(
             refused_debit(answer, false).await,
-            (false, false, Some(day.clone()))
+            (false, false, Some(day.clone()), false)
         );
     }
 }
 
 /// A direct debit handed to the mock bank over a whole session, then cancelled; `answer` is its reply to the order.
 /// `full`: the vault cannot store the marker. Returns whether a refusal the caller hears warns of
-/// an accepted order and of the missing marker, and the due date the mandate remembers as unclear.
-async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>) {
+/// an accepted order and of the missing marker, the due date the mandate remembers as unclear, and
+/// whether the cancel says that nothing was sent.
+async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>, bool) {
     use crate::connectors::TransferStep;
     use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
     let (url, seen) = mock_bank(vec![
@@ -5992,7 +5993,7 @@ async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<
     let bank = Box::new(FinTsConnector::new("50010517"));
     let session = session_with(&v, "M-1", &day(10), bank, ctx);
     let step = session.start().await;
-    session.cancel().await;
+    let cancelled = session.cancel().await == crate::connectors::CancelOutcome::Cancelled;
     let sent = seen.lock().unwrap().clone();
     assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
     // after the order only the end of the dialog, no question about its state
@@ -6007,7 +6008,7 @@ async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<
         Ok(TransferStep::StillWaiting { .. }) if answer.contains("+3956::") => (false, false),
         _ => panic!("neither refused nor waiting for the approval"),
     };
-    (warns.0, warns.1, unclear(&v, "M-1"))
+    (warns.0, warns.1, unclear(&v, "M-1"), cancelled)
 }
 
 #[tokio::test]
@@ -6016,7 +6017,13 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
     let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
     // the caller still hears a refusal (the run keeps its files)
-    assert_eq!(refused_debit(open, false).await, (true, false, Some(day)));
-    assert_eq!(refused_debit(open, true).await, (true, true, None));
-    assert_eq!(refused_debit(plain, false).await, (false, false, None));
+    assert_eq!(
+        refused_debit(open, false).await,
+        (true, false, Some(day), false)
+    );
+    assert_eq!(refused_debit(open, true).await, (true, true, None, false));
+    assert_eq!(
+        refused_debit(plain, false).await,
+        (false, false, None, true)
+    );
 }
