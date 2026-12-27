@@ -29,6 +29,8 @@ struct Bank {
     stop: Stop,
     /// Pressed while the fetch waits for the bank's answer.
     during_fetch: Press,
+    /// Pressed while the login waits for the bank's answer.
+    during_login: Press,
     /// Pressed just as the login's answer arrives, before the app asks for the TAN.
     after_login: Press,
     fetching: AtomicBool,
@@ -86,6 +88,10 @@ fn summary() -> SyncSummary {
 impl AsyncSession for Bank {
     async fn start(&self) -> Result<SyncStep, CoreError> {
         self.note("login");
+        if self.during_login != Press::Nothing {
+            self.press(self.during_login);
+            tokio::task::yield_now().await;
+        }
         self.press(self.after_login);
         Ok(SyncStep::StillWaiting {
             challenge: challenge(),
@@ -234,6 +240,35 @@ fn an_answer_that_arrives_with_the_stop_asks_nothing_more() {
     assert_eq!(shown, ["pin"]);
     // still in the login: cancel only ends the dialog
     assert_eq!(log, ["login", "cancel"]);
+}
+
+#[test]
+fn an_interrupted_login_sends_nothing_more() {
+    for press in [Press::Cancel, Press::Lock] {
+        let bank = Bank {
+            during_login: press,
+            ..Bank::default()
+        };
+        let (result, log, shown) = fetch(ConnectorKind::FinTsGeneric, bank);
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(shown, ["pin"]);
+        // ending the dialog would be another request
+        assert_eq!(log, ["login"]);
+    }
+}
+
+#[test]
+fn the_lock_reaches_every_run_still_going() {
+    let mut runs = Runs::default();
+    assert!(!runs.cancel());
+    let (first, second) = (runs.add(), runs.add());
+    assert!(runs.cancel());
+    assert!(first.stopped() && second.stopped());
+    // the second ends on its own: the first stays reachable
+    runs.done(&second);
+    assert_eq!(runs.lock(), 1);
+    assert!(first.locked());
+    assert!(!second.locked());
 }
 
 #[test]

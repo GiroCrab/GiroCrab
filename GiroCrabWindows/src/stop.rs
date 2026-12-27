@@ -71,6 +71,38 @@ impl Stop {
     }
 }
 
+/// The manual syncs still running, for "Abbrechen" and the lock. Usually one; a second can start
+/// while the first still ends, after a switch to another vault.
+#[derive(Default)]
+pub struct Runs(Vec<Stop>);
+
+impl Runs {
+    /// The stop signal of a new run.
+    pub fn add(&mut self) -> Stop {
+        let run = Stop::default();
+        self.0.push(run.clone());
+        run
+    }
+
+    /// `run` ended by itself; the others stay reachable.
+    pub fn done(&mut self, run: &Stop) {
+        self.0.retain(|r| !Arc::ptr_eq(&r.0, &run.0));
+    }
+
+    /// "Abbrechen". `false` = no sync was running.
+    pub fn cancel(&self) -> bool {
+        self.0.iter().for_each(Stop::cancel);
+        !self.0.is_empty()
+    }
+
+    /// The vault was locked: ends every run. How many there were.
+    pub fn lock(&mut self) -> usize {
+        let runs = std::mem::take(&mut self.0);
+        runs.iter().for_each(Stop::lock);
+        runs.len()
+    }
+}
+
 /// The async side of `SyncSession` (a fake in tests).
 pub trait AsyncSession {
     async fn start(&self) -> Result<SyncStep, CoreError>;
@@ -153,10 +185,10 @@ impl<S: AsyncSession> Stepper for BlockingSession<S> {
         self.session.is_fetching()
     }
     fn cancel(&self) {
-        // During the login, cancel only ends the bank dialog. An interrupted fetch is never
-        // driven on: a step in progress, like the web sign-in for the documents (#3947),
-        // would send the rest of its requests.
-        if !self.session.is_fetching() || (self.ends_dialog && !self.interrupted.get()) {
+        // After an interrupted step nothing more is sent: no end of the dialog, and a fetch
+        // is never driven on (the web sign-in for the documents, #3947, would send the rest
+        // of its requests). Waiting at a question, cancel ends the bank dialog.
+        if !self.interrupted.get() && (!self.session.is_fetching() || self.ends_dialog) {
             self.rt.block_on(self.session.cancel());
         }
     }

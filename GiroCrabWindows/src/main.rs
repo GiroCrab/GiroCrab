@@ -2418,8 +2418,16 @@ fn pick_import_file() -> Option<PathBuf> {
 
 /// Reads the picked export. The core logs only what it is handed, so a file that cannot be
 /// read is noted in the Abrufprotokoll here.
-fn read_export_logged(vault: &Vault, id: i64, path: &std::path::Path) -> Result<Vec<u8>, String> {
+fn read_export_logged(
+    vault: &Vault,
+    id: i64,
+    path: &std::path::Path,
+    stop: &stop::Stop,
+) -> Result<Vec<u8>, String> {
     sync_flow::read_export(path).inspect_err(|e| {
+        if stop.locked() {
+            return;
+        }
         let _ = vault.log_sync(
             Some(id),
             SyncLogSource::Manual,
@@ -2445,7 +2453,15 @@ fn import_export_file(
     if stop.locked() {
         return Ok(None);
     }
-    let bytes = read_export_logged(vault, id, &path)?;
+    let bytes = match read_export_logged(vault, id, &path, stop) {
+        Ok(bytes) => bytes,
+        Err(_) if stop.locked() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // locked while the file was read: store nothing
+    if stop.locked() {
+        return Ok(None);
+    }
     vault
         .clone()
         .import_finpension_export(id, bytes)
@@ -2866,8 +2882,8 @@ fn main() -> Result<(), slint::PlatformError> {
         replies: Arc::new(Mutex::new(reply_rx)),
         stop: None,
     });
-    // Stop signal of the running manual sync, for "Abbrechen" and the lock (#3992).
-    let running_sync: Arc<Mutex<Option<stop::Stop>>> = Arc::default();
+    // Stop signals of the running manual syncs, for "Abbrechen" and the lock (#3992).
+    let running_sync: Arc<Mutex<stop::Runs>> = Arc::default();
     {
         let tx = reply_tx.clone();
         win.on_tan_submit(move |text| {
@@ -2876,11 +2892,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, running_sync, tx) = (win.as_weak(), running_sync.clone(), reply_tx.clone());
         win.on_tan_cancel(move || {
             // a running bank step ends at once; payments have no stop signal
-            if let Some(stop) = running_sync.lock().unwrap().as_ref() {
-                stop.cancel();
-                if let Some(win) = weak.upgrade() {
-                    close_tan_dialog(&win);
-                }
+            if running_sync.lock().unwrap().cancel()
+                && let Some(win) = weak.upgrade()
+            {
+                close_tan_dialog(&win);
             }
             let _ = tx.send(None);
         });
@@ -3333,8 +3348,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let demo = *demo_active.lock().unwrap();
-            let stop = stop::Stop::default();
-            *running_sync.lock().unwrap() = Some(stop.clone());
+            let stop = running_sync.lock().unwrap().add();
             let bridge = DialogBridge {
                 win: bridge.win.clone(),
                 replies: bridge.replies.clone(),
@@ -3352,7 +3366,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if stop.locked() {
                         return;
                     }
-                    *running_sync.lock().unwrap() = None;
+                    running_sync.lock().unwrap().done(&stop);
                     let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                     views_ui::invalidate_planned_count();
                     show(&win, &v, selected);
@@ -3545,9 +3559,10 @@ fn main() -> Result<(), slint::PlatformError> {
         win.on_lock(move || {
             let Some(win) = weak.upgrade() else { return };
             // End a running fetch first (#3992) and wake it if it waits for PIN or TAN.
-            if let Some(stop) = running_sync.lock().unwrap().take() {
-                stop.lock();
-                let _ = reply_tx.send(None);
+            let stopped = running_sync.lock().unwrap().lock();
+            if stopped > 0 {
+                // one per run, so that none stays waiting
+                (0..stopped).for_each(|_| drop(reply_tx.send(None)));
                 close_tan_dialog(&win);
                 win.set_sync_status(sync_flow::CANCELLED.into());
             }
@@ -4500,11 +4515,16 @@ mod tests {
         let db = TempDb::new("unreadable-export");
         let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
         let missing = db.0.with_extension("missing");
-        let error = read_export_logged(&vault, 1, &missing).unwrap_err();
+        let stop = stop::Stop::default();
+        let error = read_export_logged(&vault, 1, &missing, &stop).unwrap_err();
         let log = vault.list_sync_log(Default::default()).unwrap();
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].outcome, SyncLogOutcome::Error);
         assert_eq!(log[0].message, error);
+        // locked: not even the log is written (#3992)
+        stop.lock();
+        read_export_logged(&vault, 1, &missing, &stop).unwrap_err();
+        assert_eq!(vault.list_sync_log(Default::default()).unwrap().len(), 1);
     }
 
     #[test]

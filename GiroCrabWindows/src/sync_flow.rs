@@ -222,6 +222,10 @@ pub fn ensure_api_signature<U: Ui, T: SignatureStore + ?Sized>(
         .ask_api_signature(bank)
         .ok_or_else(|| CANCELLED.to_string())?;
     sig.validate()?;
+    // locked after the last field: store nothing
+    if ui.stopped() {
+        return Err(CANCELLED.to_string());
+    }
     for (key, value) in API_SIGNATURE_KEYS.into_iter().zip(sig.values()) {
         store.store(&own_key(key, connection_id), value.trim())?;
     }
@@ -666,8 +670,13 @@ mod tests {
         asked_pin: RefCell<u32>,
         signature: Option<[&'static str; 3]>,
         asked_signature: RefCell<u32>,
+        /// The vault is locked by now.
+        stopped: bool,
     }
     impl Ui for FakeUi {
+        fn stopped(&self) -> bool {
+            self.stopped
+        }
         fn ask_secret(&self, _bank: &str) -> Option<Zeroizing<String>> {
             *self.asked_pin.borrow_mut() += 1;
             self.pin.map(|p| Zeroizing::new(p.to_string()))
@@ -1077,6 +1086,21 @@ mod tests {
         let err = ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap_err();
         assert!(err.contains("API-Passwort"), "{err}");
         assert!(!err.contains("nutzer-123") && !err.contains("sig-geheim-456"));
+        assert!(store.values.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_lock_after_the_last_api_field_stores_nothing() {
+        let ui = FakeUi {
+            signature: Some(["nutzer-123", "pass", "sig"]),
+            stopped: true,
+            ..Default::default()
+        };
+        let store = FakeStore::default();
+        assert_eq!(
+            ensure_api_signature("PayPal", 7, false, &ui, &store).unwrap_err(),
+            CANCELLED
+        );
         assert!(store.values.borrow().is_empty());
     }
 
