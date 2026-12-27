@@ -5035,8 +5035,8 @@ fn take_over_hold_entries(
     Ok(())
 }
 
-/// The booking with the bank reference of a hold, in the same direction and not older than
-/// the hold (banks reuse references). `None` when the id holds no reference of the bank or
+/// The booking with the bank reference of a hold, in the same direction and at most a week
+/// older than the hold (banks reuse references). `None` when the id holds no reference of the bank or
 /// several holds or bookings share it.
 fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreResult<Option<i64>> {
     let id: String = tx
@@ -5057,7 +5057,7 @@ fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreRe
         .prepare_cached(
             "SELECT b.id FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
-              WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= h.booking_date
+              WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= date(h.booking_date, '-7 days')
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
                 AND NOT EXISTS (SELECT 1 FROM transactions o
                      WHERE o.account_id = h.account_id
@@ -5071,12 +5071,16 @@ fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreRe
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
     // SET expressions see the old values of the booking
-    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
+    // a category or note the user cleared on the booking later stays cleared
+    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
+        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > h.category_ms)";
+    const TAKE_NOTE: &str =
+        "transactions.note = '' AND h.note <> '' AND transactions.note_ms <= h.note_ms";
     tx.execute(
         &format!(
             "UPDATE transactions SET
-                note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
-                note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
+                note = CASE WHEN {TAKE_NOTE} THEN h.note ELSE transactions.note END,
+                note_ms = CASE WHEN {TAKE_NOTE} THEN h.note_ms ELSE transactions.note_ms END,
                 category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
                 category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
                 rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,

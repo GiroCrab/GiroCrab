@@ -309,6 +309,15 @@ fn an_id_that_names_no_single_payment_is_no_reference() {
             )
             .unwrap();
     assert_eq!(noted, -50_00);
+    // a deleted booking takes nothing, not even the reference's
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.fetch(vec![eb("R", -50_00), booking("R", "2026-05-19", -47_30)]);
+    let deleted = "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'R'";
+    s.v.db().unwrap().execute(deleted, []).unwrap();
+    s.fetch(vec![]);
+    assert_eq!(s.entries("R").1, "");
     // an old booking of a reference the bank uses again
     let s = Sync::enable_banking();
     s.fetch(vec![booking("R", "2025-05-19", -9_00)]);
@@ -316,4 +325,36 @@ fn an_id_that_names_no_single_payment_is_no_reference() {
     s.categorise("pending-hold-eb-R", "Hotel");
     s.fetch(vec![]);
     assert_eq!(s.entries("R").1, "");
+}
+
+/// The bank lists hold and booking together for a while (#4045).
+#[test]
+fn what_the_user_cleared_on_the_booking_stays_cleared() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    let posted = || booking("R", "2026-05-19", -47_30);
+    s.fetch(vec![eb("R", -50_00), posted()]);
+    s.categorise("R", "x");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let id = s.id("R");
+    s.v.set_transaction_category(id, None).unwrap();
+    s.v.update_transaction_note(id, String::new()).unwrap();
+    s.fetch(vec![posted()]);
+    assert_eq!(s.live(), ["R"]);
+    assert_eq!(s.entries("R"), (None, String::new()));
+}
+
+/// The bank may date the booking before the day its hold was first seen.
+#[test]
+fn a_booking_dated_shortly_before_its_hold_is_still_found_by_reference() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.fetch(vec![
+        booking("R", "2026-05-17", -50_00),
+        booking("T", "2026-05-19", -50_00),
+    ]);
+    assert_eq!(s.entries("R").1, "Hotel");
+    assert_eq!(s.entries("T").1, "");
 }
