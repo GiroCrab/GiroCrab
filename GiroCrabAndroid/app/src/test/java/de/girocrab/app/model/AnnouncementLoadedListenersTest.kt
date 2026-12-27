@@ -20,9 +20,9 @@ class AnnouncementLoadedListenersTest {
         ready.forEach { it.invoke() }
         assertEquals(listOf("first", "second", "third"), notified)
 
-        // The load is done: no listener is queued and draining again is a no-op.
+        // The load is done: the caller runs a late action itself, and draining again is a no-op.
         assertTrue(listeners.onLoaded { notified += "late" })
         assertTrue(listeners.onLoadedComplete().isEmpty())
-        assertEquals(listOf("first", "second", "third", "late"), notified)
+        assertEquals(listOf("first", "second", "third"), notified)
     }
 }

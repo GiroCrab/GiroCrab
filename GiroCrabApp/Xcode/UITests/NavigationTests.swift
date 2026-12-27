@@ -19,7 +19,16 @@ final class NavigationTests: XCTestCase {
     func testTangiblesGroupingIsAvailableWithoutDiagram() {
         let app = launchApp(view: "vermoegen-sachwerte")
         XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["header.diagram"].isEnabled)
+        // mit Diagramm bringt die Zusammensetzung die Gruppierung mit, ohne steht sie in der Filterzeile
+        let switcher = app.buttons["header.diagram"].firstMatch
+        let diagram = app.descendants(matching: .any)["wealth.diagram"].firstMatch
+        XCTAssertTrue(switcher.isEnabled)
+        if !diagram.exists {
+            switcher.tap()
+        }
+        XCTAssertTrue(diagram.waitForExistence(timeout: 5))
+        switcher.tap()
+        XCTAssertTrue(diagram.waitForNonExistence(timeout: 5))
         let grouping = app.buttons["wealth.grouping"].firstMatch
         XCTAssertTrue(grouping.waitForExistence(timeout: 5))
         grouping.tap()
@@ -30,6 +39,9 @@ final class NavigationTests: XCTestCase {
         let byPosition = app.buttons["Nach Position"].firstMatch
         XCTAssertTrue(byPosition.waitForExistence(timeout: 5))
         byPosition.tap()
+        // das Diagramm für die folgenden Tests wieder einblenden
+        switcher.tap()
+        XCTAssertTrue(diagram.waitForExistence(timeout: 5))
     }
 
     func testWealthDiagramSwitchKeepsBandAndFilters() {

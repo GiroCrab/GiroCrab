@@ -37,6 +37,7 @@ use super::{
     FetchResult, Phase, RemoteAccount, RemoteHolding, RemoteTransaction,
 };
 use crate::asset_classification::{AssetClass, ClassificationValues, InstrumentKind};
+use crate::depot_debug::shape;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::{AccountKind, Holding, SecurityDirection};
@@ -1245,37 +1246,6 @@ fn holding_of(
 }
 
 const DEPOT_REF: &str = "tr:depot";
-
-/// Layout of an answer for the depot debug log: keys and value types only,
-/// never a value. Keys that are identifiers themselves are masked.
-fn shape(v: &Value, depth: u8) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(_) => "bool".into(),
-        Value::Number(_) => "num".into(),
-        Value::String(_) => "str".into(),
-        Value::Array(a) if depth == 0 => format!("[{}]", a.len()),
-        Value::Array(a) => format!(
-            "[{}x {}]",
-            a.len(),
-            a.first().map(|x| shape(x, depth - 1)).unwrap_or_default()
-        ),
-        Value::Object(m) if depth == 0 => format!("{{{}}}", m.len()),
-        Value::Object(m) => {
-            let fields: Vec<String> = m
-                .iter()
-                .map(|(k, x)| {
-                    let plain = k.len() <= 32
-                        && !is_isin(k)
-                        && k.chars().all(|c| c.is_ascii_alphabetic() || c == '_');
-                    let key = if plain { k.as_str() } else { "<id>" };
-                    format!("{key}:{}", shape(x, depth - 1))
-                })
-                .collect();
-            format!("{{{}}}", fields.join(","))
-        }
-    }
-}
 
 /// A failed subscription request. `transport` = the connection itself failed
 /// (send error, closed socket); otherwise the server refused or stayed silent
@@ -3918,14 +3888,22 @@ mod tests {
             "categories": [{"type": "crypto", "positions": [
                 {"isin": "US0378331005", "netSize": "10.5", "averageBuyIn": 175.5}
             ]}],
-            "US0378331005": {"name": "Apple Inc."}
+            "US0378331005": {"name": "Apple Inc."},
+            "ABCDEFGHIJKL": 1
         });
         let s = shape(&v, 5);
         assert!(s.contains(
             "categories:[1x {positions:[1x {averageBuyIn:num,isin:str,netSize:str}],type:str}]"
         ));
         assert!(s.contains("<id>:{name:str}"));
-        for secret in ["US0378331005", "Apple", "10.5", "175", "crypto"] {
+        for secret in [
+            "US0378331005",
+            "ABCDEFGHIJKL",
+            "Apple",
+            "10.5",
+            "175",
+            "crypto",
+        ] {
             assert!(!s.contains(secret), "{secret} leaked into {s}");
         }
     }

@@ -79,7 +79,7 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            MainToolbarCommands(model: model, openWindow: openWindow)
+            MainToolbarCommands(model: model)
             ViewCommands(model: model)
         }
         #endif
@@ -95,8 +95,8 @@ public struct GiroCrabScenes: Scene {
         .windowResizability(.contentMinSize)
         .commandsRemoved()
 
-        Window("Kopfleiste anpassen", id: BookingHeaderCustomizeWindow.id) {
-            BookingHeaderCustomizeWindow()
+        Window("Ansicht anpassen", id: ViewCustomizeWindow.id) {
+            ViewCustomizeWindow()
                 .environment(model)
                 .appTextSize(textSize.effective)
                 .preferredColorScheme(appearance.colorScheme)
@@ -222,6 +222,12 @@ public struct GiroCrabRootView: View {
                     .onChange(of: model.ruleEditorRequest, initial: true) {
                         guard model.showRuleEditor else { return }
                         openWindow(id: RuleEditorWindow.id)
+                    }
+                    // screenshots: `--demo-sheet customize:<tab>`
+                    .task(id: model.options.demoSheet) {
+                        guard let tab = model.options.demoCustomizeTab else { return }
+                        model.viewTab = tab
+                        openWindow(id: ViewCustomizeWindow.id)
                     }
                     // screenshots: --demo-sheet report[:<sheet>] captures the open
                     // view or demo sheet, as "Problem melden" would; once, also
@@ -825,6 +831,7 @@ struct MainSplitView: View {
         model.interactiveSidebarSelection = previous.flatMap {
             model.exists(ViewLocation(item: $0)) ? $0 : nil
         } ?? area.initialDestination
+        model.pickDistributionsAgain()
     }
 
     @ViewBuilder
@@ -861,6 +868,7 @@ struct MainSplitView: View {
             // In a tab, the detail pane shares the content, leaving the full top bar for navigation.
             if !usesSplitSidebar { mobileInspectorColumn }
         }
+        .environment(\.toolbarActionSlots, toolbarActionSlots)
         .toolbar {
             if !usesSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -884,6 +892,13 @@ struct MainSplitView: View {
                 ToolbarItem(placement: .primaryAction) { inspectorToggle }
             }
         }
+    }
+
+    /// On an upright iPad the tabs share the bar with the buttons. Below 1000 pt not all of them fit beside the tabs,
+    /// and the system would move „Mehr“ into a second ⋯ menu.
+    private var toolbarActionSlots: Int {
+        guard isPad, !usesSplitSidebar, span.full < 1000 else { return 2 }
+        return inspectorFits || span.full < 800 ? 0 : 1
     }
 
     /// Konten, Kategorien, Zahlungsansichten and Belege: the sidebar as a sheet over every tab.
@@ -1059,9 +1074,6 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(macOS)
-        .capturableSheet(isPresented: Bindable(ToolbarLayoutStore.shared).isCustomizing) {
-            ToolbarCustomizeSheet()
-        }
         // the draft is stored once the sheet is really gone, not when another
         // sheet opens on top of it
         .capturableSheet(isPresented: $model.showTagManager, onDismiss: { model.applyTagDraft() }) {
@@ -1469,13 +1481,16 @@ struct ToolbarSearchField: View {
 }
 
 /// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
-/// shows the same field as an overlay at the top of the list and focuses it.
+/// shows the same field as an overlay at the top of the list and focuses it. It also shows while a search is active
+/// and the whole toolbar is hidden.
 struct ToolbarSearchFallback: ViewModifier {
     @Binding var text: String
     let showsLiteralSearch: Bool
     let searchLiterally: () -> Void
     @State private var shown = false
     @State private var host = SearchHostView()
+
+    private var toolbarShown: Bool { ToolbarLayoutStore.shared.layout.toolbarShown }
 
     func body(content: Content) -> some View {
         content
@@ -1499,6 +1514,9 @@ struct ToolbarSearchFallback: ViewModifier {
                     .padding(8)
                 }
             }
+            // nothing filters unseen, also while the whole toolbar is hidden
+            .onChange(of: !toolbarShown && !text.isEmpty, initial: true) { _, unseen in if unseen { shown = true } }
+            .onChange(of: toolbarShown) { _, visible in if visible { shown = false } }
             .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { request in
                 guard ToolbarSearch.isRequest(request, from: host.view?.window) else { return }
                 shown = true

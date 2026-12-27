@@ -3,6 +3,7 @@
 use super::{FetchResult, RemoteAccount, RemoteHolding, SyncSummary};
 use crate::i18n::{tr, trf};
 use crate::{
+    depot_debug,
     error::{CoreError, CoreResult},
     models::{AccountKind, ConnectorKind, Holding},
     sync_log::{SyncLogOutcome, SyncLogSource},
@@ -318,6 +319,13 @@ fn collect(
         .or(security);
     if !node["entries"].is_null() && !entries(node)?.is_empty() {
         for child in entries(node)? {
+            // innermost row first, then the rows around it
+            let stopped = |_: &CoreError| {
+                if depot_debug::enabled() {
+                    let row = depot_debug::row_shape(child);
+                    depot_debug::log(&format!("equateplus: stopped at {row}"));
+                }
+            };
             collect(
                 child,
                 price,
@@ -327,7 +335,8 @@ fn collect(
                 security.clone(),
                 out,
                 depth + 1,
-            )?;
+            )
+            .inspect_err(stopped)?;
         }
         return Ok(());
     }
@@ -501,6 +510,47 @@ fn reconcile(details: &Value, currency: &str, holdings: &[RemoteHolding]) -> Cor
     balance.ok_or_else(|| Rejection::TotalMissing.into())
 }
 
+/// Structure of all programs for the debug log, before the first check: names and kinds of
+/// fields, no content. A rejection ends the import at the first program it concerns.
+fn log_layouts(plans: &[Value]) {
+    if !depot_debug::enabled() {
+        return;
+    }
+    for (n, plan) in plans.iter().enumerate().take(20) {
+        let details = &plan["details"];
+        let kinds: Vec<String> = depot_debug::rows(&details["totals"])
+            .map(|total| match label(&total["type"]).unwrap_or_default() {
+                kind @ ("TOTAL" | "AVAILABLE" | "LOCKED") => kind.into(),
+                // a value, not a field name: only a technical constant, never the display text
+                _ => match total["type"].as_str() {
+                    Some(kind)
+                        if (1..=32).contains(&kind.len())
+                            && kind.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') =>
+                    {
+                        format!("?{kind}")
+                    }
+                    _ => "?<other>".into(),
+                },
+            })
+            .collect();
+        let program = format!("equateplus: program {}", n + 1);
+        depot_debug::log(&format!("{program}: totals [{}]", kinds.join(",")));
+        depot_debug::log(&format!("{program}: {}", depot_debug::row_shape(details)));
+        let mut level: Vec<&Value> = depot_debug::rows(&details["entries"]).collect();
+        for depth in 1..=12 {
+            if level.is_empty() {
+                break;
+            }
+            let step = format!("{program}: level {depth}");
+            depot_debug::layouts(&step, level.iter().copied());
+            level = level
+                .iter()
+                .flat_map(|row| depot_debug::rows(&row["entries"]))
+                .collect();
+        }
+    }
+}
+
 fn snapshot(json: &str) -> CoreResult<FetchResult> {
     let v: Value = serde_json::from_str(json).map_err(|_| Rejection::Layout("snapshot"))?;
     if v["version"].as_u64() != Some(2) {
@@ -523,7 +573,9 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
         bank_name: Some("EquatePlus".into()),
         ..Default::default()
     };
-    for plan in plans {
+    log_layouts(plans);
+    for (n, plan) in plans.iter().enumerate() {
+        depot_debug::log(&format!("equateplus: checking program {}", n + 1));
         let id = identifier(&plan["id"], "id")?;
         let module = identifier(&plan["moduleId"], "moduleId")?;
         if !seen.insert(module.clone()) || !session_ids.insert(id.clone()) {
@@ -629,7 +681,7 @@ impl Vault {
             return Err(invalid());
         }
         crate::banking_gate::check_connector("equateplus")?;
-        let result = snapshot(&snapshot_json)
+        let result = depot_debug::outcome("equateplus", snapshot(&snapshot_json))
             .and_then(|data| {
                 super::store_fetch(&self, ConnectorKind::EquatePlus, connection_id, data)
             })
@@ -1764,6 +1816,70 @@ mod tests {
                 crate::report_sanitizer::sanitize_report_text(line.clone(), vec![]),
                 line
             );
+        }
+    }
+
+    /// As the page script sends it with `GIROCRAB_DEPOT_DEBUG=1`; every value is conspicuous.
+    #[test]
+    fn the_debug_log_shows_layout_and_failing_row_but_no_value() {
+        let mut v = fixture();
+        v["plans"][0]["name"] = json!("Geheimplan");
+        let details = &mut v["plans"][0]["details"];
+        details["shape"] = json!({"entries":[],"totals":[],"?<id>":0});
+        for kind in [
+            json!("TEST_KIND"),
+            json!("Schmidt"),
+            json!({"displayValue":"SCHMIDT"}),
+        ] {
+            let total = json!({"type":kind,"quantity":{"amount":7777},"value":{"amount":7777}});
+            details["totals"].as_array_mut().unwrap().push(total);
+        }
+        let market = &mut details["entries"][0]["entries"][0];
+        market["shape"] = json!({"marketPrice":{"amount":0,"unit":{"code":""}},"entries":[],
+            "?entriesConfig":{"?TEST_QTY":{"?sortable":false},"?DE0007777777":{"?sortable":false}}});
+        let rows = market["entries"].as_array_mut().unwrap();
+        for row in rows.iter_mut() {
+            row["shape"] = json!({"VEHICLE":"","LOCKED_QTY":{"amount":0}});
+        }
+        rows.push(json!({"name":"Geheimname","shape":{"name":"","?TEST_QTY":{"amount":0}}}));
+        let lines = crate::depot_debug::captured(|| {
+            assert!(depot_debug::outcome("equateplus", snapshot(&v.to_string())).is_err());
+        });
+        let around =
+            "{?entriesConfig:[<id>,?TEST_QTY],entries:[],marketPrice:{amount:num,unit:{code:str}}}";
+        for expected in [
+            "equateplus: program 1: totals [TOTAL,?TEST_KIND,?<other>,?<other>]",
+            "equateplus: program 1: {<id>:num,entries:[],totals:[]}",
+            &format!("equateplus: program 1: level 2: 1x {around}"),
+            "equateplus: program 1: level 3: 3 rows",
+            "equateplus: program 1: level 3: 2x {LOCKED_QTY:{amount:num},VEHICLE:str}",
+            "equateplus: program 1: level 3: 1x {?TEST_QTY:{amount:num},name:str}",
+        ] {
+            assert!(
+                lines.contains(&expected.to_string()),
+                "{expected}\n{lines:#?}"
+            );
+        }
+        let end = lines
+            .iter()
+            .position(|l| l == "equateplus: checking program 1");
+        let end = &lines[end.unwrap() + 1..];
+        assert_eq!(
+            end[0],
+            "equateplus: stopped at {?TEST_QTY:{amount:num},name:str}"
+        );
+        assert_eq!(end[1], format!("equateplus: stopped at {around}"));
+        assert_eq!(
+            end.last().unwrap(),
+            "equateplus: rejected: EQUATEPLUS_NO_QUANTITY"
+        );
+        for line in &lines {
+            let lower = line.to_lowercase();
+            assert!(
+                !lower.contains("geheim") && !lower.contains("schmidt"),
+                "{line}"
+            );
+            assert!(!line.contains("777") && !line.contains("6.875"), "{line}");
         }
     }
 
