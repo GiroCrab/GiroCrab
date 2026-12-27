@@ -209,3 +209,81 @@ fn a_loan_renamed_in_its_editor_keeps_the_new_name() {
     mine.merge_other_vault(peer, vec![7u8; 32]).unwrap();
     assert_eq!(mine.list_manual_loans().unwrap()[0].setup.name, "neu");
 }
+
+#[test]
+fn a_new_loan_balance_does_not_count_as_a_rename() {
+    let dir = crate::test_support::TempDir::new("edit-stamp");
+    let mine = open(&dir, "mine.db");
+    let setup = crate::loans::LoanSetup {
+        name: "Autokredit".into(),
+        original_cents: None,
+        anchor_date: "2026-01-01".into(),
+        anchor_balance_cents: 100_000,
+        interest_rate_ppm: None,
+        match_expr: String::new(),
+    };
+    let id = mine.create_manual_loan(setup).unwrap();
+    let stamp = || -> i64 {
+        mine.db()
+            .unwrap()
+            .query_row("SELECT name_ms FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let named = stamp();
+    assert!(named > 0, "the name of a new loan is the user's");
+    mine.set_loan_anchor(id, "2026-02-01".into(), 90_000)
+        .unwrap();
+    assert_eq!(stamp(), named);
+}
+
+/// Both devices have merged the stamp of a third one whose clock is ahead, then each edits.
+#[test]
+fn different_edits_after_the_same_stamp_end_alike_on_both_devices() {
+    let dir = crate::test_support::TempDir::new("edit-stamp");
+    let a = open(&dir, "a.db");
+    a.seed_demo_data().unwrap();
+    let id: i64 = {
+        let db = a.db().unwrap();
+        let id = db
+            .query_row("SELECT min(id) FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        db.execute(
+            "UPDATE accounts SET name_ms = ?1, color_ms = ?1, symbol_ms = ?1 WHERE id = ?2",
+            [crate::dates::now_ms() + 600_000, id],
+        )
+        .unwrap();
+        id
+    };
+    let copy: String = dir.join("b.db").to_string_lossy().into();
+    a.write_snapshot(copy).unwrap();
+    let b = open(&dir, "b.db");
+    for (v, name, color, symbol) in [
+        (&a, "Alt", "#111111", "flag"),
+        (&b, "Neu", "#222222", "star"),
+    ] {
+        v.rename_account(id, name.into()).unwrap();
+        v.set_account_color(id, Some(color.into())).unwrap();
+        v.set_account_symbol(id, symbol.into()).unwrap();
+    }
+    let from_a: String = dir.join("from-a.db").to_string_lossy().into();
+    let from_b: String = dir.join("from-b.db").to_string_lossy().into();
+    a.write_snapshot(from_a.clone()).unwrap();
+    b.write_snapshot(from_b.clone()).unwrap();
+    a.merge_other_vault(from_b, vec![7u8; 32]).unwrap();
+    b.merge_other_vault(from_a, vec![7u8; 32]).unwrap();
+    super::assert_converged(&a, &b);
+    for v in [&a, &b] {
+        let shown: (String, String, String) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT name, color_hex, sf_symbol FROM accounts WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(shown, ("Neu".into(), "#222222".into(), "star".into()));
+    }
+}
