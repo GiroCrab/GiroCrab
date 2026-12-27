@@ -352,8 +352,13 @@ fn an_import_does_not_touch_what_is_known_for_certain() {
     );
     // the file of one before the last
     assert_eq!(
-        after_import("RCUR", &[Some(5), Some(5)], Some(9)),
+        after_import("RCUR", &[Some(-30), Some(5)], Some(9)),
         ["RCUR", "9", "-"]
+    );
+    // imported before the later one was marked: that says nothing about this one
+    assert_eq!(
+        after_import("RCUR", &[Some(5), Some(5)], Some(9)),
+        ["RCUR", "9", "5"]
     );
     // the file of the next one
     assert_eq!(
