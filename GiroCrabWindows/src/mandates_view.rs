@@ -467,6 +467,7 @@ mod tests {
             last_collected: None,
             next_sequence: "FRST".into(),
             unclear_due: None,
+            unclear_dues: Vec::new(),
         }
     }
 

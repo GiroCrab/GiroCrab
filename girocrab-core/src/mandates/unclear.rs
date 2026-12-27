@@ -21,18 +21,22 @@ use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::vault::Vault;
 
-/// The marker of a row of `mandates`, for [`due`].
+/// The marker of a row of `mandates`, for [`dues`].
 pub(super) const MARKER_COLUMN: &str = "(SELECT value FROM settings
       WHERE key = 'mandate.unclear.' || mandates.id)";
 
-/// The latest due date that is unclear and has not passed.
-pub(super) fn due(marker: &str, last_collected: Option<&str>) -> Option<String> {
+/// The due dates that are unclear and have not passed, the latest one last.
+pub(super) fn dues(marker: &str, last_collected: Option<&str>) -> Vec<String> {
+    open_dues(&parse(marker), last_collected)
+}
+
+fn open_dues(marker: &Marker, last_collected: Option<&str>) -> Vec<String> {
     let today = today_iso();
-    parse(marker)
-        .into_iter()
-        .filter(|(due, (_, open))| *open && *due >= today && Some(due.as_str()) != last_collected)
-        .map(|(due, _)| due)
-        .next_back()
+    marker
+        .iter()
+        .filter(|(due, (_, open))| *open && **due >= today && Some(due.as_str()) != last_collected)
+        .map(|(due, _)| due.clone())
+        .collect()
 }
 
 /// By due date: when this was noted, and whether it is still open.
@@ -137,7 +141,6 @@ pub(crate) fn recover_sending(db: &Connection) -> CoreResult<()> {
 /// What is known of the collections of one mandate.
 pub(crate) struct CollectionStatus {
     last_collected: Option<String>,
-    unclear_due: Option<String>,
     /// The entries that are open.
     open: Marker,
 }
@@ -147,18 +150,26 @@ impl Vault {
         &self,
         mandate_ids: impl IntoIterator<Item = i64>,
     ) -> CoreResult<HashMap<i64, CollectionStatus>> {
+        let db = self.db()?;
         let mut known = HashMap::new();
         for id in mandate_ids {
-            if let Some(m) = self.mandate(id)? {
-                let mut open = read(&*self.db()?, id)?;
-                open.retain(|_, (_, open)| *open);
-                let status = CollectionStatus {
-                    last_collected: m.last_collected,
-                    unclear_due: m.unclear_due,
-                    open,
-                };
-                known.insert(id, status);
-            }
+            let last_collected = db
+                .query_row(
+                    "SELECT last_collected FROM main.mandates WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(last_collected) = last_collected else {
+                continue;
+            };
+            let mut open = read(&db, id)?;
+            open.retain(|_, (_, open)| *open);
+            let status = CollectionStatus {
+                last_collected,
+                open,
+            };
+            known.insert(id, status);
         }
         Ok(known)
     }
@@ -166,19 +177,24 @@ impl Vault {
     /// Right before `d` leaves for the bank: refuses if a mandate is gone or has a collection, certain
     /// or unclear, that was not known when the order was started.
     pub(crate) fn ensure_collections_unchanged(&self, d: &DebitSubmission) -> CoreResult<()> {
-        let now = self.collection_status(d.known.keys().copied())?;
-        let same = d.known.iter().all(|(id, known)| {
-            now.get(id).is_some_and(|now| {
-                now.last_collected == known.last_collected
-                    && (now.unclear_due.is_none() || now.unclear_due == known.unclear_due)
-            })
+        let now = self.collection_status(d.mandate_ids.iter().copied())?;
+        let same = d.mandate_ids.iter().all(|id| {
+            let (Some(now), Some(known)) = (now.get(id), d.known.get(id)) else {
+                return false;
+            };
+            now.last_collected == known.last_collected
+                && open_dues(&now.open, now.last_collected.as_deref())
+                    .iter()
+                    .all(|due| known.open.contains_key(due))
         });
         if same {
             return Ok(());
         }
-        Err(CoreError::invalid(tr(
-            "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.",
-        )))
+        // not `invalid`: nothing was entered wrongly
+        Err(CoreError::BankingBlocked {
+            message: tr("Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
+                .into(),
+        })
     }
 
     /// Before `d`, or its TAN, leaves for the bank.

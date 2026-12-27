@@ -950,6 +950,64 @@ async fn an_import_does_not_forget_the_collection_that_is_at_the_bank() {
     assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(9)));
 }
 
+/// What the user reads; nothing was entered wrongly, so no "Ungültige Eingabe".
+const STATUS_CHANGED: &str =
+    "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.";
+
+#[tokio::test]
+async fn a_mandate_names_all_its_unclear_due_dates() {
+    let (v, _dir) = vault();
+    assert!(mandate(&v, "M-1").unclear_dues.is_empty());
+    for due in [20, -1, 5] {
+        submit(&v, "M-1", &day(due), Bank::Drops).await.unwrap();
+    }
+    assert_eq!(mandate(&v, "M-1").unclear_dues, [day(5), day(20)]);
+    submit(&v, "M-1", &day(3), Bank::Accepts).await.unwrap();
+    assert!(mandate(&v, "M-1").unclear_dues.is_empty());
+}
+
+/// The same from `begin_direct_debit` on: the order itself takes down what is known.
+#[tokio::test(start_paused = true)]
+async fn an_order_started_by_the_app_notices_an_earlier_unclear_collection() {
+    for arrives in [false, true] {
+        let (v, _dir) = vault();
+        let m = mandate(&v, "M-1");
+        let key = format!("mandate.unclear.{}", m.id);
+        v.set_setting(key.clone(), format!("{} 1 open", day(20)))
+            .unwrap();
+        let request = crate::mandates::DirectDebitRequest {
+            account_id: m.account_id,
+            items: vec![CollectionItem {
+                mandate_id: m.id,
+                amount_cents: 1500,
+                purpose: String::new(),
+                last_collection: false,
+            }],
+            collection_date: day(9),
+            sequence: m.next_sequence,
+            b2b_confirmed: false,
+            batch_booking: true,
+        };
+        let s = v
+            .clone()
+            .begin_direct_debit(request, "pin".into(), true)
+            .unwrap();
+        let mut step = s.start().await;
+        assert!(step.is_ok(), "control: the login waits for its approval");
+        if arrives {
+            v.set_setting(key, format!("{} 1 open,{} 1 open", day(5), day(20)))
+                .unwrap();
+        }
+        while let Ok(TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }) = step
+        {
+            step = s.poll().await;
+        }
+        // the demo bank takes no direct debits, but the order got as far as that
+        let text = step.unwrap_err().to_string();
+        assert_eq!(text == STATUS_CHANGED, arrives, "{text}");
+    }
+}
+
 /// Another device's collection arrives while the login waits for its approval.
 #[tokio::test]
 async fn a_collection_learned_of_during_the_login_stops_the_order() {
@@ -959,6 +1017,7 @@ async fn a_collection_learned_of_during_the_login_stops_the_order() {
         ("collected", true),
         ("collected, due yesterday", true),
         ("unclear", true),
+        ("unclear, due before the known one", true),
         ("deleted", true),
     ] {
         let (a, _da) = vault();
@@ -981,6 +1040,9 @@ async fn a_collection_learned_of_during_the_login_stops_the_order() {
             "unclear" => {
                 submit(&b, "M-1", &day(25), Bank::Drops).await.unwrap();
             }
+            "unclear, due before the known one" => {
+                submit(&b, "M-1", &day(5), Bank::Drops).await.unwrap();
+            }
             "deleted" => a.delete_mandate(id).unwrap(),
             _ => {}
         }
@@ -989,7 +1051,7 @@ async fn a_collection_learned_of_during_the_login_stops_the_order() {
         assert_eq!(s.awaits_order_approval(), !stops, "{what}");
         assert_eq!(step.is_err(), stops, "{what}");
         if let Err(e) = step {
-            assert!(e.to_string().contains("Status eines Mandats"), "{e}");
+            assert_eq!(e.to_string(), STATUS_CHANGED);
             assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{what}");
         }
     }
