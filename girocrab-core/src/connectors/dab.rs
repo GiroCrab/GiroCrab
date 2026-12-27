@@ -331,6 +331,7 @@ pub(super) fn adopt_exact(
     connection_id: i64,
     bank_name: &str,
     account: &RemoteAccount,
+    retired_after: Option<i64>,
 ) -> CoreResult<Option<i64>> {
     use rusqlite::{OptionalExtension, params};
     let number = account.account_number.trim_start_matches('0');
@@ -401,6 +402,11 @@ pub(super) fn adopt_exact(
             if let Some(id) = archived(false)? {
                 return Ok(Some(id));
             }
+            // The canonical deletion has already been processed when rechecking
+            // after retirement. Do not select a second tombstone and bypass its guard.
+            if retired_after.is_some() {
+                return Ok(None);
+            }
             let Some(id) = candidates(true)?.into_iter().next() else {
                 return Ok(None);
             };
@@ -418,6 +424,12 @@ pub(super) fn adopt_exact(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, account.external_ref, id],
         )?;
+        if let Some(after) = retired_after {
+            db.execute(
+                "UPDATE accounts SET created_ms = max(created_ms, ?2) WHERE id = ?1",
+                params![id, crate::dates::now_ms().max(after)],
+            )?;
+        }
     }
     Ok(Some(id))
 }
@@ -865,6 +877,135 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn dab_race_review_deleted_login_cannot_save_account_choices() {
+        let dir = crate::test_support::TempDir::new("dab_deleted_choice");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let key = crate::connectors::account_selection::key(&v.db().unwrap(), id).unwrap();
+        v.delete_bank_connection(id).unwrap();
+        // A late save, even an empty choice, must not recreate settings under
+        // the key the deleted access and its successor can share.
+        assert!(
+            v.clone()
+                .set_connection_account_choices(id, vec![])
+                .is_err()
+        );
+        assert_eq!(Vault::setting_inner(&v.db().unwrap(), &key).unwrap(), None);
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        assert!(v.connection_account_choices(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dab_race_review_rejected_restore_does_not_commit_choices() {
+        let dir = crate::test_support::TempDir::new("dab_choice_atomic");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture("1234567890", "10,00"))
+            .unwrap();
+        let (key, before) = {
+            let db = v.db().unwrap();
+            // An archived legacy twin cannot be restored beside the native active row.
+            db.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,balance_cents)
+                VALUES (?1,(SELECT MIN(id) FROM account_groups),'moneymoney-db:archived','Old','DAB BNP Paribas','1234567890','checking','EUR',1,500)", [id]).unwrap();
+            let key = crate::connectors::account_selection::key(&db, id).unwrap();
+            let before = Vault::setting_inner(&db, &key).unwrap();
+            (key, before)
+        };
+        let refs = v
+            .connection_account_choices(id)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.account_ref)
+            .collect();
+        assert!(v.clone().set_connection_account_choices(id, refs).is_err());
+        let db = v.db().unwrap();
+        assert_eq!(Vault::setting_inner(&db, &key).unwrap(), before);
+        let still_archived: bool = db.query_row("SELECT archived_unix IS NOT NULL FROM accounts WHERE external_ref='moneymoney-db:archived'", [], |r| r.get(0)).unwrap();
+        assert!(still_archived);
+    }
+
+    #[test]
+    fn dab_race_review_readded_access_adopts_offline_import_after_native_deletion() {
+        for ambiguous in [false, true] {
+            let dir = crate::test_support::TempDir::new("dab_readd_offline");
+            let v =
+                Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+            let id = test_login(&v);
+            let token = v.dab_sync_incarnation_inner(id).unwrap();
+            let capture = cash_capture("1234567890", "10,00");
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture.clone())
+                .unwrap();
+            let native = v.list_accounts().unwrap()[0].id;
+            v.delete_bank_connection(id).unwrap();
+            let (imported, twin, stamp) = {
+                let db = v.db().unwrap();
+                let insert = |reference: &str| {
+                    db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents,note,created_ms)
+                        VALUES ((SELECT MIN(id) FROM account_groups),?1,'Offline','DAB BNP Paribas','1234567890','checking','EUR',500,'Keep imported notes',1)", [reference]).unwrap();
+                    db.last_insert_rowid()
+                };
+                let imported = insert("moneymoney-db:offline");
+                let twin = ambiguous.then(|| insert("moneymoney-db:offline-twin"));
+                let stamp: i64 = db
+                    .query_row(
+                        "SELECT deleted_ms FROM accounts WHERE id=?1",
+                        [native],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (imported, twin, stamp)
+            };
+            crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+            let current = v.dab_sync_incarnation_inner(id).unwrap();
+            assert_ne!(token, current);
+            if let Some(twin) = twin {
+                // Ambiguity must fail closed even after the canonical tombstone
+                // would be retired; retirement belongs to the same transaction.
+                assert!(
+                    v.clone()
+                        .import_dab_snapshot_inner(id, current, capture.clone())
+                        .is_err()
+                );
+                let reference: String = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT external_ref FROM accounts WHERE id=?1",
+                        [native],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(reference, "cash:1234567890");
+                v.set_account_archived(twin, true).unwrap();
+            }
+            v.clone()
+                .import_dab_snapshot_inner(id, current, capture)
+                .unwrap();
+            let db = v.db().unwrap();
+            let active: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE deleted_ms IS NULL AND archived_unix IS NULL", [], |r| r.get(0)).unwrap();
+            assert_eq!(active, 1);
+            let (actual,balance,note,created): (i64,i64,String,i64) = db.query_row("SELECT id,balance_cents,note,created_ms FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890' AND deleted_ms IS NULL", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(
+                (actual, balance, note),
+                (imported, 1000, "Keep imported notes".into())
+            );
+            // A peer merging the old retirement must recognize this as the new generation.
+            assert!(created > stamp);
+            let (deleted, reference): (bool, String) = db
+                .query_row(
+                    "SELECT deleted_ms IS NOT NULL, external_ref FROM accounts WHERE id=?1",
+                    [native],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!(deleted && reference.starts_with("retired-account:"));
+        }
     }
 
     #[test]

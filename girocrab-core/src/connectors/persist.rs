@@ -1744,7 +1744,7 @@ fn store_fetch_inner(
             let existing = match stored {
                 Some(id) => Some(id),
                 None if kind == ConnectorKind::Dab => {
-                    super::dab::adopt_exact(&tx, connection_id, &bank_name, acc)?
+                    super::dab::adopt_exact(&tx, connection_id, &bank_name, acc, None)?
                 }
                 None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
@@ -1821,7 +1821,17 @@ fn store_fetch_inner(
                         [id],
                         |r| r.get(0),
                     )?;
-                    existing = if unkeyed_capture
+                    existing = if kind == ConnectorKind::Dab && stored == Some(id) {
+                        // The canonical reference is now free. A uniquely matching
+                        // offline import takes its place without reviving the deleted row.
+                        super::dab::adopt_exact(
+                            &tx,
+                            connection_id,
+                            &bank_name,
+                            acc,
+                            Some(retired_after),
+                        )?
+                    } else if unkeyed_capture
                         && stored == Some(id)
                         && acc.kind == AccountKind::CreditCard
                         && acc.iban.is_empty()
