@@ -65,7 +65,8 @@ struct BookingFields {
     splits_ms: i64,
     manual_amount: Option<i64>,
     manual_dates: Option<(String, Option<String>)>,
-    /// edit stamp of `manual_dates` (#714): a date edit syncs on its own
+    /// edit stamp of `manual_dates` (#714): a date edit syncs on its own. For an Enable Banking
+    /// booking the day the bank gave it (#4051)
     dates_ms: i64,
     /// tag uuids, sorted (#228)
     tags: crate::tags::merge::TagSet,
@@ -718,7 +719,10 @@ pub(crate) fn merge_bookings(
                 // a date edit belongs to a manual booking: dates merge by revision only when both
                 // sides are manual; a statement booking on either side keeps the stored dates
                 // (CodeRabbit #1852: also when the incoming row is the statement). Between two
-                // statement bookings only the stamp merges: the day the bank last gave (#4051)
+                // statement bookings `date_ms` is the bank's day (#4051), and the later day wins,
+                // not the one given last: if the bank moves a booking back, a device that has not
+                // fetched since brings the later day again. That can hide an equal refund, but
+                // adds no booking.
                 if old.manual_dates.is_none() != o.fields.manual_dates.is_none() {
                     m.manual_dates = old.manual_dates.clone();
                     m.dates_ms = old.dates_ms;

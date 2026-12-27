@@ -38,16 +38,12 @@ fn same_currency(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// The day the bank last gave a stored booking (`t`), kept in `date_ms`: a corrected date
-/// does not change the stored one, by which another device recognises the booking.
-const LAST_DATE: &str = "CASE WHEN t.date_ms > 0 THEN date(t.date_ms / 1000, 'unixepoch')
-                              ELSE t.booking_date END";
-
 /// A stored row that shares a bank reference with the fetched bookings.
 struct StoredRow {
     id: String,
-    /// [`LAST_DATE`]
-    date: String,
+    /// The day the bank gave this booking when it last listed it ([`remember_bank_dates`]).
+    /// None: not listed since the app keeps it; the stored date may be another (import).
+    bank_date: Option<String>,
     cents: i64,
     currency: String,
     content: String,
@@ -62,17 +58,18 @@ fn stored_rows(
     account_ref: &str,
     base: &str,
 ) -> CoreResult<Vec<StoredRow>> {
-    let mut q = tx.prepare_cached(&format!(
+    let mut q = tx.prepare_cached(
         "SELECT t.booking_date, t.value_date, t.amount_cents,
-                t.currency, t.counterparty, t.purpose, {LAST_DATE}
+                t.currency, t.counterparty, t.purpose,
+                CASE WHEN t.date_ms > 0 THEN date(t.date_ms / 1000, 'unixepoch') END
            FROM transactions t JOIN accounts a ON a.id = t.account_id
-          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3"
-    ))?;
+          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
+    )?;
     let mut read = |id: &str| -> CoreResult<Option<StoredRow>> {
         Ok(q.query_row(params![connection_id, account_ref, id], |r| {
             Ok(StoredRow {
                 id: id.to_string(),
-                date: r.get(6)?,
+                bank_date: r.get(6)?,
                 cents: r.get(2)?,
                 currency: r.get(3)?,
                 content: content_of(
@@ -153,7 +150,8 @@ pub(super) fn separate_reversals(
         let key = (t.account_ref.clone(), t.external_id.clone());
         *listed.entry(key.clone()).or_default() += 1;
         if let std::collections::hash_map::Entry::Vacant(e) = by_base.entry(key) {
-            let rows = stored_rows(tx, connection_id, &t.account_ref, &t.external_id)?;
+            let mut rows = stored_rows(tx, connection_id, &t.account_ref, &t.external_id)?;
+            rows.sort_by(|a, b| a.bank_date.cmp(&b.bank_date));
             e.insert(rows);
         }
     }
@@ -182,44 +180,46 @@ pub(super) fn separate_reversals(
             matched[i] = true;
         }
     }
-    let by_amount = |t: &RemoteTransaction| {
-        kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
-    };
+    let by_amount = |t: &RemoteTransaction| keeps_bank_date(kind, t);
     // A row the bank last dated before the first day asked for is not the booking listed now but
     // another one of the same amount (#4051). Only for a reference known to name several
     // bookings: a single one keeps its row, whatever date the bank moves it to.
     // Limits: the later of two equal refunds is still taken for the first when that is the only
-    // stored row (purchase never fetched), when the start is not known, and when the bank lists
-    // less than it was asked for. A correction across the start that no fetch saw in time adds a
-    // row.
+    // stored row (purchase never fetched), when its bank date or the start is not known, and when
+    // the bank lists less than it was asked for. A correction across the start that no fetch saw
+    // in time adds a row.
     let another = |r: &StoredRow, t: &RemoteTransaction| {
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)
-            && since
-                .get(&t.account_ref)
-                .is_some_and(|s| r.date < *s && t.booking_date >= *s)
+            && since.get(&t.account_ref).is_some_and(|s| {
+                r.bank_date.as_ref().is_some_and(|d| d < s) && t.booking_date >= *s
+            })
     };
     // Then the slots of the same amount and currency, before a booking without a currency
-    // may take one of them; those of the same day first, so that a changed text does not
-    // hand the row of one refund to another.
-    for same_day in [true, false] {
-        for (i, t) in transactions.iter_mut().enumerate() {
-            if matched[i] || !by_amount(t) {
-                continue;
-            }
-            let key = (t.account_ref.clone(), t.external_id.clone());
-            let row = by_base[&key].iter().find(|r| {
-                r.cents == t.amount_cents
-                    && same_currency(&r.currency, &t.currency)
-                    && (!same_day || r.date == t.booking_date)
-                    && !another(r, t)
-                    && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
-            });
-            if let Some(row) = row {
-                t.external_id = row.id.clone();
-                taken.insert((t.account_ref.clone(), row.id.clone()));
-                matched[i] = true;
-            }
+    // may take one of them; the oldest booking takes the oldest row, so that a changed text or
+    // date does not hand the row of one refund to another.
+    let mut by_date: Vec<usize> = (0..transactions.len()).collect();
+    by_date.sort_by(|&a, &b| {
+        transactions[a]
+            .booking_date
+            .cmp(&transactions[b].booking_date)
+    });
+    for i in by_date {
+        let t = &mut transactions[i];
+        if matched[i] || !by_amount(t) {
+            continue;
+        }
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        let row = by_base[&key].iter().find(|r| {
+            r.cents == t.amount_cents
+                && same_currency(&r.currency, &t.currency)
+                && !another(r, t)
+                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+        });
+        if let Some(row) = row {
+            t.external_id = row.id.clone();
+            taken.insert((t.account_ref.clone(), row.id.clone()));
+            matched[i] = true;
         }
     }
     // Unmatched bookings (the bank or the user changed a text or date) take a still-free
@@ -272,14 +272,30 @@ pub(super) fn separate_reversals(
         t.external_id = chosen.clone();
         taken.insert((t.account_ref.clone(), chosen));
     }
-    // The start moves on with every fetch: without the bank's current date a corrected booking
-    // would later count as one from before it.
-    let mut remember = tx.prepare_cached(&format!(
-        "UPDATE transactions AS t SET date_ms = strftime('%s', ?4) * 1000
-          WHERE t.account_id = (SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2)
-            AND t.external_id = ?3 AND {LAST_DATE} <> ?4"
-    ))?;
-    for t in transactions.iter().filter(|t| by_amount(t)) {
+    Ok(())
+}
+
+/// The bookings matched by amount: each has its own row and keeps the bank's date.
+fn keeps_bank_date(kind: ConnectorKind, t: &RemoteTransaction) -> bool {
+    kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
+}
+
+/// Keeps the day the bank gave each listed booking, in `date_ms`: the start moves on with every
+/// fetch, and a booking stored under an older date would later count as one from before it. Runs
+/// after storing, when new and adopted rows have their id. The stored date stays: by it another
+/// device recognises the booking.
+pub(super) fn remember_bank_dates(
+    tx: &Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+    transactions: &[RemoteTransaction],
+) -> CoreResult<()> {
+    let mut remember = tx.prepare_cached(
+        "UPDATE transactions SET date_ms = strftime('%s', ?4) * 1000
+          WHERE account_id = (SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2)
+            AND external_id = ?3 AND date_ms <> strftime('%s', ?4) * 1000",
+    )?;
+    for t in transactions.iter().filter(|t| keeps_bank_date(kind, t)) {
         remember.execute(params![
             connection_id,
             t.account_ref,

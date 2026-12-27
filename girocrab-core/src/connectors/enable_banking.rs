@@ -2457,7 +2457,7 @@ mod tests {
         use std::io::{Read as _, Write as _};
         use std::sync::Arc;
 
-        /// Signs nothing, so the repository needs no private key.
+        /// Key and certificate in one; signs nothing, so the repository needs no private key.
         #[derive(Debug)]
         struct NoKey;
         impl SigningKey for NoKey {
@@ -2476,9 +2476,7 @@ mod tests {
                 SignatureScheme::ECDSA_NISTP256_SHA256
             }
         }
-        #[derive(Debug)]
-        struct NoCert;
-        impl rustls::server::ResolvesServerCert for NoCert {
+        impl rustls::server::ResolvesServerCert for NoKey {
             fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
                 Some(Arc::new(CertifiedKey::new(
                     vec![vec![0].into()],
@@ -2492,7 +2490,7 @@ mod tests {
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
-            .with_cert_resolver(Arc::new(NoCert));
+            .with_cert_resolver(Arc::new(NoKey));
         let config = Arc::new(config);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

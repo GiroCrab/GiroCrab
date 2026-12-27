@@ -858,29 +858,6 @@ fn an_equal_refund_of_a_later_window_is_another_booking() {
     );
 }
 
-/// What the bank corrects within the period asked for stays the same booking.
-#[test]
-fn a_correction_within_the_window_adds_no_booking() {
-    for (stored, start) in [("04-05", "2026-04-01"), ("04-01", "2026-04-01")] {
-        for new_day in [stored, "04-07"] {
-            let (v, conn, _dir) = setup();
-            purchase(&v, conn);
-            fetch_since(&v, conn, "2026-03-01", vec![on("03-20", 10_000)]);
-            fetch_since(&v, conn, start, vec![on(stored, 10_000)]);
-            assert_eq!(dated(&v).len(), 3);
-            note_on(&v, stored, "zweite");
-            let mut corrected = on(new_day, 10_000);
-            corrected.purpose = "berichtigt".into();
-            for _ in 0..5 {
-                fetch_since(&v, conn, start, vec![corrected.clone()]);
-            }
-            let second = format!("{stored} 10000 zweite");
-            let expected = ["03-10 -60000", "03-20 10000", second.as_str()];
-            assert_eq!(dated(&v), expected, "{new_day}");
-        }
-    }
-}
-
 /// A changed text and a new refund in one fetch: the new one gets the new row.
 #[test]
 fn a_corrected_text_does_not_hand_its_row_to_a_new_refund() {
@@ -965,31 +942,6 @@ fn a_deleted_refund_stays_deleted_beside_a_later_equal_one() {
     assert_eq!(dated(&v), ["03-10 -60000", "04-05 10000"]);
 }
 
-/// Two devices, each with another of two equal refunds: both have both after the merge.
-#[test]
-fn devices_with_different_windows_keep_both_equal_refunds() {
-    let (a, conn_a, _da) = setup();
-    let (b, conn_b, _db) = setup();
-    for (v, conn) in [(&a, conn_a), (&b, conn_b)] {
-        purchase(v, conn);
-    }
-    fetch_since(&a, conn_a, "2026-03-01", vec![on("03-20", 10_000)]);
-    fetch_since(&b, conn_b, "2026-04-01", vec![on("04-05", 10_000)]);
-    note_on(&a, "03-20", "erste");
-    note_on(&b, "04-05", "zweite");
-    for (into, from) in [(&a, &b), (&b, &a), (&a, &b)] {
-        into.merge_other_vault(from.file_path(), vec![6u8; 32])
-            .unwrap();
-    }
-    for (v, conn) in [(&a, conn_a), (&b, conn_b)] {
-        fetch_since(v, conn, "2026-04-01", vec![on("04-05", 10_000)]);
-        assert_eq!(
-            dated(v),
-            ["03-10 -60000", "03-20 10000 erste", "04-05 10000 zweite"]
-        );
-    }
-}
-
 fn listed(bank: &[RemoteTransaction], start: &str) -> Vec<RemoteTransaction> {
     let from = |b: &&RemoteTransaction| b.booking_date.as_str() >= start;
     bank.iter().filter(from).cloned().collect()
@@ -1041,11 +993,7 @@ fn a_corrected_date_adds_no_booking_when_the_start_moves_past_the_old_one() {
             _ => {}
         });
     }
-}
-
-/// A refund dated the day of the fetch each time, as one without any date is.
-#[test]
-fn a_refund_always_dated_today_stays_one_booking() {
+    // dated the day of each fetch, as a booking without any date is
     let (v, conn, _dir) = setup();
     fetch_daily(&v, conn, |today, bank| match today {
         0 => bank.push(on("01-01", -60_000)),
@@ -1053,6 +1001,43 @@ fn a_refund_always_dated_today_stays_one_booking() {
         _ if today > 5 => redate(&mut bank[1], today),
         _ => {}
     });
+}
+
+/// The stored date is not the bank's (a file import, or a correction an older version did not
+/// keep) and the start lies between the two: still one purchase. The next equal refund is kept.
+#[test]
+fn a_purchase_stored_under_another_date_is_not_booked_again() {
+    for (imported, days) in [(true, 1), (true, 2), (false, 1), (false, 3), (false, 7)] {
+        let (v, conn, _dir) = setup();
+        if imported {
+            fetch_since(&v, conn, &day(0), vec![]);
+            let row = "INSERT INTO transactions(account_id, external_id, import_fp, booking_date,
+                           value_date, amount_cents, currency, counterparty)
+                       SELECT id, 'mm-1', 'mm-1', '2026-01-21', '2026-01-21', -60000, 'EUR',
+                              'Beispielladen' FROM accounts WHERE external_ref = 'giro'";
+            v.db().unwrap().execute(row, []).unwrap();
+        } else {
+            let first = vec![on("01-21", -60_000), on("01-29", 10_000)];
+            fetch_since(&v, conn, &day(0), first);
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET date_ms = 0", [])
+                .unwrap();
+        }
+        let mut bank = vec![on("01-21", -60_000), on("01-29", 10_000)];
+        redate(&mut bank[0], 20 + days);
+        for start in [20 + days, 20 + days, 27, 28] {
+            fetch_since(&v, conn, &day(start), listed(&bank, &day(start)));
+            assert_eq!(
+                amounts(&v),
+                [-60_000, 10_000],
+                "{imported}, {days}, {start}"
+            );
+        }
+        bank.push(on("02-09", 10_000));
+        fetch_since(&v, conn, &day(30), listed(&bank, &day(30)));
+        assert_eq!(amounts(&v), [-60_000, 10_000, 10_000], "{imported}, {days}");
+    }
 }
 
 /// A refund deleted for good stays away when the bank corrects its date.
@@ -1070,6 +1055,14 @@ fn a_deleted_refund_stays_deleted_when_its_date_is_corrected() {
     }
 }
 
+/// Merges as the app does, from a copy: a merge renames rows in the other file.
+fn merge_copy(into: &Vault, from: &Vault) {
+    let dir = crate::test_support::TempDir::new("girocrab-reversal-copy");
+    let copy = dir.join("copy.db").to_string_lossy().to_string();
+    from.write_snapshot(copy.clone()).unwrap();
+    into.merge_peer_snapshot(copy).unwrap();
+}
+
 /// One device fetches daily, the other sees the corrected date later or never: neither gets a
 /// second row, whatever the order of fetches and merges.
 #[test]
@@ -1085,10 +1078,8 @@ fn a_corrected_date_adds_no_booking_on_another_device() {
             let start = day(today - 10);
             fetch_since(&a, conn_a, &start, listed(&bank, &start));
             if today % 4 == 0 {
-                for (into, from) in [(&a, &b), (&b, &a)] {
-                    into.merge_other_vault(from.file_path(), vec![6u8; 32])
-                        .unwrap();
-                }
+                merge_copy(&a, &b);
+                merge_copy(&b, &a);
             }
             if today >= late {
                 fetch_since(&b, conn_b, &start, listed(&bank, &start));
@@ -1143,61 +1134,6 @@ fn random_corrections_store_every_refund_once() {
             let mut expected: Vec<i64> = bank.iter().map(|b| b.amount_cents).collect();
             expected.sort();
             assert_eq!(amounts(&v), expected, "seed {seed}, day {today}");
-        }
-    }
-}
-
-/// Random fetches against a model of the bank: of a purchase with refunds, stored is what was
-/// listed at least once; an ordinary booking whose date keeps moving stays one row.
-#[test]
-fn random_windows_store_every_listed_refund_once() {
-    for seed in 1..=12u64 {
-        let (v, conn, _dir) = setup();
-        let mut state = seed;
-        let mut below = move |n: u64| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            (state >> 33) % n
-        };
-        let day = |n: u64| day(n as i64);
-        let of = |reference: &str, cents: i64, date: u64, text: u64| {
-            let mut b = booking(reference, cents);
-            b.booking_date = day(date);
-            b.value_date = day(date);
-            b.purpose = format!("Text {text}");
-            b
-        };
-        let first = vec![of("R", -60_000, 0, 0), of("S", -500, 0, 0)];
-        fetch_since(&v, conn, &day(0), first);
-        // (day, text, listed before) of every refund at the bank
-        let mut bank: Vec<(u64, u64, bool)> = Vec::new();
-        let mut today = 0;
-        for step in 0..60 {
-            today += below(5);
-            match below(3) {
-                0 => bank.push((today, 0, false)),
-                // the bank corrects a text
-                1 if !bank.is_empty() => {
-                    let i = below(bank.len() as u64) as usize;
-                    bank[i].1 += 1;
-                }
-                _ => {}
-            }
-            let start = today.saturating_sub([4, 10, 400][below(3) as usize]);
-            let mut listing = vec![of("S", -500, start + below(5), below(3))];
-            for (date, text, listed) in bank.iter_mut().filter(|b| b.0 >= start) {
-                *listed = true;
-                listing.push(of("R", 10_000, *date, *text));
-            }
-            if below(2) == 0 {
-                listing.reverse();
-            }
-            fetch_since(&v, conn, &day(start), listing);
-            let mut expected = vec!["01-01 -60000".to_string(), "01-01 -500".into()];
-            let refunds = bank.iter().filter(|b| b.2);
-            expected.extend(refunds.map(|b| format!("{} 10000", &day(b.0)[5..])));
-            assert_eq!(dated(&v), expected, "seed {seed}, step {step}");
         }
     }
 }

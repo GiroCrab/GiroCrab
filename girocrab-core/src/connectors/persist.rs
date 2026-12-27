@@ -2725,6 +2725,7 @@ pub(crate) fn store_fetch_with_portal_context(
                 }
             }
         }
+        reversal_refs::remember_bank_dates(&tx, kind, connection_id, &data.transactions)?;
         if visa {
             crate::importers::portal_import::settle_amazon_visa_holds(&tx, &account_ids, &data)?;
             for id in visa_derived {
