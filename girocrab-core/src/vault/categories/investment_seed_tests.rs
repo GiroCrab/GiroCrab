@@ -204,6 +204,9 @@ fn sub_category_with_other_bookings_keeps_its_role() {
     let folder = cat(&v, "Bank", Some(parent));
     let fees = cat(&v, "Gebühren", Some(folder));
     let plan = cat(&v, "Plan", Some(fees));
+    let follows = cat(&v, "Spesen", Some(parent));
+    v.set_category_role(follows, None).unwrap();
+    let expense = tx(&v, -3_00, "Entgelt", Some(follows));
     tx(&v, -100_00, "Sparplan", Some(parent));
     let fee = tx(&v, -5_00, "Entgelt", Some(fees));
     tx(&v, -25_00, "Sparplan", Some(plan));
@@ -215,6 +218,9 @@ fn sub_category_with_other_bookings_keeps_its_role() {
     assert_eq!(roles[&fees], (Some(CategoryRole::Consumption), false));
     assert_eq!(roles[&plan], INVESTMENT);
     assert_eq!(flows(&v)[&fee], FlowKind::Consumption);
+    // whoever chose „Wie übergeordnete Kategorie“ gets just that
+    assert_eq!(roles[&follows], (None, true));
+    assert_eq!(flows(&v)[&expense], FlowKind::Investment);
 }
 
 /// An upgraded vault with the default categories, a linked refund and savings plans: the

@@ -334,7 +334,7 @@ fn income_roles(conn: &Connection) -> CoreResult<()> {
 /// Step 83 (#3667, ADR 0003): categories whose bookings count as investments because of their
 /// text, merchant or category name get the role that says so, before the role decides alone.
 fn investment_roles(conn: &Connection) -> CoreResult<()> {
-    crate::vault::Vault::seed_investment_roles(conn, None)
+    crate::vault::Vault::seed_investment_roles(conn)
 }
 
 /// Step 48 (#931): user-editable financial role on categories (`categories.role`, NULL = inherit

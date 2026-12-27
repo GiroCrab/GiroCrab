@@ -3957,8 +3957,7 @@ mod own_transfer_tests {
 
     /// Automatic roles as an import gives them: investment (#3667), then income (#931).
     fn seed_roles(v: &Vault) {
-        Vault::seed_investment_roles(&v.db().unwrap(), None).unwrap();
-        Vault::seed_income_roles(&v.db().unwrap(), None).unwrap();
+        Vault::seed_imported_roles(&v.db().unwrap(), 0).unwrap();
     }
 
     fn flow_of(v: &Vault, id: i64) -> FlowKind {

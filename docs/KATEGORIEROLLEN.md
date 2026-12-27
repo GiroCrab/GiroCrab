@@ -70,7 +70,8 @@ eine Rolle oder „Wie übergeordnete Kategorie“ gewählt, bleibt es dabei.
 
 Enthält eine Kategorie auch andere Buchungen, zum Beispiel Gebühren, behält sie ihre
 bisherige Rolle. Ist das Konsum, zählen auch die Sparpläne darin als Konsum, ebenso in
-vergangenen Monaten. Gib ihr die Rolle Investment, wenn du das nicht möchtest.
+vergangenen Monaten. Gib ihr die Rolle Investment, wenn du das nicht möchtest. Hast du für eine
+Unterkategorie „Wie übergeordnete Kategorie“ gewählt, übernimmt sie auch die neue Rolle.
 
 ## Wie entscheidet GiroCrab?
 

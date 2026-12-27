@@ -1952,8 +1952,7 @@ fn run(
     Vault::apply_rules_inner(conn, true)?;
     // a category of the export next to an existing split (#1662)
     crate::planning::enforce_split_rules(conn)?;
-    Vault::seed_investment_roles(conn, Some(last_category))?;
-    Vault::seed_income_roles(conn, Some(last_category))?;
+    Vault::seed_imported_roles(conn, last_category)?;
     Ok(st)
 }
 
@@ -5777,13 +5776,19 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
                    01.01.2030;Bank;Sparplan Januar;-50,00;Geldanlage\n\
                    02.01.2030;Bank;Verkauf;400,00;Wertpapierverkäufe\n\
                    03.01.2030;Bank;Sparplan Januar;-20,00;Altersvorsorge\n\
-                   04.01.2030;Bäcker;Brötchen;-5,00;Essen\n";
+                   04.01.2030;Bäcker;Brötchen;-5,00;Essen\n\
+                   05.01.2030;Bank;Dividende;30,00;Wertpapierverkäufe\\Ausschüttungen\n\
+                   06.01.2030;Bank;Storno Sparplan;90,00;Depotverkäufe\n";
         v.import_moneymoney_data(csv.as_bytes().to_vec(), "n.csv".into(), None, true, true)
             .unwrap();
         let cats = v.list_categories(None, None).unwrap();
         let role = |name: &str| cats.iter().find(|c| c.name == name).unwrap().role;
         assert_eq!(role("Geldanlage"), Some(CategoryRole::Investment));
         assert_eq!(role("Wertpapierverkäufe"), Some(CategoryRole::Investment));
+        // not known by name, but its money in reads as an investment
+        assert_eq!(role("Depotverkäufe"), Some(CategoryRole::Investment));
+        // below a sales category, but income as before (#931)
+        assert_eq!(role("Ausschüttungen"), Some(CategoryRole::Income));
         assert_eq!(role("Essen"), None);
         assert!(cats.iter().any(|c| c.id == old && c.role.is_none()));
     }

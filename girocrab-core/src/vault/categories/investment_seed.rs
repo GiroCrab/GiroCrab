@@ -24,19 +24,35 @@ impl Vault {
     ///
     /// A sub-category with bookings that would now inherit `investment` without qualifying
     /// itself gets the role it had. Only roles nobody chose are written, with stamp 0.
-    /// `created_after`: only categories with a higher id (an import's new ones).
-    pub(crate) fn seed_investment_roles(
-        conn: &Connection,
-        created_after: Option<i64>,
-    ) -> CoreResult<()> {
-        let after = created_after.unwrap_or(0);
-        if Self::last_category_id(conn)? <= after {
+    pub(crate) fn seed_investment_roles(conn: &Connection) -> CoreResult<()> {
+        let invested = Self::all_invested(conn, 0)?;
+        Self::write_investment_roles(conn, 0, &invested, &[])
+    }
+
+    /// The automatic roles of the categories an import created (ids above `created_after`):
+    /// income (#931), then investment. Income goes first so that a sub-category of a securities
+    /// category keeps the income role it would have; which categories hold only investments is
+    /// decided before that, or sales would count as income.
+    pub(crate) fn seed_imported_roles(conn: &Connection, created_after: i64) -> CoreResult<()> {
+        if Self::last_category_id(conn)? <= created_after {
             return Ok(());
         }
+        let invested = Self::all_invested(conn, created_after)?;
+        let income = Self::seed_income_roles(conn, Some(created_after))?;
+        Self::write_investment_roles(conn, created_after, &invested, &income)
+    }
+
+    /// `invested`: [`Self::all_invested`]; `income`: categories that got their income role
+    /// just now, which gives way to investment.
+    fn write_investment_roles(
+        conn: &Connection,
+        after: i64,
+        invested: &HashMap<i64, bool>,
+        income: &[i64],
+    ) -> CoreResult<()> {
         let explicit = Self::explicit_roles(conn)?;
         let effective = Self::category_roles(conn)?;
         let paths = Self::category_paths(conn)?;
-        let invested = Self::all_invested(conn, after, &effective)?;
 
         let mut children: HashMap<Option<i64>, Vec<i64>> = HashMap::new();
         let mut stmt =
@@ -64,7 +80,7 @@ impl Vault {
                 );
                 let wanted = match invested.get(&id) {
                     _ if known && !chosen && by_direction => CategoryRole::Investment,
-                    Some(true) if own.is_none() => CategoryRole::Investment,
+                    Some(true) if own.is_none() || income.contains(&id) => CategoryRole::Investment,
                     Some(_) => before,
                     None => current,
                 };
@@ -86,11 +102,8 @@ impl Vault {
 
     /// Category (id above `after`) → whether all its bookings count as investments although
     /// its role is the default; absent without bookings.
-    fn all_invested(
-        conn: &Connection,
-        after: i64,
-        effective: &HashMap<i64, (CategoryRole, bool)>,
-    ) -> CoreResult<HashMap<i64, bool>> {
+    fn all_invested(conn: &Connection, after: i64) -> CoreResult<HashMap<i64, bool>> {
+        let effective = Self::category_roles(conn)?;
         let loans = crate::loans::link_map(conn)?;
         let text = "t.counterparty, t.purpose, t.booking_text";
         let mut stmt = conn.prepare(&format!(
