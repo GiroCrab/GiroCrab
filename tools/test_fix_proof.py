@@ -435,8 +435,10 @@ class BankData(unittest.TestCase):
             return fp.bankdata_cases([(s, p, p) for s, p in rows])
         self.assertEqual(cases(("A", f"{CASES}/bank/b/case.json"), ("M", f"{CASES}/bank/b/expected.json"),
                                ("R", f"{CASES}/standard/abruf/a/expected.json")), ["bank/b", "standard/abruf/a"])
+        self.assertEqual(cases(("A", f"{CASES}/bank/new.v2/case.json"), ("A", f"{CASES}/bank/zwei Konten/case.json")),
+                         ["bank/new.v2", "bank/zwei Konten"])
         self.assertEqual(cases(("D", f"{CASES}/bank/b/case.json"), ("M", f"{CASES}/README.md"),
-                               ("A", f"{CASES}/bank/b/raw.txt"), ("A", f"{CASES}/../../src/x/case.json"),
+                               ("A", f"{CASES}/bank/b/raw.txt"), ("A", f"{CASES}/bank/./b/case.json"), ("A", f"{CASES}/../../src/x/case.json"),
                                ("A", "other/girocrab-core/tests/bankdata/bank/b/case.json")), [])
 
     def test_only_new_content_of_an_existing_golden_file_is_a_rewrite(self):
@@ -447,16 +449,24 @@ class BankData(unittest.TestCase):
             return f"{CASES}/bank/{case}/expected.json"
         rows = [("M", e("m"), e("m")), ("A", e("new"), e("new")), ("R", e("same2"), e("same")),
                 ("R", e("moved2"), e("moved")), ("D", e("gone"), e("gone")),
+                ("R", f"{CASES}/bank/split2/case.json", f"{CASES}/bank/split/case.json"),
+                ("A", e("split2"), e("split2")), ("D", e("split"), e("split")),
                 ("M", f"{CASES}/bank/input/case.json", f"{CASES}/bank/input/case.json")]
-        base = Side({e("m"): "1", e("same"): "1", e("moved"): "1", e("gone"): "1"})
-        head = Side({e("m"): "2", e("new"): "1", e("same2"): "1", e("moved2"): "2"})
-        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/m", "bank/moved2"])
+        base = Side({e("m"): "1", e("same"): "1", e("moved"): "1", e("gone"): "1", e("split"): "1"})
+        head = Side({e("m"): "2", e("new"): "1", e("same2"): "1", e("moved2"): "2", e("split2"): "long"})
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/m", "bank/moved2", "bank/split2"])
 
     def test_only_a_difference_in_a_changed_case_counts(self):
-        out = 'x\nbank data fixtures differ from expected.json: ["a/one", "a/two"]; if intended, …\n'
+        name = fp.BANKDATA_RUNNER["path"]
+        msg = 'bank data fixtures differ from expected.json: ["a/one", "a/two"]; if intended, …\n'
+        out = f"---- {name} stdout ----\n\nthread '{name}' panicked at x.rs:1:2:\n{msg}\nfailures:\n    {name}\n"
         self.assertTrue(fp.bankdata_differs(out, ["a/two"]))
         self.assertFalse(fp.bankdata_differs(out, ["a/tw"]))
-        self.assertFalse(fp.bankdata_differs('unknown connector "neu"', ["a/two"]))
+        self.assertFalse(fp.bankdata_differs(out.replace(msg, 'unknown connector "neu"\n'), ["a/two"]))
+        # The same text elsewhere in the log is not the runner's result.
+        other = f"---- {name} stdout ----\n\nthread '{name}' panicked at x.rs:1:2:\nunreadable\n\n"
+        self.assertFalse(fp.bankdata_differs(msg + other + out.replace(name, "other::test"), ["a/two"]))
+        self.assertFalse(fp.bankdata_differs(other.replace("\n\nthread", f"\n{msg}\nthread"), ["a/two"]))
 
     def test_the_real_runner_has_the_name_and_message_fix_proof_looks_for(self):
         root = pathlib.Path(__file__).resolve().parent.parent
@@ -714,6 +724,18 @@ class EndToEnd(unittest.TestCase):
         s = fp.combine(plan, [res])
         self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", []))  # a pure rename changes no result
         self.assertEqual(self.git("status", "--porcelain"), "")  # golden files untouched
+
+    def test_same_test_path_in_another_crate_does_not_replace_the_runner(self):
+        plan, res = self.bankdata("bd-twin", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/new.v2/case.json": "10", f"{CASES}/bank/new.v2/expected.json": "11",
+            "calc/src/lib.rs": "#[cfg(test)]\nmod connectors;\n",
+            "calc/src/connectors/mod.rs": "mod tests;\n", "calc/src/connectors/tests/mod.rs": "mod bankdata;\n",
+            "calc/src/connectors/tests/bankdata.rs":
+                "#[test]\nfn bank_data_fixtures_match_their_golden_files() {}\n"})
+        self.assertEqual({t["package"]: t.get("cases") for t in plan["tests"]},
+                         {"calc": None, "girocrab-core": ["bank/new.v2"]})
+        self.assertEqual({t["package"]: t["status"] for t in res["tests"]}["girocrab-core"], "proven")
 
     def test_fixture_the_base_cannot_read_is_no_proof(self):
         plan, res = self.bankdata("bd-error", {

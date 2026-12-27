@@ -43,11 +43,14 @@ VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/fix-proof.yml")
 RUST_TEST_DIR_RE = re.compile(r"(^|/)(tests|test_support|fixtures)(/|$)|(^|/)(tests|test_support)\.rs$|_tests?\.rs$")
 # Bank data fixtures (ADR 0009): one runner test replays every case, so a changed case is a change
 # of that test. Its message names the cases that differ (girocrab-core/tests/bankdata/README.md).
-BANKDATA_CASE_RE = re.compile(r"^girocrab-core/tests/bankdata/((?:[\w-]+/)*[\w-]+)/(?:case|expected)\.json$")
+# Folder names as the runner accepts them, except quotes, backslashes and backticks: its message escapes
+# the first two, and the summary shows the name as Markdown code.
+_CASE_DIR = r'(?!\.\.?/)[^/"\\`\n]+'
+BANKDATA_CASE_RE = re.compile(rf"^girocrab-core/tests/bankdata/({_CASE_DIR}(?:/{_CASE_DIR})*)/(?:case|expected)\.json$")
 BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "girocrab-core", "target": "lib",
                    "path": "connectors::tests::bankdata::bank_data_fixtures_match_their_golden_files",
                    "file": "girocrab-core/src/connectors/tests/bankdata.rs"}
-BANKDATA_DIFF_RE = re.compile(r"^bank data fixtures differ from expected\.json: \[(.*?)\];", re.M)
+BANKDATA_DIFF_RE = re.compile(r" panicked at [^\n]*\nbank data fixtures differ from expected\.json: \[(.*?)\];")
 STRONG = ("proven",)
 WEAK = ("proven_build",)
 STATUSES = ("proven", "proven_build", "not_red", "base_error", "head_failed", "not_run")
@@ -637,9 +640,18 @@ def bankdata_cases(rows):
 def bankdata_rewritten(rows, btree, htree):
     """Cases whose existing expected.json has new content. That can correct a wrong golden file or hide a
     side effect on another bank; only a person can tell, so the summary names them."""
-    hits = ((BANKDATA_CASE_RE.match(path), path, old) for status, path, old in rows
-            if status in "MR" and path.endswith("/expected.json"))
-    return sorted(m.group(1) for m, path, old in hits if m and btree.read(old) != htree.read(path))
+    # Git may report a renamed case with a new result as a rename of case.json only.
+    moved = {path: old for status, path, old in rows if status == "R" and path.endswith("/case.json")}
+    cases = []
+    for status, path, old in rows:
+        m = BANKDATA_CASE_RE.match(path)
+        if status == "D" or not m or not path.endswith("/expected.json"):
+            continue
+        old_input = moved.get(path.removesuffix("expected.json") + "case.json")
+        before = btree.read(old_input.removesuffix("case.json") + "expected.json" if old_input else old)
+        if before is not None and before != htree.read(path):
+            cases.append(m.group(1))
+    return sorted(cases)
 
 
 def build_plan(root, base, head=None, title="", body=""):
@@ -674,7 +686,8 @@ def build_plan(root, base, head=None, title="", body=""):
                               "path": full, "file": path, "change": "modified" if name in before else "added"})
     cases = bankdata_cases(rows)
     if cases:
-        runner = next((t for t in tests if t["path"] == BANKDATA_RUNNER["path"]), None)
+        same = ("package", "target", "path", "file")  # another crate may have a test of the same path
+        runner = next((t for t in tests if all(t[k] == BANKDATA_RUNNER[k] for k in same)), None)
         if runner is None:
             runner = {**BANKDATA_RUNNER, "change": "fixture"}
             tests.append(runner)
@@ -890,7 +903,9 @@ def classify(base_status, head_status, base_build_failed, base_timed_out, revert
 def bankdata_differs(output, cases):
     """True if the runner compared the vault with expected.json and one of `cases` differs. Any other
     failure (unknown connector, unreadable JSON, a panic on the way) says nothing about the bug."""
-    m = BANKDATA_DIFF_RE.search(output)
+    # Only the runner's own panic message: other tests and programs write to the same log.
+    block = output.partition(f"---- {BANKDATA_RUNNER['path']} stdout ----\n")[2]
+    m = BANKDATA_DIFF_RE.search(re.split(r"^(?:---- \S+ stdout ----|failures:)$", block, maxsplit=1, flags=re.M)[0])
     return bool(m) and not set(cases).isdisjoint(re.findall(r'"([^"]*)"', m.group(1)))
 
 
