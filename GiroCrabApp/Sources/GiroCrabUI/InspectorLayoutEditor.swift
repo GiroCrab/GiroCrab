@@ -62,22 +62,16 @@ struct InspectorSectionCard: View {
 /// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
-    /// Same setting as Einstellungen › Allgemein › Detailgrad (Mac: „Ansicht anpassen“ › Infospalte ›
-    /// „Ausführliche Infospalte“).
+    /// Same setting as Einstellungen › Allgemein › Detailgrad. The Mac changes it only in „Ansicht anpassen“ ›
+    /// Infospalte, so its bar holds „Anpassen“ and shows with the full inspector only.
     @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void
 
     var controls: some View {
         HStack(spacing: 12) {
+            #if os(iOS)
             // switch without text: off = Einfach, on = Erweitert
-            #if os(macOS)
-            Toggle("Ausführliche Infospalte", isOn: InspectorDetail.isAdvanced($detail))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.mini)
-                .help("Ausführliche Infospalte")
-            #else
             Toggle("Detailgrad", isOn: InspectorDetail.isAdvanced($detail))
                 .toggleStyle(.switch)
                 .labelsHidden()

@@ -35,7 +35,7 @@ Was die aktive Ansicht zeigt, steht an einer Stelle: im Fenster **Ansicht anpass
 | Wie sieht es aus (Farben, Schrift, Logos)? | Einstellungen › Darstellung |
 | Was mache ich mit diesem Eintrag? | Rechtsklick |
 
-Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet: Symbolleiste (⌥⌘T) und Informationen (⌥⌘I) im Menü **Darstellung**, Diagramm und Informationen in der Symbolleiste, „Ausführliche Infospalte“ im Kopf der Infospalte, Gruppierung und Archiv neben „Konten“. Die Diagrammart wechselt man am Diagramm, „Transparenz reduzieren“ in den Einstellungen.
+Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet: Symbolleiste (⌥⌘T) und Informationen (⌥⌘I) im Menü **Darstellung**, Diagramm und Informationen in der Symbolleiste, Gruppierung und Archiv neben „Konten“. Die Diagrammart wechselt man am Diagramm, „Transparenz reduzieren“ in den Einstellungen.
 
 **Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Es gilt nur für die aktive Ansicht. Die andere, Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. „Ausführliche Infospalte“ geht dabei aus, wie bei einer neuen Installation. Ohne Zurücksetzen behält jeder seine Einstellung.
 

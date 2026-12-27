@@ -101,6 +101,27 @@ final class ViewOptionTests: XCTestCase {
         XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), new.string(forKey: InspectorDetail.defaultsKey))
     }
 
+    /// The inspector has no switch of its own: the full one starts with the bar for „Anpassen“, the short one at the top.
+    func testInspectorHasNoSwitchAndNoEmptyBarAboveTheShortOne() throws {
+        let model = makeModel()
+        model.sidebarSelection = .allAccounts
+        model.selectedBookingIDs = [try XCTUnwrap(model.visibleBookings.first).id]
+        for detail in InspectorDetail.allCases {
+            AppDefaults.store.set(detail.rawValue, forKey: InspectorDetail.defaultsKey)
+            let window = show(InspectorView().environment(model), size: NSSize(width: 340, height: 700))
+            defer { window.close() }
+            let content = try XCTUnwrap(window.contentView)
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            func top(_ view: NSView) -> CGFloat { content.bounds.maxY - content.convert(view.bounds, from: view).maxY }
+            let list = try XCTUnwrap(all(content).first { $0 is NSScrollView && $0.bounds.height > 300 })
+            let gap = content.isFlipped ? content.convert(list.bounds, from: list).minY : top(list)
+            if detail == .simple { XCTAssertEqual(gap, 0, accuracy: 1) } else { XCTAssertGreaterThan(gap, 15) }
+            XCTAssertFalse(all(content).contains { view in
+                view is NSSwitch && view.enclosingScrollView == nil
+            }, "\(detail)")
+        }
+    }
+
     func testSectionsCanBeArrangedForOneBookingOnly() throws {
         let model = makeModel()
         model.sidebarSelection = .allAccounts
