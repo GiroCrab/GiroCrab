@@ -453,7 +453,7 @@ impl Vault {
 }
 
 /// How many split bookings, newest first, are searched for the categories used last.
-const RECENT_SPLITS: usize = 500;
+const RECENT_SPLITS: i64 = 500;
 
 /// Opening suggestions only. Saving a split never applies these automatically.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -489,25 +489,26 @@ impl Vault {
         let mut same = Vec::new();
         let mut other = Vec::new();
         {
+            // The limit comes first: a split without categories counts too, and only these rows are sorted.
             let mut query = db.prepare(
-                "SELECT t.id, t.counterparty, t.purpose, c.id
-                   FROM transaction_splits s JOIN transactions t ON t.id=s.transaction_id
-                   JOIN accounts a ON a.id=t.account_id JOIN categories c ON c.id=s.category_id
-                  WHERE t.id<>?1 AND t.deleted_ms IS NULL AND a.deleted_ms IS NULL
-                    AND c.deleted_ms IS NULL
-                  ORDER BY t.booking_date DESC, t.id DESC, s.position",
+                "WITH recent AS (
+                   SELECT t.id, t.booking_date, t.counterparty, t.purpose
+                     FROM transactions t JOIN accounts a ON a.id=t.account_id
+                    WHERE t.id IN (SELECT transaction_id FROM transaction_splits)
+                      AND t.id<>?1 AND t.deleted_ms IS NULL AND a.deleted_ms IS NULL
+                    ORDER BY t.booking_date DESC, t.id DESC LIMIT ?2)
+                 SELECT r.id, r.counterparty, r.purpose, c.id
+                   FROM recent r JOIN transaction_splits s ON s.transaction_id=r.id
+                   JOIN categories c ON c.id=s.category_id
+                  WHERE c.deleted_ms IS NULL
+                  ORDER BY r.booking_date DESC, r.id DESC, s.position",
             )?;
-            let mut rows = query.query([booking_id])?;
+            let mut rows = query.query([booking_id, RECENT_SPLITS])?;
             let mut last = None;
-            let mut seen = 0;
             let mut matches = false;
             while let Some(row) = rows.next()? {
                 let id = row.get::<_, i64>(0)?;
                 if last != Some(id) {
-                    seen += 1;
-                    if seen > RECENT_SPLITS {
-                        break;
-                    }
                     last = Some(id);
                     matches = key.is_some()
                         && merchant_key(

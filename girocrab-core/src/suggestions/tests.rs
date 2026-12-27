@@ -664,6 +664,37 @@ fn split_preview_prefers_rule_and_same_merchant_without_writing() {
     );
 }
 
+/// Only the newest split bookings are searched; one whose parts have no category counts too.
+#[test]
+fn split_preview_looks_at_the_newest_split_bookings_only() {
+    let f = vault();
+    let id = f.add(b("REWE Markt GmbH", -815));
+    let split = |date, category_id| {
+        let booking = f.add(b("Spotify", -500).on(date));
+        let part = |amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id,
+            amount_cents,
+            note: String::new(),
+        };
+        f.v.set_transaction_splits(booking, vec![part(-200), part(-300)])
+            .unwrap();
+    };
+    let recent = || {
+        f.v.split_category_suggestions(id)
+            .unwrap()
+            .recent_category_ids
+    };
+    let old = f.category("Reise");
+    split("2026-03-01", Some(old));
+    for _ in 1..super::RECENT_SPLITS {
+        split("2026-08-01", None);
+    }
+    assert_eq!(recent(), [old]);
+    split("2026-08-01", None);
+    assert!(recent().is_empty());
+}
+
 /// The rules leave bookings of an archived account alone, so the preview takes no category from a rule there.
 #[test]
 fn split_preview_has_no_rule_category_on_an_archived_account() {
