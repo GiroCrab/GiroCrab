@@ -31,11 +31,21 @@ extension AppModel {
         }) else { return false }
         guard acc == effectiveMandateAccount?.id, version == mandatesVersion else { return false }
         mandates = r.0
+        refreshCollectionLines()
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
         if let s = selectedMandateID, !mandates.contains(where: { $0.id == s }) { selectedMandateID = nil }
         return true
+    }
+
+    /// The open form shows what became of its mandates (a hint after an unclear outcome, the next sequence type);
+    /// ticks and entries stay.
+    private func refreshCollectionLines() {
+        let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
+        for i in collectionLines.indices {
+            if let m = current[collectionLines[i].id] { collectionLines[i].mandate = m }
+        }
     }
 
     /// Open returns of one mandate, newest first.

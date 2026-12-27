@@ -162,6 +162,24 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(ticked, ["M-2024-001", "M-2025-014", "M-2025-020"])
     }
 
+    /// The form comes back after the submission: its rows say what became of them.
+    func testTheReturningFormShowsTheHintAndKeepsItsEntries() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.mandate.reference == "M-2025-014" })
+        model.collectionLines[i].amountText = "7,00"
+        let id = model.collectionLines[i].id, due = day(5)
+        // what the core stores for an unclear outcome
+        _ = try await model.vaultOffMain { try $0.setSetting(key: "mandate.unclear.\(id)", value: "1|\(due)") }
+        model.debitOutcomeUnknown(reason: "")
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertNil(model.collectionLines[i].mandate.openCollectionHint, "control: not loaded yet")
+        await model.reloadMandates()  // the page does it for the new `mandatesVersion`
+        XCTAssertEqual(model.collectionLines.compactMap(\.mandate.openCollectionHint).count, 1)
+        XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
+        XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
+    }
+
     func testTheHintNamesTheUnclearCollectionBeforeAnAcceptedOne() async throws {
         await model.reloadMandates()
         var mandate = try XCTUnwrap(model.mandates.first { $0.reference == "M-2025-014" })
