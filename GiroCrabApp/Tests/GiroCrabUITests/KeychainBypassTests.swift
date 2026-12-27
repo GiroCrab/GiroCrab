@@ -46,8 +46,9 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertFalse(VaultKeyManager.biometricsPromptInBypass)
     }
 
-    // Release builds ignore the bypass: `sync` would reach the real iCloud folder
-    // and remove the old `tresor.key` there.
+    // Release builds ignore `GIROCRAB_NO_KEYCHAIN`: `sync` would reach the real iCloud
+    // folder and remove the old `tresor.key` there, `setRequireBiometrics` would
+    // switch off the Touch ID prompt in the real keychain.
     #if DEBUG
     func testBypassNeverSyncsToICloud() async throws {
         setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
@@ -60,13 +61,13 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertEqual(cloud.lastSync, before)
         XCTAssertNil(cloud.lastError)
     }
-    #endif
 
     func testBypassSetRequireBiometricsOnlyChangesPreference() async throws {
         setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
         try await VaultKeyManager.shared.setRequireBiometrics(false)
         XCTAssertEqual(AppDefaults.store.object(forKey: VaultKeyManager.requireBiometricsDefaultsKey) as? Bool, false)
     }
+    #endif
 
     func testBypassUnlockReturnsThrowAwayKeyWithoutKeychain() async throws {
         // Demo seed: no Touch ID prompt, so this is testable headless.
