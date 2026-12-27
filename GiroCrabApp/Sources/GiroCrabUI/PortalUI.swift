@@ -504,7 +504,14 @@ extension AppModel {
                 // The entry leaves the list only once both are gone.
                 guard dataGone else { continue }
                 if let keychain = tools.keychain {
-                    guard (try? AdvanziaLocalSecrets.delete(id, using: keychain)) != nil else { continue }
+                    guard let pin = pinVault() else { return }
+                    // A sync may have brought the login back meanwhile: ask right before the delete.
+                    let passwordGone = try? await pin.run { v in
+                        guard try v.advanziaPasswordWritten(profileId: id) else { return false }
+                        try AdvanziaLocalSecrets.delete(id, using: keychain)
+                        return true
+                    }
+                    guard passwordGone == true else { continue }
                 }
             }
             done.append(id)
@@ -512,16 +519,17 @@ extension AppModel {
         guard !done.isEmpty, vaultRevision == revision, let pin = pinVault() else { return }
         // Acknowledge on the vault that supplied the list; if it was switched meanwhile the
         // completed IDs stay listed and a later pass (already-removed stores return true) cleans them.
-        _ = try? await pin.run { [done] v in
+        // One call: a cancel must not come between taking the entries off and the check after it.
+        _ = try? await pin.run { [done, keychain = tools.keychain] v in
             try v.forgetPortalStoreRemovals(storeIds: done)
-        }
-        // A password written after its delete above was still covered by the entry just taken
-        // off. One written from here on lists itself again (`keepsAdvanziaPassword`).
-        guard let keychain = tools.keychain else { return }
-        for id in done where UUID(uuidString: id) != nil {
-            // unreadable counts as there: the core lists it only if no login uses it
-            guard (try? AdvanziaLocalSecrets.hasPassword(id, using: keychain)) ?? true else { continue }
-            _ = try? await pin.run { try $0.advanziaPasswordWritten(profileId: id) }
+            // A password written after its delete above was still covered by the entry just taken
+            // off. One written from here on lists itself again (`keepsAdvanziaPassword`).
+            guard let keychain else { return }
+            for id in done where UUID(uuidString: id) != nil {
+                // unreadable counts as there: the core lists it only if no login uses it
+                guard (try? AdvanziaLocalSecrets.hasPassword(id, using: keychain)) ?? true else { continue }
+                _ = try? v.advanziaPasswordWritten(profileId: id)
+            }
         }
     }
 }

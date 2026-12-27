@@ -46,6 +46,22 @@ final class AdvanziaCleanupTests: XCTestCase {
             using: PortalCleanupTools(keychain: keychain ?? fake.client, removeStore: removeStore))
     }
 
+    /// A keychain in which a save writes "late" right after the first delete of `profile`.
+    private func savingAfterTheDelete(of profile: String) -> AdvanziaKeychainClient {
+        let vault = vault!, client = fake.client
+        var late = client
+        nonisolated(unsafe) var written = false
+        late.delete = { query in
+            let status = client.delete(query)
+            guard status == errSecSuccess, !written else { return status }
+            written = true
+            XCTAssertNotNil(try? AdvanziaLocalSecrets.save(password: "late", for: profile, using: client))
+            XCTAssertEqual(try? vault.advanziaPasswordWritten(profileId: profile), true)
+            return status
+        }
+        return late
+    }
+
     func testOnlyTheDeletedLoginLosesItsPassword() async throws {
         let live = try login(renamedTo: "live")
         let gone = try deletedLogin()
@@ -61,24 +77,28 @@ final class AdvanziaCleanupTests: XCTestCase {
     /// off the list, and its own delete fails: the entry must survive for the next run.
     func testAPasswordWrittenBeforeTheAcknowledgementStaysListed() async throws {
         let gone = try deletedLogin()
-        let vault = try XCTUnwrap(vault), client = fake.client
-        var late = client
-        nonisolated(unsafe) var written = false
-        late.delete = { query in
-            let status = client.delete(query)
-            guard status == errSecSuccess, !written else { return status }
-            written = true
-            XCTAssertNotNil(try? AdvanziaLocalSecrets.save(password: "late", for: gone, using: client))
-            XCTAssertEqual(try? vault.advanziaPasswordWritten(profileId: gone), true)
-            return status
-        }
-        await cleanUp(keychain: late)
-        XCTAssertTrue(written)
+        await cleanUp(keychain: savingAfterTheDelete(of: gone))
+        XCTAssertEqual(try password(gone), "late")
         XCTAssertEqual(try listed(), [gone])
 
         await cleanUp()
         XCTAssertNil(try password(gone))
         XCTAssertEqual(try listed(), [])
+    }
+
+    /// The same when the task of the clean-up is cancelled as the entry leaves the list
+    /// (closing the form cancels a save, which starts one).
+    func testACancelAtTheAcknowledgementKeepsThePasswordListed() async throws {
+        let gone = try deletedLogin()
+        let cancelling = CancellingVault(unsafeFromHandle: vault.uniffiCloneHandle())
+        model.useVault(cancelling, demo: true)
+        let keychain = savingAfterTheDelete(of: gone)
+        let run = Task { await cleanUp(keychain: keychain) }
+        cancelling.onForget = { run.cancel() }
+        await run.value
+        XCTAssertTrue(run.isCancelled)
+        XCTAssertEqual(try password(gone), "late")
+        XCTAssertEqual(try listed(), [gone])
     }
 
     func testAFailedDeleteIsTriedAgain() async throws {
@@ -150,6 +170,26 @@ final class AdvanziaCleanupTests: XCTestCase {
         XCTAssertEqual(try password(profile), "new")
     }
 
+    /// The login is back in the open vault while WebKit removes its data, and nothing tells the
+    /// run so: a sync, or a restore the app has not taken over yet.
+    func testALoginBackInTheSameVaultKeepsItsPassword() async throws {
+        let (id, profile) = try login()
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bak")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        try vault.writeBackup(destPath: backup.path, password: "password-123")
+        try vault.deleteBankConnection(connectionId: id)
+
+        let vault = try XCTUnwrap(vault), revision = model.vaultRevision
+        await cleanUp(removeStore: { _ in
+            XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+            return true
+        })
+        XCTAssertEqual(model.vaultRevision, revision)
+        XCTAssertEqual(try vault.advanziaProfile(connectionId: id).profileId, profile)
+        XCTAssertEqual(try password(profile), "fictional")
+        XCTAssertEqual(try listed(), [])
+    }
+
     /// The vault cannot tell whether the login still exists: the password stays, the form says
     /// that the save failed.
     func testAnUnansweredCheckKeepsThePasswordAndReportsTheFailure() async throws {
@@ -171,5 +211,13 @@ final class AdvanziaCleanupTests: XCTestCase {
 private final class UnansweringVault: Vault, @unchecked Sendable {
     override func advanziaPasswordWritten(profileId: String) throws -> Bool {
         throw CoreError.NotFound(what: "test")
+    }
+}
+
+private final class CancellingVault: Vault, @unchecked Sendable {
+    var onForget: () -> Void = {}
+    override func forgetPortalStoreRemovals(storeIds: [String]) throws {
+        try super.forgetPortalStoreRemovals(storeIds: storeIds)
+        onForget()
     }
 }
