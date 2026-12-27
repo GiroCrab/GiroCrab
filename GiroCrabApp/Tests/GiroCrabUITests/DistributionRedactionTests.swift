@@ -125,6 +125,7 @@ final class DistributionRedactionTests: XCTestCase {
         let names = ["Musterfonds", "Beispielwerk"]
         let figures = payments.flatMap { [Money.format($0.valueCents, currency: $0.currency), Money.format(net($0), currency: $0.currency)] }
             + [Money.format(2_109), Money.format(387), 37.5.formatted(), Money.symbol("EUR"), Money.symbol("USD"), "%"]
+        let heading = String(localized: "Ausschüttungen") // never hidden: the page is drawn at all
         var seen = Set<String>()
         for mode in [DistributionsView.ChartMode.years, .months] {
             for wide in [true, false] {
@@ -135,8 +136,10 @@ final class DistributionRedactionTests: XCTestCase {
                     let visible = try DrawnContent(view)
                     seen.formUnion((figures + names).filter(visible.contains))
                     let noAmounts = try DrawnContent(view.environment(\.reportRedaction, .amounts))
+                    XCTAssertTrue(noAmounts.contains(heading), layout)
                     for figure in figures { XCTAssertFalse(noAmounts.contains(figure), "\(figure) in \(layout)") }
                     let noNames = try DrawnContent(view.environment(\.reportRedaction, .labels))
+                    XCTAssertTrue(noNames.contains(heading), layout)
                     for name in names { XCTAssertFalse(noNames.contains(name), "\(name) in \(layout)") }
                 }
             }
