@@ -364,46 +364,62 @@ pub(super) fn adopt_exact(
     if let Some(id) = archived(true)? {
         return Ok(Some(id));
     }
-    let ids = db
-        .prepare(
-            "SELECT id FROM accounts
-         WHERE kind = ?2 AND upper(currency) = ?3
-           AND ltrim(replace(account_number, ' ', ''), '0') = ?4
-           AND external_ref NOT LIKE 'retired-account:%'
-           AND (archived_unix IS NULL OR deleted_ms IS NOT NULL)
-           AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
-             OR (connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
-         LIMIT 2",
-        )?
-        .query_map(
-            params![
-                connection_id,
-                account.kind.as_str(),
-                account.currency,
-                number,
-                bank_name
-            ],
-            |r| r.get::<_, i64>(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    if ids.len() > 1 {
-        // Ambiguity is not absence: never create an additional active account.
-        return Err(CoreError::invalid(tr(
-            "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf.",
-        )));
-    }
-    let [id] = ids.as_slice() else {
-        // If only an archived imported twin exists, leave it archived instead
-        // of creating another active row. An explicit restore enables adoption.
-        return archived(false);
+    // Search active accounts separately from tombstones. A deleted legacy
+    // duplicate must neither count toward ambiguity nor hide a live match.
+    let candidates = |deleted: bool| -> CoreResult<Vec<i64>> {
+        Ok(db
+            .prepare(
+                "SELECT id FROM accounts
+             WHERE kind = ?2 AND upper(currency) = ?3
+               AND ltrim(replace(account_number, ' ', ''), '0') = ?4
+               AND external_ref NOT LIKE 'retired-account:%'
+               AND ((NOT ?6 AND deleted_ms IS NULL AND archived_unix IS NULL)
+                 OR (?6 AND deleted_ms IS NOT NULL))
+               AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
+                 OR (connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
+             ORDER BY deleted_ms DESC, id LIMIT 2",
+            )?
+            .query_map(
+                params![
+                    connection_id,
+                    account.kind.as_str(),
+                    account.currency,
+                    number,
+                    bank_name,
+                    deleted
+                ],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?)
     };
-    if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, *id)? {
+    let id = match candidates(false)?.as_slice() {
+        [id] => *id,
+        [] => {
+            // An archived account remains archived. Only if no live or archived
+            // match exists does the newest deletion determine whether a later
+            // access may create a fresh account (never revive deleted history).
+            if let Some(id) = archived(false)? {
+                return Ok(Some(id));
+            }
+            let Some(id) = candidates(true)?.into_iter().next() else {
+                return Ok(None);
+            };
+            id
+        }
+        _ => {
+            // Ambiguity is not absence: never create an additional active account.
+            return Err(CoreError::invalid(tr(
+                "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf.",
+            )));
+        }
+    };
+    if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, id)? {
         db.execute(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, account.external_ref, id],
         )?;
     }
-    Ok(Some(*id))
+    Ok(Some(id))
 }
 
 pub(super) fn live_incarnation(
@@ -641,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn dab_adopts_live_import_without_retired_or_archived_twins() {
+    fn dab_adopts_live_import_without_deleted_retired_or_archived_twins() {
         let dir = crate::test_support::TempDir::new("dab_adopt_twins");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
@@ -672,6 +688,14 @@ mod tests {
                     None,
                     Some(id),
                 ),
+                ("moneymoney-db:deleted", "1234567890", None, Some(1), None),
+                (
+                    "moneymoney-db:closed-deleted",
+                    "2345678901",
+                    None,
+                    Some(1),
+                    None,
+                ),
             ] {
                 db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,deleted_ms,balance_cents,connection_id)
                     VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas',?2,'checking','EUR',?3,?4,500,?5)",
@@ -692,7 +716,7 @@ mod tests {
             let (actual, balance): (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
             assert_eq!((actual, balance), (live, 1000));
             let kept: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE (archived_unix IS NOT NULL OR deleted_ms IS NOT NULL) AND balance_cents=500", [], |r| r.get(0)).unwrap();
-            assert_eq!(kept, 4);
+            assert_eq!(kept, 6);
         }
         // An existing active twin cannot be double-counted by restoring its archived copy.
         assert!(v.set_account_archived(closed_twin, false).is_err());
@@ -711,6 +735,79 @@ mod tests {
     }
 
     #[test]
+    fn dab_adopts_live_import_after_deletion_without_reviving_old_rows() {
+        let dir = crate::test_support::TempDir::new("dab_multiple_deleted");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let deleted_ids = {
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE bank_connections SET created_ms=20 WHERE id=?1",
+                [id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                [],
+            )
+            .unwrap();
+            let mut ids = Vec::new();
+            // The newer deletion must win, even if the older tombstone's ID is larger.
+            for (reference, deleted) in [
+                ("moneymoney-db:newer-deletion", 30),
+                ("moneymoney-db:older-deletion", 10),
+            ] {
+                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,deleted_ms,balance_cents)
+                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas','1234567890','checking','EUR',?2,500)", rusqlite::params![reference,deleted]).unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            ids
+        };
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let capture = cash_capture("1234567890", "10,00");
+        // A deletion after the current login was created keeps the product deleted.
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture.clone())
+                .unwrap()
+                .accounts_updated,
+            0
+        );
+        assert!(v.list_accounts().unwrap().is_empty());
+        {
+            let db = v.db().unwrap();
+            let preserved: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE id IN (?1,?2) AND deleted_ms IS NOT NULL AND balance_cents=500 AND external_ref LIKE 'moneymoney-db:%'", rusqlite::params![deleted_ids[0],deleted_ids[1]], |r| r.get(0)).unwrap();
+            assert_eq!(preserved, 2);
+        }
+        // Explicitly re-adding the access after both deletions allows a new
+        // account, but must not revive the deleted rows or their history.
+        v.delete_bank_connection(id).unwrap();
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let current = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(current > 30);
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot_inner(id, current, capture)
+                .unwrap()
+                .accounts_updated,
+            1
+        );
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert!(!deleted_ids.contains(&accounts[0].id));
+        assert_eq!(accounts[0].balance_cents, 1000);
+        let db = v.db().unwrap();
+        let kept: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE id IN (?1,?2) AND deleted_ms IS NOT NULL",
+                rusqlite::params![deleted_ids[0], deleted_ids[1]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 2);
+    }
+
+    #[test]
     fn dab_review_rejects_ambiguous_import_without_creating_third_account() {
         let dir = crate::test_support::TempDir::new("dab_ambiguous_import");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -723,6 +820,10 @@ mod tests {
                 [],
             )
             .unwrap();
+            // The deleted row exists before both active candidates. It must not
+            // consume a slot in the active-only ambiguity check.
+            db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,deleted_ms,balance_cents)
+                    VALUES ((SELECT MIN(id) FROM account_groups),'moneymoney-db:deleted-first','Test','DAB BNP Paribas','1234567890','checking','EUR',1,500)", []).unwrap();
             let mut ids = Vec::new();
             for reference in ["moneymoney-db:one", "moneymoney-db:two"] {
                 db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents)
