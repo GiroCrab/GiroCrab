@@ -757,7 +757,8 @@ extension AppModel {
         guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
         if !syncRunActive {
             syncQueue = [connection]
-        } else if syncRun?.contains(connection.id) == true, !syncQueue.contains(where: { $0.id == connection.id }) {
+        } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
+                  !syncQueue.contains(where: { $0.id == connection.id }) {
             syncQueue.insert(connection, at: 0)
         }
         return true

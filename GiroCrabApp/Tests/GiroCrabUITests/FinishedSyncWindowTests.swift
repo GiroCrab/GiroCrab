@@ -276,6 +276,8 @@ final class FinishedSyncWindowTests: XCTestCase {
         // a login of the run whose turn it was goes back to the front, and only once
         model.requestSync(model.syncQueue.removeFirst())
         model.requestSync(failed)
+        // one already fetched (its request waited for the policy check since before the retry) stays out
+        model.startSync(scheduled, secret: "")
         XCTAssertEqual(model.syncQueue.map(\.id), [failed.id, skipped.id])
 
         end(.error)
