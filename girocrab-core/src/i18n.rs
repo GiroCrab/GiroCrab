@@ -2725,6 +2725,36 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
             "The bank does not offer electronic statements via FinTS for this account."
         }
+        "Dokumente aus dem Postfach" => "Documents from the mailbox",
+        "Dokument aus dem Postfach" => "Document from the mailbox",
+        "Die Antwort der Bank enthielt kein PDF." => "The bank's reply contained no PDF.",
+        "Wegen eines Fehlers nicht geladene Dokumente: {0} ({1})" => {
+            "Documents not loaded because of an error: {0} ({1})"
+        }
+        "Im Postfach der Bank liegen noch weitere Dokumente dieses Kontos: {0}. Ein weiterer Abruf lädt die nächsten, neueste zuerst." => {
+            "The bank's mailbox holds more documents of this account: {0}. Another fetch loads the next ones, newest first."
+        }
+        "Das Postfach der Bank ließ sich nicht abrufen, nur neue Kontoauszüge wurden abgefragt ({0})." => {
+            "The bank's mailbox could not be fetched, only new statements were asked for ({0})."
+        }
+        "Die Dokumentenliste der Bank ließ sich nicht vollständig lesen." => {
+            "The bank's document list could not be read completely."
+        }
+        "Aus dem Postfach der Bank geladene Dokumente: {0}. Schon vorhandene werden nicht doppelt abgelegt." => {
+            "Documents loaded from the bank's mailbox: {0}. Those already present are not stored twice."
+        }
+        "Im Postfach der Bank liegt kein Dokument zu diesem Konto." => {
+            "The bank's mailbox holds no document for this account."
+        }
+        "Dokumente ohne erkennbares Konto, nicht geladen: {0}" => {
+            "Documents without a recognizable account, not loaded: {0}"
+        }
+        "Keine neuen Dokumente im Postfach der Bank; bereits früher geladen: {0}" => {
+            "No new documents in the bank's mailbox; loaded earlier: {0}"
+        }
+        "Nicht als PDF verfügbare Dokumente, nicht geladen: {0}" => {
+            "Documents not available as PDF, not loaded: {0}"
+        }
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
         "ohne-Datum" => "no-date",

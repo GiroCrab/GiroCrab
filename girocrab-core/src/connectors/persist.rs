@@ -2759,6 +2759,7 @@ pub(crate) fn store_fetch_with_portal_context(
         }
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
+        let mut same_file = 0u32;
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2831,8 +2832,13 @@ pub(crate) fn store_fetch_with_portal_context(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
+            let stored_already = match acc_id {
+                Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
+                None => false,
+            };
+            same_file += u32::from(stored_already);
             // without bytes (download failed) only a stored copy gets its account
-            let added = if d.bytes.is_empty() {
+            let added = if d.bytes.is_empty() || stored_already {
                 Ok(None)
             } else {
                 crate::documents::insert_delivered_doc(
@@ -2881,6 +2887,16 @@ pub(crate) fn store_fetch_with_portal_context(
                 }
                 _ => {}
             }
+        }
+        if data
+            .documents
+            .iter()
+            .any(|d| d.source_url.starts_with(fints::mailbox::SOURCE_PREFIX))
+        {
+            crate::depot_debug::log(&format!(
+                "mailbox: stored={documents_stored} of {} same_file={same_file}",
+                data.documents.len()
+            ));
         }
         // listed, even when single documents did not come (those are in the warnings)
         let postbox_listed =

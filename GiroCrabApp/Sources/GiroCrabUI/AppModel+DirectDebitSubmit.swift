@@ -30,24 +30,24 @@ extension AppModel {
                            batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin)
         startOrder { [self] in
             mandateError = nil
-            if let gate = bankingGate(forAccount: acc) {
-                mandateError = gate.message
-                debitRun = nil
-                return
-            }
+            if let gate = bankingGate(forAccount: acc) { return failDebitRun(message: gate.message) }
             debitRun = run
             startNextDebitGroup()
         }
     }
 
     private func startNextDebitGroup() {
-        guard let vault, let run = debitRun, let file = run.remaining.first,
-              let account = allAccounts.first(where: { $0.id == run.accountID }),
-              let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
+        guard let vault, let run = debitRun, let file = run.remaining.first else { return }
+        guard let account = allAccounts.first(where: { $0.id == run.accountID }),
+              let connection = connections.first(where: { $0.id == account.connectionId }) else {
+            // removed while the previous file was running
+            return failDebitRun(message: String(localized: "Der Bankzugang dieses Kontos ist nicht mehr vorhanden."))
+        }
+        if run.due < DateText.iso(Date()) {  // midnight passed in the form or since the previous file
+            return failDebitRun(message: String(localized: "Die Fälligkeit ist vorbei. Bitte die Dateien neu erzeugen."))
+        }
         if !isDemo && !debitPinStored && run.pin.isEmpty {
-            mandateError = String(localized: "Bitte die Banking-PIN eingeben.")
-            debitRun = nil
-            return
+            return failDebitRun(message: String(localized: "Bitte die Banking-PIN eingeben."))
         }
         do {
             let ids = Set(file.mandateIds)
@@ -63,8 +63,17 @@ extension AppModel {
             activeTransfer = session
             sendOrder(session, connection: connection)
         } catch {
-            mandateError = describe(error)
-            debitRun = nil
+            // Refused by the core (a mandate changed meanwhile): the files must not be saved or marked either.
+            collectionFiles = []
+            failDebitRun(error)
+        }
+    }
+
+    /// The bank has these debits, or may have them: files built anew must not contain them unasked.
+    private func untick(_ file: DebitFile) {
+        let ids = Set(file.mandateIds)
+        for i in collectionLines.indices where ids.contains(collectionLines[i].mandate.id) {
+            collectionLines[i].included = false
         }
     }
 
@@ -78,10 +87,10 @@ extension AppModel {
         plannedVersion += 1
         mandatesVersion += 1
         guard var run = debitRun else { return }
-        run.remaining.removeFirst()
+        untick(run.remaining.removeFirst())
+        collectionFiles = run.remaining  // what the form offers when it comes back after a cancel or an error
         if run.remaining.isEmpty {
             debitRun = nil
-            collectionFiles = []
             toast = String(localized: "Lastschriften eingereicht und unter „Geplant“ vorgemerkt")
             reloadAll()
         } else {
@@ -90,13 +99,14 @@ extension AppModel {
         }
     }
 
-    func failDebitRun(_ error: Error) {
+    func failDebitRun(_ error: Error) { failDebitRun(message: describe(error)) }
+
+    private func failDebitRun(message: String) {
         activeTransferIsDebit = false
         debitRun?.pin = ""
         debitRun = nil
-        mandateError = describe(error)
-        showCollectionSheet = true  // the lines and files are still there
-        mandatesVersion += 1
+        mandateError = message
+        reopenCollection()  // the lines and files are still there
     }
 
     func debitOutcomeUnknown(reason: String) {
@@ -105,10 +115,10 @@ extension AppModel {
         activeTransfer = nil
         transferBusy = false
         activeTransferIsDebit = false
+        if let file = debitRun?.remaining.first { untick(file) }
         debitRun = nil
         collectionFiles = []
-        mandatesVersion += 1
         mandateError = String(localized: "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.") + " " + reason
-        showCollectionSheet = true
+        reopenCollection()
     }
 }

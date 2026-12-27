@@ -20,6 +20,8 @@ QtObject {
     function coreOrNull(method, args) {
         try { return core(method, args) } catch (e) { return null }
     }
+    /// GIROCRAB_DEPOT_DEBUG=1: page scripts add field names (no content) for the debug log.
+    function depotDebug() { return coreOrNull("depot_debug_enabled") === true }
     /// `offMain` / `vaultOffMain`: runs on a worker thread, `done(result)` on the GUI thread.
     property var pendingCalls: ({})
     property Connections coreReplies: Connections {
