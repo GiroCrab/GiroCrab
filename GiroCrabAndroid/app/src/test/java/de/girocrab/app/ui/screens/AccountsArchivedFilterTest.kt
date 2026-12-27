@@ -122,7 +122,7 @@ class AccountsArchivedFilterTest {
             account("a3", fintsGroup.id, currency = "EUR"),
         )
         assertEquals("EUR", groupBalanceCurrency(legacyAndEur))
-        assertEquals("EUR", groupBalanceCurrency(listOf(account("a4", fintsGroup.id, currency = " usd "))))
+        assertEquals("USD", groupBalanceCurrency(listOf(account("a4", fintsGroup.id, currency = " usd "))))
         assertEquals(null, groupBalanceCurrency(legacyAndEur + account("a5", fintsGroup.id, currency = "USD")))
     }
 
