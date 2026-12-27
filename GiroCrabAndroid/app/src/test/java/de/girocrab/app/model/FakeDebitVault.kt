@@ -37,7 +37,8 @@ internal class FakeDebitVault(
             TransferChallenge(ChallengeKind.PUSH, "Freigabe", "Bitte in der App freigeben", "pushTAN", null, null, 0, 1),
         )
     },
-    var cancelOutcome: TransferCancel = TransferCancel.Cancelled,
+    var cancelOutcome: TransferCancel? = TransferCancel.Cancelled,
+    var cancelError: Exception? = null,
     var awaitsOrderApproval: Boolean = true,
     var snapshotError: Exception? = null,
 ) : OwnVault {
@@ -90,7 +91,8 @@ internal class FakeDebitVault(
         override suspend fun confirmPayee(): TransferStep = pollStep(fileIndex)
         override suspend fun cancel(): TransferCancel {
             cancels++
-            return cancelOutcome
+            cancelError?.let { throw it }
+            return cancelOutcome ?: TransferCancel.Cancelled
         }
         override fun close() {
             closes++

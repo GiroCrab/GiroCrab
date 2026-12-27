@@ -129,6 +129,26 @@ fun collectionLines(
         )
     }
 
+/**
+ * Merges stored sheet edits over the freshly loaded [sourceLines] by mandate id. A line that
+ * newly gains a hold reason is unticked (while keeping its other edits); a deliberate re-check
+ * made after the hold appeared already carries that reason and stays selected (#4098 review).
+ */
+internal fun mergeStoredCollectionLines(
+    stored: List<CollectionLineDraft>?,
+    sourceLines: List<CollectionLineDraft>,
+    uncertain: Boolean = false,
+): List<CollectionLineDraft> {
+    if (uncertain || stored.isNullOrEmpty()) return if (uncertain) emptyList() else sourceLines
+    val byId = stored.associateBy { it.mandateId }
+    if (sourceLines.none { it.mandateId in byId }) return sourceLines
+    return sourceLines.map { source ->
+        val line = byId[source.mandateId] ?: return@map source
+        val newlyHeld = line.holdReason == null && source.holdReason != null
+        line.copy(holdReason = source.holdReason, included = line.included && !newlyHeld)
+    }
+}
+
 /** The included, valid lines as the core's `CollectionItem`s. */
 fun collectionItems(lines: List<CollectionLineDraft>): List<CollectionItem> =
     lines.mapNotNull { it.toItem() }
@@ -168,17 +188,7 @@ fun CollectionSheet(
     // Merge stored edits over the current account's mandates by id: an account switch or a newly
     // collectable mandate must not show an empty or stale subset; when none of the stored lines
     // belongs to this account, start fresh from sourceLines.
-    val editedLines = if (uncertain) {
-        emptyList()
-    } else {
-        val stored = state.collectionLines
-        if (stored.isNullOrEmpty()) sourceLines
-        else {
-            val byId = stored.associateBy { it.mandateId }
-            if (sourceLines.none { it.mandateId in byId }) sourceLines
-            else sourceLines.map { source -> byId[source.mandateId]?.copy(holdReason = source.holdReason) ?: source }
-        }
-    }
+    val editedLines = mergeStoredCollectionLines(state.collectionLines, sourceLines, uncertain)
     val due = state.collectionDraftDue
         ?: state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         ?: today.plusDays(5)

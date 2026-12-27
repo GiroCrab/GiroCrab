@@ -86,6 +86,31 @@ class DirectDebitPreselectionTest {
         assertNull(lines.single().holdReason)
     }
 
+    @Test
+    fun storedLineNewlyGainingAHoldIsUntickedWhileOtherEditsStay() {
+        val hold = "Status unklar, bitte bei der Bank prüfen (fällig am ${dateFmt.format(today.plusDays(3))})"
+        val source = collectionLines(listOf(mandate("51", unclearDue = today.plusDays(3))), "1", today)
+        val storedEdited = collectionLines(listOf(mandate("51")), "1", today).single().copy(
+            included = true,
+            amountText = "9,99",
+            purpose = "Eigener Zweck",
+        )
+        val merged = mergeStoredCollectionLines(listOf(storedEdited), source).single()
+        assertFalse("a newly held line must not be resubmitted without a deliberate re-check", merged.included)
+        assertEquals(hold, merged.holdReason)
+        assertEquals("9,99", merged.amountText)
+        assertEquals("Eigener Zweck", merged.purpose)
+
+        val deliberateRecheck = storedEdited.copy(holdReason = hold)
+        val kept = mergeStoredCollectionLines(listOf(deliberateRecheck), source).single()
+        assertTrue("a deliberate re-check after the hold appeared stays selected", kept.included)
+        assertEquals(hold, kept.holdReason)
+        assertEquals("9,99", kept.amountText)
+
+        assertTrue("an uncertain account shows no stored lines",
+            mergeStoredCollectionLines(listOf(storedEdited), source, uncertain = true).isEmpty())
+    }
+
     private fun mandate(
         id: String,
         active: Boolean = true,

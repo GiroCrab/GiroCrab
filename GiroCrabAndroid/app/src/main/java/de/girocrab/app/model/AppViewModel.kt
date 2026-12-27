@@ -6656,20 +6656,36 @@ class AppViewModel(
         val total = progress?.total ?: 0
         val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
         val message = paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
+        // Limit the safeguard to the refused file's mandates: an earlier successful file's
+        // `lastCollected` must not mask a missing unclear marker on the refused file (#4098 review).
         val expectedUnclear = if (message.contains("Die Bank kann den Einzug trotzdem angenommen haben")) {
             debitRun?.let { run ->
-                runCatching { LocalDate.parse(run.due) }.getOrNull()?.let { due ->
-                    due to run.items.map { it.mandateId }.toSet()
+                run.remaining.firstOrNull()?.let { file ->
+                    runCatching { LocalDate.parse(run.due) }.getOrNull()?.let { due ->
+                        due to file.mandateIds.toSet()
+                    }
                 }
             }
         } else null
         val expired = e is DebitApprovalExpired
         val cancelOutcome = (e as? DebitApprovalExpired)?.cancelOutcome
-        val nothingSent = expired && done == 0 && cancelOutcome is TransferCancel.Cancelled
-        val uncertain = expired && !nothingSent
-        val notice = if (uncertain) {
-            debitApprovalNotice(expired = true, outcome = cancelOutcome, done = done, total = total)
-        } else null
+        // `Cancelled` confirms that no order was sent, for any `done` value (#4098 review).
+        val nothingSent = expired && cancelOutcome is TransferCancel.Cancelled
+        // A bank refusal that may still have been accepted is uncertain like an expired approval:
+        // never reopen the form with the same files, and count that file as submitted with unclear
+        // status instead of "not sent" (fzwo review).
+        val uncertain = !nothingSent && (expired || expectedUnclear != null)
+        val notice = when {
+            !uncertain -> null
+            expectedUnclear != null -> debitApprovalNotice(
+                expired = false,
+                outcome = cancelOutcome,
+                done = done,
+                total = total,
+                refusalMessage = message,
+            )
+            else -> debitApprovalNotice(expired = true, outcome = cancelOutcome, done = done, total = total)
+        }
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -6679,16 +6695,16 @@ class AppViewModel(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
                 transferCancelNotice = null,
                 debitProgress = null,
-                // An expired approval may have been accepted by the bank: do not reopen the form
-                // with the same files, and clear the draft so a rebuild starts from the mandates.
-                // Only a confirmed `Cancelled` at done == 0 means nothing was sent.
+                // An expired approval or a refusal that may have been accepted must not reopen
+                // the form with the same files; clear the draft so a rebuild starts from mandates.
+                // Only a confirmed `Cancelled` means nothing was sent.
                 collectionOpen = !uncertain && done == 0,
                 collectionFiles = if (!uncertain && done == 0) it.collectionFiles else emptyList(),
                 collectionDue = if (!uncertain && done == 0) it.collectionDue else null,
                 collectionLines = if (uncertain) null else it.collectionLines,
                 collectionDraftDue = if (uncertain) null else it.collectionDraftDue,
                 collectionError = when {
-                    nothingSent -> "Die Freigabe des Einzugs ist abgelaufen; es wurde nichts gesendet."
+                    nothingSent && done == 0 -> "Die Freigabe des Einzugs ist abgelaufen; es wurde nichts gesendet."
                     uncertain -> notice
                     done == 0 -> message
                     else -> null
@@ -6716,7 +6732,8 @@ class AppViewModel(
         reloadDebitMandates(
             vault,
             accountId,
-            saveWarning = debitMarkerSaveFailed(message, cancelOutcomeReason(cancelOutcome)),
+            saveWarning = (expired && cancelOutcome == null) ||
+                debitMarkerSaveFailed(message, cancelOutcomeReason(cancelOutcome)),
             expectedUnclear = expectedUnclear,
         )
     }
@@ -9801,11 +9818,16 @@ internal fun debitApprovalNotice(
     outcome: TransferCancel?,
     done: Int = 0,
     total: Int = 0,
+    refusalMessage: String? = null,
 ): String {
     val head = when {
+        // The bank already accepted the order: do not also call its status unclear (#4098 review).
+        outcome is TransferCancel.Failed -> buildString {
+            if (expired) append("Die Freigabe des Einzugs ist abgelaufen. ")
+            append("Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen.")
+        }
         expired -> "Die Freigabe des Einzugs ist abgelaufen. Ob die Bank den Einzug angenommen hat, ist unklar."
-        outcome is TransferCancel.Failed ->
-            "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen."
+        refusalMessage != null -> refusalMessage
         outcome is TransferCancel.Pending ->
             "Die Bank hat den Abbruch angenommen, zeigt den Auftrag aber noch offen."
         else -> "Der Einzug kann bei der Bank schon freigegeben sein."
@@ -9819,7 +9841,11 @@ internal fun debitApprovalNotice(
     val breakdown = buildList {
         if (total > 0 && done > 0) add("$done von $total Dateien wurden bereits eingereicht.")
         if (total > done) {
-            add("Datei ${done + 1} von $total wurde eingereicht, ihr Status ist unklar.")
+            add(if (outcome is TransferCancel.Failed) {
+                "Datei ${done + 1} von $total wurde eingereicht und von der Bank angenommen."
+            } else {
+                "Datei ${done + 1} von $total wurde eingereicht, ihr Status ist unklar."
+            })
             val unsent = total - done - 1
             when {
                 unsent == 1 -> add("Die letzte Datei wurde nicht gesendet.")
@@ -9827,7 +9853,7 @@ internal fun debitApprovalNotice(
             }
         }
     }
-    val tail = if (outcome is TransferCancel.Failed) null
+    val tail = if (outcome is TransferCancel.Failed || refusalMessage != null) null
     else "Bitte im Online-Banking prüfen und den Einzug nicht erneut einreichen."
     return (listOfNotNull(head, reason) + breakdown + listOfNotNull(tail)).joinToString(" ")
 }
