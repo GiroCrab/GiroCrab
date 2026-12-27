@@ -32,4 +32,19 @@ final class CreditorReloadTests: XCTestCase {
         let ok = await reload.value
         XCTAssertFalse(ok)
     }
+
+    func testAnOlderReloadThatEndsLaterKeepsTheNewerList() async {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let older = Task { await model.reloadMandates() }
+        await Task.yield() // let it start
+        // what a newer reload leaves behind when it ends first
+        model.mandatesLoad += 1
+        model.mandatesShown = model.mandatesLoad
+        model.mandates = []
+        let ok = await older.value
+        XCTAssertTrue(ok, "the page counts as loaded: a newer state is shown")
+        XCTAssertTrue(model.mandates.isEmpty, "the older list must not come back")
+        await model.reloadMandates()
+        XCTAssertFalse(model.mandates.isEmpty, "the next reload shows its list")
+    }
 }

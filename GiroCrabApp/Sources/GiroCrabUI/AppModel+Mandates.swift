@@ -25,11 +25,15 @@ extension AppModel {
             return true
         }
         let version = mandatesVersion
+        mandatesLoad += 1
+        let load = mandatesLoad
         guard let r = try? await vaultOffMain({ v in
             (try v.listMandates(accountId: acc), try v.creditorId(accountId: acc), try v.suggestedCreditorId(),
              try v.openMandateReturns(accountId: acc))
         }) else { return false }
         guard acc == effectiveMandateAccount?.id, version == mandatesVersion else { return false }
+        guard load > mandatesShown else { return true } // a newer load is already shown
+        mandatesShown = load
         mandates = r.0
         refreshCollectionLines()
         creditorID = r.1

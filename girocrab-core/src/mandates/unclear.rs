@@ -48,7 +48,7 @@ fn write(db: &Connection, mandate_id: i64, (stamp, due): &Marker) -> CoreResult<
 
 /// A stamp newer than the stored one, even if that came from a clock that ran ahead.
 fn next_stamp(stored: i64) -> i64 {
-    now_ms().max(stored + 1)
+    now_ms().max(stored.saturating_add(1))
 }
 
 impl Vault {
