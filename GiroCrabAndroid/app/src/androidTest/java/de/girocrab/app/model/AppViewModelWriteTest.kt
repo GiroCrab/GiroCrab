@@ -213,8 +213,10 @@ class AppViewModelWriteTest {
         }
 
         override fun seedDemoData(): Int = 0
-        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) =
+        override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
+            if (failCategoryWriteOn == bookingId) throw IllegalStateException("Schreibfehler im Test")
             write("setTransactionCategory($bookingId, ${categoryId ?: "null"})")
+        }
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?) =
             write("replaceSplitWithCategory($bookingId, ${categoryId ?: "null"})")
         override fun updateTransactionNote(bookingId: Long, note: String) = write("updateTransactionNote($bookingId, $note)")
@@ -556,11 +558,14 @@ class AppViewModelWriteTest {
         override suspend fun fetchLogo(domain: String): ByteArray? = null
 
         // 3.4 (#3148): die Auswertung liest die Summen aus dem Kern; der Fake hält beide Listen bereit.
+        /** #4102 review: gezielter Fehler für eine ID in einem teilweise gelungenen Batch. */
+        var failCategoryWriteOn: Long? = null
         var analyticsCashflow: List<CorePeriodCashflow> = emptyList()
         var analyticsCategories: List<CoreCategory> = emptyList()
         // Monatsaggregat für die Budgetnutzung (# CodeRabbit #3189 review).
         var analyticsCategoriesMonth: List<CoreCategory> = emptyList()
-        var analyticsUncategorized: List<CoreCategory> = emptyList()
+        /** #4102 review: der Kern liefert „Ohne Kategorie“ als Aggregat, nie als ID-0-Zeile. */
+        var analyticsUncategorizedCents: Long = 0L
         /** Simuliert einen Kern-Lesefehler für Auswertung/Monatskopf, ohne einen Write zu beeinflussen. */
         var failCoreRead: String? = null
 
@@ -610,10 +615,25 @@ class AppViewModelWriteTest {
         ): List<CoreCategory> {
             coreReadCalls += "listCategoriesFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction, untaggedOnly=$untaggedOnly)"
             if (failCoreRead == "listCategoriesFilteredAmount") throw IllegalStateException("Kern-Lesefehler im Test")
-            if (untaggedOnly) return analyticsUncategorized
             // Die Monats-Query beginnt am ersten des laufenden Monats (# CodeRabbit #3189 review).
             val monthList = dateFrom != null && dateFrom == LocalDate.now().withDayOfMonth(1).toString()
             return if (monthList) analyticsCategoriesMonth else analyticsCategories
+        }
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long {
+            coreReadCalls += "uncategorizedFilteredAmount($dateFrom, $dateTo, $accountIds, $checked, $direction, $tagIds, untaggedOnly=$untaggedOnly)"
+            if (failCoreRead == "uncategorizedFilteredAmount") throw IllegalStateException("Kern-Lesefehler im Test")
+            return analyticsUncategorizedCents
         }
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) =
@@ -2707,11 +2727,21 @@ class AppViewModelWriteTest {
         assertEquals(5_000L, vm.state.value.analyticsBudgetProgress.single().spentCents)
         assertTrue("kein lokales Monatsaggregat im Own-Modus", vm.state.value.analyticsBudgetUsage.isEmpty())
         assertTrue(vault.coreReadCalls.any { it.startsWith("cashflowByPeriod(") })
-        // „Ohne Kategorie“ kommt jetzt direkt aus dem Kern (untaggedOnly=true, dieselben Regeln
-        // wie die Kategorie-Summen) und nicht als Differenz zum Cashflow (# CodeRabbit #3189 review).
-        assertEquals(2, vault.coreReadCalls.count { it.startsWith("listCategoriesFilteredAmount(") })
+        // „Ohne Kategorie“ kommt aus dem unterstützten Kern-Aggregat
+        // uncategorized_filtered_amount (#4102 review), nicht als ID-0-Zeile und nicht als
+        // Differenz zum Cashflow (# CodeRabbit #3189 review).
+        assertEquals(1, vault.coreReadCalls.count { it.startsWith("listCategoriesFilteredAmount(") })
         assertEquals(1, vault.budgetProgressCalls.size)
-        assertTrue(vault.coreReadCalls.any { it.contains("untaggedOnly=true") })
+        assertTrue(
+            "Kein Tag-Filter (untaggedOnly=true) für fehlende Kategorien",
+            vault.coreReadCalls.none { it.endsWith("untaggedOnly=true)") },
+        )
+        assertTrue(
+            "Ohne-Kategorie-Aggregat aus dem Kern",
+            vault.coreReadCalls.any {
+                it.startsWith("uncategorizedFilteredAmount(") && it.endsWith("untaggedOnly=false)")
+            },
+        )
     }
 
     /** „Ohne Kategorie" folgt den Kernregeln: eine Erstattung im Cashflow verfälscht die Differenz. */
@@ -2730,18 +2760,10 @@ class AppViewModelWriteTest {
                 inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
             ),
         )
-        // Kern-Antwort für untaggedOnly: 50 € unkategorisiert, obwohl
-        // Cashflow(130) − Kategorien(100) = 30 ergeben würde (# CodeRabbit #3189 review).
-        vault.analyticsUncategorized = listOf(
-            CoreCategory(
-                id = 0L, parentId = null, name = "", editName = "", sfSymbol = "",
-                colorHex = "", sortOrder = 0, depth = 0u, path = "",
-                ownTotalCents = -5_000L, totalCents = -5_000L, transactionCount = 2u,
-                budgetCents = null, role = null,
-                effectiveRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
-                inheritedRole = uniffi.girocrab_core.CategoryRole.CONSUMPTION,
-            ),
-        )
+        // Kern-Antwort des NULL-Kategorie-Aggregats: 50 € unkategorisiert, obwohl
+        // Cashflow(130) − Kategorien(100) = 30 ergeben würde (# CodeRabbit #3189 review,
+        // #4102 review: kein erfundenes ID-0-Ergebnis einer Kategorieliste).
+        vault.analyticsUncategorizedCents = -5_000L
         vm.reloadAnalytics(6)
         // Der Read-Path läuft asynchron (ioDispatcher) und setzt `analyticsLoading` erst in
         // der gestarteten Coroutine — auf das Ergebnis warten, nicht auf das Flag (#3189 CI).
@@ -2752,8 +2774,14 @@ class AppViewModelWriteTest {
             Thread.sleep(100)
         }
         val uncategorized = vm.state.value.analyticsCategoryAmounts.firstOrNull { it.id == "" }
-        assertNotNull("die Kern-Antwort für untaggedOnly ergibt eine Ohne-Kategorie-Zeile", uncategorized)
+        assertNotNull("die Kern-Antwort des NULL-Kategorie-Aggregats ergibt eine Ohne-Kategorie-Zeile", uncategorized)
         assertEquals(5000L, uncategorized!!.amountCents)
+        assertTrue(
+            "„Ohne Kategorie“ aus dem unterstützten Aggregat, nicht über einen Tag-Filter",
+            vault.coreReadCalls.any {
+                it.startsWith("uncategorizedFilteredAmount(") && it.endsWith("untaggedOnly=false)")
+            },
+        )
     }
 
     /** Die Tresorübernahme stößt den Screen-Effekt an, auch bei gleichem Modus/Scope (# CodeRabbit). */
@@ -3577,7 +3605,7 @@ class AppViewModelWriteTest {
                 CorePeriodCashflow(key = month.toString(), incomeCents = 100L, expenseCents = 420L),
             )
             analyticsCategories = listOf(coreCategory(3L, "Wohnen", -320L))
-            analyticsUncategorized = listOf(coreCategory(0L, "Ohne Kategorie", -100L))
+            analyticsUncategorizedCents = -100L
         }
         vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
         runBlocking { vm.streamTotalsLoad?.join() }
@@ -3594,15 +3622,57 @@ class AppViewModelWriteTest {
         assertTrue(
             "Kategoriebeträge aus dem Kern",
             vault.coreReadCalls.any {
-                it.startsWith("listCategoriesFilteredAmount(") && "[1]" in it && it.endsWith("untaggedOnly=false")
+                it.startsWith("listCategoriesFilteredAmount(") && "[1]" in it && it.endsWith("untaggedOnly=false)")
             },
         )
         assertTrue(
-            "„Ohne Kategorie“ direkt aus dem Kern",
+            "„Ohne Kategorie“ aus dem unterstützten NULL-Kategorie-Aggregat",
             vault.coreReadCalls.any {
-                it.startsWith("listCategoriesFilteredAmount(") && "[1]" in it && it.endsWith("untaggedOnly=true")
+                it.startsWith("uncategorizedFilteredAmount(") && "[1]" in it && it.endsWith("untaggedOnly=false)")
             },
         )
+        assertFalse(
+            "untaggedOnly darf nicht für fehlende Kategorien benutzt werden",
+            vault.coreReadCalls.any { it.endsWith("untaggedOnly=true)") },
+        )
+    }
+
+    /** #4102 review: „ohne Kategorie“ ist kein Tag-Filter und überspringt die Kategorieliste. */
+    @Test
+    fun uncategorizedOnlyFilterUsesOnlyTheUncategorizedCoreAggregate() {
+        val month = YearMonth.now()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        val entry = booking(id = "7", accountId = "1").copy(bookingDate = month.atDay(1), amountCents = -4_20)
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            analyticsCategories = listOf(coreCategory(3L, "Wohnen", -320L))
+            analyticsUncategorizedCents = -100L
+        }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(entry)), vault)
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        // #4102 review: der unabhängige Tag-Filter bleibt über tagId erhalten, während
+        // uncategorizedOnly nicht in den Tag-Filter untaggedOnly übersetzt wird.
+        vm.setFilter(BookingFilter(direction = Direction.Expense, tagId = "5", uncategorizedOnly = true))
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        val totals = vm.state.value.streamCoreTotals!!
+        assertEquals(listOf(""), totals.topCategories.map { it.id })
+        assertEquals(listOf(100L), totals.topCategories.map { it.amountCents })
+        assertFalse(
+            "bei uncategorizedOnly wird die Kategorieliste nicht abgefragt",
+            vault.coreReadCalls.any { it.startsWith("listCategoriesFilteredAmount(") && it.contains("[5]") },
+        )
+        assertTrue(
+            "der unabhängige Tag-Filter bleibt erhalten",
+            vault.coreReadCalls.any {
+                it.startsWith("uncategorizedFilteredAmount(") && "[5]" in it && it.endsWith("untaggedOnly=false)")
+            },
+        )
+        assertFalse(vault.coreReadCalls.any { it.endsWith("untaggedOnly=true)") })
     }
 
     /** #3148: eine gescheiterte Kernabfrage lässt die Summen „fehlen“, nie eine Rohsumme. */
@@ -3662,5 +3732,53 @@ class AppViewModelWriteTest {
             listOf("saveManualBooking(7, null, ${month.atDay(2)}, -800, Bäcker, Brötchen, null, )"),
             vault.calls,
         )
+    }
+
+    /** #4102 review: ein teilweise gelungener Kategorie-Batch aktualisiert auch die Stream-Summen. */
+    @Test
+    fun aPartiallyFailedCategoryBatchRefreshesStreamTotalsAndKeepsTheError() {
+        val month = YearMonth.now()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Demo Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        val first = booking(id = "7", accountId = "1").copy(bookingDate = month.atDay(1), amountCents = -4_20)
+        val second = booking(id = "8", accountId = "1").copy(bookingDate = month.atDay(2), amountCents = -5_00)
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = {
+                VaultSnapshot(
+                    accounts = listOf(account),
+                    bookings = listOf(first.copy(categoryId = "3"), second),
+                )
+            },
+        ).apply {
+            analyticsCashflow = listOf(
+                CorePeriodCashflow(key = month.toString(), incomeCents = 0L, expenseCents = 420L),
+            )
+            analyticsCategories = listOf(coreCategory(3L, "Wohnen", -320L))
+            analyticsUncategorizedCents = -100L
+            failCategoryWriteOn = 8L
+        }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(first, second)), vault)
+        runBlocking { vm.streamTotalsLoad?.join() }
+        assertEquals(FlowTotals(0L, 420L), vm.state.value.streamCoreTotals!!.monthlyFlows[month])
+        val readsBefore = vault.coreReadCalls.size
+
+        vm.setCategoryForBookings(listOf("7", "8"), "3")
+        await(vm)
+        runBlocking { vm.streamTotalsLoad?.join() }
+
+        assertEquals(listOf("setTransactionCategory(7, 3)"), vault.calls)
+        assertNotNull("der ursprüngliche Schreibfehler bleibt sichtbar", vm.state.value.error)
+        assertTrue(vm.state.value.error!!.contains("Schreibfehler im Test"))
+        assertTrue("der Snapshot mit dem erfolgreichen Write wurde übernommen", vm.state.value.data.bookings.any { it.id == "7" && it.categoryId == "3" })
+        assertTrue("die Stream-Summen wurden nach dem Teilfehler neu geladen", vault.coreReadCalls.size > readsBefore)
+        vault.analyticsCashflow = listOf(
+            CorePeriodCashflow(key = month.toString(), incomeCents = 0L, expenseCents = 320L),
+        )
+        vm.reloadStreamTotals()
+        runBlocking { vm.streamTotalsLoad?.join() }
+        assertEquals(FlowTotals(0L, 320L), vm.state.value.streamCoreTotals!!.monthlyFlows[month])
     }
 }

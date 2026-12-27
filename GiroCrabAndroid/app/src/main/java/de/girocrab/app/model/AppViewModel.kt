@@ -1268,7 +1268,12 @@ class AppViewModel(
                 // der Kern kennt keinen Konto-Scope, iOS zeigt die Budgetkarte bewusst ungescoped.
                 val budgetProgress = vault.listCategoryBudgetProgress(today.year, today.monthValue)
                 val categoryAmounts = categories.map(::categoryAmount).toMutableList()
-                val uncategorizedRow = vault.listCategoriesFilteredAmount(
+                // „Ohne Kategorie“ direkt aus dem Kern mit denselben Regeln (Filter,
+                // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
+                // Differenz zum Cashflow (# CodeRabbit #3189 review). Der Kern liefert diese
+                // NULL-Kategorie-Summe nicht als ID-0-Zeile von list_categories_filtered_amount,
+                // sondern über das eigene Aggregat uncategorized_filtered_amount (#4102 review).
+                val uncategorized = abs(vault.uncategorizedFilteredAmount(
                     dateFrom = periodStart.toString(),
                     // Dieselbe Obergrenze wie die Kategorie-Query (Monatsende).
                     dateTo = today.withDayOfMonth(today.lengthOfMonth()).toString(),
@@ -1278,14 +1283,8 @@ class AppViewModel(
                     amountMinCents = null,
                     amountMaxCents = null,
                     tagIds = emptyList(),
-                    // „Ohne Kategorie" direkt aus dem Kern mit denselben Regeln (Filter,
-                    // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
-                    // Differenz zum Cashflow (# CodeRabbit #3189 review).
-                    untaggedOnly = true,
-                )
-                val uncategorized =
-                    uncategorizedRow.filter { it.id == 0L }
-                        .sumOf { abs(it.ownTotalCents) }
+                    untaggedOnly = false,
+                ))
                 if (uncategorized > 0) {
                     categoryAmounts += CategoryAmount(
                         id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
@@ -3209,10 +3208,12 @@ class AppViewModel(
                     accountIds = ids,
                     respectInTotal = false,
                 )
-                val categories = if (filter.direction == Direction.Income) {
-                    mutableListOf()
-                } else {
-                    val rows = vault.listCategoriesFilteredAmount(
+                // `untaggedOnly` ist ein Tag-Filter und darf nie für `filter.uncategorizedOnly`
+                // (fehlende Kategorie) benutzt werden (#4102 review): der Tag-Filter bleibt
+                // unabhängig über `tagIds` erhalten.
+                val tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList()
+                val uncategorized = if (filter.direction != Direction.Income) {
+                    abs(vault.uncategorizedFilteredAmount(
                         dateFrom = filter.from?.toString(),
                         dateTo = filter.to?.toString(),
                         accountIds = ids,
@@ -3220,31 +3221,38 @@ class AppViewModel(
                         direction = CoreBookingDirection.EXPENSE,
                         amountMinCents = filter.minCents,
                         amountMaxCents = filter.maxCents,
-                        tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList(),
-                        untaggedOnly = filter.uncategorizedOnly,
+                        tagIds = tagIds,
+                        untaggedOnly = false,
+                    ))
+                } else 0L
+                val categories = when {
+                    filter.direction == Direction.Income -> mutableListOf()
+                    // Bei „ohne Kategorie“ gehören keine kategorisierten Zeilen in die
+                    // Top-Kategorien; nur der unkategorisierte Betrag aus dem Kern wird gezeigt.
+                    filter.uncategorizedOnly -> mutableListOf()
+                    else -> coreStreamCategories(
+                        vault.listCategoriesFilteredAmount(
+                            dateFrom = filter.from?.toString(),
+                            dateTo = filter.to?.toString(),
+                            accountIds = ids,
+                            checked = null,
+                            direction = CoreBookingDirection.EXPENSE,
+                            amountMinCents = filter.minCents,
+                            amountMaxCents = filter.maxCents,
+                            tagIds = tagIds,
+                            untaggedOnly = false,
+                        ),
+                        filter,
                     )
-                    coreStreamCategories(rows, filter)
                 }
-                if (filter.direction != Direction.Income && !filter.uncategorizedOnly) {
-                    // „Ohne Kategorie“ direkt aus dem Kern mit denselben Filtern wie die
-                    // Auswertungsseite (#3189), nicht als Differenz zum Cashflow.
-                    val uncategorized = vault.listCategoriesFilteredAmount(
-                        dateFrom = filter.from?.toString(),
-                        dateTo = filter.to?.toString(),
-                        accountIds = ids,
-                        checked = null,
-                        direction = CoreBookingDirection.EXPENSE,
-                        amountMinCents = filter.minCents,
-                        amountMaxCents = filter.maxCents,
-                        tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList(),
-                        untaggedOnly = true,
-                    ).filter { it.id == 0L }.sumOf { abs(it.ownTotalCents) }
-                    if (uncategorized > 0) {
-                        categories += CategoryAmount(
-                            id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
-                            monthlyBudgetCents = null, amountCents = uncategorized,
-                        )
-                    }
+                if (filter.direction != Direction.Income && uncategorized > 0) {
+                    // „Ohne Kategorie“ aus dem unterstützten Kern-Aggregat mit denselben
+                    // Filtern wie die Auswertungsseite (#3189, #4102 review), nicht als
+                    // Differenz zum Cashflow und nicht über eine nie gelieferte ID-0-Zeile.
+                    categories += CategoryAmount(
+                        id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
+                        monthlyBudgetCents = null, amountCents = uncategorized,
+                    )
                 }
                 Result.success(
                     StreamCoreTotals(
@@ -4659,6 +4667,11 @@ class AppViewModel(
                                             } else st.copy(error = errorText(what, e))
                                         }
                                     }
+                                    // Ein teilweise erfolgreicher Batch hat den Kern bereits
+                                    // geändert: die Monatskopf-/Top-Kategorien-Summen müssen
+                                    // mit dem neuen Snapshot nachziehen, ohne den ursprünglichen
+                                    // Schreibfehler zu überschreiben (#4102 review).
+                                    reloadStreamTotals()
                                     loadDepotHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }

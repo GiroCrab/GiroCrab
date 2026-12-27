@@ -808,6 +808,18 @@ class AppViewModelTransferTest {
             untaggedOnly: Boolean,
         ): List<CoreCategory> = emptyList()
 
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = 0L
+
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
 
         // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest;
@@ -997,6 +1009,9 @@ class AppViewModelTransferTest {
                 vaultSession = before.vaultSession + 1,
                 flowTotalsLoading = true,
                 // #3148: die Übernahme startet auch die Kernabfrage für Monatskopf/Top-Kategorien.
+                // Sie ist noch nicht abgeschlossen (der Empfänger-Read blockiert den einen
+                // IO-Thread), deshalb ist das alte Ergebnis geleert und das Lade-Flag gesetzt.
+                streamCoreTotals = null,
                 streamCoreTotalsLoading = true,
             ),
             vm.state.value,
