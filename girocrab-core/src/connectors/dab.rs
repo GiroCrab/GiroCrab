@@ -150,6 +150,10 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                 return Err(invalid());
             }
             let value = cents(&row[10])?;
+            // Only positive positions are supported. A loss is not a negative market value.
+            if value < 0 {
+                return Err(invalid());
+            }
             // Only a genuinely absent figure may fall back to another source.
             let blank = |raw: &str| matches!(raw.trim(), "" | "-" | "–" | "—");
             let profit = if blank(&row[11]) {
@@ -382,6 +386,12 @@ pub(super) fn adopt_exact(
             |r| r.get::<_, i64>(0),
         )?
         .collect::<Result<Vec<_>, _>>()?;
+    if ids.len() > 1 {
+        // Ambiguity is not absence: never create an additional active account.
+        return Err(CoreError::invalid(tr(
+            "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf.",
+        )));
+    }
     let [id] = ids.as_slice() else {
         // If only an archived imported twin exists, leave it archived instead
         // of creating another active row. An explicit restore enables adoption.
@@ -701,6 +711,62 @@ mod tests {
     }
 
     #[test]
+    fn dab_review_rejects_ambiguous_import_without_creating_third_account() {
+        let dir = crate::test_support::TempDir::new("dab_ambiguous_import");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let ids = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                [],
+            )
+            .unwrap();
+            let mut ids = Vec::new();
+            for reference in ["moneymoney-db:one", "moneymoney-db:two"] {
+                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,balance_cents)
+                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas','1234567890','checking','EUR',500)", [reference]).unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            ids
+        };
+        let capture = cash_capture("1234567890", "10,00");
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture.clone())
+                .is_err()
+        );
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert!(
+            accounts
+                .iter()
+                .all(|a| a.connection_id.is_none() && a.balance_cents == 500)
+        );
+        // Once the user resolves the ambiguity, the unique live account can be adopted.
+        v.set_account_archived(ids[0], true).unwrap();
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, capture)
+                .unwrap()
+                .accounts_updated,
+            1
+        );
+        let db = v.db().unwrap();
+        let actual: (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(actual, (ids[1], 1000));
+        let count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
     fn dab_pending_products_survive_partial_captures_and_replay() {
         let dir = crate::test_support::TempDir::new("dab_pending_products");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -996,6 +1062,51 @@ mod tests {
         d["rows"][0][3] = json!("Aktie");
         assert!(snapshot(&d.to_string()).is_err());
     }
+    #[test]
+    fn dab_review_rejects_negative_holding_even_when_total_reconciles() {
+        let dir = crate::test_support::TempDir::new("dab_negative_value");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
+            ["Zero value","TEST01","10","Aktie","","12,00","120,00","EUR","0,00","EUR","0,00","-120,00","-100%"],
+            ["Positive value","TEST02","10","Aktie","","12,00","120,00","EUR","10,00","EUR","100,00","-20,00","-16,67%"]
+        ]});
+        // Zero market value and negative profit/loss are valid.
+        v.clone()
+            .import_dab_snapshot_inner(id, token, d.to_string())
+            .unwrap();
+        let account = v.list_accounts().unwrap()[0].id;
+        // A corrupt negative market value can be offset by another row, leaving
+        // the total unchanged. The entire capture must be refused.
+        d["rows"][0][10] = json!("-20,00");
+        d["rows"][1][10] = json!("120,00");
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(id, token, d.to_string())
+                .is_err()
+        );
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 10000);
+        let holdings = v.list_holdings(account).unwrap();
+        assert_eq!(holdings.len(), 2);
+        assert_eq!(
+            holdings
+                .iter()
+                .find(|h| h.wkn == "TEST01")
+                .unwrap()
+                .value_cents,
+            0
+        );
+        assert_eq!(
+            holdings
+                .iter()
+                .find(|h| h.wkn == "TEST02")
+                .unwrap()
+                .value_cents,
+            10000
+        );
+    }
+
     #[test]
     fn dab_rejects_malformed_depot_prices_but_accepts_missing_figures() {
         let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[

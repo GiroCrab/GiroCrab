@@ -667,6 +667,9 @@ fn english(de: &str) -> Option<&'static str> {
         "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." => {
             "DAB: Ambiguous account, date or amounts. Open the complete current overview."
         }
+        "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf." => {
+            "DAB: Several existing accounts match the fetched account. Resolve the matching ambiguity before trying again."
+        }
         "Bitte bei DAB im Browserfenster anmelden und die Daten abrufen." => {
             "Please sign in to DAB in the browser window and fetch the data."
         }
