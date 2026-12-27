@@ -2,7 +2,7 @@
 //! machine, from the prepared context to the stored rows. Invented data only.
 use std::sync::Mutex;
 
-use super::tests::local_api;
+use super::tests::local_connector;
 use super::*;
 use crate::connectors::store_fetch;
 use crate::models::ConnectorKind;
@@ -143,9 +143,8 @@ impl Device {
             .unwrap();
         // not the first fetch of the login, which reaches further back
         vault.cancel_full_history(conn).unwrap();
-        let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
         let api = bank.clone();
-        connector.client = Some(local_api(move |r| api.lock().unwrap().answer(r)));
+        let mut connector = local_connector(move |r| api.lock().unwrap().answer(r));
         connector.st.accounts = ["giro", "zweit"]
             .map(|uid| EbAccount {
                 uid: uid.into(),
