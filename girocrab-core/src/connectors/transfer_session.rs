@@ -183,7 +183,7 @@ impl TransferSession {
                         // the run offers the file again: say it before the user submits it twice
                         if let CoreError::Bank { message, .. } = &mut e {
                             let hint = tr(
-                                "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor du ihn erneut einreichst.",
+                                "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen.",
                             );
                             *message = format!("{}. {hint}", message.trim_end_matches('.'));
                         }
