@@ -8,7 +8,7 @@ Was das Hauptfenster zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen
 | Symbolleiste | ein- oder ausgeblendet, Elemente, Reihenfolge ([Regeln](SYMBOLLEISTE_UI.md)) |
 | Kopfleiste | Kontoinformationen, Elemente, Reihenfolge ([Regeln](SYMBOLLEISTE_UI.md#kopfleiste-der-buchungsliste)) |
 | Buchungsliste | Diagramm, Auswertungen, Budgets; Buchungsdichte, „Mehr Abstand zwischen den Zeilen“, Kategorie in Buchungen, Saldo |
-| Infospalte | ein- oder ausgeblendet, Detailgrad, Abschnitte |
+| Infospalte | ein- oder ausgeblendet, „Ausführliche Infospalte“, Abschnitte |
 
 - Es öffnet über **Darstellung › Ansicht anpassen …**, den Knopf neben „+“ in der Fußzeile der Seitenleiste, einen Rechtsklick auf freie Flächen der Seitenleiste, auf die Symbolleiste oder die Kopfleiste, die Zeile oben in **Einstellungen › Darstellung** und ⌘K. Dort hat jede Einstellung aus dem [Verzeichnis](#verzeichnis-viewoptionswift) einen Eintrag, etwa „Saldo anzeigen“, und führt zum richtigen Reiter. Die Häkchen der Seitenleiste und die Elemente von Symbol- und Kopfleiste stehen je hinter einem gemeinsamen Eintrag; „Archivierte Konten anzeigen“ hat keinen.
 - Ohne genannten Bereich öffnet es in Buchungslisten beim Reiter **Buchungsliste**, sonst bei **Seitenleiste**.
@@ -23,9 +23,9 @@ Was das Hauptfenster zeigt, steht an einer Stelle: im Fenster **Ansicht anpassen
 | Wie sieht es aus (Farben, Schrift, Logos)? | Einstellungen › Darstellung |
 | Was mache ich mit diesem Eintrag? | Rechtsklick |
 
-Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet: Symbolleiste (⌥⌘T) und Informationen (⌥⌘I) im Menü **Darstellung**, Diagramm und Informationen in der Symbolleiste, Detailgrad im Kopf der Infospalte, Gruppierung und Archiv neben „Konten“. Die Diagrammart wechselt man am Diagramm, „Transparenz reduzieren“ in den Einstellungen.
+Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet: Symbolleiste (⌥⌘T) und Informationen (⌥⌘I) im Menü **Darstellung**, Diagramm und Informationen in der Symbolleiste, „Ausführliche Infospalte“ im Kopf der Infospalte, Gruppierung und Archiv neben „Konten“. Die Diagrammart wechselt man am Diagramm, „Transparenz reduzieren“ in den Einstellungen.
 
-**Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. Der Detailgrad der Infospalte geht auf „Einfach“, wie bei einer neuen Installation. Ohne Zurücksetzen behält jeder seinen Detailgrad.
+**Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. „Ausführliche Infospalte“ geht dabei aus, wie bei einer neuen Installation. Ohne Zurücksetzen behält jeder seine Einstellung.
 
 iPhone und iPad haben das Fenster nicht. Dort stehen die Werte in den Einstellungen und im Menü [Seitenleiste anpassen](EINSTELLUNGEN_UI.md#seitenleiste-auf-iphone-und-ipad).
 

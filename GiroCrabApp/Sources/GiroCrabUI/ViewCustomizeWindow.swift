@@ -192,14 +192,9 @@ private struct InspectorCustomizeTab: View {
     var body: some View {
         List {
             ViewOptionToggle("Infospalte anzeigen", ViewLayout.inspectorKey)
-            Picker(selection: $detail) {
-                ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
-            } label: {
-                Text("Detailgrad").fixedSize()
-            }
-            .fixedSize()
-            .disabled(!showInspector)
-            .help("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")
+            Toggle("Ausführliche Infospalte", isOn: InspectorDetail.isAdvanced($detail))
+                .disabled(!showInspector)
+                .help("Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe. Der Schalter im Kopf der Infospalte ändert dieselbe Einstellung.")
             Button("Abschnitte ordnen …") { model.inspectorLayoutRequest += 1 }
                 .disabled(!showInspector || detail != .advanced || !model.canArrangeInspector)
             Text(model.shows(.bookings) && model.isMultiSelection

@@ -7916,6 +7916,17 @@
         }
       }
     },
+    "Ausführliche Infospalte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detailed Inspector"
+          }
+        }
+      }
+    },
     "Ausführung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45685,6 +45696,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the category in every transaction row. When off, it only appears in the transaction's details. An account's menu can also hide it for that account only."
+          }
+        }
+      }
+    },
+    "Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe. Der Schalter im Kopf der Infospalte ändert dieselbe Einstellung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows every section of a transaction in the inspector; “Customize” arranges them. When off, it shows the header, actions and one line per detail. The switch at the top of the inspector changes the same setting."
           }
         }
       }
