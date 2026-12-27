@@ -48,12 +48,21 @@ struct ViewSets {
 
     var defaults: UserDefaults = AppDefaults.store
 
+    /// Whether GiroCrab never ran here. Every start leaves something in the app's settings (the inspector's level of
+    /// detail, window frames), so whoever has any keeps „Erweitert“, also without a vault of their own.
+    static func isNewInstallation(stored: [String: Any]?, hasVault: Bool) -> Bool { !hasVault && stored?.isEmpty ?? true }
+
     /// Without a stored choice the app looks as it always did.
     var active: ViewMode { defaults.string(forKey: Self.activeKey).flatMap(ViewMode.init) ?? .advanced }
 
     /// At launch, before anything reads the keys.
     func finishInterruptedSwitch() {
         if let pending = defaults.string(forKey: Self.pendingKey).flatMap(ViewMode.init) { load(pending) }
+    }
+
+    /// For a new installation and after „App zurücksetzen“. A stored choice stays.
+    func startSimple() {
+        if defaults.object(forKey: Self.activeKey) == nil { load(.simple) }
     }
 
     func switchTo(_ mode: ViewMode) {

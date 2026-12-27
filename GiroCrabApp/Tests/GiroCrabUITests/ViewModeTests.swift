@@ -175,7 +175,7 @@ final class ViewModeTests: XCTestCase {
         XCTAssertEqual(values(defaults), simple)
     }
 
-    func testEveryoneStartsAdvancedWithoutAnyValueWritten() {
+    func testWithoutAStoredViewItIsAdvancedAndNothingIsWritten() {
         let model = makeModel()
         XCTAssertEqual(model.viewMode, .advanced)
         for key in ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey] where key != InspectorDetail.defaultsKey {
@@ -286,17 +286,70 @@ final class ViewModeTests: XCTestCase {
         XCTAssertFalse(model.showsAccountSearch(open: true), "gone with the search")
     }
 
-    func testResettingTheAppStartsAdvancedAgain() async {
+    func testOnlyAnAppThatNeverRanIsNew() {
+        XCTAssertTrue(ViewSets.isNewInstallation(stored: nil, hasVault: false))
+        XCTAssertTrue(ViewSets.isNewInstallation(stored: [:], hasVault: false))
+        XCTAssertFalse(ViewSets.isNewInstallation(stored: [InspectorDetail.defaultsKey: "simple"], hasVault: false), "the demo ran before")
+        XCTAssertFalse(ViewSets.isNewInstallation(stored: nil, hasVault: true), "a vault whose settings are gone")
+    }
+
+    func testANewInstallationStartsSimpleAndAStoredChoiceStays() {
+        let new = LaunchOptions(arguments: ["--demo-seed", "--demo-new-user"], environment: [:])
+        let model = AppModel(options: new)
+        XCTAssertEqual(model.viewMode, .simple)
+        XCTAssertFalse(model.showsInSidebar(.payments))
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .simple)
+        XCTAssertEqual(AppDefaults.store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.simple.rawValue)
+
+        model.switchView(to: .advanced)
+        XCTAssertTrue(model.showsInSidebar(.payments))
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
+        XCTAssertEqual(AppModel(options: new).viewMode, .advanced, "the user's choice")
+    }
+
+    /// The settings of a version without views, as they are after the update.
+    func testAnUpdateKeepsEverySettingAndTheAdvancedView() throws {
+        var layout = ToolbarLayout.standard
+        layout.entries.reverse()
+        let old: [String: Any] = [
+            SidebarPart.hiddenKey: ["wealth"], SidebarPart.categoriesCollapsedKey: true,
+            ToolbarLayout.defaultsKey: try JSONEncoder().encode(layout), BookingDensity.defaultsKey: "spacious",
+            ViewLayout.statisticsKey: false, ViewLayout.depotCompositionKey: false, InspectorDetail.defaultsKey: "advanced",
+        ]
+        XCTAssertFalse(ViewSets.isNewInstallation(stored: old, hasVault: false))
+        for (key, value) in old { AppDefaults.store.set(value, forKey: key) }
+        ToolbarLayoutStore.shared.reload()
+        let before = values(AppDefaults.store)
+
         let model = makeModel()
+        XCTAssertEqual(model.viewMode, .advanced)
+        XCTAssertEqual(values(AppDefaults.store), before)
+        XCTAssertEqual(model.hiddenSidebarParts, [.wealth])
+        XCTAssertTrue(model.categoriesCollapsed)
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, layout)
+
         model.switchView(to: .simple)
+        model.switchView(to: .advanced)
+        // the encoded order of a layout varies
+        for (key, value) in old where !(value is Data) {
+            XCTAssertEqual(AppDefaults.store.object(forKey: key) as? NSObject, value as? NSObject, "\(key), after a look at the other view")
+        }
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, layout)
+        XCTAssertEqual(BookingHeaderLayoutStore.shared.layout, BookingHeaderLayout())
+    }
+
+    func testResettingTheAppStartsSimple() async {
+        let model = makeModel()
+        model.setShownInSidebar(.documents, true)
         let keys = ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey]
         let vault = FileManager.default.temporaryDirectory.appendingPathComponent("view-mode-\(UUID().uuidString).girocrab")
         await model.resetApp(resources: VaultResources(
             vaultURL: vault, clearSettings: { keys.forEach { AppDefaults.store.removeObject(forKey: $0) } },
             clearKeychainItems: {}, clearKey: {}), authenticate: false)
-        XCTAssertEqual(model.viewMode, .advanced)
-        XCTAssertTrue(model.showsInSidebar(.documents))
-        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
+        XCTAssertEqual(model.viewMode, .simple)
+        XCTAssertFalse(model.showsInSidebar(.documents))
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .simple)
     }
 
     func testLaunchOptionStartsInAView() {

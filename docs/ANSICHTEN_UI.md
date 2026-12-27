@@ -1,6 +1,6 @@
 # Ansichten (macOS)
 
-Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang, mit ihm beginnt, wer noch keine Ansicht gewählt hat. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
+Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang. Neue Installationen beginnen in „Einfach“, ebenso nach „App zurücksetzen“. Wer GiroCrab schon benutzt hat, auch nur mit Demo-Daten, bleibt nach dem Update in „Erweitert“ und behält alle Einstellungen. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
 
 - Der Schalter in der Titelleiste (`ViewModeSwitch.swift`) steht über der Seitenleiste und nennt die aktive Ansicht. Ein Klick wechselt sofort, ohne Menü. Rechts daneben öffnet ein Knopf [Ansicht anpassen](#ansicht-anpassen). Beide bleiben bei ausgeblendeter Seiten- oder Symbolleiste stehen. Sie passen gerade in die schmalste Seitenleiste (240 pt mal Schriftgröße); breiter dürfen sie nicht werden.
 - Umschalten geht auch über **Darstellung** (⌥⌘E), ⌘K und den Schalter oben in **Ansicht anpassen**. Menü und Schalter wechseln nicht, solange ein Dialog an einem Fenster hängt.
@@ -51,4 +51,6 @@ Weicht „Einfach“ ab, steht die Vorgabe in `simple`. Für das Verzeichnis gil
 
 Die gewohnten Schlüssel enthalten immer die aktive Ansicht. Beim Umschalten sichert `ViewSets` ihre Werte unter dem Namen der Ansicht (`view.sets`) und schreibt die der anderen hinein; `view.active` nennt die aktive. Eine ältere App-Version zeigt damit die zuletzt aktive Ansicht. Fehlt in einem gespeicherten Satz `view.sections`, stammt er aus der Zeit, als beide Ansichten die Klappzustände teilten. Beim ersten Umschalten auf ihn bleibt der zuletzt sichtbare Klappzustand stehen, erst danach merkt sich jede Ansicht ihren eigenen. `view.switchingTo` steht nur während des Wechsels, damit der nächste Start einen abgebrochenen Wechsel zu Ende führt.
 
-Prüfen: `--demo-seed --demo-sheet customize:<sidebar|toolbar|header|list|inspector> --screenshot <png> --screenshot-window customize`, auch mit `--text-size larger`. `--demo-view-mode simple|advanced` startet in dieser Ansicht.
+Als neu gilt, wer weder gespeicherte App-Einstellungen noch einen Tresor hat (`ViewSets.isNewInstallation`). Geprüft wird das beim Start, bevor die App etwas schreibt: Jeder Start hinterlässt Einstellungen, also ist nur der erste neu.
+
+Prüfen: `--demo-seed --demo-sheet customize:<sidebar|toolbar|header|list|inspector> --screenshot <png> --screenshot-window customize`, auch mit `--text-size larger`. `--demo-view-mode simple|advanced` startet in dieser Ansicht, `--demo-new-user` wie eine neue Installation.
