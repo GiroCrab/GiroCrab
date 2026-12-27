@@ -81,22 +81,10 @@ struct TransferState {
 }
 
 impl TransferState {
-    /// A collection waits for the approval in the bank's app, and only the bank knows whether the user already
-    /// gave it. Without a TAN that is typed here, in contrast, the bank executes nothing.
-    fn debit_may_be_approved(&self) -> bool {
-        matches!(self.order, OrderKind::Debit(_))
-            && self.stage == Stage::Submitted
-            && self.connector.order_submitted()
-            && self.asked == Some(ChallengeKind::DecoupledPush)
-    }
-
     /// Why `cancel()` cannot tell what became of the order.
     fn unclear_reason(&self) -> String {
-        match (&self.order, self.asked) {
-            (OrderKind::Debit(_), Some(ChallengeKind::DecoupledPush)) => tr(
-                "Der Einzug wartete auf die Freigabe in der App Ihrer Bank. Haben Sie ihn dort schon freigegeben, führt die Bank ihn aus.",
-            ),
-            (OrderKind::Debit(_), _) => tr("Ob die Bank den Einzug ausführt, ist unklar."),
+        match self.order {
+            OrderKind::Debit(_) => tr("Der Einzug kann bei der Bank schon freigegeben sein."),
             _ => tr("Ob die Überweisung ausgeführt wurde, ist unklar."),
         }
         .into()
@@ -398,18 +386,22 @@ impl TransferSession {
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
         }
-        if st.debit_may_be_approved() {
-            let reason = st.unclear_reason();
+        // The user may already have approved this collection in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing.
+        if matches!(st.order, OrderKind::Debit(_))
+            && st.stage == Stage::Submitted
+            && st.connector.order_submitted()
+            && st.asked == Some(ChallengeKind::DecoupledPush)
+        {
             // stored before the dialog ends: that waits for the network
-            let step = self.outcome_unknown(&mut st, reason.clone());
+            let reason = st.unclear_reason();
+            let TransferStep::OutcomeUnknown { reason, .. } = self.outcome_unknown(&mut st, reason)
+            else {
+                unreachable!("outcome_unknown says so")
+            };
             let TransferState { connector, ctx, .. } = &mut *st;
             connector.finish(ctx).await;
-            return CancelOutcome::CancellationUnknown {
-                reason: match step {
-                    TransferStep::OutcomeUnknown { reason, .. } => reason,
-                    _ => reason,
-                },
-            };
+            return CancelOutcome::CancellationUnknown { reason };
         }
         let TransferState { connector, ctx, .. } = &mut *st;
         let outcome = connector.cancel_transfer(ctx).await;

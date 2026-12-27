@@ -3199,11 +3199,8 @@ fn english(de: &str) -> Option<&'static str> {
         "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
             "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
         }
-        "Der Einzug wartete auf die Freigabe in der App Ihrer Bank. Haben Sie ihn dort schon freigegeben, führt die Bank ihn aus." => {
-            "The collection was waiting for approval in your bank's app. If you have already approved it there, the bank will execute it."
-        }
-        "Ob die Bank den Einzug ausführt, ist unklar." => {
-            "It is unclear whether the bank will execute the collection."
+        "Der Einzug kann bei der Bank schon freigegeben sein." => {
+            "The collection may already have been approved at the bank."
         }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."

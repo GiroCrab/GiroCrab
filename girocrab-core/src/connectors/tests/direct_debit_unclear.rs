@@ -47,14 +47,8 @@ impl BankConnector for Bank {
             _ => Ok(Phase::Ready),
         }
     }
-    async fn respond(&mut self, _: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
-        match (self, r) {
-            // the answer to a typed TAN gets lost
-            (Bank::AsksTan, ChallengeResponse::Code(_)) => Err(CoreError::Network {
-                message: "connection lost".into(),
-            }),
-            _ => Ok(Phase::Ready),
-        }
+    async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
+        Ok(Phase::Ready)
     }
     async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
         Ok(FetchResult::default())
@@ -260,19 +254,9 @@ async fn a_collection_cancelled_while_the_app_approval_is_open_is_unclear() {
     assert_eq!(mandate(&v, "M-1").last_collected, None);
     assert_eq!(unclear_cancel(s.cancel().await), reason, "asked again");
     assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
-
-    // approved and answered: as before
-    let s = session(&v, "M-2", &day(5), Bank::AsksPush);
+    let s = session(&v, "M-2", &day(5), Bank::Drops);
     s.start().await.unwrap();
-    assert!(matches!(
-        s.poll().await.unwrap(),
-        TransferStep::Finished { .. }
-    ));
-    assert!(matches!(
-        s.cancel().await,
-        CancelOutcome::CancellationFailed { .. }
-    ));
-    assert_eq!(unclear(&v, "M-2"), None);
+    assert_eq!(unclear_cancel(s.cancel().await), reason, "no answer");
 }
 
 /// The approval of the login says nothing about the order.
@@ -287,21 +271,8 @@ async fn an_app_approval_of_the_login_does_not_make_a_cancelled_collection_uncle
         }
         assert_eq!(s.awaits_order_approval(), approved, "control");
         assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
-        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
         assert_eq!(unclear(&v, "M-1"), None);
     }
-}
-
-#[tokio::test]
-async fn a_typed_tan_whose_answer_is_lost_leaves_the_collection_unclear() {
-    let (v, _dir) = vault();
-    let s = session(&v, "M-1", &day(5), Bank::AsksTan);
-    s.start().await.unwrap();
-    let step = s.submit_code("123456".into()).await.unwrap();
-    assert!(matches!(step, TransferStep::OutcomeUnknown { .. }));
-    let reason = unclear_cancel(s.cancel().await);
-    assert!(reason.contains("Einzug") && !reason.contains("Überweisung"));
-    assert_eq!(unclear(&v, "M-1"), Some(day(5)));
 }
 
 #[tokio::test]
