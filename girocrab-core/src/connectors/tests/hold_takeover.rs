@@ -548,3 +548,75 @@ fn a_booking_dated_shortly_before_its_hold_is_still_found_by_reference() {
     assert_eq!(s.entries("R").1, "Hotel");
     assert_eq!(s.entries("T").1, "");
 }
+
+/// Banks reuse references: a hold that was never booked, and much later another payment with its
+/// reference, or one in another currency.
+#[test]
+fn a_booking_long_after_the_hold_or_in_another_currency_is_another_payment() {
+    // the hold is of 2026-05-18, the account in EUR; an empty currency is the account's
+    for (hold_currency, day, currency, taken) in [
+        ("EUR", "2026-06-18", "EUR", true),
+        ("EUR", "2026-06-19", "EUR", false),
+        ("EUR", "2026-05-19", "CHF", false),
+        ("", "2026-05-19", "CHF", false),
+        ("", "2026-05-19", "EUR", true),
+        ("EUR", "2026-05-19", "", true),
+        ("eur", "2026-05-19", "EUR", true),
+    ] {
+        let s = Sync::enable_banking();
+        let currency_of = |currency: &str, t| RemoteTransaction {
+            currency: currency.into(),
+            ..t
+        };
+        s.fetch(vec![currency_of(hold_currency, eb("R", -50_00))]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.wait();
+        s.fetch(vec![currency_of(currency, booking("R", day, -3_00))]);
+        let expected = if taken {
+            (Some(s.chosen()), "Hotel".into())
+        } else {
+            (None, String::new())
+        };
+        let label = format!("{hold_currency:?} -> {day} {currency:?}");
+        assert_eq!(s.entries("R"), expected, "{label}");
+    }
+}
+
+/// The reference names a booking of another amount, a second new booking has the amount of the
+/// hold: a hotel that booked less, or a reference used again? Nobody gets the entries.
+#[test]
+fn reference_and_amount_that_name_two_bookings_leave_doubt() {
+    // `T` a week after the hold, or later than the amount rule looks
+    for (day, taken) in [("2026-05-25", false), ("2026-05-26", true)] {
+        for reversed in [false, true] {
+            let s = Sync::enable_banking();
+            s.fetch(vec![eb("R", -50_00)]);
+            s.categorise("pending-hold-eb-R", "Hotel");
+            s.wait();
+            let mut list = vec![
+                booking("R", "2026-05-19", -47_30),
+                booking("T", day, -50_00),
+            ];
+            if reversed {
+                list.reverse();
+            }
+            s.fetch(list);
+            let expected = if taken {
+                (Some(s.chosen()), "Hotel".into())
+            } else {
+                (None, String::new())
+            };
+            assert_eq!(s.entries("R"), expected, "{day}, {reversed}");
+            assert_eq!(s.entries("T"), (None, String::new()), "{day}, {reversed}");
+        }
+    }
+    // no doubt when the second one has a hold of its own
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let day = "2026-05-19";
+    s.fetch(vec![booking("R", day, -47_30), booking("S", day, -50_00)]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+    assert_eq!(s.entries("S"), (None, String::new()));
+}

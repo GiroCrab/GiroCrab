@@ -4960,9 +4960,10 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
 
 /// The category and note the user set on a hold that `vanished` from one account go to the
 /// booking in its place (#3232), but only when there is no doubt which: the booking with
-/// the hold's bank reference, whatever its amount (#4045). Most banks link the two by no
-/// reference; then one vanished hold of that amount, and one new booking of it from the
-/// hold's day to a week later. What the booking already has of the user's stays.
+/// the hold's bank reference, whatever its amount (#4045), unless that differs and another
+/// new booking has the hold's. Most banks link the two by no reference; then one vanished hold
+/// of that amount, and one new booking of it from the hold's day to a week later. What the
+/// booking already has of the user's stays.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
@@ -5006,13 +5007,6 @@ fn take_over_hold_entries(
         if !has_entries {
             continue;
         }
-        if let Some(&booking) = linked.get(hold) {
-            copy_hold_entries(tx, *hold, booking)?;
-            continue;
-        }
-        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
-            continue;
-        }
         let booked: Vec<i64> = tx
             .prepare_cached(
                 "SELECT id FROM transactions
@@ -5026,8 +5020,21 @@ fn take_over_hold_entries(
             })?
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
+        let by_reference = |id: &i64| linked.values().any(|b| b == id);
+        if let Some(&booking) = linked.get(hold) {
+            // Another amount, while a new booking that no reference explains has the hold's:
+            // either may be the hold's, as banks reuse references.
+            let cents: i64 = read.query_row([booking], |r| r.get(1))?;
+            if cents == amount.0 || booked.iter().all(by_reference) {
+                copy_hold_entries(tx, *hold, booking)?;
+            }
+            continue;
+        }
+        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
+            continue;
+        }
         let [booking] = booked[..] else { continue };
-        if linked.values().any(|&b| b == booking) {
+        if by_reference(&booking) {
             continue;
         }
         copy_hold_entries(tx, *hold, booking)?;
@@ -5035,8 +5042,10 @@ fn take_over_hold_entries(
     Ok(())
 }
 
-/// The booking with the bank reference of a hold, in the same direction and at most a week
-/// older than the hold. A booking stored before the hold is another payment (banks reuse
+/// The booking with the bank reference of a hold, in the same direction and currency (an empty
+/// one is the account's), dated from a week before the hold to 31 days after it: card schemes
+/// keep a reservation open for about a month at most, and the stored date of a hold stays that
+/// of the first fetch. A booking stored before the hold is another payment (banks reuse
 /// references), unless this fetch gave it the id; so is one stored in the same fetch with
 /// another amount. The row id does not tell the order: a vault merge gives out new ones.
 /// `None` when the id holds no reference of the bank or several holds or bookings share it.
@@ -5064,7 +5073,10 @@ fn booking_of_hold(
         .prepare_cached(
             "SELECT b.id, b.imported_unix < h.imported_unix + (b.amount_cents <> h.amount_cents) FROM transactions h JOIN transactions b
                  ON b.account_id = h.account_id AND b.external_id = ?2
-              WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= date(h.booking_date, '-7 days')
+               JOIN accounts a ON a.id = h.account_id
+              WHERE h.id = ?1 AND b.deleted_ms IS NULL
+                AND b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
+                AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))
                 AND (b.amount_cents < 0) = (h.amount_cents < 0)
                 AND NOT EXISTS (SELECT 1 FROM transactions o
                      WHERE o.account_id = h.account_id
