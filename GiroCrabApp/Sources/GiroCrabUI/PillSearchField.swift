@@ -22,7 +22,6 @@ struct PillSearchField: View {
             Text(verbatim: " ")
                 .frame(maxWidth: .infinity)
                 .hidden()
-                .accessibilityHidden(true)
                 .overlay { field.textFieldStyle(.plain) }
             #else
             field
