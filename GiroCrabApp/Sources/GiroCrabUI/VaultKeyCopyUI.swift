@@ -9,6 +9,8 @@ struct VaultKeyCopyButton: View {
     @AppStorage(PrivacyMode.enabledKey, store: AppDefaults.store) private var privacyOn = false
     @State private var confirming = false
 
+    private var blocked: Bool { privacyOn || !model.canCopyVaultKey || model.isCopyingVaultKey }
+
     var body: some View {
         Button {
             confirming = true
@@ -18,9 +20,13 @@ struct VaultKeyCopyButton: View {
                 Label(KeyCopyCountdown.title(secondsLeft: KeyCopyCountdown.secondsLeft(until: model.vaultKeyCopiedUntil, now: tick.date)),
                       systemImage: "key")
                     .monospacedDigit()
+                    #if os(iOS)
+                    // a Form row draws this label in full colour although the button is disabled
+                    .foregroundStyle(blocked ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.tint))
+                    #endif
             }
         }
-        .disabled(privacyOn || !model.canCopyVaultKey || model.isCopyingVaultKey)
+        .disabled(blocked)
         .confirmationDialog("Tresor-Schlüssel kopieren?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Schlüssel kopieren") {
                 error = nil
