@@ -87,7 +87,7 @@ and `migrate` runs the missing ones in a single transaction.
 | 80 | track inherited Advanzia categories and explicit clears on holds independently of rule results (#3355) |
 | 81 | No table change: marks vaults that can hold counter-booking rules (#3510), so builds that would read one as a keyword rule refuse to open or merge them |
 | 82 | `transaction_splits.tags_ms`: edit stamp of one part's tags (#2773); NULL = the booking's `tags_ms` |
-| 83 | investment roles (#3667): a category with no role of its own that counts as consumption by default and whose bookings all count as investments gets `role = 'investment'`; so does one known by name as a securities category, unless its role was chosen. A sub-category with other bookings keeps the role it had. Stamp 0, so any choice on another device wins |
+| 83 | investment roles (#3667): a category nobody chose a role for (or chose to inherit one) that counts as consumption by default and whose bookings all count as investments gets `role = 'investment'`; so does one known by name as a securities category, also in place of an automatic income role. A category with other bookings keeps the role it had, also below one that changed. Stamp 0, so any choice on another device wins |
 | 84+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**

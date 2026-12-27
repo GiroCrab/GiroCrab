@@ -129,8 +129,8 @@ pub(crate) fn enrich(
     t.recurrence_key = crate::recurring::series_key_with(t, &bundled.key);
 }
 
-/// What the text of `t` alone says about an entry with `amount_cents` in a category of
-/// `category_role`: the whole booking, or one part of a split booking.
+/// What the category's role, or without a category the text of `t`, says about an entry with
+/// `amount_cents`: the whole booking, or one part of a split booking.
 fn text_flow(
     t: &Booking,
     amount_cents: i64,
@@ -515,19 +515,18 @@ impl BookingFinisher {
             t.category_color_hex = color.clone();
             t.category_symbol = sym.clone();
         }
+        let role = self.role(t.category_id);
         enrich(
             t,
             &self.merchants,
             self.paypal_accounts.contains(&t.account_id),
-            t.category_id
-                .and_then(|c| self.category_roles.get(&c))
-                .map(|&(role, _)| role),
+            role,
         );
         (t.flow, t.transfer_reason, t.is_salary) = self.entry_flow(
             &SalaryInput::from(&*t),
             (t.flow, t.transfer_reason),
             t.amount_cents,
-            t.category_id,
+            role,
             EntryFacts {
                 salary_part: self.salary_parts.contains(&t.id),
                 pair: self.pair_transfers.get(&t.id).copied(),
@@ -630,18 +629,14 @@ impl BookingFinisher {
         pair: Option<TransferReason>,
         visible: Option<&[i64]>,
     ) -> FlowKind {
-        // like `enrich` for the whole booking: the text decides first, the category after
-        let role = part
-            .category_id
-            .and_then(|c| self.category_roles.get(&c))
-            .map(|&(role, _)| role);
+        let role = self.role(part.category_id);
         let classified = text_flow(t, part.amount_cents, role, kind);
         let loan = self.entry_loan(t.id, &part.uuid);
         self.entry_flow(
             &SalaryInput::from(t),
             classified,
             part.amount_cents,
-            part.category_id,
+            role,
             EntryFacts {
                 salary_part: false,
                 pair,
@@ -650,6 +645,13 @@ impl BookingFinisher {
             visible,
         )
         .0
+    }
+
+    /// The effective role of a category; `None` without a (live) one.
+    fn role(&self, category_id: Option<i64>) -> Option<CategoryRole> {
+        category_id
+            .and_then(|c| self.category_roles.get(&c))
+            .map(|&(role, _)| role)
     }
 
     /// The live loan link of one entry of a booking (`part_uuid` empty for the
@@ -669,93 +671,44 @@ impl BookingFinisher {
         })
     }
 
-    /// The flow of one entry of the booking (the whole booking or one of its parts) from
-    /// its amount and category. `classified`: what the booking's text alone says
-    /// (`text_flow`); the category may correct it. `facts`: what the caller knows about
-    /// the entry in this booking (`EntryFacts`). Returns the flow, its transfer
-    /// reason and whether the entry is salary.
+    /// The flow of one entry of the booking (the whole booking or one of its parts).
+    /// `classified`: what its category's role, or without one its text says (`text_flow`).
+    /// `facts`: what the caller knows about the entry in this booking (`EntryFacts`).
+    /// Returns the flow, its transfer reason and whether the entry is salary.
     fn entry_flow(
         &self,
         salary: &SalaryInput<'_>,
         (mut flow, mut transfer_reason): (FlowKind, Option<TransferReason>),
         amount_cents: i64,
-        category_id: Option<i64>,
+        category_role: Option<CategoryRole>,
         facts: EntryFacts,
         visible: Option<&[i64]>,
     ) -> (FlowKind, Option<TransferReason>, bool) {
-        let (category_role, role_chosen) =
-            match category_id.and_then(|c| self.category_roles.get(&c)) {
-                Some(&(role, chosen)) => (Some(role), chosen),
-                None => (None, false),
-            };
-        let transfer_category = category_role == Some(CategoryRole::Neutral);
-        let category_path = category_id
-            .and_then(|c| self.paths.get(&c))
-            .map_or("", |(_, path, _, _)| path.as_str());
         // money into a Salary category, also a part of a split booking, is salary, unless the
         // booking is marked as not salary (ADR 0003 rule 3); a part without that category is not
         let into_salary =
             amount_cents > 0 && (category_role == Some(CategoryRole::Salary) || facts.salary_part);
         let is_salary = salary.is_salary(amount_cents, &self.salary_ibans)
             || (into_salary && salary.flag.is_none());
-        // A salary without a category stays income although its booking text names a transfer
-        // (comdirect: "Übertrag / Überweisung"); with a category its role decides below.
-        if is_salary && flow == FlowKind::Transfer && category_id.is_none() {
-            flow = FlowKind::Income;
-            transfer_reason = None;
-        }
-        // An explicit category also beats the transfer wording of the booking
-        // text: MoneyMoney types internal transfers "Umbuchung" (Issue #94), so
-        // a categorised credit ("Sonstige Einnahmen") on the child's account
-        // must not silently drop out of the figures; its role decides as for any
-        // other booking (ADR 0003 rule 4). Uncategorised bookings keep the wording heuristic.
-        if flow == FlowKind::Transfer && category_id.is_some() && !transfer_category {
-            flow = crate::merchants::flow_by_role(category_role, amount_cents);
-            transfer_reason = None;
-        }
-        // MoneyMoney imports can retain their category names without a built-in
-        // GiroCrab category role. Recognise the specific security-purchase category
-        // rather than treating every custom savings category as an investment.
-        // This runs on reads, so previously imported bookings are covered too.
-        // A role chosen in GiroCrab (#931) wins over the name.
-        // Only flows the role and direction decided: a sale in a Consumption category is
-        // no refund.
-        let by_role = matches!(flow, FlowKind::Income | FlowKind::Consumption);
-        if !transfer_category
-            && !role_chosen
-            && by_role
-            && ((amount_cents < 0 && is_imported_security_purchase_category(category_path))
-                || (amount_cents > 0 && is_security_sale_category(category_path)))
-        {
-            flow = FlowKind::Investment;
-            transfer_reason = None;
-        }
-        // Booking between two own accounts. A transfer-named category always wins.
-        // Both transfer heuristics — the counterparty-IBAN check and `classify()`'s
-        // transfer wording in the booking text (MoneyMoney types internal transfers
-        // "Umbuchung", comdirect "Übertrag / Überweisung") — only apply to bookings
-        // the user has not categorised and that `classify()` did not already see as
-        // investment: an explicit category ("Sonstige Einnahmen" on a child's
-        // account) or an ETF savings plan on a depot settlement account must keep its
-        // flow (Issue #94).
-        let own_transfer = transfer_category
-            || (category_id.is_none() && flow != FlowKind::Investment && {
-                // normalised only here: most entries are categorised
-                let iban = normalize_iban(salary.iban);
-                !iban.is_empty() && self.own_ibans.contains(&iban)
-            });
-        let pair = facts
-            .pair
-            .filter(|_| category_id.is_none() && flow != FlowKind::Investment);
-        if own_transfer || pair.is_some() {
-            flow = FlowKind::Transfer;
-            transfer_reason = if transfer_category {
-                Some(TransferReason::NeutralCategory)
-            } else if own_transfer {
-                Some(TransferReason::OwnAccount)
-            } else {
-                pair
-            };
+        // Without a category an own IBAN or a detected pair makes a transfer (#94), except of an
+        // investment: an ETF savings plan on a depot settlement account keeps its flow.
+        if category_role.is_none() && flow != FlowKind::Investment {
+            // A salary stays income although its booking text names a transfer
+            // (comdirect: "Übertrag / Überweisung").
+            if is_salary && flow == FlowKind::Transfer {
+                flow = FlowKind::Income;
+                transfer_reason = None;
+            }
+            // normalised only here: most entries are categorised
+            let iban = normalize_iban(salary.iban);
+            let own_transfer = !iban.is_empty() && self.own_ibans.contains(&iban);
+            let found = own_transfer
+                .then_some(TransferReason::OwnAccount)
+                .or(facts.pair);
+            if found.is_some() {
+                flow = FlowKind::Transfer;
+                transfer_reason = found;
+            }
         }
         // like loan links: with `visible` accounts only links to visible loans count
         if let Some(loan) = facts.loan {
@@ -2395,15 +2348,13 @@ impl Vault {
             });
             text.used = true;
             let classify = |amount, category: Option<i64>, uuid: &str, salary_part| {
-                let role = category
-                    .and_then(|c| finisher.category_roles.get(&c))
-                    .map(|&(role, _)| role);
+                let role = finisher.role(category);
                 finisher
                     .entry_flow(
                         &salary,
                         text.signals.decide(amount, text.kind, role, account),
                         amount,
-                        category,
+                        role,
                         EntryFacts {
                             salary_part,
                             pair: finisher.pair_transfers.get(&id).copied(),
@@ -4004,9 +3955,9 @@ mod own_transfer_tests {
         (dir, v, ids)
     }
 
-    /// Income roles as the update or an import gives them (#931): earning categories
-    /// without a role become `Income`.
-    fn seed_income(v: &Vault) {
+    /// Automatic roles as an import gives them: investment (#3667), then income (#931).
+    fn seed_roles(v: &Vault) {
+        Vault::seed_investment_roles(&v.db().unwrap(), None).unwrap();
         Vault::seed_income_roles(&v.db().unwrap(), None).unwrap();
     }
 
@@ -4031,7 +3982,7 @@ mod own_transfer_tests {
     }
 
     #[test]
-    fn imported_moneymoney_security_purchases_are_investments_on_read() {
+    fn imported_moneymoney_security_purchases_are_investments() {
         let (_dir, v, ids) = vault_with(&[
             (
                 "Unbekanntes Wertpapier",
@@ -4052,6 +4003,7 @@ mod own_transfer_tests {
                 Some("Ausgaben/Sparen & Anlegen/Tagesgeld"),
             ),
         ]);
+        seed_roles(&v);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         assert_eq!(flow_of(&v, ids[1]), FlowKind::Consumption);
         assert_eq!(flow_of(&v, ids[2]), FlowKind::Consumption);
@@ -4062,7 +4014,7 @@ mod own_transfer_tests {
 
     /// Review of #2218: a role chosen in GiroCrab (#931) beats the name of an imported
     /// securities category, also when it is inherited from a parent; without a choice the
-    /// name still makes the purchase an investment.
+    /// update makes it an investment category by its name (#3667).
     #[test]
     fn chosen_role_beats_the_securities_category_name() {
         let (_dir, v, ids) = vault_with(&[
@@ -4079,20 +4031,12 @@ mod own_transfer_tests {
                 Some("Einnahmen/Wertpapierverkäufe"),
             ),
         ]);
-        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         let cats = v.list_categories(None, None).unwrap();
         let id_of = |name: &str| cats.iter().find(|c| c.name == name).unwrap().id;
-        // a seeded role (stamp 0) is no choice: the name still decides
-        v.db()
-            .unwrap()
-            .execute(
-                "UPDATE categories SET role = 'income', role_ms = 0 WHERE id = ?1",
-                [id_of("Einnahmen")],
-            )
-            .unwrap();
-        assert_eq!(flow_of(&v, ids[1]), FlowKind::Investment);
         v.set_category_role(id_of("Einnahmen"), Some(CategoryRole::Income))
             .unwrap();
+        seed_roles(&v);
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         assert_eq!(flow_of(&v, ids[1]), FlowKind::Income);
         v.set_category_role(id_of("Wertpapieranlage"), Some(CategoryRole::Consumption))
             .unwrap();
@@ -4114,6 +4058,7 @@ mod own_transfer_tests {
             "Unknown Fund 1 Stk",
             Some("Ausgaben/Sparen & Anlegen/Wertpapieranlage"),
         )]);
+        seed_roles(&v);
         let db = v.db().unwrap();
         let raw = || {
             db.query_row(
@@ -4191,7 +4136,7 @@ mod own_transfer_tests {
             ("Depot", 20_00, "Dividende", Some("Einnahmen/Dividenden")),
             ("Bank", 5_00, "Zinsen", Some("Einnahmen/Zinsen")),
         ]);
-        seed_income(&v);
+        seed_roles(&v);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         assert_eq!(flow_of(&v, ids[1]), FlowKind::Investment);
         assert_eq!(flow_of(&v, ids[2]), FlowKind::Income);
@@ -4937,7 +4882,7 @@ mod own_transfer_tests {
         assert_eq!(page.transactions[0].split_count, 2);
     }
 
-    /// A sale in a category that counts as consumption stays an investment, not a refund.
+    /// A sale in a securities category below a consumption one stays an investment, no refund.
     #[test]
     fn security_sale_in_a_consumption_category_stays_an_investment() {
         let (_d, v, ids) = vault_with(&[(
@@ -4946,21 +4891,23 @@ mod own_transfer_tests {
             "Verkauf",
             Some("Anlage/Wertpapierverkäufe"),
         )]);
+        seed_roles(&v);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         let page = v.list_transactions(BookingFilter::default()).unwrap();
         assert_eq!(page.expense_cents, 0);
     }
 
-    /// A split part takes the security-category rules by its own category's name (#2885):
-    /// money into a sale category is an investment, only the other part counts (as a refund).
+    /// A split part follows its own securities category (#2885): money into a sale category is
+    /// an investment, only the other part counts (as a refund).
     #[test]
-    fn split_parts_follow_their_security_category_name() {
+    fn split_parts_follow_their_security_category() {
         let (_d, v, ids) = vault_with(&[("Depotbank", 100_00, "Gutschrift", None)]);
         let cat = |name: &str| {
             v.create_category(name.into(), None, "tag".into(), "".into())
                 .unwrap()
         };
         let (sales, other) = (cat("Wertpapierverkäufe"), cat("Sonstiges"));
+        seed_roles(&v);
         let part = |category_id, amount_cents| crate::models::TransactionSplitInput {
             uuid: None,
             category_id: Some(category_id),
@@ -5000,7 +4947,7 @@ mod own_transfer_tests {
     fn explicit_non_transfer_category_keeps_its_flow() {
         let (_d, v, ids) =
             vault_with(&[("Papa", 500_00, "Taschengeld", Some("Sonstige Einnahmen"))]);
-        seed_income(&v);
+        seed_roles(&v);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Income);
         assert_eq!(transfer_reason_of(&v, ids[0]), None);
         let f = v.selection_flow(vec![], None, None).unwrap();
@@ -5020,7 +4967,7 @@ mod own_transfer_tests {
             ("Mama", 500_00, "Taschengeld", Some("Einnahmen/Sonstiges")),
             ("Papa", -40_00, "Miete", Some("Wohnen")),
         ]);
-        seed_income(&v);
+        seed_roles(&v);
         v.db()
             .unwrap()
             .execute(
@@ -5078,6 +5025,7 @@ mod own_transfer_tests {
                 Some("Sparen & Investieren"),
             ),
         ]);
+        seed_roles(&v);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
         assert_eq!(flow_of(&v, ids[1]), FlowKind::Investment);
         assert_eq!(
@@ -5098,6 +5046,7 @@ mod own_transfer_tests {
             ("Kino", -40_00, "Film", Some("Freizeit")),
             ("Mama", 20_00, "Geschenk", None),
         ]);
+        seed_roles(&v);
         let cat = |i: usize| {
             v.list_transactions(BookingFilter::default())
                 .unwrap()
@@ -5193,7 +5142,7 @@ mod own_transfer_tests {
         let (_d, v, ids) = vault_with(&[("Papa", 500_00, "x", Some("Umbuchungen"))]);
         // not Neutral: a refund while it counts as consumption, income once it has that role
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Consumption);
-        seed_income(&v);
+        seed_roles(&v);
         assert_eq!(flow_of(&v, ids[0]), FlowKind::Income);
     }
 
@@ -5210,7 +5159,7 @@ mod own_transfer_tests {
             ),
             ("UHB Software", 4254_94, "LOHN / GEHALT 09/26 EREF:", None),
         ]);
-        seed_income(&v);
+        seed_roles(&v);
         v.db()
             .unwrap()
             .execute_batch(
