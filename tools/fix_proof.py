@@ -43,9 +43,9 @@ VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/fix-proof.yml")
 RUST_TEST_DIR_RE = re.compile(r"(^|/)(tests|test_support|fixtures)(/|$)|(^|/)(tests|test_support)\.rs$|_tests?\.rs$")
 # Bank data fixtures (ADR 0009): one runner test replays every case, so a changed case is a change
 # of that test. Its message names the cases that differ (girocrab-core/tests/bankdata/README.md).
-# Folder names as the runner accepts them, except quotes, backslashes and backticks: its message escapes
-# the first two, and the summary shows the name as Markdown code.
-_CASE_DIR = r'(?!\.\.?/)[^/"\\`\n]+'
+# Folder names: letters, digits, "_", "-", "." and spaces. The runner prints them unescaped, so its message
+# can be matched by name; a case with any other character proves nothing (a test keeps them out of the repo).
+_CASE_DIR = r"(?!\.\.?/)[\w. -]+"
 BANKDATA_CASE_RE = re.compile(rf"^girocrab-core/tests/bankdata/({_CASE_DIR}(?:/{_CASE_DIR})*)/(?:case|expected)\.json$")
 BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "girocrab-core", "target": "lib",
                    "path": "connectors::tests::bankdata::bank_data_fixtures_match_their_golden_files",
@@ -644,14 +644,23 @@ def bankdata_rewritten(rows, btree, htree):
     side effect on another bank; only a person can tell, so the summary names them."""
     # Git may report a renamed case with a new result as a rename of case.json only.
     moved = {path: old for status, path, old in rows if status == "R" and path.endswith("/case.json")}
+    # It pairs a case.json with one new path only. Every other new case with the input of a case that
+    # is gone counts as renamed, too.
+    gone = {}
+    for status, _, old in rows:
+        if status in "DR" and BANKDATA_CASE_RE.match(old) and old.endswith("/case.json"):
+            gone.setdefault(btree.read(old), []).append(btree.read(old.removesuffix("case.json") + "expected.json"))
     cases = []
     for status, path, old in rows:
         m = BANKDATA_CASE_RE.match(path)
         if status == "D" or not m or not path.endswith("/expected.json"):
             continue
-        old_input = moved.get(path.removesuffix("expected.json") + "case.json")
-        before = btree.read(old_input.removesuffix("case.json") + "expected.json" if old_input else old)
-        if before is not None and before != htree.read(path):
+        new_input = path.removesuffix("expected.json") + "case.json"
+        old_input = moved.get(new_input)
+        before = [btree.read(old_input.removesuffix("case.json") + "expected.json" if old_input else old)]
+        if status != "M" and not old_input:
+            before = gone.get(htree.read(new_input), before)
+        if any(b is not None for b in before) and htree.read(path) not in before:
             cases.append(m.group(1))
     return sorted(cases)
 

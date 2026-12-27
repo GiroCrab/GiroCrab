@@ -456,6 +456,29 @@ class BankData(unittest.TestCase):
         head = Side({e("m"): "2", e("new"): "1", e("same2"): "1", e("moved2"): "2", e("split2"): "long"})
         self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/m", "bank/moved2", "bank/split2"])
 
+    def test_a_renamed_case_is_named_when_git_pairs_its_input_with_another_new_case(self):
+        class Side:
+            def __init__(self, **cases):
+                self.read = {f"{CASES}/bank/{c}/{f}.json": text for c, texts in cases.items()
+                             for f, text in zip(("case", "expected"), texts)}.get
+        def p(case, file):
+            return f"{CASES}/bank/{case}/{file}.json"
+        rows = [("R", p("new", "case"), p("old", "case")), ("A", p("renamed", "case"), p("renamed", "case")),
+                ("A", p("pure", "case"), p("pure", "case")), ("A", p("other", "case"), p("other", "case")),
+                ("D", p("old", "expected"), p("old", "expected"))]
+        rows += [("A", p(c, "expected"), p(c, "expected")) for c in ("new", "renamed", "pure", "other")]
+        base = Side(old=("X", "2"))
+        head = Side(new=("X", "3"), renamed=("X", "3"), pure=("X", "2"), other=("Y", "3"))
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/new", "bank/renamed"])
+
+    def test_every_case_in_the_repo_has_a_name_fix_proof_can_match(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        found = [f.relative_to(root).as_posix() for f in (root / CASES).rglob("case.json")]
+        self.assertTrue(found)
+        self.assertEqual([f for f in found if not fp.BANKDATA_CASE_RE.match(f)], [])
+        for name in ("a];b", "a\tb", 'a"b', "a`b"):
+            self.assertIsNone(fp.BANKDATA_CASE_RE.match(f"{CASES}/bank/{name}/case.json"))
+
     def test_only_a_difference_in_a_changed_case_counts(self):
         name = fp.BANKDATA_RUNNER["path"]
         msg = 'bank data fixtures differ from expected.json: ["a/one", "a/two"]; if intended, …\n'
