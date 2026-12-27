@@ -1212,6 +1212,8 @@ public final class AppModel {
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
+    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets = SyncTargets()
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?

@@ -1261,3 +1261,13 @@ struct BandFigure: Equatable {
     var caption: String
     var extra: String?
 }
+
+/// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
+/// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
+struct SyncTargets {
+    var statementsAccountID: Int64?
+    var statementsCountBefore = 0
+    var postboxConnectionID: Int64?
+    var syncAccountID: Int64?
+    var strictConnectionID: Int64?
+}

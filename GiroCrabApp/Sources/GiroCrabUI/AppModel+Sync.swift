@@ -6,31 +6,22 @@ extension AppModel {
     // MARK: - Sync (two-phase)
 
     /// Starts a sync (or the login it needs) once the banking policy is fresh
-    /// and allows this login; otherwise explains why not.
-    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
+    /// and allows this login; otherwise explains why not. Without `targets` it goes on with
+    /// those in the model (a retry, an answered prompt).
+    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
+        // kept here: another request may replace those in the model before this one starts
+        let targets = targets ?? syncTargets
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
         // browser login, error), and none of it can appear over the Einstellungen sheet
         // (#1831). Close the sheet; the sync starts once it is gone.
         if showSettings {
             let id = connection.id
             let current = vault
-            // What this request asked for besides the bookings (statements, Postbox, one
-            // account): another login's sync while the sheet closes would clear it.
-            let statements = statementsAccountID
-            let statementsBefore = statementsCountBefore
-            let postbox = postboxConnectionID
-            let accountOnly = syncAccountID
-            let strictConnectionID = strictAccountSyncConnectionID
             afterSettingsDismiss = { [weak self] in
                 // locked or another vault meanwhile: the id may name another login there
                 guard let self, let current, self.vault === current,
                       let c = self.connections.first(where: { $0.id == id }) else { return }
-                // startSync still drops a target that is not of exactly this login
-                self.statementsAccountID = statements
-                self.statementsCountBefore = statementsBefore
-                self.postboxConnectionID = postbox
-                self.syncAccountID = accountOnly
-                self.strictAccountSyncConnectionID = strictConnectionID
+                self.syncTargets = targets
                 self.requestSync(c, selectedAccountID: selectedAccountID)
             }
             showSettings = false
@@ -41,9 +32,10 @@ extension AppModel {
         let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
+            // locked or another vault meanwhile: the ids may name another login or account there
+            guard vaultRevision == currentVaultRevision else { return }
             if let selectedAccountID {
-                guard vaultRevision == currentVaultRevision,
-                      let selected = selectedAccountForSync, selected.id == selectedAccountID,
+                guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
                       selected.connectionId == connection.id else { return }
             }
             if let runGeneration {
@@ -51,7 +43,7 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
-            if waitsForBankDialog(connection) { return }
+            if waitsForBankDialog(connection, targets) { return }
             if let gate = bankingGate(for: connection) {
                 clearSyncTargets()
                 if syncRunActive {
@@ -77,6 +69,8 @@ extension AppModel {
                     syncAccountID = selectedAccountID
                     strictAccountSyncConnectionID = connection.id
                 }
+            } else {
+                syncTargets = targets  // startSync drops one that is not of exactly this login
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
         }
@@ -186,7 +180,7 @@ extension AppModel {
     /// "<Konto> abrufen" of it ended in an error.
     func requestFullSync(_ connection: BankConnection) {
         syncAccountID = nil
-        requestSync(connection)
+        requestSync(connection, targets: SyncTargets())
     }
 
     /// "<Konto> abrufen": only this account of its login (#1124). Login
@@ -194,9 +188,7 @@ extension AppModel {
     func requestSyncAccount(_ account: Account) {
         guard syncingConnectionID == nil, !account.isArchived, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
-        if strictAccountSyncConnectionID != nil { syncAccountID = nil }
-        if supportsAccountSync(connection) { syncAccountID = account.id }
-        requestSync(connection)
+        requestSync(connection, targets: SyncTargets(syncAccountID: supportsAccountSync(connection) ? account.id : nil))
     }
 
     /// Both macOS entry points require a real single-account fetch. The sidebar
@@ -740,7 +732,7 @@ extension AppModel {
 
     private func syncNextInQueue() {
         guard syncQueue.isEmpty else {
-            requestSync(syncQueue.removeFirst())
+            requestSync(syncQueue.removeFirst(), targets: syncRunActive ? nil : queuedSyncTargets)
             return
         }
         // run over: the window stays with its summary until "Fertig"
@@ -753,10 +745,11 @@ extension AppModel {
     /// bank dialog of a login given up still closes. `connection` is fetched after it; a PIN typed
     /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
     /// last asked for: the browser window of a login outside the run does not go on with the queue.
-    private func waitsForBankDialog(_ connection: BankConnection) -> Bool {
+    private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets) -> Bool {
         guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
         if !syncRunActive {
             syncQueue = [connection]
+            queuedSyncTargets = targets
         } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
                   !syncQueue.contains(where: { $0.id == connection.id }) {
             syncQueue.insert(connection, at: 0)
@@ -777,10 +770,21 @@ extension AppModel {
 
     /// Forgets what the next sync was asked to fetch besides (or instead of)
     /// the login's bookings: statements, Postbox, one account.
-    func clearSyncTargets() {
-        statementsAccountID = nil
-        postboxConnectionID = nil
-        syncAccountID = nil
+    func clearSyncTargets() { syncTargets = SyncTargets() }
+
+    private var syncTargets: SyncTargets {
+        get {
+            SyncTargets(statementsAccountID: statementsAccountID, statementsCountBefore: statementsCountBefore,
+                        postboxConnectionID: postboxConnectionID, syncAccountID: syncAccountID,
+                        strictConnectionID: strictAccountSyncConnectionID)
+        }
+        set {
+            statementsAccountID = newValue.statementsAccountID
+            statementsCountBefore = newValue.statementsCountBefore
+            postboxConnectionID = newValue.postboxConnectionID
+            syncAccountID = newValue.syncAccountID  // clears the strict one
+            strictAccountSyncConnectionID = newValue.strictConnectionID
+        }
     }
 
     /// `accountID` when it is an account of exactly this login.
@@ -794,7 +798,7 @@ extension AppModel {
     }
 
     func startSync(_ connection: BankConnection, secret: String) {
-        guard let vault, !waitsForBankDialog(connection) else { return }
+        guard let vault, !waitsForBankDialog(connection, syncTargets) else { return }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }

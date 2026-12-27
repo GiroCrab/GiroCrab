@@ -213,8 +213,8 @@ extension AppModel {
             && setupRequest == nil && syncQueue.isEmpty && !syncRunActive
             // a sync asked for in the closing Einstellungen sheet comes first (#1831)
             && afterSettingsDismiss == nil
-            // so does one that waits for the banking policy: this fetch would clear what it asked for
-            // (statements, Postbox, one account), or make "Alle Konten abrufen" do nothing
+            // so does one that waits for the banking policy: after this fetch started, "Alle Konten
+            // abrufen" and "Ausgewähltes Konto abrufen" would do nothing
             && requestsAwaitingPolicy == 0
     }
 
