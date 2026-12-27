@@ -146,8 +146,8 @@ jobs:
             flag deb "(full_run && { core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'; }) || touched '^(GiroCrabLinux/(packaging/(build-deb\.sh|de\.girocrab\.GiroCrab\.)|Cargo\.(toml|lock)|build\.rs))|$toolchain|$ci'"
             # Flatpak (25 min): on PRs only packaging, dependencies and the C++ glue (a different
             # Qt than Debian); main and manual runs on every Linux change. Core sources are built
-            # by the Debian job.
-            flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$)|$ci'"
+            # by the Debian job. Also the check of the release's Flatpak, tested only in that job.
+            flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$|scripts/(test_fints_registrierung\.py|fints-registrierung\.sh)$)|$ci'"
             # Advisories, licenses and lockfile consistency (cargo audit / deny): on PRs only a lockfile,
             # a manifest or the policy files can change the result; main keeps checking every push
             flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"

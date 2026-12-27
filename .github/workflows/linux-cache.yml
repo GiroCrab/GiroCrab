@@ -15,8 +15,8 @@ on:
       - GiroCrabLinux/Cargo.lock
       - GiroCrabLinux/packaging/flatpak/**
       - .github/workflows/linux-cache.yml
-  # Follows the QML files, whose generated C++ takes most of the time, and replaces caches that
-  # GitHub evicted.
+  # Flatpak: follows the QML files, whose generated C++ takes most of the time. Debian: only
+  # replaces a cache that GitHub evicted.
   schedule:
     - cron: "17 1 * * *"
   workflow_dispatch:
@@ -134,7 +134,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SAVED: flatpak-builder-x86_64-${{ github.run_id }}-x86_64
         run: |
+          # The action only logs an error when it cannot save.
+          gh cache list --ref refs/heads/main --key "$SAVED" --json key --jq '.[].key' | grep -qxF "$SAVED" ||
+            { echo "::error::$SAVED was not saved, nothing deleted"; exit 1; }
           gh cache list --ref refs/heads/main --key flatpak-builder-x86_64- --limit 100 --json id,key --jq '
               map(. + {run: ([.key | capture("x86_64-(?<run>[0-9]+)-x86_64$").run | tonumber] | first // 0)})
               | sort_by(.run) | .[:-1][] | "\(.id) \(.key)"' > old
