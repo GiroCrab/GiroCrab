@@ -981,10 +981,6 @@ struct BookingRow: View {
     /// Amazon orders: drill-down of all items (and the refunded order's items)
     /// below the row; collapsed rows keep the uniform list height.
     @State private var amazonExpanded = false
-    #if os(macOS)
-    /// Whether the expanded row is really in the viewport (the keyboard scroll re-aims until it is, #3490).
-    @State private var expandedInView = false
-    #endif
     @Environment(\.hiddenCategoryChipAccounts) private var hiddenCategoryChipAccounts
     @Environment(\.showsCategoryChips) private var showsCategoryChips
 
@@ -1705,23 +1701,20 @@ struct BookingRow: View {
         .background {
             if density == .compact && showsDetails {
                 GeometryReader { row in
-                    let height = row.bounds(of: .scrollView)?.height ?? .infinity
+                    let viewport = row.bounds(of: .scrollView) // in the row's coordinates
+                    let height = viewport?.height ?? .infinity
+                    let inView = viewport.map { min($0.maxY, row.size.height) - max($0.minY, 0) } ?? 0
                     Color.clear.preference(
                         key: ExpandedBookingReport.self,
                         value: ExpandedBookingReport(oversized: row.size.height > height ? booking.id : nil,
-                                                     visible: expandedInView ? booking.id : nil))
+                                                     visible: inView > row.size.height / 10 ? booking.id : nil))
                 }
             }
         }
-        // Remembered for every row: a row becomes visible before it is selected and expanded.
-        .onScrollVisibilityChange(threshold: 0.1) { expandedInView = $0 }
         #endif
         // the row is reused for another booking (positional identity, `StreamItem`)
         .onChange(of: booking.id) {
             amazonExpanded = false
-            #if os(macOS)
-            expandedInView = false
-            #endif
         }
     }
 

@@ -149,6 +149,25 @@ final class BookingListScrollTests: XCTestCase {
         }
     }
 
+    /// Aiming again must not swing a list whose selected row is already in view (#4026).
+    func testCompactFarJumpsDoNotSwingTheList() async throws {
+        window.setContentSize(NSSize(width: 1240, height: 850))
+        try await openStream(density: .compact, layoutHeight: 674)
+        try await show(.newBookings)
+        for (name, move) in [("End", { self.model.moveSelectionToEnd() }), ("Home", { self.model.moveSelection(-.max) }),
+                             ("Page Down", { self.model.moveSelection(10) })] as [(String, () -> Void)] {
+            move()
+            var path = [try offset()]
+            for _ in 0..<100 { // longer than all tries together
+                try await Task.sleep(for: .milliseconds(8))
+                let now = try offset()
+                if now != path.last { path.append(now) }
+            }
+            XCTAssertEqual(path.count, Set(path).count, "\(name) returns to an earlier position: \(path)")
+            XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)), name)
+        }
+    }
+
     func testCompactSelectionReturnsAfterResizeInWindowHeight() async throws {
         try await checkCompactSelectionAfterResize(layoutHeight: nil)
     }
