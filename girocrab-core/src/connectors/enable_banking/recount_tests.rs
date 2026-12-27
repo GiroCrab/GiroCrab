@@ -53,7 +53,7 @@ impl Bank {
         }
         let first = self.asked.iter().find(|a| a.0 == uid).map(|a| a.1.clone());
         self.asked.push((uid.clone(), from.to_string()));
-        if from < day(-2).as_str() {
+        if first.is_some() && from < day(-2).as_str() {
             return ("422 Unprocessable Entity", "{}".into());
         }
         if uid == "zweit" && self.refuses_second_account {
