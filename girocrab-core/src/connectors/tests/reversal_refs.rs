@@ -702,3 +702,14 @@ fn a_changed_amount_of_one_card_booking_does_not_add_a_second() {
         }
     }
 }
+
+/// An open hold whose amount changes stays the same row, with the user's note.
+#[test]
+fn a_hold_keeps_its_note_when_its_amount_changes() {
+    let (v, conn, _dir) = setup();
+    fetch(&v, conn, vec![booking("pending-hold-eb-R", -10_000)]);
+    set_note(&v, -10_000, "Hotel");
+    fetch(&v, conn, vec![booking("pending-hold-eb-R", -12_000)]);
+    let notes: Vec<_> = rows(&v).into_iter().map(|r| r.2).collect();
+    assert_eq!(notes, ["Hotel"]);
+}
