@@ -1103,7 +1103,7 @@ private struct SidebarSelectionList<Content: View>: View {
         }
         // free area only: a menu returned for rows here would replace the rows' own ones
         .contextMenu(forSelectionType: SidebarItem.self) { items in
-            if items.isEmpty { SidebarOptionsMenu(model: model) }
+            if items.isEmpty { CustomizeViewButton(model: model, tab: .sidebar) }
         }
         .contentMargins(.top, 14, for: .scrollContent)
         .contentMargins(.top, 14, for: .scrollIndicators)

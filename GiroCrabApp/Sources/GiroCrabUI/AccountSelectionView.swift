@@ -9,6 +9,8 @@ final class AccountSelectionDraft {
     var enabled: Set<String> = []
     var loaded = false
     var error: String?
+    /// The switches are locked while a save runs, so that taking over the stored state loses nothing.
+    private(set) var saving = false
     /// What was on when the list was loaded.
     private var original: Set<String> = []
     private var snapshot: ConnectionAccountSelectionSnapshot?
@@ -41,12 +43,17 @@ final class AccountSelectionDraft {
 
     /// Saves the selection; false (with `error`) when it failed.
     func save(model: AppModel, connectionId: Int64) async -> Bool {
+        // A second save would unlock the switches while the first one still runs.
+        guard !saving else { return false }
         let refs = Array(enabled)
         // accounts switched off by this save are archived, and archived accounts are hidden (#720)
         let switchedOff = AccountSelectionList.switchesAnythingOff(choices, enabled: enabled)
+        saving = true
+        defer { saving = false }
         do {
             guard let snapshot else {
                 await reload(model: model, connectionId: connectionId)
+                error = String(localized: "Die Kontenauswahl konnte nicht gelesen werden. Bitte erneut speichern.")
                 return false
             }
             _ = try await model.requireVaultOffMain {
@@ -119,6 +126,7 @@ struct AccountSelectionList: View {
                             }
                         }
                     }
+                    .disabled(d.saving)
                 }
                 Text("Aus: Das Konto wird archiviert und ausgeblendet, seine Daten bleiben erhalten.")
                     .appFont(.caption).foregroundStyle(.secondary)
@@ -127,6 +135,7 @@ struct AccountSelectionList: View {
                 if showsSaveButton {
                     Button(saveTitle) { save() }
                         .buttonStyle(.borderedProminent)
+                        .disabled(d.saving)
                 }
             }
         }

@@ -111,9 +111,11 @@ jobs:
           }
           flag() { # flag <name> <condition>
             local files=$files
-            # macOS runners are scarce: a change to another job in ci.yml does not start `swift`
+            # The scarce (macOS) and the slowest jobs: a change to another job in ci.yml does not start them.
             case "$1" in
               swift|macos_local_api) ci_touched swift || files=$(grep -vE "$ci" <<<"$files" || true) ;;
+              flatpak)
+                ci_touched flatpak || ci_touched flatpak-cargo-sources || files=$(grep -vE "$ci" <<<"$files" || true) ;;
             esac
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
@@ -144,8 +146,8 @@ jobs:
             flag deb "(full_run && { core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'; }) || touched '^(GiroCrabLinux/(packaging/(build-deb\.sh|de\.girocrab\.GiroCrab\.)|Cargo\.(toml|lock)|build\.rs))|$toolchain|$ci'"
             # Flatpak (25 min): on PRs only packaging, dependencies and the C++ glue (a different
             # Qt than Debian); main and manual runs on every Linux change. Core sources are built
-            # by the Debian job.
-            flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$)|$ci'"
+            # by the Debian job. Also the check of the release's Flatpak, tested only in that job.
+            flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$|scripts/(test_fints_registrierung\.py|fints-registrierung\.sh)$)|$ci'"
             # Advisories, licenses and lockfile consistency (cargo audit / deny): on PRs only a lockfile,
             # a manifest or the policy files can change the result; main keeps checking every push
             flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
@@ -239,6 +241,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Test FinTS release guards and Debian package verification
         run: python3 -m unittest scripts.test_fints_registrierung.GuardTests scripts.test_fints_registrierung.DebianTests
+      - name: Test that Linux-Cache deletes old caches only after the new one is saved
+        run: python3 -m unittest scripts/test_linux_cache.py
       - name: No FinTS product ID in the repo
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies
@@ -279,104 +283,12 @@ jobs:
         run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_stamp_swift_sources.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
+      # A new test file runs without an entry here. `failglob`: node passes with zero tests when a
+      # pattern matches no file.
       - name: Test FNZ portal browser scripts
-        run: node --test scripts/test-fnz-portal.cjs scripts/test-quirion-portal.cjs scripts/test-sharinbox-portal.cjs scripts/test-axashareplan-portal.cjs scripts/test-unioninvestment-portal.cjs scripts/test-berghauscie-portal.cjs scripts/test-schwaebisch-hall-portal.cjs scripts/test-advanzia-portal.cjs scripts/test-equateplus-linux.cjs scripts/test-advanzia-linux.cjs scripts/test-portal-cards-linux.cjs
-      - name: Test the bank search of „Bank hinzufügen“ in the Linux app (#2855)
-        run: node --test GiroCrabLinux/scripts/test-add-bank-sheet.mjs
-      - name: Test PayPal credentials per login in the Linux AppModel (#1846)
-        run: node --test GiroCrabLinux/scripts/test-paypal-logins.mjs
-      - name: Test the depot value history functions of the Linux app (#578)
-        run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
-      - name: Test the bank-login filter of the Linux documents list (#2816)
-        run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
-      - name: Test the statement fetch in the Linux documents view (#3137)
-        run: node --test GiroCrabLinux/scripts/test-document-statements.mjs
-      - name: Test the archive switch of the Linux booking list (#3378)
-        run: node --test GiroCrabLinux/scripts/test-archived-scope.mjs
-      - name: Test archived accounts on a past day in the Linux wealth view (#3835)
-        run: node --test GiroCrabLinux/scripts/test-wealth-snapshot-archived.mjs
-      - name: Test the possible duplicates of the Linux app (#1497)
-        run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
-      - name: Test the tags of split bookings in the Linux app (#2773)
-        run: node --test GiroCrabLinux/scripts/test-part-tags.mjs
-      - name: Test that a tag change reads the Linux booking list again
-        run: node --test GiroCrabLinux/scripts/test-tag-rows.mjs
-      - name: Test the crypto holdings of the Linux app (#1836)
-        run: node --test GiroCrabLinux/scripts/test-crypto.mjs
-      - name: Test the category editor of the Linux app (#2596)
-        run: node --test GiroCrabLinux/scripts/test-category-manager.mjs
-      - name: Test the bank logos in the sidebar of the Linux app (#2614)
-        run: node --test GiroCrabLinux/scripts/test-account-logos.mjs
-      - name: Test the cashflow bar details of the Linux app (#2272)
-        run: node --test GiroCrabLinux/scripts/test-cashflow-detail.mjs
-      - name: Test the header band colours of the Linux app
-        run: node --test GiroCrabLinux/scripts/test-header-band.mjs
-      - name: Test the header layout of the Linux booking list (#2876)
-        run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
-      - name: Test the distributions figures of the Linux app (#3070)
-        run: node --test GiroCrabLinux/scripts/test-distributions.mjs
-      - name: Test the period chips above the Linux value charts (#2908)
-        run: node --test GiroCrabLinux/scripts/test-chart-period-chips.mjs
-      - name: Test the multiple selection in documents of the Linux app (#1968)
-        run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
-      - name: Test the credit line in the account header of the Linux app (#1143)
-        run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
-      - name: Test the Postfach downloads of the Linux app (#2379)
-        run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
-      - name: Test the statement downloads of the Linux card portals (#1925)
-        run: node --test GiroCrabLinux/scripts/test-portal-statements.mjs
-      - name: Test the back/forward history of the Linux app (#3102)
-        run: node --test GiroCrabLinux/scripts/test-navigation-history.mjs
-      - name: Test the savings plans tab of the Linux depot (#3019)
-        run: node --test GiroCrabLinux/scripts/test-depot-plans.mjs
-      - name: Test the ISIN search of the Linux depot (#3096)
-        run: node --test GiroCrabLinux/scripts/test-isin-search.mjs
-      - name: Test the new category of the Linux categorizer (#3053)
-        run: node --test GiroCrabLinux/scripts/test-categorizer-new-category.mjs
-      - name: Test the login fields of the Linux bank form (#1784)
-        run: node --test GiroCrabLinux/scripts/test-add-bank-login.mjs
-      - name: Test the depot logos of the Linux app (#2231)
-        run: node --test GiroCrabLinux/scripts/test-position-logos.mjs
-      - name: Test the budget row drilldown of the Linux app (#2500)
-        run: node --test GiroCrabLinux/scripts/test-budget-bookings.mjs
-      - name: Test the loan links of split parts in the Linux app (#2345)
-        run: node --test GiroCrabLinux/scripts/test-split-part-loan.mjs
-      - name: Test the sheets of the Linux app that hold the id of their booking (#2710)
-        run: node --test GiroCrabLinux/scripts/test-held-bookings.mjs
-      - name: Test Linux AppModel functions without the builtins QJSEngine lacks (#2853)
-        run: node --test GiroCrabLinux/scripts/test-qjs-builtins.mjs
-      - name: Test the subscription keys of the Linux app after a price change (#1787)
-        run: node --test GiroCrabLinux/scripts/test-subscription-keys.mjs
-      - name: Test creating subscriptions in the Linux app (#1787)
-        run: node --test GiroCrabLinux/scripts/test-subscription-add.mjs
-      - name: Test the reasons the Linux app gives for bookings imported with differences
-        run: node --test GiroCrabLinux/scripts/test-mm-import-issues.mjs
-      - name: Test the print sheet totals of the Linux app (#931)
-        run: node --test GiroCrabLinux/scripts/test-print-source.mjs
-      - name: Test the TAN method of a FinTS login in the Linux app (#2047)
-        run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
-      - name: Test retries while the Linux app waits for bank approval (#3309)
-        run: node --test GiroCrabLinux/scripts/test-sync-poll.mjs
-      - name: Test cost price and previous day in the Linux depot table (#3096)
-        run: node --test GiroCrabLinux/scripts/test-depot-day-change.mjs
-      - name: Test the sorting of depot activities in the Linux app (#3096)
-        run: node --test GiroCrabLinux/scripts/test-activity-sort.mjs
-      - name: Test the depot CSV export of the Linux app (#3096)
-        run: node --test GiroCrabLinux/scripts/test-depot-csv.mjs
-      - name: Test the privacy note about stored PINs in the Linux app (#3782)
-        run: node --test GiroCrabLinux/scripts/test-privacy-note.mjs
-      - name: Balance chart with fewer points than before
-        run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
-      - name: Scripts in the bank windows of the Linux app (#3856)
-        run: node --test GiroCrabLinux/scripts/test-web-login-scripts.mjs
-      - name: Booking export of the Linux app
-        run: node --test GiroCrabLinux/scripts/test-booking-export.mjs
-      - name: Holdings are not copied in privacy mode or with a locked vault (Linux)
-        run: node --test GiroCrabLinux/scripts/test-holdings-copy.mjs
-      - name: Jump between a purchase and its refund in the Linux app
-        run: node --test GiroCrabLinux/scripts/test-refund-navigation.mjs
-      - name: Wealth history of the Linux app
-        run: node --test GiroCrabLinux/scripts/test-wealth-history.mjs
+        run: bash -O failglob -c 'node --test scripts/test-*.cjs'
+      - name: Test the QML functions of the Linux app
+        run: bash -O failglob -c 'node --test GiroCrabLinux/scripts/test-*.mjs'
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
@@ -698,6 +610,9 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
             qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
+          # apt sets up ccache before the compilers: without this there is no c++ in /usr/lib/ccache
+          update-ccache-symlinks
+          test -e /usr/lib/ccache/c++
           echo /usr/lib/ccache >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -707,12 +622,18 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Not on arm64: PRs do not build it, and its 1.6 GB pushed caches that PRs read out of the
+      # repository's 10 GB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: matrix.arch == 'amd64'
         with:
           workspaces: GiroCrabLinux
-          key: debian-${{ matrix.arch }}
+          key: debian-ccache-${{ matrix.arch }}
           cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build without incremental files, as rust-cache sets it
+        if: matrix.arch != 'amd64'
+        run: echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
       # On x86_64 `qt-minimum` runs it on the same sources with the same compiler; no Rust code
       # depends on the Qt version.
       - name: cargo clippy
@@ -804,10 +725,11 @@ jobs:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
           arch: ${{ matrix.arch }}
-          cache: true
+          # Not on aarch64, see `debian`. linux-cache.yml fills the one for x86_64; without this key
+          # the action takes the newest one with the prefix `flatpak-builder-<arch>`.
+          cache: ${{ matrix.arch == 'x86_64' }}
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          # Over 500 MB that no other PR can read; it would evict caches of main.
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-cache: false
           upload-artifact: true
       - name: Flatpak bauen (zweiter Versuch)
         if: steps.build.outcome == 'failure'
@@ -816,7 +738,7 @@ jobs:
           manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
           bundle: girocrab.flatpak
           arch: ${{ matrix.arch }}
-          cache: true
+          cache: ${{ matrix.arch == 'x86_64' }}
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-cache: false
           upload-artifact: true

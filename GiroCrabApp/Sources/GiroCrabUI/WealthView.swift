@@ -555,7 +555,7 @@ struct WealthView: View {
 
     /// The chart filters only while visible and its selected class still exists.
     private func activeFilter(_ d: Derived) -> String {
-        guard showsDiagrams, scope != .tangibles,
+        guard showsDiagrams,
               d.classRows.contains(where: { $0.group(by: grouping).key == classFilter }) else { return "all" }
         return classFilter
     }
@@ -1301,7 +1301,7 @@ struct WealthView: View {
     /// The band, chart and filters share half the viewport. The view switches keep their own space.
     @ViewBuilder
     private func headDiagram(_ s: WealthSummary, _ d: Derived) -> some View {
-        if displayMode.showsBreakdown && showsDiagrams && !showsDistributions && scope != .tangibles {
+        if displayMode.showsBreakdown && showsDiagrams && !showsDistributions {
             let inset = ViewLayout.sectionSpacing
             let available = max(0, (viewportHeight / 2).rounded(.down) - bandHeight - filterHeight - inset)
             let maximum = chartAreaHeight
@@ -1326,7 +1326,8 @@ struct WealthView: View {
         let offerDebtSwitch = displayMode.showsBreakdown && !showsDistributions && s.liabilitiesCents < 0
         let offerPeriod = scope == .securities && !showsDistributions
         let offerOwners = displayMode.showsBreakdown && !d.ownerOptions.isEmpty
-        let offerGrouping = displayMode.showsBreakdown && scope == .tangibles
+        // with the diagram, the composition card above brings the grouping; without it, the Sachwerte keep it here
+        let offerGrouping = displayMode.showsBreakdown && scope == .tangibles && !showsDiagrams
         if offerOwners || offerDebtSwitch || offerPropertySwitch || offerPeriod || offerGrouping {
             #if os(iOS)
             VStack(alignment: .leading, spacing: 0) {
@@ -1859,7 +1860,7 @@ struct WealthView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Positionen der Sachwerte").appFont(.headline)
                 DepotPositionsTable(
-                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: compositionFilter), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
+                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: showsDiagrams ? compositionFilter : nil), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) },
                     notesCalculatedGain: false, countInBand: items.count, totalValueInBand: totalInBand,
@@ -2160,13 +2161,13 @@ struct WealthView: View {
         VStack(alignment: .leading, spacing: 10) {
             historyHead("Sachwerte-Verlauf")
             historyBody(tangiblesHistory?.count) {
-                BalanceChart(points: tangiblesHistory ?? [], onSelectRange: { selectSnapshotRange($0, $1) }, selectedDate: selectedDate,
+                BalanceChart(points: tangiblesHistory ?? [], styles: BalanceChartStyle.historyStyles, onSelectRange: { selectSnapshotRange($0, $1) }, selectedDate: selectedDate,
                              selectAccessibilityHint: Self.stichtagAccessibilityHint, selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
                              onEscape: hasSelection ? { resetSnapshot() } : nil)
                     .frame(height: historyChartHeight)
                     .sensitive(.amounts)
             }
-            HeaderChartControls { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
+            HeaderChartControls(styles: BalanceChartStyle.historyStyles) { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
         }
         .chartArea()
         .card(padding: 18)

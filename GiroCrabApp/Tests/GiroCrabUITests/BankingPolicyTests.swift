@@ -519,17 +519,36 @@ final class BankingPolicyTests: XCTestCase {
 
     /// The check counts, but the next start will not know of it: the user can see why.
     func testAFailedSaveOfTheCheckIsReported() {
-        final class FullStore: BankingPolicyStore, @unchecked Sendable {
-            func load() -> StoredBankingPolicy? { nil }
-            func save(_ policy: StoredBankingPolicy) throws { throw CocoaError(.fileWriteOutOfSpace) }
-        }
         let doc = signed(policyJSON(sequence: 3))
-        let p = BankingPolicy(publicKeys: [pub(key)], store: FullStore(), fetcher: nil, bundled: nil,
-                              distribution: .developerID, bundleVersion: "9.9.9")
+        let p = makeFullStorePolicy(FullStore(), bundled: nil)
         p.accept(json: doc.json, signature: doc.signature)
         XCTAssertNil(p.gate)
         XCTAssertNotNil(p.lastFailure)
         XCTAssertNotNil(p.lastSuccessfulCheck)
+    }
+
+    /// Writing the bundled policy at start fails: reported, but it is no tried
+    /// check, so no block banner appears because of it.
+    func testAFailedSaveOfTheBundledPolicyIsReportedWithoutABanner() {
+        let p = makeFullStorePolicy(FullStore(), bundled: signed(policyJSON(sequence: 1)))
+        XCTAssertNotNil(p.lastFailure)
+        XCTAssertNil(p.gate)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"), "closed until the first try, as without the error")
+    }
+
+    /// Same for the check time added to a policy stored by an older version.
+    func testAFailedSaveOfTheCheckTimeIsReported() {
+        let s = signed(policyJSON(sequence: 3))
+        let stored = StoredBankingPolicy(json: s.json, signature: s.signature, verifiedOnline: true)
+        let p = makeFullStorePolicy(FullStore(stored), bundled: nil)
+        XCTAssertNotNil(p.lastFailure)
+        XCTAssertNil(p.gate)
+        XCTAssertFalse(isBankingBlocked(key: "comdirect"))
+    }
+
+    private func makeFullStorePolicy(_ store: FullStore, bundled: (json: Data, signature: Data)?) -> BankingPolicy {
+        BankingPolicy(publicKeys: [pub(key)], store: store, fetcher: nil, bundled: bundled,
+                      distribution: .developerID, bundleVersion: "9.9.9")
     }
 
     /// A policy stored by an older version carries no time: the period starts
@@ -639,6 +658,14 @@ final class MemoryStore: BankingPolicyStore, @unchecked Sendable {
     var value: StoredBankingPolicy?
     func load() -> StoredBankingPolicy? { value }
     func save(_ policy: StoredBankingPolicy) throws { value = policy }
+}
+
+/// Holds what it was given and fails every write.
+final class FullStore: BankingPolicyStore, @unchecked Sendable {
+    let value: StoredBankingPolicy?
+    init(_ value: StoredBankingPolicy? = nil) { self.value = value }
+    func load() -> StoredBankingPolicy? { value }
+    func save(_ policy: StoredBankingPolicy) throws { throw CocoaError(.fileWriteOutOfSpace) }
 }
 
 final class FakeFetcher: BankingPolicyFetcher, @unchecked Sendable {

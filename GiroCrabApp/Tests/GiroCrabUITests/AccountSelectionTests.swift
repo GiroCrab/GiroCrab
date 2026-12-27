@@ -63,4 +63,15 @@ final class AccountSelectionTests: XCTestCase {
         let second = await draft.save(model: model, connectionId: id)
         XCTAssertTrue(second, draft.error ?? "")
     }
+
+    @MainActor
+    func testASaveWithoutAStoredStateSaysSo() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let id = try XCTUnwrap(model.vault).seedDemoAccountSelection()
+        let draft = AccountSelectionDraft()
+        let saved = await draft.save(model: model, connectionId: id)
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(draft.error)
+        XCTAssertFalse(draft.saving)
+    }
 }
