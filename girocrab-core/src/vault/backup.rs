@@ -46,6 +46,15 @@ const RAH10_SETTINGS_WHERE: &str = "key LIKE 'fints.rah10.%' ESCAPE '!'";
 /// A single literal (no line continuation) keeps the i18n scanner working on CRLF.
 const RESTORE_LOGIN_COLLISION: &str = "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge dieses Tresors treffen auf denselben Zugang der Sicherung.";
 
+/// Confirmation prompt for adopting device-bound RAH-10 keys from a legacy
+/// backup. Single-line literal: the i18n scanner breaks on CRLF continuations.
+const LEGACY_RAH10_CONFIRM_PROMPT: &str = "Diese ältere Sicherung enthält gerätegebundene RAH-10-Schlüssel. Nur für eindeutig passende Bankverbindungen ohne eigenen Schlüssel übernehmen? Vorhandene Schlüssel bleiben unverändert.";
+
+/// Notice when legacy RAH-10 keys were not adopted, so the user knows that the
+/// remaining data was restored but a bank connection may need to be set up again.
+/// Single-line literal: the i18n scanner breaks on CRLF continuations.
+const RESTORE_RAH10_RESETUP_NOTICE: &str = "Die gerätegebundenen RAH-10-Schlüssel aus dieser älteren Sicherung wurden nicht übernommen. Die übrigen Daten sind wiederhergestellt; für betroffene Bankverbindungen kann eine erneute Einrichtung erforderlich sein.";
+
 /// Test-only hook invoked while `restore_via` holds the vault connection, right
 /// after reading this device's settings (interleaving tests).
 #[cfg(test)]
@@ -279,6 +288,134 @@ fn remove_with_sidecars(path: &str) {
     }
 }
 
+/// Where a RAH-10 setting key points: `(login id, prefix)` for the login-id-keyed
+/// prefixes, `None` for any other setting.
+fn rah10_key(k: &str) -> Option<(i64, &'static str)> {
+    match split_login_key(k) {
+        Some((prefix, Some(id), "")) if prefix.starts_with("fints.rah10.") => Some((id, prefix)),
+        _ => None,
+    }
+}
+
+/// This device's settings and the live logins they belong to, read under one lock.
+fn device_settings_and_logins(
+    conn: &Connection,
+) -> CoreResult<(Vec<(String, String, i64)>, Vec<(i64, String)>)> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
+    drop(stmt);
+    Ok((rows, login_ids(conn)?))
+}
+
+/// The RAH-10 settings still held by a backup written by an older app.
+fn legacy_rah10_settings(conn: &Connection) -> CoreResult<Vec<(String, String, i64)>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT key, value, is_secret FROM main.settings WHERE {RAH10_SETTINGS_WHERE}"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}
+
+/// Guards for adopting device-bound RAH-10 keys from a legacy backup (GCI-FD-2).
+///
+/// Returns the backup login ids whose complete legacy RAH-10 bundle may be
+/// adopted, together with the local login identities that already own a RAH-10
+/// key. Adoption is allowed only after explicit user confirmation (`confirm`),
+/// never overwrites a non-empty local key, and only attaches a legacy bundle to
+/// one unambiguously matching live bank connection: the login identity must be
+/// unique among live logins in the backup and must not be duplicated on this
+/// device either.
+fn legacy_rah10_adoption(
+    device: &[(String, String, i64)],
+    here: &[(i64, String)],
+    there: &[(i64, String)],
+    legacy_rah10: &[(String, String, i64)],
+    confirm: bool,
+) -> (HashSet<i64>, HashSet<String>) {
+    let own_rah10_keys: HashSet<String> = device
+        .iter()
+        .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
+        .filter_map(|(k, _, _)| {
+            let (id, _) = rah10_key(k)?;
+            login_key_of(id, here).map(str::to_string)
+        })
+        .collect();
+    let own_rah10: HashSet<i64> = device
+        .iter()
+        .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
+        .filter_map(|(k, _, _)| {
+            let (id, _) = rah10_key(k)?;
+            rah10_login_id_there(id, here, there)
+        })
+        .collect();
+    let mut adoptable = HashSet::new();
+    if confirm {
+        let mut there_counts: HashMap<&str, usize> = HashMap::new();
+        for (_, key) in there {
+            *there_counts.entry(key).or_default() += 1;
+        }
+        let mut here_counts: HashMap<&str, usize> = HashMap::new();
+        for (_, key) in here {
+            *here_counts.entry(key).or_default() += 1;
+        }
+        let legacy_private: HashSet<i64> = legacy_rah10
+            .iter()
+            .filter(|(_, v, _)| !v.is_empty())
+            .filter_map(|(k, _, _)| rah10_id(k))
+            .collect();
+        for (id, identity) in there {
+            if there_counts.get(identity.as_str()).copied().unwrap_or(0) != 1
+                || here_counts.get(identity.as_str()).copied().unwrap_or(0) > 1
+                || own_rah10.contains(id)
+                || own_rah10_keys.contains(identity)
+                || !legacy_private.contains(id)
+                || login_id_there(*id, there, there) != Some(*id)
+            {
+                continue;
+            }
+            adoptable.insert(*id);
+        }
+    }
+    (adoptable, own_rah10_keys)
+}
+
+fn rah10_id(k: &str) -> Option<i64> {
+    match rah10_key(k) {
+        Some((id, "fints.rah10.private.")) => Some(id),
+        _ => None,
+    }
+}
+
+/// Whether a non-empty legacy private key was left out although this device has
+/// no own key for its login identity — the user may have to set it up again.
+fn legacy_rah10_skipped_without_local_key(
+    legacy_rah10: &[(String, String, i64)],
+    adoptable: &HashSet<i64>,
+    device: &[(String, String, i64)],
+    here: &[(i64, String)],
+    there: &[(i64, String)],
+) -> bool {
+    let own_rah10_keys: HashSet<String> = device
+        .iter()
+        .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
+        .filter_map(|(k, _, _)| {
+            let (id, _) = rah10_key(k)?;
+            login_key_of(id, here).map(str::to_string)
+        })
+        .collect();
+    legacy_rah10.iter().any(|(k, v, _)| {
+        let Some(id) = rah10_id(k) else {
+            return false;
+        };
+        !v.is_empty()
+            && !adoptable.contains(&id)
+            && login_key_of(id, there).is_some_and(|key| !own_rah10_keys.contains(key))
+    })
+}
+
 #[uniffi::export]
 impl Vault {
     /// Writes a consistent copy of this vault to `dest_path` (replacing it),
@@ -314,11 +451,61 @@ impl Vault {
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
     /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
+    ///
+    /// Device-bound RAH-10 keys from a legacy backup are **not** adopted here
+    /// (GCI-FD-2): callers that want to offer adoption have to ask the user for
+    /// explicit confirmation, show [`Vault::legacy_rah10_confirmation_message`]
+    /// and then call [`Vault::restore_backup_with_legacy_rah10_confirmation`].
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
+        self.restore_backup_with_legacy_rah10_confirmation(backup_path, password, false)?;
+        Ok(())
+    }
+
+    /// Localized text for the confirmation dialog before adopting device-bound
+    /// RAH-10 keys from a legacy backup, or an empty string when the backup
+    /// holds no legacy key that could be adopted unambiguously (GCI-FD-2).
+    /// The file is only read, never modified.
+    pub fn legacy_rah10_confirmation_message(
+        &self,
+        backup_path: String,
+        password: String,
+    ) -> CoreResult<String> {
+        let password = Zeroizing::new(password);
+        let staging = format!("{}.legacy-check", self.path);
+        remove_with_sidecars(&staging);
+        let res = (|| {
+            let (tmp, _) = self.open_staged_backup(&staging, &backup_path, &password)?;
+            let main = self.db()?;
+            let (device, here) = device_settings_and_logins(&main)?;
+            let there = login_ids(&tmp)?;
+            let legacy_rah10 = legacy_rah10_settings(&tmp)?;
+            let (adoptable, _) = legacy_rah10_adoption(&device, &here, &there, &legacy_rah10, true);
+            Ok(if adoptable.is_empty() {
+                String::new()
+            } else {
+                tr(LEGACY_RAH10_CONFIRM_PROMPT).to_string()
+            })
+        })();
+        remove_with_sidecars(&staging);
+        res
+    }
+
+    /// Restores a backup after the user has explicitly decided whether to adopt
+    /// device-bound RAH-10 keys from a legacy backup (`confirm_legacy_rah10`).
+    /// Even with confirmation, existing local keys are never overwritten and a
+    /// legacy bundle is only attached to one unambiguously matching live bank
+    /// connection. Returns a localized notice to show when keys were skipped and
+    /// re-setup of a bank connection may be needed, empty otherwise (GCI-FD-2).
+    pub fn restore_backup_with_legacy_rah10_confirmation(
+        &self,
+        backup_path: String,
+        password: String,
+        confirm_legacy_rah10: bool,
+    ) -> CoreResult<String> {
         let password = Zeroizing::new(password);
         let staging = format!("{}.restore", self.path);
         remove_with_sidecars(&staging);
-        let res = self.restore_via(&staging, &backup_path, &password);
+        let res = self.restore_via(&staging, &backup_path, &password, confirm_legacy_rah10);
         remove_with_sidecars(&staging);
         res
     }
@@ -413,11 +600,16 @@ impl Vault {
         failure.is_none()
     }
 
-    /// Copies the backup into `staging` under the device key and brings it up to date there,
-    /// then copies it over the open vault (SQLite backup API, same key on both sides; a copy
-    /// that breaks off is rolled back).
-    fn restore_via(&self, staging: &str, backup_path: &str, password: &str) -> CoreResult<()> {
-        let mut tmp = Connection::open(staging)?;
+    /// Validates `backup_path` with `password` and copies it into `staging`
+    /// under this device's key. The returned connection still has `bak`
+    /// attached so the caller can read the backup's settings before replacing.
+    fn open_staged_backup(
+        &self,
+        staging: &str,
+        backup_path: &str,
+        password: &str,
+    ) -> CoreResult<(Connection, i64)> {
+        let tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
         // wrong password or no database: the attach or the first read fails
         tmp.execute(
@@ -441,6 +633,20 @@ impl Vault {
         Self::export_at_once(&tmp, "SELECT sqlcipher_export('main', 'bak')")?;
         // The export copies the backup's whole schema; only data may come along.
         drop_triggers_and_views(&tmp, "main")?;
+        Ok((tmp, version))
+    }
+
+    /// Copies the backup into `staging` under the device key, then over the
+    /// open vault (SQLite backup API, same key on both sides). Returns the
+    /// localized re-setup notice when legacy RAH-10 keys were skipped.
+    fn restore_via(
+        &self,
+        staging: &str,
+        backup_path: &str,
+        password: &str,
+        confirm_legacy_rah10: bool,
+    ) -> CoreResult<String> {
+        let (mut tmp, version) = self.open_staged_backup(staging, backup_path, password)?;
         // Hold the vault connection from the device-settings read through the
         // replacement: a concurrent begin_sync must not reserve a counter range
         // that the restored pages then overwrite with the earlier value.
@@ -449,26 +655,12 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
-        let (device, here): (Vec<(String, String, i64)>, _) = {
-            let mut stmt = main.prepare(&format!(
-                "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
-            ))?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
-            drop(stmt);
-            (rows, login_ids(&main)?)
-        };
+        let (device, here) = device_settings_and_logins(&main)?;
         // A legacy backup still holds RAH-10 bundles under its own login ids.
-        // Read them before removing the device settings so restoring such a
-        // backup leaves its RAH-10 logins usable; this device's own settings
-        // are written first and take precedence.
-        let legacy_rah10: Vec<(String, String, i64)> = {
-            let mut stmt = tmp.prepare(&format!(
-                "SELECT key, value, is_secret FROM main.settings WHERE {RAH10_SETTINGS_WHERE}"
-            ))?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            rows.collect::<Result<_, _>>()?
-        };
+        // Read them before removing the device settings: they are adopted only
+        // after explicit user confirmation (GCI-FD-2), and this device's own
+        // settings are written first and take precedence.
+        let legacy_rah10 = legacy_rah10_settings(&tmp)?;
         #[cfg(test)]
         {
             let hook = RESTORE_LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner());
@@ -492,13 +684,18 @@ impl Vault {
         // state (a counter or bank-key override without a key file), and legacy
         // bundles are skipped by login key as well as by id: a backup with
         // several live logins under one key must not displace this device's key.
-        let rah10_key = |k: &str| -> Option<(i64, &'static str)> {
-            match split_login_key(k) {
-                Some((prefix, Some(id), "")) if prefix.starts_with("fints.rah10.") => {
-                    Some((id, prefix))
-                }
-                _ => None,
-            }
+        let (adoptable_legacy, own_rah10_keys) =
+            legacy_rah10_adoption(&device, &here, &there, &legacy_rah10, confirm_legacy_rah10);
+        let notice = if legacy_rah10_skipped_without_local_key(
+            &legacy_rah10,
+            &adoptable_legacy,
+            &device,
+            &here,
+            &there,
+        ) {
+            tr(RESTORE_RAH10_RESETUP_NOTICE).to_string()
+        } else {
+            String::new()
         };
         // Map this device's RAH-10 rows to their target login in the backup. Two
         // distinct live logins here must never collapse onto one target setting:
@@ -521,22 +718,6 @@ impl Vault {
                 return Err(CoreError::invalid(tr(RESTORE_LOGIN_COLLISION)));
             }
         }
-        let own_rah10_keys: HashSet<String> = device
-            .iter()
-            .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
-            .filter_map(|(k, _, _)| {
-                let (id, _) = rah10_key(k)?;
-                login_key_of(id, &here).map(str::to_string)
-            })
-            .collect();
-        let own_rah10: HashSet<i64> = device
-            .iter()
-            .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
-            .filter_map(|(k, _, _)| {
-                let (id, _) = rah10_key(k)?;
-                rah10_login_id_there(id, &here, &there)
-            })
-            .collect();
         // If the same key file is present on both sides, the higher recorded
         // counter wins: restoring an older backup must not roll the counter back
         // and make a future fetch reserve ranges already used on the source.
@@ -648,27 +829,19 @@ impl Vault {
             }
         }
         for (k, v, secret) in legacy_rah10 {
+            if v.is_empty() {
+                continue;
+            }
             let Some((prefix, Some(id), rest)) = split_login_key(&k) else {
                 continue;
             };
-            // Only a live login in the backup may own these settings; its id is
-            // the one the restored vault uses for that login.
-            let Some(id) = login_id_there(id, &there, &there).or_else(|| {
-                // Several live backup logins under one identity key: let the
-                // lowest matching login carry the legacy bundle.
-                let key = login_key_of(id, &there)?;
-                there
-                    .iter()
-                    .filter(|(_, k)| k == key)
-                    .map(|(i, _)| *i)
-                    .min()
-            }) else {
+            // Only a live login in the backup may own these settings, and its
+            // identity must be unambiguous on both sides; `adoptable_legacy`
+            // is empty unless the user explicitly confirmed adoption.
+            let Some(id) = login_id_there(id, &there, &there) else {
                 continue;
             };
-            // This login has its own RAH-10 bundle here: keep the whole
-            // destination bundle and do not mix in parts of the legacy backup.
-            let backup_key = login_key_of(id, &there).unwrap_or("");
-            if own_rah10.contains(&id) || own_rah10_keys.contains(backup_key) {
+            if !adoptable_legacy.contains(&id) {
                 continue;
             }
             tmp.execute(
@@ -690,7 +863,7 @@ impl Vault {
         self.data_replaced();
         copied?;
         Self::repair(&main);
-        Ok(())
+        Ok(notice)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

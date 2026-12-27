@@ -1043,7 +1043,16 @@ fn restore_of_a_legacy_backup_keeps_its_rah10_bundle() {
         );
     }
 
-    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    // After explicit confirmation, the unambiguous legacy bundle is adopted.
+    assert!(
+        !dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+            .unwrap()
+            .is_empty()
+    );
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(notice.is_empty());
     let get = |k: String| dst.get_setting(k).unwrap();
     // This device's own bundle wins over the legacy backup's.
     for (part, value) in [
@@ -1164,7 +1173,15 @@ fn restore_of_a_legacy_backup_keeps_embedded_bank_keys_of_destination() {
             .unwrap();
     }
 
-    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert!(
+        !dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+            .unwrap()
+            .is_empty()
+    );
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(notice.is_empty());
     let get = |k: String| dst.get_setting(k).unwrap();
     // The complete destination bundle wins, including the absence of a
     // separate bank_keys row that would override the embedded bank keys.
@@ -1869,4 +1886,291 @@ fn restore_allows_empty_folded_login_keys() {
     dst.set_setting(format!("fints.tan_function.{here_b}"), String::new())
         .unwrap();
     dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+}
+
+/// Synthetic (non-functional) RAH-10 settings injected into a legacy backup
+/// file, as an older app would have written them. No real key material.
+fn inject_legacy_rah10(backup: &Path, entries: &[(i64, &str, &str, &str)]) {
+    let c = Connection::open(backup).unwrap();
+    c.pragma_update(None, "key", PASSWORD).unwrap();
+    for (id, private, counter, bank_keys) in entries {
+        for (part, value, secret) in [
+            ("private", *private, 1),
+            ("counter", *counter, 0),
+            ("bank_keys", *bank_keys, 0),
+        ] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
+                rusqlite::params![format!("fints.rah10.{part}.{id}"), value, secret],
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// A legacy backup with one live RAH-10 login and a destination that already
+/// has the same bank connection but only empty RAH-10 rows (no local key).
+/// Returns `(backup path, backup login id, destination vault, destination login id)`.
+fn legacy_backup_and_keyless_destination(private: &str) -> (PathBuf, i64, Arc<Vault>, i64) {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "LEGACY".into())
+        .unwrap();
+    let there = add_rah10_login(&src, "28040000", "erika", "42");
+    let backup = temp_path("legacy-rah10");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    inject_legacy_rah10(&backup, &[(there, private, "42", "SYNTHETIC-BANK-ERIKA")]);
+
+    let (dst, _) = filled(2);
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "erika", "8");
+    assert_ne!(here, there);
+    for part in ["private", "counter", "bank_keys"] {
+        dst.set_setting(format!("fints.rah10.{part}.{here}"), String::new())
+            .unwrap();
+    }
+    (backup, there, dst, here)
+}
+
+/// GCI-FD-2: after explicit confirmation, a complete legacy RAH-10 bundle is
+/// adopted for one unambiguously matching live bank connection.
+#[test]
+fn confirmed_adoption_of_an_unambiguous_legacy_rah10_key() {
+    let (backup, there, dst, _) =
+        legacy_backup_and_keyless_destination("SYNTHETIC-LEGACY-KEY-ERIKA");
+    let prompt = dst
+        .legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+        .unwrap();
+    assert!(prompt.contains("RAH-10"), "{prompt}");
+    assert!(
+        crate::i18n::with_language(crate::i18n::Lang::En, || {
+            crate::i18n::tr(super::LEGACY_RAH10_CONFIRM_PROMPT)
+        })
+        .contains("device-bound RAH-10 keys")
+    );
+
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(notice.is_empty(), "{notice}");
+    let get = |k: String| dst.get_setting(k).unwrap();
+    for (part, value) in [
+        ("private", "SYNTHETIC-LEGACY-KEY-ERIKA"),
+        ("counter", "42"),
+        ("bank_keys", "SYNTHETIC-BANK-ERIKA"),
+    ] {
+        assert_eq!(
+            get(format!("fints.rah10.{part}.{there}")).as_deref(),
+            Some(value),
+            "{part}"
+        );
+    }
+    assert_eq!(get("fints.product_id".into()).as_deref(), Some("LEGACY"));
+    assert!(bookings(&dst) > 0);
+    drop(dst.clone().begin_sync(there, "pw".into(), true).unwrap());
+    assert_eq!(
+        get(format!("fints.rah10.counter.{there}")).as_deref(),
+        Some("10042")
+    );
+    let fresh = temp_path("fresh-after-confirmed");
+    dst.write_backup(path(&fresh), PASSWORD.into()).unwrap();
+    assert!(
+        backup_settings(&fresh)
+            .keys()
+            .all(|k| !k.starts_with("fints.rah10."))
+    );
+}
+
+/// GCI-FD-2: rejecting adoption still restores all other data and returns a
+/// localized notice about a possibly required re-setup.
+#[test]
+fn rejected_adoption_restores_the_remaining_data_with_a_resetup_notice() {
+    let (backup, there, dst, _) =
+        legacy_backup_and_keyless_destination("SYNTHETIC-LEGACY-KEY-ERIKA");
+    let expected_notice = super::RESTORE_RAH10_RESETUP_NOTICE;
+    assert!(expected_notice.contains("erneute Einrichtung"));
+    assert!(
+        crate::i18n::with_language(crate::i18n::Lang::En, || {
+            crate::i18n::tr(super::RESTORE_RAH10_RESETUP_NOTICE)
+        })
+        .contains("set up again")
+    );
+
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), false)
+        .unwrap();
+    assert_eq!(notice, crate::i18n::tr(expected_notice));
+    let get = |k: String| dst.get_setting(k).unwrap();
+    for part in ["private", "counter", "bank_keys"] {
+        assert_eq!(get(format!("fints.rah10.{part}.{there}")), None, "{part}");
+    }
+    assert_eq!(get("fints.product_id".into()).as_deref(), Some("LEGACY"));
+    assert!(bookings(&dst) > 0);
+}
+
+/// GCI-FD-2: confirmed adoption never overwrites an existing local RAH-10 key.
+#[test]
+fn confirmed_adoption_never_overwrites_an_existing_local_key() {
+    let (backup, there, dst, here) =
+        legacy_backup_and_keyless_destination("SYNTHETIC-LEGACY-KEY-ERIKA");
+    for (part, value) in [
+        ("private", "SYNTHETIC-LOCAL-KEY-ERIKA"),
+        ("counter", "9"),
+        ("bank_keys", "SYNTHETIC-LOCAL-BANK-ERIKA"),
+    ] {
+        dst.set_setting(format!("fints.rah10.{part}.{here}"), value.into())
+            .unwrap();
+    }
+    assert!(
+        dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+            .unwrap()
+            .is_empty()
+    );
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(notice.is_empty(), "{notice}");
+    for (part, value) in [
+        ("private", "SYNTHETIC-LOCAL-KEY-ERIKA"),
+        ("counter", "9"),
+        ("bank_keys", "SYNTHETIC-LOCAL-BANK-ERIKA"),
+    ] {
+        assert_eq!(
+            dst.get_setting(format!("fints.rah10.{part}.{there}"))
+                .unwrap()
+                .as_deref(),
+            Some(value),
+            "{part}"
+        );
+    }
+}
+
+/// GCI-FD-2: ambiguous legacy keys (several live backup logins sharing one bank
+/// identity) are never adopted, even after confirmation.
+#[test]
+fn ambiguous_backup_logins_never_adopt_legacy_rah10_keys() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "LEGACY".into())
+        .unwrap();
+    let there_a = add_rah10_login(&src, "28040000", "max", "42");
+    let there_b = add_rah10_login(&src, "28040000", "max", "43");
+    let backup = temp_path("legacy-ambiguous-backup");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    inject_legacy_rah10(
+        &backup,
+        &[
+            (there_a, "SYNTHETIC-KEY-A", "42", "SYNTHETIC-BANK-A"),
+            (there_b, "SYNTHETIC-KEY-B", "43", "SYNTHETIC-BANK-B"),
+        ],
+    );
+
+    let (dst, _) = filled(2);
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here = add_rah10_login(&dst, "28040000", "max", "8");
+    for part in ["private", "counter", "bank_keys"] {
+        dst.set_setting(format!("fints.rah10.{part}.{here}"), String::new())
+            .unwrap();
+    }
+    assert!(
+        dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+            .unwrap()
+            .is_empty()
+    );
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(notice.contains("erneute Einrichtung"), "{notice}");
+    for id in [there_a, there_b] {
+        assert_eq!(
+            dst.get_setting(format!("fints.rah10.private.{id}"))
+                .unwrap(),
+            None
+        );
+    }
+    assert_eq!(
+        dst.get_setting("fints.product_id".into())
+            .unwrap()
+            .as_deref(),
+        Some("LEGACY")
+    );
+    assert!(bookings(&dst) > 0);
+}
+
+/// GCI-FD-2: ambiguous destination logins also block adoption of a legacy key.
+#[test]
+fn ambiguous_destination_logins_never_adopt_legacy_rah10_keys() {
+    let (backup, there, dst, _) =
+        legacy_backup_and_keyless_destination("SYNTHETIC-LEGACY-KEY-ERIKA");
+    let here_b = add_rah10_login(&dst, "28040000", "erika", "9");
+    for part in ["private", "counter", "bank_keys"] {
+        dst.set_setting(format!("fints.rah10.{part}.{here_b}"), String::new())
+            .unwrap();
+    }
+    assert!(
+        dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+            .unwrap()
+            .is_empty()
+    );
+    let notice = dst
+        .restore_backup_with_legacy_rah10_confirmation(path(&backup), PASSWORD.into(), true)
+        .unwrap();
+    assert!(notice.contains("erneute Einrichtung"), "{notice}");
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{there}"))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        dst.get_setting("fints.product_id".into())
+            .unwrap()
+            .as_deref(),
+        Some("LEGACY")
+    );
+}
+
+/// GCI-FD-2: newly written backups keep omitting every device-bound key.
+#[test]
+fn new_backups_contain_no_device_bound_keys() {
+    let (src, _) = filled(1);
+    let id = add_rah10_login(&src, "28040000", "erika", "42");
+    for (part, value) in [
+        ("private", "SYNTHETIC-LEGACY-KEY-ERIKA"),
+        ("counter", "42"),
+        ("bank_keys", "SYNTHETIC-BANK-ERIKA"),
+    ] {
+        src.set_setting(format!("fints.rah10.{part}.{id}"), value.into())
+            .unwrap();
+    }
+    src.set_setting(format!("fints.tan_function.{id}"), "912".into())
+        .unwrap();
+    src.set_setting(
+        format!("web.secret_cookies.{id}"),
+        "SYNTHETIC-COOKIE".into(),
+    )
+    .unwrap();
+    for field in crate::vault::paypal_logins::KEYS {
+        src.set_setting(
+            crate::vault::paypal_logins::own_key(field, id),
+            "SYNTHETIC-PAYPAL".into(),
+        )
+        .unwrap();
+    }
+    let backup = temp_path("fresh-no-device-keys");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    let settings = backup_settings(&backup);
+    for k in settings.keys() {
+        assert!(!k.starts_with("fints.rah10."), "{k}");
+        assert!(!k.starts_with("fints.tan_function."), "{k}");
+        assert!(!k.starts_with("web.secret_cookies."), "{k}");
+        assert!(!k.starts_with("paypal."), "{k}");
+    }
+    let (dst, _) = filled(2);
+    assert!(
+        dst.legacy_rah10_confirmation_message(path(&backup), PASSWORD.into())
+            .unwrap()
+            .is_empty()
+    );
 }
