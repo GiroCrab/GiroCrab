@@ -20,6 +20,10 @@ Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
   allgemeinen Historienzeitraum für DAB.
 - „Auswahl synchronisieren“ übernimmt nur die geöffnete Übersicht mit dem auf
   der Bankseite gewählten Zeitraum.
+- Die Depotvorschau zeigt bis zu 100 Positionen; der eigentliche Abruf übernimmt
+  weiterhin den gesamten Bestand. Die automatische kompakte Freigabeansicht
+  bei manueller Anmeldung wird höchstens fünf Minuten beobachtet; danach
+  bleibt die Original-Bankseite verfügbar.
 - Fortschritt und Ergebnis erscheinen im Dialog; bereits abgeschlossene Importe
   bleiben bei einem Abbruch erhalten.
 - Der gesamte Zugang gilt erst als aktuell, wenn der vollständige Abruf

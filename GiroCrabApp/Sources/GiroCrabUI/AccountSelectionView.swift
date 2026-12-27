@@ -10,6 +10,8 @@ final class AccountSelectionDraft {
     var loaded = false
     private(set) var saving = false
     var error: String?
+    /// The switches are locked while a save runs, so that taking over the stored state loses nothing.
+    private(set) var saving = false
     /// What was on when the list was loaded.
     private var original: Set<String> = []
     private var snapshot: ConnectionAccountSelectionSnapshot?
@@ -43,16 +45,17 @@ final class AccountSelectionDraft {
 
     /// Saves the selection; false (with `error`) when it failed.
     func save(model: AppModel, connectionId: Int64) async -> Bool {
+        // A second save would unlock the switches while the first one still runs.
         guard !saving else { return false }
-        saving = true
-        defer { saving = false }
         let refs = Array(enabled)
         // accounts switched off by this save are archived, and archived accounts are hidden (#720)
         let switchedOff = AccountSelectionList.switchesAnythingOff(choices, enabled: enabled)
+        saving = true
+        defer { saving = false }
         do {
             guard let snapshot else {
                 await reload(model: model, connectionId: connectionId)
-                error = String(localized: "Kontenauswahl konnte nicht gelesen werden. Bitte erneut versuchen.")
+                error = String(localized: "Die Kontenauswahl konnte nicht gelesen werden. Bitte erneut speichern.")
                 return false
             }
             _ = try await model.requireVaultOffMain {
@@ -68,15 +71,35 @@ final class AccountSelectionDraft {
         } catch {
             self.error = describe(error)
             // The choice can be stored although a held-back import failed afterwards: go on from there.
-            if let prior = snapshot, let fresh = await stored(model: model, connectionId: connectionId),
-               fresh.dabIncarnation == prior.dabIncarnation,
-               Set(fresh.choices.map(\.accountRef)) == Set(prior.choices.map(\.accountRef)),
-               Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs),
-               Set(fresh.archivedRefs).isDisjoint(with: Set(refs)),
-               Set(prior.archivedRefs).subtracting(refs).isSubset(of: Set(fresh.archivedRefs)) {
+            if let fresh = await stored(model: model, connectionId: connectionId) {
+                let prior = snapshot
+                let storedAsRequested = prior.map {
+                    fresh.dabIncarnation == $0.dabIncarnation
+                        && Set(fresh.choices.map(\.accountRef)) == Set($0.choices.map(\.accountRef))
+                        && Set(fresh.choices.filter(\.enabled).map(\.accountRef)) == Set(refs)
+                        && Set(fresh.archivedRefs).isDisjoint(with: Set(refs))
+                        && Set($0.archivedRefs).subtracting(refs).isSubset(of: Set(fresh.archivedRefs))
+                } ?? false
+                let changed = prior.map {
+                    fresh.dabIncarnation != $0.dabIncarnation
+                        || Set(fresh.choices.map(\.accountRef)) != Set($0.choices.map(\.accountRef))
+                        || Set(fresh.choices.filter(\.enabled).map(\.accountRef)) != Set($0.choices.filter(\.enabled).map(\.accountRef))
+                        || Set(fresh.choices.filter(\.pending).map(\.accountRef)) != Set($0.choices.filter(\.pending).map(\.accountRef))
+                        || Set(fresh.archivedRefs) != Set($0.archivedRefs)
+                } ?? true
                 snapshot = fresh
-                adopt(fresh.choices)
-                needsReplayRetry = true
+                if storedAsRequested || changed {
+                    adopt(fresh.choices)
+                    needsReplayRetry = storedAsRequested
+                    if !storedAsRequested {
+                        // Show the current choice for review; do not silently replay
+                        // the user's stale archive/restore decisions.
+                        self.error = String(localized: "Kontenauswahl geändert. Bitte erneut prüfen.")
+                    }
+                }
+                // A failed write with unchanged data keeps the user's edits.
+            } else {
+                snapshot = nil
             }
             return false
         }
@@ -132,6 +155,7 @@ struct AccountSelectionList: View {
                             }
                         }
                     }
+                    .disabled(d.saving)
                 }
                 Text("Aus: Das Konto wird archiviert und ausgeblendet, seine Daten bleiben erhalten.")
                     .appFont(.caption).foregroundStyle(.secondary)
@@ -140,10 +164,10 @@ struct AccountSelectionList: View {
                 if showsSaveButton {
                     Button(saveTitle) { save() }
                         .buttonStyle(.borderedProminent)
+                        .disabled(d.saving)
                 }
             }
         }
-        .disabled(d.saving)
         .task { await d.load(model: model, connectionId: connection.id) }
     }
 

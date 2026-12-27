@@ -353,6 +353,44 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncBatchProgress?.current, 2)
     }
 
+    #if os(macOS)
+    func testDABLoginRefusesAnotherBrowserOrBatch() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.webLoginConnection = dab
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        model.requestBrowserLogin(other)
+        model.requestSync(other)
+        model.requestSyncAll()
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        XCTAssertNil(model.syncRun)
+        XCTAssertNil(model.syncingConnectionID)
+    }
+
+    func testDABFailureDoesNotAdvanceAnotherRunningLogin() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        var run = SyncRun(logins: [(other.id, other.displayName), (dab.id, dab.displayName)])
+        run.start(other.id)
+        model.syncRun = run
+        model.syncQueue = [dab]
+        model.portalBatchConnectionID = dabID
+        model.webLoginConnection = dab
+        model.failDABLogin(dab)
+        XCTAssertEqual(model.syncRun?.status(of: other.id), .running)
+        guard case .failed? = model.syncRun?.status(of: dabID) else { return XCTFail("DAB failure not recorded") }
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.portalBatchConnectionID)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+    }
+    #endif
+
     /// A browser window closed without a fetch is no success: the login is skipped
     /// (with "Erneut versuchen"), and the run goes on exactly once.
     func testClosingTheBrowserWindowWithoutAnImportSkipsTheLogin() async throws {

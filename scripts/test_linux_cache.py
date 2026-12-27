@@ -89,7 +89,7 @@ class DropOldTests(unittest.TestCase):
             with self.subTest(name):
                 code, output, deleted, calls = self.drop_old(*caches)
                 self.assertEqual((code, deleted, len(calls)), (1, [], 5), output)
-                self.assertIn(f"::error::{NEW} was not saved, nothing deleted", output)
+                self.assertIn(f"::error::{NEW} is missing (not saved, or evicted", output)
 
     def test_api_error(self):
         code, output, deleted, _ = self.drop_old(cache(9, NEW), fail="1 2 3 4 5")

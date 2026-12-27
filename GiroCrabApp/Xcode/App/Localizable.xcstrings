@@ -16104,6 +16104,16 @@
         }
       }
     },
+    "Die Kontenauswahl konnte nicht gelesen werden. Bitte erneut speichern." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account selection could not be read. Please save again."
+          }
+        }
+      }
+    },
     "Die Kopie behält Logo, Farbe und Art von „%@“ und ersetzt den eingebauten Händler, solange es sie gibt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16523,6 +16533,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The pending charge could not be discarded. Transactions with documents or splits remain protected."
+          }
+        }
+      }
+    },
+    "Die Vorschau zeigt die ersten 100 Positionen. Der Abruf bleibt vollständig." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The preview shows the first 100 positions. The full retrieval is unchanged."
           }
         }
       }
@@ -28679,6 +28699,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Account selection"
+          }
+        }
+      }
+    },
+    "Kontenauswahl geändert. Bitte erneut prüfen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account selection changed. Please review it again."
           }
         }
       }

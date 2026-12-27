@@ -831,12 +831,16 @@ enum DABSecrets {
             query[kSecValueData as String] = bytes
             query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             let status = client.add(query)
-            if status == errSecSuccess { return }
+            if status == errSecSuccess {
+                _ = client.delete(key(profile, !protected))
+                return
+            }
             if status == errSecDuplicateItem {
                 let changes = [kSecValueData as String: bytes]
                 guard client.update(key(profile, protected), changes) == errSecSuccess else {
                     throw Failure.unavailable
                 }
+                _ = client.delete(key(profile, !protected))
                 return
             }
             if status != errSecMissingEntitlement { throw Failure.unavailable }
@@ -1388,7 +1392,7 @@ struct DABImportSheet: View {
     @State private var manualSelectionOnly = false
     @State private var manualPDFOnly = false
 
-    private enum Phase { case checking, setup, signingIn, challenge, browser, running, result }
+    private enum Phase: Hashable { case checking, setup, signingIn, challenge, browser, running, result }
     @State private var phase: Phase = .checking
     @State private var profile: UUID?
     @State private var incarnation: Int64?
@@ -1617,10 +1621,11 @@ struct DABImportSheet: View {
             if allExcluded {
                 model.skipDABLogin(c)
             } else if synced {
-                // No outer browser sheet will fire afterWebLoginDismiss.
-                if inline { model.endPortalBatch(for: c) }
+                // Only webLoginClosedInSyncRun advances after the receipt.
+                // Prevent a separate portal-dismiss continuation in either presentation.
+                model.endPortalBatch(for: c)
                 model.webLoginImportedInSyncRun(c.id, imported: imported)
-                model.webLoginConnection = nil
+                if model.webLoginConnection?.id == c.id { model.webLoginConnection = nil }
             } else if let postFailureMessage = accountProgress.documentFailure {
                 model.failDABLogin(c, message: postFailureMessage)
             } else if accountResult == .incomplete {
@@ -1652,7 +1657,10 @@ struct DABImportSheet: View {
     // Manual login can reach the challenge before "Alle synchronisieren".
     // Present the same dialog without starting a batch or changing storage preferences.
     private func watchManualLogin() async {
-        while !Task.isCancelled {
+        guard phase == .browser else { return }
+        // At most five minutes per manual-login phase. The original bank page
+        // remains available if the challenge arrives later.
+        for _ in 0..<600 {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard phase == .browser, !saving, !synced, session.popup == nil,
                   !session.web.isLoading, !fullPage || compact else { continue }
@@ -1660,6 +1668,12 @@ struct DABImportSheet: View {
             guard !Task.isCancelled, phase == .browser, !saving else { continue }
             compact = active
         }
+        guard !Task.isCancelled, phase == .browser, !saving, compact else { return }
+        fullPage = true
+        _ = await showSecurePlus(false)
+        guard !Task.isCancelled, phase == .browser, !saving else { return }
+        compact = false
+        if inline { details = true }
     }
 
     @State private var checkApproval = false
@@ -2335,7 +2349,7 @@ struct DABImportSheet: View {
             accountProgress.finishBatch(success: false)
             finish()
         }
-        .task { await watchManualLogin() }
+        .task(id: phase) { await watchManualLogin() }
         .onDisappear {
             session.stop()
             quickTask?.cancel()
@@ -2403,6 +2417,10 @@ struct DABImportSheet: View {
             if !session.total.isEmpty {
                 VStack(alignment: .leading) {
                     Text("Depotvorschau · \(session.holdings.count) Positionen · \(session.total) · nicht gespeichert")
+                    if session.holdings.count > 100 {
+                        Text("Die Vorschau zeigt die ersten 100 Positionen. Der Abruf bleibt vollständig.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
                     ScrollView([.horizontal, .vertical]) {
                         Grid(alignment: .leading) {
                             GridRow {
@@ -2410,7 +2428,7 @@ struct DABImportSheet: View {
                                     Text(verbatim: label).bold()
                                 }
                             }
-                            ForEach(session.holdings.indices, id: \.self) { i in
+                            ForEach(session.holdings.indices.prefix(100), id: \.self) { i in
                                 GridRow {
                                     ForEach(0..<13, id: \.self) { j in
                                         Text(verbatim: session.holdings[i][j])

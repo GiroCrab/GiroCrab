@@ -98,10 +98,20 @@ extension AppModel {
     }
 
     private func dabConflictsWithActiveSync(_ connection: BankConnection) -> Bool {
-        connection.connector == .dab && usesPortal(connection)
+        if webLoginConnection?.connector == .dab { return true }
+        return connection.connector == .dab && usesPortal(connection)
             && (syncRunPromptShown
                 || (webLoginConnection != nil && webLoginConnection?.id != connection.id)
                 || (syncingConnectionID != nil && syncingConnectionID != connection.id))
+    }
+
+    /// Direct browser buttons in settings must respect the same DAB interlock.
+    func requestBrowserLogin(_ connection: BankConnection) {
+        guard !dabConflictsWithActiveSync(connection) else {
+            refuseDABConflict(connection)
+            return
+        }
+        webLoginConnection = connection
     }
 
     private func refuseDABConflict(_ connection: BankConnection) {
@@ -627,31 +637,36 @@ extension AppModel {
     /// A partial browser import stays retryable even if earlier products committed.
     func failDABLogin(_ connection: BankConnection,
                       message: String = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")) {
-        guard connection.connector == .dab, webLoginConnection?.id == connection.id else { return }
-        guard syncRun?.running?.connectionID == connection.id else { cancelWebLogin(); return }
-        endPortalBatch(for: connection)
-        syncRunBrowserImports[connection.id] = nil
-        syncRun?.fail(connection.id, message: message)
-        webLoginConnection = nil
-        clearSyncTargets()
-        syncNextInQueue()
+        finishDABLogin(connection, failure: message, skipReason: Self.skippedByUser)
     }
 
     /// No active product needed a fetch. Close as an intentional skip, not as imported.
     func skipDABLogin(_ connection: BankConnection) {
+        finishDABLogin(connection, failure: nil, skipReason: String(localized: "DAB: Alle Produkte bewusst übersprungen."))
+    }
+
+    private func finishDABLogin(_ connection: BankConnection, failure: String?, skipReason: String) {
         guard connection.connector == .dab, webLoginConnection?.id == connection.id else { return }
-        guard syncRun?.running?.connectionID == connection.id else { cancelWebLogin(); return }
+        let running = syncRun?.running?.connectionID
         endPortalBatch(for: connection)
         syncRunBrowserImports[connection.id] = nil
-        syncRun?.skip(connection.id, reason: String(localized: "DAB: Alle Produkte bewusst übersprungen."))
+        syncQueue.removeAll { $0.id == connection.id }
+        if let failure { syncRun?.fail(connection.id, message: failure) }
+        else { syncRun?.skip(connection.id, reason: skipReason) }
         webLoginConnection = nil
+        // Do not advance another login's running entry or clear its targets.
+        guard running == connection.id || (running == nil && !syncRunPromptShown && syncingConnectionID == nil) else { return }
         clearSyncTargets()
-        syncNextInQueue()
+        if syncRun != nil { syncNextInQueue() } else { resetSyncBatch() }
     }
 
     /// "Abbrechen" / "Überspringen" in the Trade Republic browser login.
     func cancelWebLogin() {
         let c = webLoginConnection
+        if let c, c.connector == .dab {
+            finishDABLogin(c, failure: nil, skipReason: Self.skippedByUser)
+            return
+        }
         // the skip below goes on with the batch, not the closed window
         if c?.id == portalBatchConnectionID { portalBatchConnectionID = nil }
         webLoginConnection = nil
@@ -685,7 +700,7 @@ extension AppModel {
 
     /// "Fertig" in the sync window once the run is over.
     func closeSyncRun() {
-        guard let run = syncRun, run.isFinished else { return }
+        guard let run = syncRun, run.isFinished, webLoginConnection?.connector != .dab else { return }
         syncRun = nil
         syncRunActions = [:]
         syncRunBrowserImports = [:]
@@ -698,6 +713,10 @@ extension AppModel {
     func retryInSyncRun(_ id: Int64) {
         guard var run = syncRun, let c = connections.first(where: { $0.id == id }) else { return }
         let idle = run.isFinished && syncingConnectionID == nil
+        if idle, webLoginConnection?.connector == .dab {
+            toast = String(localized: "Abruf läuft")
+            return
+        }
         guard run.retry(id) else { return }
         syncRun = run
         syncRunActions[id] = nil
