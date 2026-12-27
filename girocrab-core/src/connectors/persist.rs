@@ -4722,6 +4722,7 @@ impl Vault {
         demo: bool,
     ) -> Result<Arc<TransferSession>, CoreError> {
         use crate::connectors::fints::pain008::DebitScheme;
+        let known = self.collection_status(request.items.iter().map(|i| i.mandate_id))?;
         let plan =
             self.plan_collection(request.account_id, &request.items, &request.collection_date)?;
         // the items are one file's mandates: exactly one group, with the sequence
@@ -4773,6 +4774,7 @@ impl Vault {
             OrderKind::Debit(DebitSubmission {
                 job,
                 mandate_ids: ids,
+                known,
             }),
             request.account_id,
         )))
@@ -5171,7 +5173,7 @@ impl Vault {
                    AND (last_collected IS NULL OR last_collected < ?2)",
                 params![id, job.collection_date],
             )?;
-            crate::mandates::settle_unclear(&tx, *id)?;
+            crate::mandates::settle_unclear(&tx, *id, Some(d))?;
             if job.sequence == SequenceType::Final {
                 // the switch-off is an edit: the stamp lets a vault merge carry it over
                 tx.execute(
