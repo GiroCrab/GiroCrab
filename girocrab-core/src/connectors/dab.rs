@@ -1704,6 +1704,13 @@ mod tests {
             .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "demo".into())
             .unwrap();
         assert_eq!(v.list_bank_connections().unwrap()[0].id, id);
+        // The magic label still reuses the simulated login on this vault.
+        assert_eq!(
+            v.add_bank_connection(ConnectorKind::Dab, "DAB".into(), " Demo ".into())
+                .unwrap(),
+            id
+        );
+        assert_eq!(v.list_bank_connections().unwrap().len(), 1);
         if !AVAILABLE {
             assert!(v.dab_sync_incarnation(id).is_err());
         }

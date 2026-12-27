@@ -112,7 +112,7 @@ struct AddFormFooter: View {
             if reuseExisting {
                 Text("Gibt es den Zugang schon (gleiche Bank, gleiche Kennung), wird er aktualisiert statt doppelt angelegt.")
             } else {
-                Text("Verwende für verschiedene DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden.")
+                Text("Verwende für echte DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden. „demo“ ist der simulierte Testzugang und wird wiederverwendet.")
             }
         }
         .appFont(.caption).foregroundStyle(.secondary)

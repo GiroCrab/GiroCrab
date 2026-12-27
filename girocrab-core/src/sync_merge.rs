@@ -652,9 +652,10 @@ pub(crate) fn new_connection_key(
     login: &str,
     bank: &str,
 ) -> CoreResult<String> {
-    // A real DAB login contains only a locally chosen label, not a bank
-    // principal. Independent setups must have separate creation identities.
-    if connector == ConnectorKind::Dab.as_str() && !crate::demo::is_magic_demo_login(login) {
+    // A DAB login contains only a locally chosen label, not a bank
+    // principal. Even the reserved demo label may appear on a renamed
+    // connection with real accounts. Identity must not depend on that label.
+    if connector == ConnectorKind::Dab.as_str() {
         return Ok(Uuid::new_v4().to_string());
     }
     let mut key = key_of_connection(connector, login, bank);

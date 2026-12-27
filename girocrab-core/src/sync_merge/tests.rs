@@ -8007,10 +8007,27 @@ fn portal_store_claim_and_confirm_stay_bound_to_the_live_login() {
 }
 
 #[test]
+fn dab_creation_key_is_independent_even_for_demo_label() {
+    let dir = temp_dir("dab-creation-demo-key");
+    let v = open(&dir, "a.db");
+    let db = v.db().unwrap();
+    for label in ["demo", " Demo ", "DAB"] {
+        let a = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        let b = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        assert_ne!(a, b);
+    }
+}
+
+#[test]
 fn dab_independent_accesses_with_same_label_stay_separate() {
     // Includes legacy experimental rows with identical label-derived keys,
     // and both blank and nonempty labels. A copied origin still matches.
-    for (tag, label) in [("named", "Same label"), ("blank", "")] {
+    for (tag, label) in [
+        ("named", "Same label"),
+        ("blank", ""),
+        ("magic", "demo"),
+        ("magic-spaced", " Demo "),
+    ] {
         let dir = temp_dir(&format!("dab-label-{tag}"));
         let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
         let add = |v: &Vault, reference: &str| {
