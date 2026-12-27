@@ -66,7 +66,7 @@ extension AppModel {
         let orphaned = try await Task { try await pin.run { try $0.advanziaPasswordWritten(profileId: profile) } }.value
         guard orphaned else { return true }
         _ = try? await Task.detached { try AdvanziaLocalSecrets.delete(profile, using: keychain) }.value
-        await removeDeletedPortalStores()
+        await removeDeletedPortalStores(using: PortalCleanupTools(keychain: keychain))
         return false
     }
 

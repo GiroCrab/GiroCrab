@@ -382,6 +382,13 @@ func removePortalDataStore(_ id: UUID) async -> Bool {
     }
 }
 
+/// What the clean-up of deleted logins removes outside the vault; tests pass their own.
+struct PortalCleanupTools {
+    /// nil: leave the keychain alone (unit tests never touch the user's).
+    var keychain: AdvanziaKeychainClient? = AppModel.runningUnitTests ? nil : .system
+    var removeStore: @MainActor (UUID) async -> Bool = { await removePortalDataStore($0) }
+}
+
 // MARK: - Own session per login (#3001)
 
 extension AppModel {
@@ -458,7 +465,7 @@ extension AppModel {
 
     /// One run at a time: WebKit crashes when two calls remove the same store at once (#3210).
     /// A call during a run only asks it for another pass.
-    func removeDeletedPortalStores() async {
+    func removeDeletedPortalStores(using tools: PortalCleanupTools = PortalCleanupTools()) async {
         if Self.portalCleanupRunning {
             Self.portalCleanupAgain = true
             return
@@ -467,7 +474,7 @@ extension AppModel {
         defer { Self.portalCleanupRunning = false }
         repeat {
             Self.portalCleanupAgain = false
-            await removeListedPortalStores()
+            await removeListedPortalStores(using: tools)
         } while Self.portalCleanupAgain
     }
 
@@ -475,7 +482,7 @@ extension AppModel {
     /// them off the list. A store WebKit
     /// still uses, and identifiers listed meanwhile, stay for the next time (after a
     /// deletion and when a vault opens).
-    private func removeListedPortalStores() async {
+    private func removeListedPortalStores(using tools: PortalCleanupTools) async {
         // Read without holding the vault open across WebKit calls: the vault's file lock
         // must be free if the user locks and immediately unlocks while a store is removed.
         // `vaultRevision` binds the list and its acknowledgement to the same vault session.
@@ -488,16 +495,17 @@ extension AppModel {
             // restored vault now maps again must not be removed on the old list's orders.
             guard vaultRevision == revision else { return }
             if let uuid = UUID(uuidString: id) {
-                let dataGone = await removePortalDataStore(uuid)
+                let dataGone = await tools.removeStore(uuid)
                 guard vaultRevision == revision else { return }
                 // An Advanzia login keeps its password in the keychain under the same
-                // identifier; for any other login there is none to delete. Unit tests
-                // never touch the user's keychain.
+                // identifier; for any other login there is none to delete.
                 // Last, so that a password written meanwhile goes as well, and not while WebKit
                 // still keeps the data: until both can go, the login may come back with both.
                 // The entry leaves the list only once both are gone.
                 guard dataGone else { continue }
-                guard AppModel.runningUnitTests || (try? AdvanziaLocalSecrets.delete(id)) != nil else { continue }
+                if let keychain = tools.keychain {
+                    guard (try? AdvanziaLocalSecrets.delete(id, using: keychain)) != nil else { continue }
+                }
             }
             done.append(id)
         }
@@ -506,6 +514,14 @@ extension AppModel {
         // completed IDs stay listed and a later pass (already-removed stores return true) cleans them.
         _ = try? await pin.run { [done] v in
             try v.forgetPortalStoreRemovals(storeIds: done)
+        }
+        // A password written after its delete above was still covered by the entry just taken
+        // off. One written from here on lists itself again (`keepsAdvanziaPassword`).
+        guard let keychain = tools.keychain else { return }
+        for id in done where UUID(uuidString: id) != nil {
+            // unreadable counts as there: the core lists it only if no login uses it
+            guard (try? AdvanziaLocalSecrets.hasPassword(id, using: keychain)) ?? true else { continue }
+            _ = try? await pin.run { try $0.advanziaPasswordWritten(profileId: id) }
         }
     }
 }

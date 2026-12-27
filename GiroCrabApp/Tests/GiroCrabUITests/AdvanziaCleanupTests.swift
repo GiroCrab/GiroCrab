@@ -1,0 +1,175 @@
+import XCTest
+import Security
+import GiroCrabCore
+@testable import GiroCrabUI
+
+/// Clean-up of deleted Advanzia logins against a save, a lock or a restore that happens in the
+/// middle of it. Fake keychain and fake WebKit removal; both are the points a test cuts in at.
+@MainActor
+final class AdvanziaCleanupTests: XCTestCase {
+    private var model: AppModel!
+    private var vault: Vault!
+    private var fake: FakeAdvanziaKeychain!
+
+    override func setUp() async throws {
+        model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        await model.merchantStatsTask?.value
+        vault = try XCTUnwrap(model.vault)
+        fake = FakeAdvanziaKeychain()
+    }
+    override func tearDown() async throws { model = nil; vault = nil; fake = nil }
+
+    /// A login with a stored password: its id and profile.
+    private func login(renamedTo name: String = "demo") throws -> (id: Int64, profile: String) {
+        // only the demo login skips the policy check, which needs the network
+        let id = try vault.addBankConnection(connector: .advanzia, displayName: "", loginName: "demo")
+        try vault.updateBankConnection(connectionId: id, displayName: "", loginName: name)
+        let profile = try vault.advanziaProfile(connectionId: id).profileId
+        try AdvanziaLocalSecrets.save(password: "fictional", for: profile, using: fake.client)
+        return (id, profile)
+    }
+    private func deletedLogin() throws -> String {
+        let (id, profile) = try login()
+        try vault.deleteBankConnection(connectionId: id)
+        XCTAssertEqual(try listed(), [profile])
+        return profile
+    }
+    private func listed() throws -> [String] {
+        (try vault.getSetting(key: AppModel.removedPortalStoresKey) ?? "").split(separator: "\n").map(String.init)
+    }
+    private func password(_ profile: String) throws -> String? {
+        try AdvanziaLocalSecrets.read(profile, using: fake.client)
+    }
+    private func cleanUp(keychain: AdvanziaKeychainClient? = nil,
+                         removeStore: @escaping @MainActor (UUID) async -> Bool = { _ in true }) async {
+        await model.removeDeletedPortalStores(
+            using: PortalCleanupTools(keychain: keychain ?? fake.client, removeStore: removeStore))
+    }
+
+    func testOnlyTheDeletedLoginLosesItsPassword() async throws {
+        let live = try login(renamedTo: "live")
+        let gone = try deletedLogin()
+        for _ in 0..<2 {  // a second run changes nothing
+            await cleanUp()
+            XCTAssertNil(try password(gone))
+            XCTAssertEqual(try password(live.profile), "fictional")
+            XCTAssertEqual(try listed(), [])
+        }
+    }
+
+    /// The save writes after the clean-up deleted the password and before it takes the entry
+    /// off the list, and its own delete fails: the entry must survive for the next run.
+    func testAPasswordWrittenBeforeTheAcknowledgementStaysListed() async throws {
+        let gone = try deletedLogin()
+        let vault = try XCTUnwrap(vault), client = fake.client
+        var late = client
+        nonisolated(unsafe) var written = false
+        late.delete = { query in
+            let status = client.delete(query)
+            guard status == errSecSuccess, !written else { return status }
+            written = true
+            XCTAssertNotNil(try? AdvanziaLocalSecrets.save(password: "late", for: gone, using: client))
+            XCTAssertEqual(try? vault.advanziaPasswordWritten(profileId: gone), true)
+            return status
+        }
+        await cleanUp(keychain: late)
+        XCTAssertTrue(written)
+        XCTAssertEqual(try listed(), [gone])
+
+        await cleanUp()
+        XCTAssertNil(try password(gone))
+        XCTAssertEqual(try listed(), [])
+    }
+
+    func testAFailedDeleteIsTriedAgain() async throws {
+        let gone = try deletedLogin()
+        fake.forcedError = errSecInteractionNotAllowed
+        await cleanUp()
+        XCTAssertEqual(try listed(), [gone])
+        fake.forcedError = nil
+        XCTAssertEqual(try password(gone), "fictional")
+
+        await cleanUp(removeStore: { _ in false })
+        XCTAssertEqual(try password(gone), "fictional", "WebKit still holds the data: both stay")
+        XCTAssertEqual(try listed(), [gone])
+
+        await cleanUp()
+        XCTAssertNil(try password(gone))
+        XCTAssertEqual(try listed(), [])
+    }
+
+    /// The save's own delete fails: the login is gone, the list keeps the password in reach.
+    func testAFailedDeleteAfterTheSaveIsListed() async throws {
+        let gone = try deletedLogin()
+        await cleanUp()
+        try AdvanziaLocalSecrets.save(password: "late", for: gone, using: fake.client)
+        var refusing = fake.client
+        refusing.delete = { _ in errSecInteractionNotAllowed }
+        let kept = try await model.keepsAdvanziaPassword(
+            profile: gone, pin: try XCTUnwrap(model.pinVault()), keychain: refusing)
+        XCTAssertFalse(kept)
+        XCTAssertEqual(try listed(), [gone])
+        await cleanUp()
+        XCTAssertNil(try password(gone))
+    }
+
+    func testALockDuringTheRunLeavesTheRestForLater() async throws {
+        let gone = try deletedLogin()
+        let model = try XCTUnwrap(model)
+        await cleanUp(removeStore: { _ in model.releaseVaultState(); return true })
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertEqual(try password(gone), "fictional")
+        XCTAssertEqual(try listed(), [gone])
+
+        model.useVault(vault, demo: true)
+        await cleanUp()
+        XCTAssertNil(try password(gone))
+        XCTAssertEqual(try listed(), [])
+    }
+
+    /// The run has read its list when a restore brings the login back under the same profile:
+    /// a password saved after it stays.
+    func testARestoreDuringTheRunKeepsTheNewPassword() async throws {
+        let (id, profile) = try login()
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bak")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        try vault.writeBackup(destPath: backup.path, password: "password-123")
+        try vault.deleteBankConnection(connectionId: id)
+        XCTAssertEqual(try listed(), [profile])
+
+        let model = try XCTUnwrap(model), vault = try XCTUnwrap(vault), client = fake.client
+        await cleanUp(removeStore: { _ in
+            XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+            model.useVault(vault, demo: true)  // as `restoreBackup` does, with the same vault object
+            XCTAssertNotNil(try? AdvanziaLocalSecrets.save(password: "new", for: profile, using: client))
+            return true
+        })
+        XCTAssertEqual(try vault.advanziaProfile(connectionId: id).profileId, profile)
+        XCTAssertEqual(try listed(), [])
+        await cleanUp()
+        XCTAssertEqual(try password(profile), "new")
+    }
+
+    /// The vault cannot tell whether the login still exists: the password stays, the form says
+    /// that the save failed.
+    func testAnUnansweredCheckKeepsThePasswordAndReportsTheFailure() async throws {
+        let (id, profile) = try login()
+        model.useVault(UnansweringVault(unsafeFromHandle: vault.uniffiCloneHandle()), demo: true)
+        let connection = try XCTUnwrap(vault.listBankConnections().first { $0.id == id })
+        let settings = AdvanziaConnectionSettingsState(keychain: fake.client)
+        await settings.load(connectionID: id, model: model)
+        settings.password = "another"
+        let saved = await settings.save(connection: connection, name: "", login: "demo", model: model)
+        XCTAssertNil(saved)
+        XCTAssertNotNil(settings.error)
+        XCTAssertNotEqual(settings.error, AdvanziaConnectionSettingsState.loginDeleted)
+        XCTAssertEqual(try password(profile), "another")
+        XCTAssertEqual(try listed(), [])
+    }
+}
+
+private final class UnansweringVault: Vault, @unchecked Sendable {
+    override func advanziaPasswordWritten(profileId: String) throws -> Bool {
+        throw CoreError.NotFound(what: "test")
+    }
+}
