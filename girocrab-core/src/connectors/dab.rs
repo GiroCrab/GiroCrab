@@ -484,6 +484,19 @@ impl Vault {
         self.dab_sync_incarnation_inner(connection_id)
     }
 
+    /// Confirm that an entirely excluded bank inventory hides no active known
+    /// account. This is a deliberate skip, not a successful data refresh.
+    pub fn dab_has_no_active_accounts(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_has_no_active_accounts_inner(connection_id, incarnation)
+    }
+
     /// Called only after a full bank inventory was captured successfully.
     /// Every active known account must be covered by the successful captures.
     pub fn complete_dab_account_sync(
@@ -549,6 +562,24 @@ impl Vault {
         )
         .optional()?
         .ok_or_else(invalid)
+    }
+
+    fn dab_has_no_active_accounts_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<bool> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !live_incarnation(&db, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        Ok(!db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1
+                AND deleted_ms IS NULL AND archived_unix IS NULL AND access_revoked=0)",
+            [connection_id],
+            |r| r.get::<_, bool>(0),
+        )?)
     }
 
     /// Called only after a full bank inventory was captured successfully.
@@ -1226,6 +1257,7 @@ mod tests {
             .import_dab_snapshot_inner(id, token, capture.clone())
             .unwrap();
         assert_eq!((first.accounts_updated, first.accounts_excluded), (1, 0));
+        assert!(!v.dab_has_no_active_accounts_inner(id, token).unwrap());
         let account = v.list_accounts().unwrap()[0].id;
         v.set_account_archived(account, true).unwrap();
         let archived = v
@@ -1236,6 +1268,21 @@ mod tests {
             (archived.accounts_updated, archived.accounts_excluded),
             (0, 1)
         );
+        assert!(v.dab_has_no_active_accounts_inner(id, token).unwrap());
+        assert!(
+            v.complete_dab_account_sync_inner(id, token, vec![])
+                .is_err()
+        );
+        let last: Option<i64> = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT last_sync_unix FROM bank_connections WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, None);
         v.set_account_archived(account, false).unwrap();
         let second = {
             let db = v.db().unwrap();

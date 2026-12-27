@@ -1358,6 +1358,7 @@ struct DABImportSheet: View {
     @StateObject private var session = DABSession()
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     var connection: BankConnection? = nil
     var inline = false
     @State private var details = false
@@ -1394,6 +1395,8 @@ struct DABImportSheet: View {
     @State private var access = ""
     @State private var identifier = ""
     @State private var remembered = false
+    @State private var rememberedAccessSuffix: String?
+    @State private var allExcluded = false
     @State private var keyHint = ""
     @State private var quickTask: Task<Void,Never>?
     @State private var pendingAccess: DABAccess?
@@ -1425,6 +1428,7 @@ struct DABImportSheet: View {
             remembered = true
             includePost = stored.documents == true && !model.documentsOffConnectionIDs.contains(c.id)
             excludeExAnte = stored.filter ?? true
+            rememberedAccessSuffix = stored.access.count > 4 ? String(stored.access.suffix(4)) : nil
             guard stored.requiresConfirmation != true else {
                 keyHint = String(localized: "Bitte Zugangsdaten erneut eingeben. Die letzte Anmeldung wurde nicht bestätigt.")
                 phase = .setup
@@ -1448,6 +1452,7 @@ struct DABImportSheet: View {
                 remembered = false
                 includePost = false
                 excludeExAnte = true
+                rememberedAccessSuffix = nil
                 keyHint = String(localized: "Gespeicherte DAB-Anmeldung entfernt.")
             } catch {
                 keyHint = String(localized: "Schlüsselbund-Eintrag konnte nicht entfernt werden.")
@@ -1561,7 +1566,9 @@ struct DABImportSheet: View {
             }
             guard model.isCurrent(pin), session.permitted else { return }
             remembered = saved
-            if pending != nil && saved {
+            if !saved { rememberedAccessSuffix = nil }
+            if let pending, saved {
+                rememberedAccessSuffix = pending.access.count > 4 ? String(pending.access.suffix(4)) : nil
                 keyHint = String(localized: "Schnellabruf für diesen Zugang aktiviert.")
             }
         } catch {
@@ -1607,7 +1614,9 @@ struct DABImportSheet: View {
 
     private func finish() {
         if let c = connection, model.webLoginConnection?.id == c.id {
-            if synced {
+            if allExcluded {
+                model.skipDABLogin(c)
+            } else if synced {
                 // No outer browser sheet will fire afterWebLoginDismiss.
                 if inline { model.endPortalBatch(for: c) }
                 model.webLoginImportedInSyncRun(c.id, imported: imported)
@@ -1861,6 +1870,7 @@ struct DABImportSheet: View {
         guard !saving, !savingPDF, session.popup == nil, !session.transferring,
               session.permitted, let connection, let incarnation, let pin = model.pinVault() else { return }
         accountProgress.beginBatch()
+        allExcluded = false
         saving = true
         session.depotHint = nil
         session.failed = false
@@ -1879,6 +1889,7 @@ struct DABImportSheet: View {
         batch = Task { @MainActor in
             var completed = false
             var done = 0
+            var exclusions = 0
             var capturedRefs: [String] = []
             var failures: [String] = []
             let before = imported
@@ -1903,8 +1914,9 @@ struct DABImportSheet: View {
                     model.reloadAll()
                     model.checkPendingAccountSelection()
                     if inline && !details && model.webLoginConnection?.id == connection.id {
-                        model.toast = completed
-                            ? String(localized: "DAB-Abruf abgeschlossen.")
+                        model.toast = allExcluded
+                            ? String(localized: "DAB: Alle Produkte bewusst übersprungen.")
+                            : completed ? String(localized: "DAB-Abruf abgeschlossen.")
                             : String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
                         finish()
                     }
@@ -2011,6 +2023,7 @@ struct DABImportSheet: View {
                             case .stored(let reference):
                                 capturedRefs.append(reference); done += 1; reopen = false
                             case .excluded:
+                                exclusions += 1
                                 reopen = false
                             case .incomplete:
                                 failures.append(item + " " + String(notice.prefix(3)))
@@ -2035,6 +2048,18 @@ struct DABImportSheet: View {
                     // Do not publish into a replaced/locked vault, but an ordinary
                     // stop cannot turn a successfully committed batch into a failure.
                     guard model.isCurrent(pin), session.permitted else { return }
+                }
+                if failures.isEmpty, done == 0, exclusions > 0 {
+                    allExcluded = try await pin.run {
+                        try $0.dabHasNoActiveAccounts(connectionId: id, incarnation: incarnation)
+                    }
+                    guard model.isCurrent(pin), session.permitted else { return }
+                    if allExcluded {
+                        accountProgress.finishBatch(success: true)
+                        completed = true
+                        notice = String(localized: "DAB: Alle Produkte bewusst übersprungen.")
+                        return
+                    }
                 }
                 accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 var postReport = (message: "", complete: true)
@@ -2084,6 +2109,7 @@ struct DABImportSheet: View {
             return
         }
         let id = c.id
+        allExcluded = false
         saving = true
         notice = String(localized: "Auswahl wird geprüft …")
         Task { @MainActor in
@@ -2291,6 +2317,7 @@ struct DABImportSheet: View {
             quickTask?.cancel()
             batch?.cancel()
             session.stop()
+            allExcluded = false
             accountProgress.finishBatch(success: false)
             finish()
         }
@@ -2476,6 +2503,9 @@ struct DABImportSheet: View {
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
+            if let suffix = rememberedAccessSuffix {
+                Text("Gespeicherte Zugangsnummer endet auf \(redaction.masking(suffix)). Bitte mit der Anmeldung bei der Bank vergleichen.")
+            }
             Text("Bitte bestätige, dass du bei der DAB den hier ausgewählten Zugang verwendest. GiroCrab kann den Bankbenutzer bei einer manuellen Anmeldung nicht automatisch prüfen.")
         }
     }

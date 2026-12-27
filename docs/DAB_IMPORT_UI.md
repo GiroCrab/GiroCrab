@@ -24,10 +24,14 @@ Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
   bleiben bei einem Abbruch erhalten.
 - Der gesamte Zugang gilt erst als aktuell, wenn der vollständige Abruf
   erfolgreich war. Bei einem Teilabruf bleibt ein unvollständiger Sammelabruf
-  als solcher erkennbar.
+  als solcher erkennbar. Sind sämtliche erfassten Produkte bewusst
+  ausgeschlossen und existiert kein aktives bekanntes Konto mehr, wird der
+  Zugang übersprungen (kein neuer Aktualisierungszeitpunkt).
 - Die gespeicherte Anmeldung kann im Dialog gelöscht werden. Nach einem nicht
   bestätigten automatischen Versuch sind erneute Zugangsdaten oder die manuelle
-  Anmeldung erforderlich.
+  Anmeldung erforderlich. Beim manuellen Abruf werden zur Zuordnungsbestätigung
+  die letzten vier Stellen einer gespeicherten Zugangsnummer angezeigt, sofern
+  die Nummer länger ist.
 
 ## Postmanager
 
