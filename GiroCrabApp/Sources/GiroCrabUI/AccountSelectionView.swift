@@ -43,6 +43,8 @@ final class AccountSelectionDraft {
 
     /// Saves the selection; false (with `error`) when it failed.
     func save(model: AppModel, connectionId: Int64) async -> Bool {
+        // A second save would unlock the switches while the first one still runs.
+        guard !saving else { return false }
         let refs = Array(enabled)
         // accounts switched off by this save are archived, and archived accounts are hidden (#720)
         let switchedOff = AccountSelectionList.switchesAnythingOff(choices, enabled: enabled)
