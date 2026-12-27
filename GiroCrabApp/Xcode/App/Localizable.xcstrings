@@ -46498,6 +46498,17 @@
         }
       }
     },
+    "bereits eingereicht, fällig am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "already submitted, due on %@"
+          }
+        }
+      }
+    },
     "bereits vorhanden" : {
       "extractionState" : "manual",
       "localizations" : {

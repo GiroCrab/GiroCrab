@@ -107,6 +107,45 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.mandates.first { $0.reference == "M-2025-014" }?.nextSequence, "RCUR")
     }
 
+    private func day(_ offset: Int) -> String {
+        DateText.iso(Calendar.current.date(byAdding: .day, value: offset, to: Date())!)
+    }
+
+    /// Records a collection of the mandate as the submission does, then opens the form.
+    private func openCollection(after collected: [(reference: String, due: String)]) async throws {
+        await model.reloadMandates()
+        for c in collected {
+            let id = try XCTUnwrap(model.mandates.first { $0.reference == c.reference }).id
+            _ = try await model.vaultOffMain { try $0.markCollected(mandateIds: [id], dueDate: c.due) }
+        }
+        await model.reloadMandates()
+        model.openCollection()
+    }
+
+    private var ticked: Set<String> { Set(model.collectionLines.filter(\.included).map(\.mandate.reference)) }
+
+    func testAMandateSubmittedAndNotYetDueStartsUnticked() async throws {
+        try await openCollection(after: [("M-2025-014", day(5)), ("M-2024-001", day(0))])
+        XCTAssertEqual(model.collectionLines.count, 3, "the mandates stay in the list")
+        XCTAssertEqual(ticked, ["M-2025-020"], "due in five days and due today are both still open")
+    }
+
+    func testAMandateWithAPastDueDateStartsTicked() async throws {
+        try await openCollection(after: [("M-2025-014", day(-1))])
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-014", "M-2025-020"])
+    }
+
+    func testASubmittedMandateCanBeTickedByHand() async throws {
+        try await openCollection(after: [("M-2024-001", day(5)), ("M-2025-014", day(5)), ("M-2025-020", day(5))])
+        XCTAssertEqual(ticked, [], "nothing is collected again unasked")
+        let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.mandate.reference == "M-2025-014" })
+        model.collectionLines[i].included = true
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 10, to: Date())!)
+        await settle()
+        XCTAssertNil(model.mandateError, model.mandateError ?? "")
+        XCTAssertEqual(model.collectionFiles.map(\.mandateIds), [[model.collectionLines[i].mandate.id]])
+    }
+
     func testArrowKeysMoveTheMandateSelection() async throws {
         await model.reloadMandates()
         let ids = model.mandates.map(\.id)

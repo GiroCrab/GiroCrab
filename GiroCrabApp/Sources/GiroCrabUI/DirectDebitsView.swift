@@ -330,6 +330,12 @@ extension MandateScheme {
 }
 
 extension Mandate {
+    /// Due date of a collection already submitted that is due today or later, else nil. Collecting again
+    /// before it has passed would most likely charge the debtor twice.
+    func pendingDueDate(today: String = DateText.iso(Date())) -> String? {
+        lastCollected.flatMap { $0 >= today ? $0 : nil }
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {

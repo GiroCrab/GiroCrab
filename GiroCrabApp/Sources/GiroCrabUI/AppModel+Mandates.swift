@@ -208,7 +208,7 @@ extension AppModel {
         let active = mandates.filter(\.active)
         guard !active.isEmpty, !orderEnding else { return }
         collectionLines = active.map {
-            CollectionLine(mandate: $0, included: true,
+            CollectionLine(mandate: $0, included: $0.pendingDueDate() == nil,
                            amountText: $0.defaultAmountCents > 0 ? Money.plain($0.defaultAmountCents) : "",
                            purpose: $0.defaultPurpose)
         }
