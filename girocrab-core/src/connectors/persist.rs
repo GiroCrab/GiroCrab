@@ -2673,7 +2673,9 @@ pub(crate) fn store_fetch_with_portal_context(
                         }
                     }
                 }
-                take_over_hold_entries(&tx, &vanished, &inserted_ids, prefix, &like)?;
+                // other banks' hold ids are built from the content, not from a reference
+                let reference_prefix = (kind == ConnectorKind::EnableBanking).then_some(prefix);
+                take_over_hold_entries(&tx, &vanished, &inserted_ids, reference_prefix, &like)?;
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -4953,30 +4955,24 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
     Ok(())
 }
 
-/// The category, note and tags the user set on a hold that `vanished` from one account go
-/// to the booking this fetch stored in its place (#3232), but only when there is no doubt
-/// which: the booking with the hold's bank reference, whatever its amount (#4045). Most
-/// banks link the two by no reference; then one vanished hold of that amount, and one new
-/// booking of it from the hold's day to a week later. What the booking already has of the
-/// user's stays.
+/// The category and note the user set on a hold that `vanished` from one account go to the
+/// booking in its place (#3232), but only when there is no doubt which: the booking with
+/// the hold's bank reference, whatever its amount (#4045). Most banks link the two by no
+/// reference; then one vanished hold of that amount, and one new booking of it from the
+/// hold's day to a week later. What the booking already has of the user's stays.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
     inserted: &HashSet<i64>,
-    prefix: &str,
+    // prefix of hold ids that end in the bank's reference
+    reference_prefix: Option<&str>,
     // LIKE pattern of the connector's open holds: never the booking
     open_like: &str,
 ) -> CoreResult<()> {
     let mut read = tx.prepare_cached(
         "SELECT account_id, amount_cents, currency, booking_date,
-                category_source = 'manual' OR note <> '' OR tags_ms > 0
+                category_source = 'manual' OR note <> ''
            FROM transactions WHERE id = ?1",
-    )?;
-    let mut by_reference = tx.prepare_cached(
-        "SELECT b.id FROM transactions h JOIN transactions b
-             ON b.account_id = h.account_id AND b.external_id = substr(h.external_id, length(?2) + 1)
-          WHERE h.id = ?1 AND b.deleted_ms IS NULL
-            AND (b.amount_cents < 0) = (h.amount_cents < 0)",
     )?;
     let holds = vanished
         .iter()
@@ -4992,18 +4988,28 @@ fn take_over_hold_entries(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // First what the reference settles, also for holds without entries: neither such a hold
+    // nor its booking takes part in the guess by amount below.
+    let mut linked: HashMap<i64, i64> = HashMap::new();
+    if let Some(prefix) = reference_prefix {
+        for &hold in vanished {
+            if let Some(booking) = booking_of_hold(tx, hold, prefix)? {
+                linked.insert(hold, booking);
+            }
+        }
+    }
     for (hold, account, amount, date, has_entries) in &holds {
         if !has_entries {
             continue;
         }
-        let linked: Option<i64> = by_reference
-            .query_row(params![hold, prefix], |r| r.get(0))
-            .optional()?;
-        if let Some(booking) = linked.filter(|id| inserted.contains(id)) {
+        if let Some(&booking) = linked.get(hold) {
             copy_hold_entries(tx, *hold, booking)?;
             continue;
         }
-        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
+        let same = |h: &&(i64, i64, (i64, String), String, bool)| {
+            h.2 == *amount && !linked.contains_key(&h.0)
+        };
+        if holds.iter().filter(same).count() != 1 {
             continue;
         }
         let booked: Vec<i64> = tx
@@ -5017,12 +5023,50 @@ fn take_over_hold_entries(
             .query_map(params![account, amount.0, amount.1, date, open_like], |r| {
                 r.get(0)
             })?
-            .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
+            .filter(|id| {
+                id.as_ref().map_or(true, |id| {
+                    inserted.contains(id) && !linked.values().any(|b| b == id)
+                })
+            })
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
         copy_hold_entries(tx, *hold, booking)?;
     }
     Ok(())
+}
+
+/// The booking with the bank reference of a hold, in the same direction and not older than
+/// the hold (banks reuse references). `None` when the id holds no reference of the bank or
+/// several holds or bookings share it.
+fn booking_of_hold(tx: &rusqlite::Connection, hold: i64, prefix: &str) -> CoreResult<Option<i64>> {
+    let id: String = tx
+        .prepare_cached("SELECT external_id FROM transactions WHERE id = ?1")?
+        .query_row([hold], |r| r.get(0))?;
+    let Some(reference) = id.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    if is_content_id(reference, CONTENT_ID_PREFIX)
+        || reference.contains('\u{1f}')
+        || super::enable_banking::is_placeholder_ref(reference)
+    {
+        return Ok(None);
+    }
+    // further bookings of one reference have ids `<reference>` + U+001F + …, see
+    // `separate_reversals`
+    Ok(tx
+        .prepare_cached(
+            "SELECT b.id FROM transactions h JOIN transactions b
+                 ON b.account_id = h.account_id AND b.external_id = ?2
+              WHERE h.id = ?1 AND b.deleted_ms IS NULL AND b.booking_date >= h.booking_date
+                AND (b.amount_cents < 0) = (h.amount_cents < 0)
+                AND NOT EXISTS (SELECT 1 FROM transactions o
+                     WHERE o.account_id = h.account_id
+                       AND (o.amount_cents < 0) = (h.amount_cents < 0)
+                       AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
+                         OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
+        )?
+        .query_row(params![hold, reference, id], |r| r.get(0))
+        .optional()?)
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
@@ -5043,15 +5087,6 @@ fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> Core
         ),
         params![booking, hold],
     )?;
-    let own_tags: bool = tx.query_row(
-        "SELECT h.tags_ms > 0 AND b.tags_ms = 0 FROM transactions h, transactions b
-          WHERE h.id = ?1 AND b.id = ?2",
-        params![hold, booking],
-        |r| r.get(0),
-    )?;
-    if own_tags {
-        crate::tags::hand_over_tags(tx, hold, booking)?;
-    }
     // an adopted import may be split: no category of its own next to the parts (#1662)
     crate::planning::enforce_split_rules_for(tx, booking)?;
     Ok(())
