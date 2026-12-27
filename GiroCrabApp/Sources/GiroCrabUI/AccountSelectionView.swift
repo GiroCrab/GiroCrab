@@ -11,6 +11,7 @@ final class AccountSelectionDraft {
     var error: String?
     /// What was on when the list was loaded.
     private var original: Set<String> = []
+    private var snapshot: ConnectionAccountSelectionSnapshot?
 
     var hasChanges: Bool { loaded && enabled != original }
 
@@ -24,8 +25,9 @@ final class AccountSelectionDraft {
 
     func load(model: AppModel, connectionId: Int64) async {
         guard !loaded else { return }
-        if let rows = try? await model.vaultOffMain({ try $0.connectionAccountChoices(connectionId: connectionId) }) {
-            adopt(rows)
+        if let snapshot = try? await model.vaultOffMain({ try $0.connectionAccountSelectionSnapshot(connectionId: connectionId) }) {
+            self.snapshot = snapshot
+            adopt(snapshot.choices)
         } else {
             loaded = true
         }
@@ -37,7 +39,10 @@ final class AccountSelectionDraft {
         // accounts switched off by this save are archived, and archived accounts are hidden (#720)
         let switchedOff = AccountSelectionList.switchesAnythingOff(choices, enabled: enabled)
         do {
-            _ = try await model.requireVaultOffMain { try $0.setConnectionAccountChoices(connectionId: connectionId, enabledRefs: refs) }
+            guard let snapshot else { return false }
+            _ = try await model.requireVaultOffMain {
+                try $0.setConnectionAccountChoicesFromSnapshot(connectionId: connectionId, snapshot: snapshot, enabledRefs: refs)
+            }
             if switchedOff { model.showArchivedAccounts = false }
             original = enabled
             error = nil

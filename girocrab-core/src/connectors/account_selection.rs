@@ -19,6 +19,21 @@ pub struct ConnectionAccountChoice {
     pub pending: bool,
     pub existing_connection: String,
 }
+
+/// Choices displayed by a draft and, for DAB, the login generation that owns them.
+#[derive(Clone, Debug, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectionAccountSelectionSnapshot {
+    pub choices: Vec<ConnectionAccountChoice>,
+    pub dab_incarnation: Option<i64>,
+}
+
+fn dab_selection_incarnation(db: &Connection, connection_id: i64) -> CoreResult<Option<i64>> {
+    Ok(db.query_row(
+        "SELECT created_ms FROM bank_connections WHERE id=?1 AND connector='dab' AND deleted_ms IS NULL",
+        [connection_id], |r| r.get(0),
+    ).optional()?)
+}
 pub(crate) fn key(db: &Connection, id: i64) -> CoreResult<String> {
     Ok(format!(
         "account_selection:{}",
@@ -521,10 +536,43 @@ impl Vault {
         let db = self.db()?;
         choices_on(&db, connection_id)
     }
+    pub fn connection_account_selection_snapshot(
+        &self,
+        connection_id: i64,
+    ) -> CoreResult<ConnectionAccountSelectionSnapshot> {
+        let db = self.db()?;
+        Ok(ConnectionAccountSelectionSnapshot {
+            choices: choices_on(&db, connection_id)?,
+            dab_incarnation: dab_selection_incarnation(&db, connection_id)?,
+        })
+    }
+
+    /// Save a UI draft only if the DAB access and the displayed inventory still
+    /// match. A new product must not be switched off by omission from an old draft.
+    pub fn set_connection_account_choices_from_snapshot(
+        self: Arc<Self>,
+        connection_id: i64,
+        snapshot: ConnectionAccountSelectionSnapshot,
+        enabled_refs: Vec<String>,
+    ) -> CoreResult<()> {
+        self.set_connection_account_choices_inner(connection_id, enabled_refs, Some(snapshot))
+    }
+
     pub fn set_connection_account_choices(
         self: Arc<Self>,
         connection_id: i64,
         enabled_refs: Vec<String>,
+    ) -> CoreResult<()> {
+        self.set_connection_account_choices_inner(connection_id, enabled_refs, None)
+    }
+}
+
+impl Vault {
+    fn set_connection_account_choices_inner(
+        self: Arc<Self>,
+        connection_id: i64,
+        enabled_refs: Vec<String>,
+        snapshot: Option<ConnectionAccountSelectionSnapshot>,
     ) -> CoreResult<()> {
         // The lock precedes both vault and cache locks. A fresh DAB capture
         // cannot commit between removing and replaying an older capture.
@@ -546,6 +594,22 @@ impl Vault {
                 return Err(super::dab::invalid());
             }
             let mut rows = choices_on(&tx, connection_id)?;
+            if let Some(snapshot) = snapshot {
+                let current = dab_selection_incarnation(&tx, connection_id)?;
+                if (current.is_some() || snapshot.dab_incarnation.is_some())
+                    && (current != snapshot.dab_incarnation
+                        || rows.iter().map(|c| &c.account_ref).collect::<HashSet<_>>()
+                            != snapshot
+                                .choices
+                                .iter()
+                                .map(|c| &c.account_ref)
+                                .collect::<HashSet<_>>())
+                {
+                    return Err(CoreError::invalid(crate::i18n::tr(
+                        "DAB: Die Kontenauswahl hat sich geändert. Bitte schließen und erneut öffnen.",
+                    )));
+                }
+            }
             if enabled_refs
                 .iter()
                 .any(|r| !rows.iter().any(|c| &c.account_ref == r))
@@ -648,6 +712,10 @@ impl Vault {
         self.checkpoint()?;
         Ok(())
     }
+}
+
+#[uniffi::export]
+impl Vault {
     /// Demo only (`--demo-sheet account-selection`, screenshots): a second login of the
     /// demo bank that also reaches the shared joint account. Returns its connection id.
     pub fn seed_demo_account_selection(&self) -> CoreResult<i64> {

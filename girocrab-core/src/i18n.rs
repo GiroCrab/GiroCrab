@@ -3017,6 +3017,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Ein aktives DAB-Konto mit derselben Kontonummer und Währung ist bereits vorhanden." => {
             "An active DAB account with the same account number and currency already exists."
         }
+        "DAB: Die Kontenauswahl hat sich geändert. Bitte schließen und erneut öffnen." => {
+            "DAB: The account selection has changed. Close it and open it again."
+        }
         "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben." => {
             "This label is already used for this bank. Please enter a different label."
         }
