@@ -112,14 +112,12 @@ fn stored_rows(
 /// any further booking of the same direction, gets `<reference>` + [`REVERSAL_IN`]
 /// or [`REVERSAL_OUT`], numbered from the second one on (`...in1`, `...in2`, ...).
 /// Stored rows keep their id, whatever the order or window of a later fetch.
-/// `since`: account (external ref) → first day the fetch asked for, where known;
-/// `relisted_before`: [`FetchResult::relisted_before`].
+/// `since`: account (external ref) → first day the fetch asked for, where known.
 pub(super) fn separate_reversals(
     tx: &Connection,
     kind: ConnectorKind,
     connection_id: i64,
     since: &HashMap<String, String>,
-    relisted_before: &HashMap<String, String>,
     transactions: &mut [RemoteTransaction],
 ) -> CoreResult<()> {
     let mut stored = tx.prepare_cached(
@@ -194,8 +192,7 @@ pub(super) fn separate_reversals(
     // The connector asks the bank for a listing that shows both (`let_the_bank_count`), so this is
     // left for a bank that gave none and for rows older than it shows: from a week apart it counts
     // as another one. Only for a reference known to name several bookings: a single one keeps its
-    // row, whatever date the bank moves it to. And not for a booking listed again from before the
-    // ordinary start: that listing was to count, not to find new ones.
+    // row, whatever date the bank moves it to.
     // Limits then: the later of two equal refunds is taken for the first when they are less than
     // a week apart, when the first is the only stored row (purchase never fetched) or when its
     // bank date is not known. A correction by a week or more across the start adds a row.
@@ -203,9 +200,6 @@ pub(super) fn separate_reversals(
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)
             && before_start(r, t)
-            && relisted_before
-                .get(&t.account_ref)
-                .is_none_or(|start| t.booking_date >= *start)
             && days_apart(r.bank_date.as_deref(), &t.booking_date).is_some_and(|days| days >= 7)
     };
     // Then the slots of the same amount and currency, before a booking without a currency
@@ -223,7 +217,8 @@ pub(super) fn separate_reversals(
             continue;
         }
         let key = (t.account_ref.clone(), t.external_id.clone());
-        // a row that needs no corrected date goes first, then the oldest
+        // a row that needs no corrected date goes first (after a second listing `since` lies before
+        // rows it did not ask about), then the oldest
         let row = by_base[&key]
             .iter()
             .filter(|r| {
@@ -232,7 +227,10 @@ pub(super) fn separate_reversals(
                     && !another(r, t)
                     && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
             })
-            .min_by_key(|r| before_start(r, t));
+            .min_by_key(|r| {
+                let another_day = r.bank_date.as_ref() != Some(&t.booking_date);
+                (before_start(r, t), another_day)
+            });
         if let Some(row) = row {
             t.external_id = row.id.clone();
             taken.insert((t.account_ref.clone(), row.id.clone()));
@@ -329,7 +327,8 @@ pub(super) fn remember_bank_dates(
 }
 
 /// The bookings a listing is compared with ([`ConnectContext::stored_bookings`]), as far back as
-/// banks show them without an approval. Soft-deleted ones too: the bank still lists them.
+/// banks show them without an approval, oldest first. Soft-deleted ones too: the bank still lists
+/// them. The bank's day counts; the stored one, which has the index, can be older (a year at most).
 pub(super) fn stored_bookings(
     db: &Connection,
     kind: ConnectorKind,
@@ -344,10 +343,11 @@ pub(super) fn stored_bookings(
     let mut q = db.prepare(
         "SELECT a.external_ref, t.external_id, t.amount_cents, t.currency,
                 CASE WHEN t.date_ms > 0 THEN date(t.date_ms / 1000, 'unixepoch')
-                     ELSE t.booking_date END
+                     ELSE t.booking_date END AS bank_day
            FROM transactions t JOIN accounts a ON a.id = t.account_id
-          WHERE a.connection_id = ?1 AND t.booking_date >= ?2
-            AND t.external_id NOT LIKE 'pending-%'",
+          WHERE a.connection_id = ?1 AND t.booking_date >= date(?2, '-1 year')
+            AND bank_day >= ?2 AND t.external_id NOT LIKE 'pending-%'
+          ORDER BY bank_day",
     )?;
     let rows = q.query_map(params![connection_id, crate::dates::iso(oldest)], |r| {
         let id: String = r.get(1)?;

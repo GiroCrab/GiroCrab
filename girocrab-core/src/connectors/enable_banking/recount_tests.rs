@@ -26,10 +26,12 @@ enum Second {
     Shorter,
     /// Without the newest booking.
     Lacking,
+    /// Complete, and the pending bookings were posted since the first listing.
+    Posted,
 }
 
 struct Bank {
-    /// (account, day, reference, cents)
+    /// (account, day, reference, cents); `#text`: no reference but this text, `~…`: pending
     bookings: Vec<(&'static str, i64, String, i64)>,
     second: Second,
     /// The limit of the day is reached at the second account.
@@ -74,6 +76,11 @@ impl Bank {
             (Second::Shorter, Some(first)) => first,
             _ => from.to_string(),
         };
+        if second == Second::Posted {
+            for b in &mut self.bookings {
+                b.2 = b.2.replace('~', "");
+            }
+        }
         let mut listed: Vec<_> = self
             .bookings
             .iter()
@@ -85,7 +92,10 @@ impl Bank {
         }
         let entry = |b: &&(&str, i64, String, i64)| {
             json!({
-                "entry_reference": b.2, "booking_date": day(b.1), "status": "BOOK",
+                "entry_reference": if b.2.starts_with('#') { "" } else { &b.2 },
+                "remittance_information": [if b.2.starts_with('#') { &b.2 } else { "" }],
+                "booking_date": day(b.1),
+                "status": if b.2.starts_with('~') { "PDNG" } else { "BOOK" },
                 "credit_debit_indicator": if b.3 < 0 { "DBIT" } else { "CRDT" },
                 "transaction_amount": { "amount": (b.3.abs() / 100).to_string(), "currency": "EUR" },
             })
@@ -195,6 +205,13 @@ impl Device {
         rows.map(Result::unwrap).collect()
     }
 
+    /// How many bookings of any reference are stored and not deleted.
+    fn rows(&self) -> i64 {
+        let sql = "SELECT count(*) FROM transactions WHERE deleted_ms IS NULL";
+        let db = self.vault.db().unwrap();
+        db.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
     /// The same as the bank has them.
     fn at_the_bank(&self) -> Vec<(String, i64)> {
         let bank = self.bank.lock().unwrap();
@@ -258,7 +275,8 @@ async fn an_equal_refund_on_the_day_of_a_stored_one_is_counted() {
 }
 
 /// The second listing also shows a purchase whose date the bank corrected long ago, unseen because
-/// no listing reached back to it: still one purchase.
+/// no listing reached back to it: still one purchase. It was not asked about, so it keeps the day
+/// it was last fetched with.
 #[tokio::test]
 async fn an_old_correction_seen_only_in_the_second_listing_adds_no_booking() {
     let mut d = Device::new();
@@ -268,7 +286,90 @@ async fn an_old_correction_seen_only_in_the_second_listing_adds_no_booking() {
     d.next_start(42).await;
     d.redate(3, 28);
     d.book(45, "R", REFUND);
-    d.settles("purchase").await;
+    for requests in [2, 1, 1] {
+        assert_eq!(d.sync().await, requests);
+        assert_eq!(amounts(&d.stored()), amounts(&d.at_the_bank()));
+    }
+}
+
+/// The second listing also shows what nobody asked about: bookings without a reference whose text
+/// or date the bank changed after they were fetched, and one that was never fetched.
+#[tokio::test]
+async fn the_second_listing_adds_only_the_equal_bookings() {
+    let mut d = Device::new();
+    d.book(2, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    for n in 6..16 {
+        d.book(n, &format!("#Laden {n}"), -100 * n);
+    }
+    d.next_start(30).await;
+    let before = d.rows();
+    for b in &mut d.bank.lock().unwrap().bookings {
+        match b.2.as_str() {
+            "#Laden 6" | "#Laden 7" | "#Laden 8" => b.2.push_str(" berichtigt"),
+            text if text.starts_with('#') => b.1 += 1,
+            _ => {}
+        }
+    }
+    d.book(4, "nie abgerufen", -1_000);
+    d.book(41, "R", REFUND);
+    d.settles("one refund").await;
+    assert_eq!(d.rows(), before + 1);
+}
+
+/// A pending booking is posted between the two listings: stored as in the first, then posted.
+#[tokio::test]
+async fn the_first_listing_stays_as_it_is() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    d.next_start(8).await;
+    d.book(8, "R", REFUND);
+    d.book(18, "~N", -700);
+    d.bank.lock().unwrap().second = Second::Posted;
+    for (requests, pending) in [(2, 1), (1, 0)] {
+        assert_eq!(d.sync().await, requests);
+        let sql = "SELECT count(*) FROM transactions
+                    WHERE deleted_ms IS NULL AND external_id LIKE 'pending-%'";
+        let held: i64 = d
+            .vault
+            .db()
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((held, d.rows()), (pending, 5));
+    }
+}
+
+/// Two purchases, the later one with a corrected date, while a refund is asked about: each keeps
+/// its row, although only the later one is listed.
+#[tokio::test]
+async fn a_booking_not_asked_about_keeps_its_row() {
+    let mut d = Device::new();
+    d.book(5, "R", PURCHASE);
+    d.book(6, "R", REFUND);
+    d.book(11, "R", PURCHASE);
+    d.next_start(4).await;
+    d.redate(11, 12);
+    d.next_start(8).await;
+    d.book(12, "R", REFUND);
+    d.settles("refund").await;
+}
+
+/// A refund stored long ago whose date the bank moved into the period: its new day counts.
+#[tokio::test]
+async fn a_booking_stored_long_ago_is_not_asked_about_again() {
+    let mut d = Device::new();
+    d.book(0, "S", -500);
+    d.book(1, "R", REFUND);
+    d.book(40, "R", REFUND);
+    d.next_start(70).await;
+    d.redate(1, 78);
+    d.settles("moved").await;
+    let sql = "UPDATE transactions SET booking_date = ?1 WHERE booking_date = ?2";
+    let aged = d.vault.db().unwrap().execute(sql, [day(-5), day(1)]);
+    assert_eq!(aged.unwrap(), 1);
+    assert_eq!(d.sync().await, 1);
 }
 
 /// Several things of one price under one reference, given back one by one.
@@ -355,6 +456,30 @@ async fn the_second_listing_takes_no_request_from_another_account() {
     d.bank.lock().unwrap().refuses_second_account = true;
     d.sync().await;
     assert_eq!(asked(&d), ["giro", "zweit"]);
+}
+
+/// Once the bank refuses a second listing with its limit, no other account is asked about.
+#[tokio::test]
+async fn a_refused_second_listing_is_the_last_request() {
+    for (status, code, requests) in [
+        ("429 Too Many Requests", RATE_LIMIT, 3),
+        ("500 Internal Server Error", "", 4),
+    ] {
+        let mut d = Device::new();
+        let both = |d: &Device, day, reference: &str, cents| {
+            for account in ["giro", "zweit"] {
+                let booking = (account, day, reference.to_string(), cents);
+                d.bank.lock().unwrap().bookings.push(booking);
+            }
+        };
+        both(&d, 5, "R", REFUND);
+        both(&d, 18, "S", -500);
+        d.sync().await;
+        both(&d, 8, "R", REFUND);
+        d.bank.lock().unwrap().second = Second::Fails(status, code);
+        d.sync().await;
+        assert_eq!(d.bank.lock().unwrap().asked.len(), requests, "{code}");
+    }
 }
 
 /// A chosen shorter period that is still to be fetched: the bookings from before it that the bank

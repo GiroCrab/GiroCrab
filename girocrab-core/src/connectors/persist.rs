@@ -1621,7 +1621,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 kind,
                 connection_id,
                 &data.bookings_since,
-                &data.relisted_before,
                 &mut data.transactions,
             )?;
         }
