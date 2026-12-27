@@ -1633,6 +1633,13 @@ class AppViewModel(
             ++templateGeneration
             ++collectionExportGeneration
             pendingCollectionExport = null
+            // A staged prompt or picked backup belongs to the vault being closed: after unlocking
+            // another vault it must never be confirmed into that fresh session (GCI-FD-2).
+            pendingLegacyRah10Restore?.first?.delete()
+            pendingLegacyRah10Restore = null
+            pendingRestoreFile?.delete()
+            pendingRestoreFile = null
+            _backup.update { it.copy(busy = false, legacyRah10Prompt = null, restoreFileName = null) }
             closeOwnVault()
             ownSnapshot = null
             cancelOfflineAccountCreation()
@@ -2355,7 +2362,7 @@ class AppViewModel(
         val pending = pendingLegacyRah10Restore ?: return null
         pendingLegacyRah10Restore = null
         _backup.update { it.copy(legacyRah10Prompt = null) }
-        return performBackupRestore(pending.first, pending.second, confirm)
+        return viewModelScope.launch { performBackupRestore(pending.first, pending.second, confirm) }
     }
 
     /** Dismissed without a choice: the vault is left untouched. */
@@ -2368,11 +2375,11 @@ class AppViewModel(
         finishBackup()
     }
 
-    private fun performBackupRestore(staged: File, password: String, confirmLegacyRah10: Boolean): Job =
-        runBackup("Sicherung ließ sich nicht einspielen") {
+    private suspend fun performBackupRestore(staged: File, password: String, confirmLegacyRah10: Boolean): String? =
+        performBackup("Sicherung ließ sich nicht einspielen") {
             val vault = ownVault
             try {
-                if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
+                if (vault == null) return@performBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
                 val result = try {
                     writeLock.withLock {
                         withContext(ioDispatcher) {
@@ -2949,6 +2956,11 @@ class AppViewModel(
     }
 
     private fun runBackup(failure: String, work: suspend () -> String?): Job = viewModelScope.launch {
+        performBackup(failure, work)
+    }
+
+    /** Runs backup work in the caller's coroutine so joining the caller's Job sees the result. */
+    private suspend fun performBackup(failure: String, work: suspend () -> String?): String? {
         var problem: String? = null
         try {
             problem = work()
@@ -2959,6 +2971,7 @@ class AppViewModel(
         } finally {
             finishBackup(problem)
         }
+        return problem
     }
 
     private fun restoreDisplayName(app: Context, uri: Uri): String {

@@ -65,6 +65,7 @@ class AppViewModelHandleTest {
             password: String,
             confirmLegacyRah10: Boolean,
         ): String {
+            if ("restoreBackup" in failOn) throw IllegalStateException("restore_backup: kein Speicherplatz")
             lastLegacyRah10Confirm = confirmLegacyRah10
             return legacyRah10Notice
         }

@@ -59,7 +59,8 @@ QtObject {
         busy = true
         AppModel.coreAsync("legacy_rah10_confirmation_message", { backup_path: path, password: password }, prompt => {
             if (prompt && prompt.length > 0) {
-                busy = false
+                // Keep busy until resolveLegacyRah10Pending or cancelLegacyRah10Pending:
+                // clearing it here would let another restore race this staged decision.
                 legacyRah10Pending = { path: path, password: password, prompt: prompt, done: done }
             } else {
                 performRestore(path, password, false, done)
@@ -83,6 +84,7 @@ QtObject {
         const p = legacyRah10Pending
         if (!p) return
         legacyRah10Pending = null
+        busy = false
         if (p.done) p.done(false, "")
     }
 

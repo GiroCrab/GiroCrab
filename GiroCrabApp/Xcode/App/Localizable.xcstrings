@@ -1,39 +1,6 @@
 {
   "sourceLanguage" : "de",
   "strings" : {
-    "Gerätegebundene RAH-10-Schlüssel übernehmen?" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adopt device-bound RAH-10 keys?"
-          }
-        }
-      }
-    },
-    "Ohne Schlüssel wiederherstellen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Restore Without Keys"
-          }
-        }
-      }
-    },
-    "Schlüssel übernehmen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Adopt Keys"
-          }
-        }
-      }
-    },
     " " : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21551,6 +21518,17 @@
         }
       }
     },
+    "Gerätegebundene RAH-10-Schlüssel übernehmen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adopt device-bound RAH-10 keys?"
+          }
+        }
+      }
+    },
     "Gerätename aus BestSign" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34756,6 +34734,17 @@
         }
       }
     },
+    "Ohne Schlüssel wiederherstellen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Without Keys"
+          }
+        }
+      }
+    },
     "Ohne Tag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38175,6 +38164,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choose a key and authorize account access at your bank."
+          }
+        }
+      }
+    },
+    "Schlüssel übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adopt Keys"
           }
         }
       }

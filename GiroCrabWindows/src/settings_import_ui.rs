@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use girocrab_core::export::{BookingCsvRequest, Camt053Request};
+#[cfg(windows)]
 use girocrab_core::i18n::tr;
 use girocrab_core::importers::moneymoney_db::{
     MoneyMoneyDbImportOptions, MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
@@ -227,6 +228,33 @@ fn save_file(title: &str, name: &str) -> Option<PathBuf> {
 #[cfg(not(windows))]
 fn save_file(_title: &str, name: &str) -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_EXPORT_DIR").map(|d| PathBuf::from(d).join(name))
+}
+
+/// Asks whether to adopt device-bound RAH-10 keys from a legacy backup (GCI-FD-2).
+/// Only `Yes` confirms adoption; `No`, `Cancel` and any other result abort the restore
+/// rather than silently replacing the vault with default-deny.
+#[cfg(windows)]
+fn confirm_legacy_rah10(prompt: &str) -> Result<bool, String> {
+    match rfd::MessageDialog::new()
+        .set_title(tr("Gerätegebundene RAH-10-Schlüssel übernehmen?"))
+        .set_description(prompt)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+    {
+        rfd::MessageDialogResult::Yes => Ok(true),
+        rfd::MessageDialogResult::No
+        | rfd::MessageDialogResult::Ok
+        | rfd::MessageDialogResult::Cancel
+        | rfd::MessageDialogResult::Custom(_) => Err("Wiederherstellung abgebrochen.".to_string()),
+    }
+}
+
+/// Off Windows (e.g. CI compiling the bin tests on ubuntu-latest) there is no native dialog:
+/// keep default-deny and let the restore proceed.
+#[cfg(not(windows))]
+fn confirm_legacy_rah10(_prompt: &str) -> Result<bool, String> {
+    Ok(false)
 }
 
 fn read_bytes(path: &PathBuf) -> Result<Vec<u8>, String> {
@@ -1082,13 +1110,7 @@ fn wire_backup(win: &MainWindow) {
                 let confirm = if prompt.is_empty() {
                     false
                 } else {
-                    rfd::MessageDialog::new()
-                        .set_title(tr("Gerätegebundene RAH-10-Schlüssel übernehmen?"))
-                        .set_description(&prompt)
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .show()
-                        == rfd::MessageDialogResult::Yes
+                    confirm_legacy_rah10(&prompt)?
                 };
                 let notice = v
                     .restore_backup_with_legacy_rah10_confirmation(

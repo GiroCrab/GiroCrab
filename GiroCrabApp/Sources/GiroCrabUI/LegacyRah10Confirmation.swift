@@ -44,6 +44,7 @@ struct LegacyRah10ConfirmationModifier: ViewModifier {
             } message: {
                 Text(pending?.prompt ?? "")
             }
+            .onDisappear { cancel() }
     }
 
     private func decide(_ confirm: Bool) {

@@ -6,6 +6,8 @@ import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 
@@ -244,7 +246,11 @@ class VaultImporter(
                     confirmLegacyRah10(prompt) { accepted -> decision.complete(accepted) }
                 }
                 try {
-                    decision.get()
+                    decision.get(2, TimeUnit.MINUTES)
+                } catch (e: TimeoutException) {
+                    // Rotation/recreation loses the Compose decision state; never leave the
+                    // static `running` busy flag set forever.
+                    throw ImportFailed("Import abgebrochen: RAH-10-Bestätigung nicht erhalten.")
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw ImportFailed("Import abgebrochen.")
