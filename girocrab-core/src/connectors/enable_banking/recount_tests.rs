@@ -336,6 +336,20 @@ async fn nothing_is_added_from_before_the_first_booking_fetched() {
     }
 }
 
+#[test]
+fn the_same_amount_in_another_currency_is_another_booking() {
+    let euro = RemoteTransaction {
+        external_id: "R".into(),
+        amount_cents: 5_000,
+        currency: "EUR".into(),
+        ..Default::default()
+    };
+    let mut other = euro.clone();
+    assert!(equal_bookings(&euro, &other));
+    other.currency = "CHF".into();
+    assert!(!equal_bookings(&euro, &other));
+}
+
 /// A refund of more than 90 days ago is not asked about: the bank would not show it.
 #[tokio::test]
 async fn a_refund_older_than_the_bank_shows_is_not_asked_about() {

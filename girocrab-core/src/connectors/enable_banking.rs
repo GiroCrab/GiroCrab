@@ -1200,8 +1200,8 @@ impl EnableBankingConnector {
     /// The first listing stays as it is. Only the bookings equal to the stored one are added
     /// from before its start: the others there were not asked about, and one without a bank
     /// reference would be stored twice if the bank changed its text or date since. Nothing is added
-    /// from before the first booking ever fetched: the user chose that start, or an import holds
-    /// the older ones. Without a usable answer nothing is added at all, and `separate_reversals`
+    /// from before the oldest fetched booking of these days: the user chose that start, or an
+    /// import holds the older ones. Without a usable answer nothing is added at all, and `separate_reversals`
     /// decides by the days between the two. Cards are listed from 180 days back and need no
     /// second look.
     async fn let_the_bank_count(&self, ctx: &ConnectContext, out: &mut FetchResult) {
