@@ -815,8 +815,8 @@ impl Vault {
     fn store_setup(conn: &Connection, id: i64, s: &LoanSetup, editor: bool) -> CoreResult<()> {
         let now = crate::dates::now_ms();
         conn.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?2 WHERE id = ?3",
-            params![s.name, now, id],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+            params![s.name, id],
         )?;
         // an original amount the user entered or cleared in the editor syncs like
         // the name (#2164); the same amount is no edit. Otherwise the anchor

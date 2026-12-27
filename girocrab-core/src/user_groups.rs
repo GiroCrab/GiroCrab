@@ -1569,8 +1569,8 @@ impl Vault {
             return Err(CoreError::invalid(tr("Kein Symbol angegeben")));
         }
         let n = self.db()?.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
-            params![account_id, symbol, now_ms()],
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
+            params![account_id, symbol],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1597,11 +1597,10 @@ impl Vault {
             });
         };
         db.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
             params![
                 account_id,
-                crate::models::AccountKind::from_str(&kind).sf_symbol(),
-                now_ms()
+                crate::models::AccountKind::from_str(&kind).sf_symbol()
             ],
         )?;
         Ok(())
@@ -1635,8 +1634,8 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let hex = valid_color(color_hex)?;
         let n = self.db()?.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1",
-            params![account_id, hex, now_ms()],
+            "UPDATE accounts SET color_hex = ?2, color_ms = next_version_stamp(color_ms) WHERE id = ?1",
+            params![account_id, hex],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
