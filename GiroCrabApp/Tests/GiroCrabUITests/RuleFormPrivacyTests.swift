@@ -83,6 +83,15 @@ final class RuleFormPrivacyTests: XCTestCase {
         }
     }
 
+    /// "Beträge" alone hides a search expression, which can name amounts, but not keywords.
+    func test_amounts_only_hides_a_search_expression_but_not_keywords() async throws {
+        UserDefaults.standard.set(PrivacyMode.Scope.amounts.rawValue, forKey: PrivacyMode.scopeKey)
+        for (kind, pattern, isHidden) in [(MatchKind.expression, "amount=-1234.56", true), (.keyword, "Mustermann", false)] {
+            let view = try await form(name: "Miete Erika", pattern: pattern, kind: kind, privacy: true)
+            XCTAssertEqual(hidden(try XCTUnwrap(field(pattern, in: view))), isHidden, pattern)
+        }
+    }
+
     /// The message about an invalid expression quotes the pattern.
     func test_error_does_not_show_the_pattern_in_privacy_mode() async throws {
         func picture(_ pattern: String, privacy: Bool) async throws -> Data {

@@ -137,6 +137,7 @@ struct RuleEditorView: View {
                     TextField("Regeln filtern (z. B. deu*b) …", text: $searchText)
                         .textFieldStyle(.plain)
                         .appFont(.callout)
+                        .sensitive()
                     if !searchText.isEmpty {
                         Button {
                             searchText = ""
@@ -417,6 +418,9 @@ struct RuleForm: View {
     @State private var maxText = ""
     @State private var direction = 0
 
+    /// Only a search expression can name amounts (`amount<-500`).
+    private var patternPrivacy: ReportRedaction { rule.matchKind == .expression ? [.personal, .amounts] : .personal }
+
     var body: some View {
         let preview = model.preview(rule)
         VStack(spacing: 0) {
@@ -478,7 +482,7 @@ struct RuleForm: View {
                         .appFont(.body, design: .monospaced)
                         .autocorrectionDisabled()
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .sensitive()
+                        .sensitive(patternPrivacy)
                 } header: {
                     Text("Muster").appSectionHeader()
                 } footer: {
@@ -513,8 +517,12 @@ struct RuleForm: View {
                 } header: { Text("Betrag").appSectionHeader() }
                 Section {
                     if let err = preview.error {
-                        Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-                            .sensitive() // quotes the pattern
+                        Label {
+                            Text(err).sensitive(patternPrivacy) // quotes the pattern
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        }
+                        .foregroundStyle(Theme.warning)
                     } else {
                         Text("\(preview.matches.count >= 200 ? "200+" : String(preview.matches.count)) passende Buchungen")
                             .appFont(.headline)
