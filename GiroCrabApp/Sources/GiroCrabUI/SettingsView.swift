@@ -447,7 +447,7 @@ struct BankConnectionsSettings: View {
                             monogramTile
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(c.displayName).fontWeight(.medium).sensitive()
+                            Text(c.displayName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
                             #if os(iOS)
