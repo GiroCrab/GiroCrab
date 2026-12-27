@@ -38944,6 +38944,17 @@
         }
       }
     },
+    "Status unklar, bitte bei der Bank prüfen (fällig am %@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status unclear, please check with the bank (due on %@)"
+          }
+        }
+      }
+    },
     "Status, Buchungsart, Betrag, Tags, Konten und Zeitraum gelten auch für die Summen in der Seitenleiste" : {
       "extractionState" : "manual",
       "localizations" : {

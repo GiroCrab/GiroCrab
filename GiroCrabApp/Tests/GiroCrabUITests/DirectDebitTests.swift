@@ -146,6 +146,34 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.collectionFiles.map(\.mandateIds), [[model.collectionLines[i].mandate.id]])
     }
 
+    /// The core sets `unclearDue` when a submission ends without a clear answer (`direct_debit_unclear.rs`).
+    func testAMandateWithAnUnclearCollectionStartsUntickedAndSaysWhy() async throws {
+        await model.reloadMandates()
+        let i = try XCTUnwrap(model.mandates.firstIndex { $0.reference == "M-2025-014" })
+        model.mandates[i].unclearDue = day(5)
+        model.openCollection()
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-020"])
+        let line = try XCTUnwrap(model.collectionLines.first { $0.mandate.reference == "M-2025-014" })
+        XCTAssertEqual(line.mandate.openCollectionHint,
+                       String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(day(5))))"))
+        // still the user's choice
+        let l = try XCTUnwrap(model.collectionLines.firstIndex { $0.id == line.id })
+        model.collectionLines[l].included = true
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-014", "M-2025-020"])
+    }
+
+    func testTheHintNamesTheUnclearCollectionBeforeAnAcceptedOne() async throws {
+        await model.reloadMandates()
+        var mandate = try XCTUnwrap(model.mandates.first { $0.reference == "M-2025-014" })
+        (mandate.lastCollected, mandate.unclearDue) = (day(-1), nil)
+        XCTAssertNil(mandate.openCollectionHint, "past and settled")
+        mandate.lastCollected = day(3)
+        XCTAssertEqual(mandate.openCollectionHint, String(localized: "bereits eingereicht, fällig am \(DateText.medium(day(3)))"))
+        mandate.unclearDue = day(5)
+        XCTAssertEqual(mandate.openCollectionHint,
+                       String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(day(5))))"))
+    }
+
     /// The collection arrives in the vault without the app's own actions, as from an iCloud merge.
     func testACollectionFromAnotherDeviceStartsUntickedOnTheOpenPage() async throws {
         model.sidebarSelection = .directDebits
