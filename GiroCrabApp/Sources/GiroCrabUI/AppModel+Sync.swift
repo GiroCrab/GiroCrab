@@ -626,8 +626,10 @@ extension AppModel {
     /// again after the logins still waiting, or right away when the run is over.
     func retryInSyncRun(_ id: Int64) {
         guard var run = syncRun, let c = connections.first(where: { $0.id == id }) else { return }
-        let idle = run.isFinished && syncingConnectionID == nil
+        let over = run.isFinished
+        let idle = over && syncingConnectionID == nil
         guard run.retry(id) else { return }
+        if over { syncQueue = [] }  // a login asked for outside the run (waitsForBankDialog)
         syncRun = run
         syncRunActions[id] = nil
         syncRunBrowserImports[id] = nil
@@ -749,11 +751,15 @@ extension AppModel {
 
     /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), or the
     /// bank dialog of a login given up still closes. `connection` is fetched after it; a PIN typed
-    /// for it is not kept, but asked for again. Outside a run only the last one asked for waits: a
-    /// login with a flow of its own (browser window) does not go on with the queue.
+    /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
+    /// last asked for: the browser window of a login outside the run does not go on with the queue.
     private func waitsForBankDialog(_ connection: BankConnection) -> Bool {
         guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
-        syncQueue = syncRunActive ? syncQueue + [connection] : [connection]
+        if !syncRunActive {
+            syncQueue = [connection]
+        } else if syncRun?.contains(connection.id) == true, !syncQueue.contains(where: { $0.id == connection.id }) {
+            syncQueue.insert(connection, at: 0)
+        }
         return true
     }
 

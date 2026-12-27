@@ -261,6 +261,29 @@ final class FinishedSyncWindowTests: XCTestCase {
         try await waitUntil("scheduled fetch over") { model.syncingConnectionID == nil }
     }
 
+    /// "Jetzt abrufen" in the settings next to the window: a retry there takes its place, and a run
+    /// waiting to go on does not take it in. Its browser window would leave the retry waiting for good.
+    func testARetryDoesNotWaitBehindALoginAskedForOutsideTheRun() async throws {
+        let portal = try addPortalLogins()[0]
+        model.syncRun = finishedRun()
+        let session = startScheduledFetch()
+        model.requestFullSync(portal)
+        XCTAssertEqual(model.syncQueue.map(\.id), [portal.id])
+        model.retryInSyncRun(failed.id)
+        model.requestFullSync(portal)
+        model.retryInSyncRun(skipped.id)
+        XCTAssertEqual(model.syncQueue.map(\.id), [failed.id, skipped.id])
+        // a login of the run whose turn it was goes back to the front, and only once
+        model.requestSync(model.syncQueue.removeFirst())
+        model.requestSync(failed)
+        XCTAssertEqual(model.syncQueue.map(\.id), [failed.id, skipped.id])
+
+        end(.error)
+        try await waitUntil("retry") { model.activeSession != nil && model.activeSession !== session }
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertEqual(model.syncRun?.status(of: failed.id), .running)
+    }
+
     /// The bank wants an approval, so the scheduled fetch gives up; until its dialog is closed nothing
     /// else starts: neither a retry nor an extra action, nor a fetch with the PIN typed before
     /// (the error alert of a single fetch offers that one).
