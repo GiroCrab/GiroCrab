@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::*;
+use crate::dates::{days_between, parse_iso};
 
 /// Appended to the reference of the second direction. The control character
 /// keeps the id apart from any reference a bank sends.
@@ -181,19 +182,24 @@ pub(super) fn separate_reversals(
         }
     }
     let by_amount = |t: &RemoteTransaction| keeps_bank_date(kind, t);
-    // A row the bank last dated before the first day asked for is not the booking listed now but
-    // another one of the same amount (#4051). Only for a reference known to name several
+    // Whether the bank last dated the row before the first day asked for: the booking listed now is
+    // that one with a corrected date, or another one of the same amount (#4051).
+    let before_start = |r: &StoredRow, t: &RemoteTransaction| {
+        since
+            .get(&t.account_ref)
+            .is_some_and(|s| r.bank_date.as_ref().is_some_and(|d| d < s) && t.booking_date >= *s)
+    };
+    // From a week apart it counts as another one. Only for a reference known to name several
     // bookings: a single one keeps its row, whatever date the bank moves it to.
-    // Limits: the later of two equal refunds is still taken for the first when that is the only
-    // stored row (purchase never fetched), when its bank date or the start is not known, and when
-    // the bank lists less than it was asked for. A correction across the start that no fetch saw
-    // in time adds a row.
+    // Limits: the later of two equal refunds is still taken for the first when they are less than
+    // a week apart and no fetch lists both, when the first is the only stored row (purchase never
+    // fetched), when its bank date or the start is not known, and when the bank lists less than it
+    // was asked for. A correction by a week or more across the start adds a row.
     let another = |r: &StoredRow, t: &RemoteTransaction| {
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)
-            && since.get(&t.account_ref).is_some_and(|s| {
-                r.bank_date.as_ref().is_some_and(|d| d < s) && t.booking_date >= *s
-            })
+            && before_start(r, t)
+            && days_apart(r.bank_date.as_deref(), &t.booking_date).is_some_and(|days| days >= 7)
     };
     // Then the slots of the same amount and currency, before a booking without a currency
     // may take one of them; the oldest booking takes the oldest row, so that a changed text or
@@ -210,12 +216,16 @@ pub(super) fn separate_reversals(
             continue;
         }
         let key = (t.account_ref.clone(), t.external_id.clone());
-        let row = by_base[&key].iter().find(|r| {
-            r.cents == t.amount_cents
-                && same_currency(&r.currency, &t.currency)
-                && !another(r, t)
-                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
-        });
+        // a row that needs no corrected date goes first, then the oldest
+        let row = by_base[&key]
+            .iter()
+            .filter(|r| {
+                r.cents == t.amount_cents
+                    && same_currency(&r.currency, &t.currency)
+                    && !another(r, t)
+                    && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+            })
+            .min_by_key(|r| before_start(r, t));
         if let Some(row) = row {
             t.external_id = row.id.clone();
             taken.insert((t.account_ref.clone(), row.id.clone()));
@@ -273,6 +283,11 @@ pub(super) fn separate_reversals(
         taken.insert((t.account_ref.clone(), chosen));
     }
     Ok(())
+}
+
+fn days_apart(from: Option<&str>, to: &str) -> Option<i64> {
+    let (from, to) = (from.and_then(parse_iso)?, parse_iso(to)?);
+    Some(days_between(from, to))
 }
 
 /// The bookings matched by amount: each has its own row and keeps the bank's date.

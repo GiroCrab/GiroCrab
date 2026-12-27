@@ -870,17 +870,17 @@ fn a_corrected_text_does_not_hand_its_row_to_a_new_refund() {
     assert_eq!(dated(&v), ["04-05 10000", "04-08 10000"]);
 }
 
-/// The limit: a refund whose date moves from before the start into the period cannot be told
-/// from another one. One more row, however often it is fetched.
+/// The limit: a refund whose date moves by a week or more from before the start into the period
+/// cannot be told from another one. One more row, however often it is fetched.
 #[test]
 fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
     let (v, conn, _dir) = setup();
     purchase(&v, conn);
     fetch_since(&v, conn, "2026-03-01", vec![on("03-30", 10_000)]);
-    let both = ["03-10 -60000", "03-30 10000", "04-02 10000"];
-    for start in ["2026-04-01", "2026-04-02", "2026-01-01", ""] {
+    let both = ["03-10 -60000", "03-30 10000", "04-06 10000"];
+    for start in ["2026-04-01", "2026-04-06", "2026-01-01", ""] {
         for _ in 0..3 {
-            fetch_since(&v, conn, start, vec![on("04-02", 10_000)]);
+            fetch_since(&v, conn, start, vec![on("04-06", 10_000)]);
             assert_eq!(dated(&v), both, "{start}");
         }
     }
@@ -888,8 +888,8 @@ fn a_refund_moved_across_the_start_adds_one_booking_at_most() {
     let old = "SELECT id FROM transactions WHERE booking_date = '2026-03-30'";
     let old = v.db().unwrap().query_row(old, [], |r| r.get(0)).unwrap();
     v.delete_bookings(vec![old]).unwrap();
-    fetch_since(&v, conn, "2026-01-01", vec![on("04-02", 10_000)]);
-    assert_eq!(dated(&v), ["03-10 -60000", "04-02 10000"]);
+    fetch_since(&v, conn, "2026-01-01", vec![on("04-06", 10_000)]);
+    assert_eq!(dated(&v), ["03-10 -60000", "04-06 10000"]);
 }
 
 /// A reference with one stored booking: a moved date is no second one. Two listed ones are: the
@@ -1001,6 +1001,37 @@ fn a_corrected_date_adds_no_booking_when_the_start_moves_past_the_old_one() {
         _ if today > 5 => redate(&mut bank[1], today),
         _ => {}
     });
+}
+
+/// Corrected by a few days when the old date is just before the start: no fetch saw the new date
+/// before. Fetched daily or every few days, and with the start moved on by an import.
+#[test]
+fn a_late_correction_across_the_start_adds_no_booking() {
+    for (i, by, age, every, ahead) in (0..2usize)
+        .flat_map(|i| [1, 3, 6].map(move |by| (i, by)))
+        .flat_map(|(i, by)| (10..15).map(move |age| (i, by, age)))
+        .flat_map(|(i, by, age)| {
+            [(1, 0), (3, 0), (1, 2)].map(move |(every, ahead)| (i, by, age, every, ahead))
+        })
+    {
+        let (v, conn, _dir) = setup();
+        let mut bank = vec![on("01-01", -60_000), on("01-03", 10_000)];
+        let born = [0, 2][i];
+        for today in (0..24).step_by(every) {
+            if today >= born + age {
+                redate(&mut bank[i], born + by);
+            }
+            // an import brought bookings that are newer than the last fetch
+            let start = day(today - 10 + if today >= born + age { ahead } else { 0 });
+            let until: Vec<_> = listed(&bank, &start)
+                .into_iter()
+                .filter(|b| b.booking_date <= day(today))
+                .collect();
+            fetch_since(&v, conn, &start, until);
+        }
+        let label = format!("{i} by {by} after {age}, every {every}, {ahead} ahead");
+        assert_eq!(amounts(&v), [-60_000, 10_000], "{label}");
+    }
 }
 
 /// The stored date is not the bank's (a file import, or a correction an older version did not
