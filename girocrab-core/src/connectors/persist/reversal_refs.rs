@@ -112,12 +112,14 @@ fn stored_rows(
 /// any further booking of the same direction, gets `<reference>` + [`REVERSAL_IN`]
 /// or [`REVERSAL_OUT`], numbered from the second one on (`...in1`, `...in2`, ...).
 /// Stored rows keep their id, whatever the order or window of a later fetch.
-/// `since`: account (external ref) → first day the fetch asked for, where known.
+/// `since`: account (external ref) → first day the fetch asked for, where known;
+/// `relisted_before`: [`FetchResult::relisted_before`].
 pub(super) fn separate_reversals(
     tx: &Connection,
     kind: ConnectorKind,
     connection_id: i64,
     since: &HashMap<String, String>,
+    relisted_before: &HashMap<String, String>,
     transactions: &mut [RemoteTransaction],
 ) -> CoreResult<()> {
     let mut stored = tx.prepare_cached(
@@ -189,16 +191,21 @@ pub(super) fn separate_reversals(
             .get(&t.account_ref)
             .is_some_and(|s| r.bank_date.as_ref().is_some_and(|d| d < s) && t.booking_date >= *s)
     };
-    // From a week apart it counts as another one. Only for a reference known to name several
-    // bookings: a single one keeps its row, whatever date the bank moves it to.
-    // Limits: the later of two equal refunds is still taken for the first when they are less than
-    // a week apart and no fetch lists both, when the first is the only stored row (purchase never
-    // fetched), when its bank date or the start is not known, and when the bank lists less than it
-    // was asked for. A correction by a week or more across the start adds a row.
+    // The connector asks the bank for a listing that shows both (`let_the_bank_count`), so this is
+    // left for a bank that gave none and for rows older than it shows: from a week apart it counts
+    // as another one. Only for a reference known to name several bookings: a single one keeps its
+    // row, whatever date the bank moves it to. And not for a booking listed again from before the
+    // ordinary start: that listing was to count, not to find new ones.
+    // Limits then: the later of two equal refunds is taken for the first when they are less than
+    // a week apart, when the first is the only stored row (purchase never fetched) or when its
+    // bank date is not known. A correction by a week or more across the start adds a row.
     let another = |r: &StoredRow, t: &RemoteTransaction| {
         let key = (t.account_ref.clone(), t.external_id.clone());
         (by_base[&key].len() > 1 || listed[&key] > 1)
             && before_start(r, t)
+            && relisted_before
+                .get(&t.account_ref)
+                .is_none_or(|start| t.booking_date >= *start)
             && days_apart(r.bank_date.as_deref(), &t.booking_date).is_some_and(|days| days >= 7)
     };
     // Then the slots of the same amount and currency, before a booking without a currency

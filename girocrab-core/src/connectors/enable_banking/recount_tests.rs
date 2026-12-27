@@ -229,6 +229,20 @@ async fn an_equal_refund_and_a_corrected_date_are_told_apart() {
     }
 }
 
+/// The second listing also shows a purchase whose date the bank corrected long ago, unseen because
+/// no listing reached back to it: still one purchase.
+#[tokio::test]
+async fn an_old_correction_seen_only_in_the_second_listing_adds_no_booking() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(29, "S", -500);
+    d.book(30, "R", REFUND);
+    d.next_start(42).await;
+    d.redate(3, 28);
+    d.book(45, "R", REFUND);
+    d.settles("purchase").await;
+}
+
 /// Several things of one price under one reference, given back one by one.
 #[tokio::test]
 async fn many_equal_purchases_and_refunds_are_all_kept() {
