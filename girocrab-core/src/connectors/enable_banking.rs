@@ -728,12 +728,9 @@ fn booked_of<'a>(all: &'a [RemoteTransaction], account_ref: &str) -> Vec<&'a Rem
         .collect()
 }
 
-/// Same bank reference, amount and currency (one without a currency may be either).
+/// Same bank reference, amount and currency.
 fn equal_bookings(a: &RemoteTransaction, b: &RemoteTransaction) -> bool {
-    let (x, y) = (a.currency.trim(), b.currency.trim());
-    a.amount_cents == b.amount_cents
-        && a.external_id == b.external_id
-        && (x.is_empty() || y.is_empty() || x.eq_ignore_ascii_case(y))
+    a.amount_cents == b.amount_cents && a.external_id == b.external_id && a.currency == b.currency
 }
 
 /// How many bookings equal to `t` lie on its day.
@@ -1209,14 +1206,9 @@ impl EnableBankingConnector {
     /// Without a usable answer the first listing and its start stay, and `separate_reversals`
     /// decides by the days between the two. Balance, history flags and listing day follow the
     /// first listing in any case. Cards are listed from 180 days back and need no second look.
-    async fn let_the_bank_count(
-        &self,
-        ctx: &ConnectContext,
-        listed: &HashMap<String, bool>,
-        out: &mut FetchResult,
-    ) {
+    async fn let_the_bank_count(&self, ctx: &ConnectContext, out: &mut FetchResult) {
         for acc in &self.st.accounts {
-            if listed.get(&acc.uid) != Some(&true) || kind_of(acc) == AccountKind::CreditCard {
+            if kind_of(acc) == AccountKind::CreditCard {
                 continue;
             }
             let Some(since) = out.bookings_since.get(&acc.ext_ref) else {
@@ -1780,7 +1772,7 @@ impl BankConnector for EnableBankingConnector {
         }
         if !stopped_early {
             // after every account's own listing, so that it takes no request away from them
-            self.let_the_bank_count(ctx, &listed, &mut out).await;
+            self.let_the_bank_count(ctx, &mut out).await;
         }
         out.history_incomplete = history_is_incomplete(ctx, &listed, stopped_early);
         // The vault uses the fetched name when inserting a new account.

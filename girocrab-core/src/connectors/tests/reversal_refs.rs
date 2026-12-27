@@ -904,6 +904,23 @@ fn an_ordinary_booking_moved_across_the_start_stays_one() {
     }
 }
 
+/// A bank that lists more than it was asked for, with changed texts: each refund keeps its row.
+#[test]
+fn refunds_listed_from_before_the_start_keep_their_rows() {
+    let (v, conn, _dir) = setup();
+    purchase(&v, conn);
+    let mut both = vec![on("03-30", 10_000), on("04-05", 10_000)];
+    fetch_since(&v, conn, "2026-03-01", both.clone());
+    for b in &mut both {
+        b.purpose = "berichtigt".into();
+    }
+    fetch_since(&v, conn, "2026-04-01", both);
+    let moved = "SELECT count(*) FROM transactions
+                  WHERE booking_date <> date(date_ms / 1000, 'unixepoch')";
+    let moved: i64 = v.db().unwrap().query_row(moved, [], |r| r.get(0)).unwrap();
+    assert_eq!((moved, amounts(&v).len()), (0, 3));
+}
+
 /// A deleted refund keeps its row: another one is stored, the deleted one stays away.
 #[test]
 fn a_deleted_refund_stays_deleted_beside_a_later_equal_one() {

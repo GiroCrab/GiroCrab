@@ -32,7 +32,9 @@ struct Bank {
     /// (account, day, reference, cents)
     bookings: Vec<(&'static str, i64, String, i64)>,
     second: Second,
-    /// (account, `date_from`) of this sync's listings
+    /// The limit of the day is reached at the second account.
+    refuses_second_account: bool,
+    /// (account, `date_from`) of this sync's listings of booked entries
     asked: Vec<(String, String)>,
 }
 
@@ -43,11 +45,23 @@ impl Bank {
         let Some((_, from)) = path.split_once("date_from=") else {
             return ("200 OK", "{}".into());
         };
+        if from.contains("transaction_status=PDNG") {
+            return ("200 OK", "{}".into());
+        }
         if from.contains("continuation_key") {
             return ("500 Internal Server Error", "{}".into());
         }
         let first = self.asked.iter().find(|a| a.0 == uid).map(|a| a.1.clone());
         self.asked.push((uid.clone(), from.to_string()));
+        if from < day(-2).as_str() {
+            return ("422 Unprocessable Entity", "{}".into());
+        }
+        if uid == "zweit" && self.refuses_second_account {
+            return (
+                "429 Too Many Requests",
+                json!({ "error": RATE_LIMIT }).to_string(),
+            );
+        }
         let second = if first.is_some() {
             self.second
         } else {
@@ -97,6 +111,7 @@ impl Device {
         Self::of(Arc::new(Mutex::new(Bank {
             bookings: Vec::new(),
             second: Second::Complete,
+            refuses_second_account: false,
             asked: Vec::new(),
         })))
     }
@@ -213,9 +228,10 @@ async fn an_equal_refund_and_a_corrected_date_are_told_apart() {
             .chain([1, 3, 7, 20].map(|days| (days, true)))
         {
             let mut d = Device::new();
-            d.book(2, "S", -500);
+            // the oldest day the bank shows is asked for, not one before it
+            d.book(0, "S", -500);
             if purchase {
-                d.book(3, "R", PURCHASE);
+                d.book(1, "R", PURCHASE);
             }
             d.book(5, "R", REFUND);
             d.next_start(5 + days).await;
@@ -227,6 +243,18 @@ async fn an_equal_refund_and_a_corrected_date_are_told_apart() {
             d.settles(&format!("{purchase}, {days}, {corrected}")).await;
         }
     }
+}
+
+/// A refund on the day of a stored equal one, which is still listed: two on that day, one stored.
+#[tokio::test]
+async fn an_equal_refund_on_the_day_of_a_stored_one_is_counted() {
+    let mut d = Device::new();
+    d.book(3, "R", PURCHASE);
+    d.book(5, "R", REFUND);
+    d.book(8, "R", REFUND);
+    d.next_start(8).await;
+    d.book(8, "R", REFUND);
+    d.settles("same day").await;
 }
 
 /// The second listing also shows a purchase whose date the bank corrected long ago, unseen because
@@ -316,30 +344,52 @@ async fn the_second_listing_takes_no_request_from_another_account() {
     d.next_start(8).await;
     d.book(8, "R", REFUND);
     d.sync().await;
-    let asked: Vec<_> = d
-        .bank
-        .lock()
-        .unwrap()
-        .asked
-        .iter()
-        .map(|a| a.0.clone())
-        .collect();
-    assert_eq!(asked, ["giro", "zweit", "giro"]);
+    let asked = |d: &Device| -> Vec<String> {
+        let bank = d.bank.lock().unwrap();
+        bank.asked.iter().map(|a| a.0.clone()).collect()
+    };
+    assert_eq!(asked(&d), ["giro", "zweit", "giro"]);
+
+    d.next_start(20).await;
+    d.book(20, "R", REFUND);
+    d.bank.lock().unwrap().refuses_second_account = true;
+    d.sync().await;
+    assert_eq!(asked(&d), ["giro", "zweit"]);
 }
 
 /// A chosen shorter period that is still to be fetched: the bookings from before it that the bank
-/// listed again are not cut off.
+/// listed again are not cut off. A card or an archived account gets no second listing.
 #[tokio::test]
 async fn an_equal_refund_is_kept_when_a_shorter_period_was_chosen() {
-    let mut d = Device::new();
-    d.book(50, "R", PURCHASE);
-    d.book(60, "R", REFUND);
-    d.next_start(70).await;
-    d.book(64, "R", REFUND);
-    let range = crate::connectors::HistoryRange::Days { days: 25 };
-    d.vault.request_full_history(d.conn, range).unwrap();
-    assert_eq!(d.sync().await, 2);
-    assert_eq!(d.stored(), d.at_the_bank());
+    for (card, archived) in [(false, false), (true, false), (false, true)] {
+        let mut d = Device::new();
+        d.book(50, "R", PURCHASE);
+        d.book(60, "R", REFUND);
+        d.next_start(70).await;
+        d.book(64, "R", REFUND);
+        let range = crate::connectors::HistoryRange::Days { days: 25 };
+        d.vault.request_full_history(d.conn, range).unwrap();
+        if card {
+            d.connector.st.accounts[0].cash_account_type = "CARD".into();
+        }
+        if archived {
+            let id = "SELECT id FROM accounts WHERE external_ref = 'giro'";
+            let id = d
+                .vault
+                .db()
+                .unwrap()
+                .query_row(id, [], |r| r.get(0))
+                .unwrap();
+            d.vault.set_account_archived(id, true).unwrap();
+        }
+        let plain = !card && !archived;
+        assert_eq!(
+            d.sync().await,
+            if plain { 2 } else { 1 },
+            "{card}, {archived}"
+        );
+        assert_eq!(d.stored() == d.at_the_bank(), plain, "{card}, {archived}");
+    }
 }
 
 /// A deleted refund that the bank lists again only to be counted stays deleted.
