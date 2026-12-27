@@ -46,9 +46,7 @@ final class ViewOptionTests: XCTestCase {
             for match in try String(contentsOf: file, encoding: .utf8).matches(of: pattern) {
                 guard let key = keys[String(match.1)] else { continue }
                 read.insert(key)
-                // the reset starts over like a new installation, a screen without a stored value stays as detailed as before
-                let standard = key == InspectorDetail.defaultsKey ? InspectorDetail.advanced.rawValue
-                    : String(describing: try XCTUnwrap(ViewOption[key].standard))
+                let standard = String(describing: try XCTUnwrap(ViewOption[key].standard))
                 XCTAssertEqual(plain(String(match.2)), standard, "\(match.1) in \(file.lastPathComponent)")
             }
         }
@@ -86,19 +84,26 @@ final class ViewOptionTests: XCTestCase {
         }
     }
 
-    /// Only the reset leads to „Einfach“; the update keeps „Erweitert“ for whoever has data.
-    func testInspectorDetailChangesOnlyWithTheReset() {
-        let store = InMemoryDefaults()
-        InspectorDetail.migrate(store: store, hasData: true)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.advanced.rawValue)
-        ViewOption.restore(.list, to: .advanced, in: store)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.advanced.rawValue)
+    /// The full inspector belongs to „Erweitert“, the short one to „Einfach“. A stored choice changes only with the reset.
+    func testInspectorDetailStartsWithItsViewAndChangesOnlyWithTheReset() {
+        let store = InMemoryDefaults(), sets = ViewSets(defaults: store)
+        var detail: String? { store.string(forKey: InspectorDetail.defaultsKey) }
+        sets.startSimple()
+        XCTAssertEqual(detail, "simple", "new installation")
+        sets.switchTo(.advanced)
+        XCTAssertEqual(detail, "advanced", "the first switch")
 
+        store.set("simple", forKey: InspectorDetail.defaultsKey)
+        sets.switchTo(.simple)
+        sets.switchTo(.advanced)
+        XCTAssertEqual(detail, "simple", "the user's choice")
+        InspectorDetail.migrate(store: store, hasData: true)
+        ViewOption.restore(.list, to: .advanced, in: store)
+        XCTAssertEqual(detail, "simple")
         ViewOption.restore(.inspector, to: .advanced, in: store)
-        let new = InMemoryDefaults()
-        InspectorDetail.migrate(store: new, hasData: false)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.simple.rawValue)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), new.string(forKey: InspectorDetail.defaultsKey))
+        XCTAssertEqual(detail, "advanced")
+        ViewOption.restore(.inspector, to: .simple, in: store)
+        XCTAssertEqual(detail, "simple")
     }
 
     /// The inspector has no switch of its own: the full one starts with the bar for „Anpassen“, the short one at the top.

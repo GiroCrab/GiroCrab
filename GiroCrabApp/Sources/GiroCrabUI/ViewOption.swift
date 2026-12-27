@@ -100,8 +100,8 @@ struct ViewOption: Identifiable {
         section(ViewLayout.distributionTableKey, .list, simple: false),
 
         .init(ViewLayout.inspectorKey, .inspector, .inspector, String(localized: "Infospalte anzeigen"), true),
-        // as a new installation starts; `InspectorDetail.migrate` stores „Erweitert“ for whoever has data already
-        .init(InspectorDetail.defaultsKey, .inspector, .bookings, String(localized: "Ausführliche Infospalte"), InspectorDetail.simple.rawValue),
+        .init(InspectorDetail.defaultsKey, .inspector, .bookings, String(localized: "Ausführliche Infospalte"),
+              InspectorDetail.advanced.rawValue, simple: InspectorDetail.simple.rawValue),
         .init(InspectorLayout.defaultsKey, .inspector, .bookings, String(localized: "Abschnitte der Infospalte ordnen"), ""),
     ]
 
