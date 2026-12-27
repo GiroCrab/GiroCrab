@@ -1584,6 +1584,7 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
                 rt: tokio_runtime()?,
                 stop: stop.clone(),
                 ends_dialog: stop::ends_dialog_on_cancel(c.connector),
+                interrupted: Default::default(),
             })
         });
         // nothing is written for a locked vault, not even the log

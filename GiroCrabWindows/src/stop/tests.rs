@@ -165,6 +165,7 @@ fn fetch(
             session: bank,
             rt: runtime(),
             ends_dialog: ends_dialog_on_cancel(kind),
+            interrupted: Default::default(),
         })
     });
     let log = log.lock().unwrap().clone();
@@ -190,10 +191,36 @@ fn cancel_during_a_step_stops_the_fetch_and_stores_nothing() {
 }
 
 #[test]
-fn a_fints_dialog_is_ended_by_the_core() {
-    let (result, log, _) = fetch(ConnectorKind::FinTsGeneric, pressed(Press::Cancel));
-    assert_eq!(result.unwrap_err(), CANCELLED);
-    assert_eq!(log, ["login", "fetch", "cancel"]);
+fn an_interrupted_fints_fetch_is_not_driven_on() {
+    for press in [Press::Cancel, Press::Lock] {
+        let (result, log, _) = fetch(ConnectorKind::FinTsGeneric, pressed(press));
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(log, ["login", "fetch"]);
+    }
+}
+
+#[test]
+fn only_a_fints_fetch_waiting_at_a_question_is_ended_by_the_core() {
+    for (kind, ends) in [
+        (ConnectorKind::FinTsGeneric, true),
+        (ConnectorKind::Comdirect, false),
+    ] {
+        let session = BlockingSession {
+            session: Bank::default(),
+            rt: runtime(),
+            stop: Stop::default(),
+            ends_dialog: ends_dialog_on_cancel(kind),
+            interrupted: Default::default(),
+        };
+        session.session.fetching.store(true, Ordering::SeqCst);
+        // stopped before the next step starts: the fetch still waits where it asked
+        session.stop.lock();
+        session.poll().unwrap_err();
+        session.cancel();
+        let log = session.session.log.lock().unwrap().clone();
+        assert_eq!(log == ["cancel"], ends, "{log:?}");
+        assert!(log.is_empty() || ends);
+    }
 }
 
 #[test]
@@ -223,6 +250,7 @@ fn nothing_starts_once_stopped() {
         rt: runtime(),
         stop: Stop::default(),
         ends_dialog: false,
+        interrupted: Default::default(),
     };
     session.stop.cancel();
     assert!(matches!(session.start(), Err(CoreError::SessionClosed)));

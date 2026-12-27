@@ -2,6 +2,7 @@
 //! the whole run. The UI thread raises the signal, the worker's running bank step is dropped at
 //! once, so it sends and stores nothing more.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -97,9 +98,9 @@ impl AsyncSession for Arc<girocrab_core::SyncSession> {
     }
 }
 
-/// `SyncSession::cancel` lets a running fetch run to its end with the core's flag set. FinTS
-/// checks the flag before every order and then only ends the dialog; other connectors (e.g.
-/// comdirect, PSD2) would go on asking the bank, so their fetch is dropped instead.
+/// `SyncSession::cancel` lets the fetch run to its end with the core's flag set. A FinTS fetch
+/// that waits at a question then only ends the dialog; other connectors (e.g. comdirect, PSD2)
+/// would go on asking the bank, so their fetch is dropped instead.
 pub fn ends_dialog_on_cancel(kind: ConnectorKind) -> bool {
     matches!(
         kind,
@@ -116,6 +117,8 @@ pub struct BlockingSession<S> {
     pub rt: tokio::runtime::Runtime,
     pub stop: Stop,
     pub ends_dialog: bool,
+    /// A step was dropped while it ran.
+    pub interrupted: Cell<bool>,
 }
 
 impl<S> BlockingSession<S> {
@@ -123,9 +126,16 @@ impl<S> BlockingSession<S> {
         &self,
         call: impl Future<Output = Result<SyncStep, CoreError>>,
     ) -> Result<SyncStep, CoreError> {
-        self.rt
-            .block_on(self.stop.run(call))
-            .unwrap_or(Err(CoreError::SessionClosed))
+        let mut started = false;
+        let call = async {
+            started = true;
+            call.await
+        };
+        let out = self.rt.block_on(self.stop.run(call));
+        if out.is_none() && started {
+            self.interrupted.set(true);
+        }
+        out.unwrap_or(Err(CoreError::SessionClosed))
     }
 }
 
@@ -143,8 +153,10 @@ impl<S: AsyncSession> Stepper for BlockingSession<S> {
         self.session.is_fetching()
     }
     fn cancel(&self) {
-        // during the login, cancel only ends the bank dialog
-        if self.ends_dialog || !self.session.is_fetching() {
+        // During the login, cancel only ends the bank dialog. An interrupted fetch is never
+        // driven on: a step in progress, like the web sign-in for the documents (#3947),
+        // would send the rest of its requests.
+        if !self.session.is_fetching() || (self.ends_dialog && !self.interrupted.get()) {
             self.rt.block_on(self.session.cancel());
         }
     }
