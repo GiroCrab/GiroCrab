@@ -8,7 +8,10 @@ name: Nightly
 # pre-release vX.Y.Z-nightly.YYYYMMDD with the installer attached, never a rolling tag. X.Y.Z = last stable/beta
 # tag + 1 patch: newer than that baseline for the updater, older than the next beta/stable of X.Y.Z.
 # The Android alpha APK built from main is attached to that same pre-release as
-# GiroCrab-Android-nightly.apk (debug-signed, manual download only — no Android updater reads it).
+# GiroCrab-Android-nightly.apk: signed with a dedicated nightly key from repository secrets, so
+# Obtainium can update nightly -> nightly in place. The key differs from the stable alpha key held
+# locally by the maintainer (#3174), so switching between nightly and a release still needs an
+# uninstall (vault export first).
 # Builds and publishing are separate jobs: `publish` creates the release once the Windows build
 # succeeded, so the Windows assets of a tag come from one commit and its guard compares against that
 # commit. The APK is attached only when its own build succeeded: the Windows nightly is the updater's
@@ -201,6 +204,28 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      # Obtainium updates require one stable signing certificate across all nightlies. CI has no
+      # access to the maintainer's local alpha key (#3174), so a dedicated nightly key is kept in
+      # repository secrets; missing secrets fail the job instead of publishing an APK with a new
+      # runner-generated debug key that users could not update in place.
+      - name: Prepare nightly signing key
+        shell: bash
+        env:
+          NIGHTLY_KEYSTORE_BASE64: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_BASE64 }}
+          NIGHTLY_KEYSTORE_PASSWORD: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NIGHTLY_KEYSTORE_BASE64" ] || [ -z "$NIGHTLY_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Nightly-Signaturschlüssel fehlt (GIROCRAB_NIGHTLY_KEYSTORE_BASE64 / _PASSWORD): ohne festen Key kann Obtainium die Nightly-APK nicht aktualisieren." >&2
+            exit 1
+          fi
+          echo "::add-mask::$NIGHTLY_KEYSTORE_PASSWORD"
+          keyfile="$RUNNER_TEMP/girocrab-nightly.jks"
+          printf '%s' "$NIGHTLY_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          chmod 600 "$keyfile"
+          echo "GIROCRAB_ANDROID_KEYSTORE=$keyfile" >> "$GITHUB_ENV"
+          echo "GIROCRAB_ANDROID_KEYSTORE_PASSWORD=$NIGHTLY_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Build Debug APK
         working-directory: GiroCrabAndroid
         run: gradle assembleDebug --console=plain --stacktrace
@@ -305,7 +330,7 @@ jobs:
           release_notes() {
             local android
             if [ "$1" = "1" ]; then
-              android="Android: GiroCrab-Android-nightly.apk, debug-signiert — ersetzt kein Update einer installierten Version und wird von keiner Release-APK aktualisiert: vorher den Tresor als Sicherung exportieren und die App deinstallieren. Prüfsumme: SHA256SUMS-android.txt."
+              android="Android: GiroCrab-Android-nightly.apk, mit festem Nightly-Signaturschlüssel signiert — Obtainium aktualisiert Nightly zu Nightly; ersetzt keine installierte Release-/Alpha-APK (anderer Schlüssel): vorher den Tresor als Sicherung exportieren und die App deinstallieren. Prüfsumme: SHA256SUMS-android.txt."
             else
               android="Android: kein APK in diesem Lauf — der Android-Build ist fehlgeschlagen (siehe Actions-Lauf); die Windows-Pakete sind davon unberührt."
             fi
