@@ -1202,6 +1202,8 @@ struct BalanceChart: View {
     var currency = "EUR"
     var usesLargerAxisLabels = false
     var preferredChartHeight: CGFloat? = nil
+    /// The types the right-click menu offers; nil: what the header offers for the shown selection.
+    var styles: [BalanceChartStyle]? = nil
     /// Click on a day (jump to its bookings or pin a reference date).
     var onSelect: ((Date) -> Void)? = nil
     /// Click callback receiving the represented date range `(start, last)` (same day in line mode,
@@ -1575,7 +1577,7 @@ struct BalanceChart: View {
 
     /// Right click (long press on iOS): switch between line and bars right at the chart.
     @ViewBuilder private var styleMenu: some View {
-        ChartStyleInlinePicker(styles: DepotGroupChart.chartStyles(model))
+        ChartStyleInlinePicker(styles: styles ?? DepotGroupChart.chartStyles(model))
         if drawStyle == .bars {
             Picker("Balken je", selection: $barUnit) {
                 ForEach(BalanceBarUnit.balanceCases) { Text($0.title).tag($0) }

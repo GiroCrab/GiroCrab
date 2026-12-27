@@ -761,7 +761,7 @@ struct WealthView: View {
         case .securities: securitiesHistoryCard(d)
         case .all where !d.historyIds.isEmpty && showsDiagrams: wealthHistoryCard(s, d)
         case .tangibles where !d.historyIds.items.isEmpty && showsDiagrams: tangiblesHistoryCard
-        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
+        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard
         default: EmptyView()
         }
     }
@@ -2057,25 +2057,18 @@ struct WealthView: View {
         if !Task.isCancelled, let loaded { depotHistory = loaded }
     }
 
-    private func cashHistoryCard(_ s: WealthSummary, showsPie: Bool = true) -> some View {
+    private var cashHistoryCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             historyHead("Cash-Verlauf")
             Text("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
             Group {
-                if cashChartStyle == .pie {
-                    if showsPie {
-                        HeaderPieChart(slices: HeaderPieSlices.fold(
-                            s.cash.map { HeaderPieSlices.Part(id: $0.id.description, label: $0.name, cents: $0.balanceCents, personal: true) }.filter { $0.cents > 0 },
-                            limit: HeaderPieSlices.limit), emptyText: "Keine Daten")
-                    } else {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity, alignment: .center)
-                    }
-                } else if history.count < 2 {
+                if history.count < 2 {
                     Text("Keine Daten").foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     BalanceChart(
                         points: history,
+                        styles: BalanceChartStyle.historyStyles,
                         onSelectRange: { selectSnapshotRange($0, $1) },
                         selectedDate: selectedDate,
                         selectAccessibilityHint: Self.stichtagAccessibilityHint,
@@ -2085,7 +2078,7 @@ struct WealthView: View {
                 }
             }
             .frame(height: historyChartHeight)
-            HeaderChartControls { barUnitMenu(dayCount: history.count) }
+            HeaderChartControls(styles: BalanceChartStyle.historyStyles) { barUnitMenu(dayCount: history.count) }
         }
         .chartArea()
         .card(padding: 18)

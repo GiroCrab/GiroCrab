@@ -137,8 +137,9 @@ Regeln:
   `tangibleCompositionDisplay`, `wealthSecuritiesCompositionDisplay`, `wealthTangiblesCompositionDisplay`).
 - Dieselbe Karte (`SliceCompositionCard`) zeigen auch „Alles“ und „Cash“ in Vermögen, mit Kreis/Balken/Kacheln
   und Klickfilter (dort: ein Bereich bzw. ein Konto). Der Umschalter ist wie am Kontodiagramm (#634) ein kleines
-  Icon-Segment. Der Cash-Verlauf nutzt ebenfalls das Diagramm des Konto-Headers (Ausblenden, Linie, Balken,
-  Kreis als Anteile der Konten).
+  Icon-Segment. Der Cash-Verlauf nutzt ebenfalls das Diagramm des Konto-Headers (Ausblenden, Linie, Balken),
+  ohne Kreis: Die Anteile der Konten zeigt schon die Zusammensetzung. Eine gespeicherte Einstellung „Kreis“
+  zeigt hier die Linie und bleibt für die anderen Ansichten.
 
 - **Alle anzeigen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Alle n anzeigen“ klappt ihn
   in seine Positionen auf („Weniger anzeigen“ faltet wieder).
