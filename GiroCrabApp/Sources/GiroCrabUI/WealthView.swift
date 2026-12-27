@@ -763,7 +763,7 @@ struct WealthView: View {
         case .securities: securitiesHistoryCard(d)
         case .all where !d.historyIds.isEmpty && showsDiagrams: wealthHistoryCard(s, d)
         case .tangibles where !d.historyIds.items.isEmpty && showsDiagrams: tangiblesHistoryCard
-        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard
+        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(d.cashHistory.map(\.id))
         default: EmptyView()
         }
     }
@@ -2059,8 +2059,10 @@ struct WealthView: View {
         if !Task.isCancelled, let loaded { depotHistory = loaded }
     }
 
-    private var cashHistoryCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func cashHistoryCard(_ ids: [Int64]) -> some View {
+        // before the reload of another owner starts, `history` still holds the previous one
+        let history = historyLoadedFor == ids ? history : []
+        return VStack(alignment: .leading, spacing: 10) {
             historyHead("Cash-Verlauf")
             Text("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
