@@ -723,23 +723,17 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
     out
 }
 
-/// Whether every posted booking of a listing carries a date. One without is stored under
-/// the day of the fetch, so its date says nothing about the period asked for (#4051).
+/// Whether [`map_transaction`] finds a date in every posted booking. One without is stored
+/// under the day of the fetch, so with a known start each fetch could add it again (#4051).
 fn all_dated(items: &[Value]) -> bool {
-    let day = |v: &Value| v.as_str().and_then(crate::dates::parse_iso);
     items
         .iter()
         .filter(|t| !matches!(t["status"].as_str(), Some("PDNG" | "HOLD")))
         .all(|t| {
-            // the date `map_transaction` takes, then `store_dates`' value date
-            let booked = ["booking_date", "transaction_date", "value_date"]
+            ["booking_date", "transaction_date", "value_date"]
                 .iter()
-                .map(|k| &t[*k])
-                .find(|v| v.is_string());
-            booked
-                .and_then(day)
-                .or_else(|| day(&t["value_date"]))
-                .is_some()
+                .find_map(|k| t[*k].as_str())
+                .is_some_and(|d| crate::dates::parse_iso(d).is_some())
         })
 }
 
@@ -1803,10 +1797,8 @@ impl EnableBankingConnector {
             // a cut-off listing may lack pending entries of its later pages
             let complete = listed.stopped.is_none();
             let booked = listed.items;
-            if all_dated(&booked) {
-                out.bookings_since
-                    .insert(external_ref.clone(), booked_since.to_string());
-            }
+            out.bookings_since
+                .insert(external_ref.clone(), booked_since.to_string());
             // pending authorisations the default listing already carries (generic mode)
             let mut listed_pending: Vec<Value> = Vec::new();
             for t in &booked {
@@ -2491,6 +2483,8 @@ mod tests {
             (false, false, false, None, dated, false),
             (false, false, true, None, dated, true),
             (true, true, false, None, dated, true),
+            // a card entry without a date is not stored
+            (true, true, false, None, undated, true),
             (true, true, false, Some(old), dated, true),
         ] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

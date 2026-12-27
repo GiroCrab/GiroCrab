@@ -42,30 +42,9 @@ fn same_currency(a: &str, b: &str) -> bool {
 struct StoredRow {
     id: String,
     date: String,
-    /// Taken over from a file import: its date can differ from the bank's.
-    imported: bool,
     cents: i64,
     currency: String,
     content: String,
-}
-
-/// Days an imported row can lie beside the bank booking that took it over
-/// (`TWIN_CANDIDATES_SQL`).
-const IMPORT_DAYS: i64 = 2;
-
-/// Whether `row` lies before everything the fetch asked for, so the bank would not list
-/// it and `t` is another booking (#4051). `since`: first day asked for, `None` = not known.
-/// The dates of `t` count too: a bank may list more than was asked for, and a row can be
-/// stored under the payment day (value date) of a card payment.
-fn before_listing(row: &StoredRow, t: &RemoteTransaction, since: Option<&String>) -> bool {
-    let Some(since) = since else { return false };
-    let first = [&t.booking_date, &t.value_date]
-        .into_iter()
-        .filter(|d| !d.is_empty())
-        .fold(since, |a, b| a.min(b));
-    let days = if row.imported { IMPORT_DAYS } else { 0 };
-    let last = crate::dates::parse_iso(&row.date).and_then(|d| crate::dates::add_days(d, days));
-    last.is_some_and(|d| crate::dates::iso(d) < *first)
 }
 
 /// Stored rows of the plain reference and both direction series of `base`, in
@@ -79,7 +58,7 @@ fn stored_rows(
 ) -> CoreResult<Vec<StoredRow>> {
     let mut q = tx.prepare_cached(
         "SELECT t.booking_date, t.value_date, t.amount_cents,
-                t.currency, t.counterparty, t.purpose, t.import_fp != ''
+                t.currency, t.counterparty, t.purpose
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
     )?;
@@ -88,7 +67,6 @@ fn stored_rows(
             Ok(StoredRow {
                 id: id.to_string(),
                 date: r.get(0)?,
-                imported: r.get(6)?,
                 cents: r.get(2)?,
                 currency: r.get(3)?,
                 content: content_of(
@@ -163,8 +141,11 @@ pub(super) fn separate_reversals(
 
     // stored rows of both direction series per (account, bank reference)
     let mut by_base: HashMap<(String, String), Vec<StoredRow>> = HashMap::new();
+    // how often this fetch lists each of them
+    let mut listed: HashMap<(String, String), usize> = HashMap::new();
     for t in transactions.iter() {
         let key = (t.account_ref.clone(), t.external_id.clone());
+        *listed.entry(key.clone()).or_default() += 1;
         if let std::collections::hash_map::Entry::Vacant(e) = by_base.entry(key) {
             let rows = stored_rows(tx, connection_id, &t.account_ref, &t.external_id)?;
             e.insert(rows);
@@ -198,6 +179,18 @@ pub(super) fn separate_reversals(
     let by_amount = |t: &RemoteTransaction| {
         kind == ConnectorKind::EnableBanking && !t.external_id.starts_with("pending-")
     };
+    // A row from before the first day asked for is not the booking listed now but another one
+    // of the same amount (#4051). Only for a reference known to name several bookings: a
+    // single one keeps its row, whatever date the bank moves it to. The limit: when the first
+    // of two equal refunds is the only stored row (purchase never fetched), the second one is
+    // still taken for it.
+    let another = |r: &StoredRow, t: &RemoteTransaction| {
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        (by_base[&key].len() > 1 || listed[&key] > 1)
+            && since
+                .get(&t.account_ref)
+                .is_some_and(|s| r.date < *s && t.booking_date >= *s)
+    };
     // Then the slots of the same amount and currency, before a booking without a currency
     // may take one of them; those of the same day first, so that a changed text does not
     // hand the row of one refund to another.
@@ -211,7 +204,7 @@ pub(super) fn separate_reversals(
                 r.cents == t.amount_cents
                     && same_currency(&r.currency, &t.currency)
                     && (!same_day || r.date == t.booking_date)
-                    && !before_listing(r, t, since.get(&t.account_ref))
+                    && !another(r, t)
                     && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
             });
             if let Some(row) = row {
@@ -232,7 +225,7 @@ pub(super) fn separate_reversals(
             // the same currency was matched above
             r.cents == t.amount_cents
                 && (r.currency.trim().is_empty() || t.currency.trim().is_empty())
-                && !before_listing(r, t, since.get(&t.account_ref))
+                && !another(r, t)
         } else {
             (r.cents < 0) == (t.amount_cents < 0)
         }
