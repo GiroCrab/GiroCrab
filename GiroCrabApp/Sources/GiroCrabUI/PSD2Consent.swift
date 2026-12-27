@@ -213,6 +213,9 @@ extension AppModel {
             && setupRequest == nil && syncQueue.isEmpty && !syncRunActive
             // a sync asked for in the closing Einstellungen sheet comes first (#1831)
             && afterSettingsDismiss == nil
+            // so does one that waits for the banking policy: this fetch would clear what it asked for
+            // (statements, Postbox, one account), or make "Alle Konten abrufen" do nothing
+            && requestsAwaitingPolicy == 0
     }
 
     /// Last fetch or scheduled attempt (Unix seconds, 0 = neither), as `AutoSync.isDue` counts it.

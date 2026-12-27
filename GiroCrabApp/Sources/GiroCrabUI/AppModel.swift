@@ -1225,6 +1225,8 @@ public final class AppModel {
     @ObservationIgnored var syncGeneration = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
