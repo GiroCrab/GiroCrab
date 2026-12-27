@@ -413,12 +413,20 @@ fi
 if [ "$BUILD_ANDROID" -eq 1 ]; then
   echo "==> Android alpha APK (stable signing key) builds in the background"
   ANDROID_TMP="$(mktemp -d)"
+  ANDROID_PID=""
+  cleanup_android() {
+    if [ -n "$ANDROID_PID" ]; then
+      kill -- "-$ANDROID_PID" 2>/dev/null || true
+      wait "$ANDROID_PID" 2>/dev/null || true
+    fi
+    rm -rf "$ANDROID_TMP"
+  }
+  trap cleanup_android EXIT
   set -m  # own process group, so an abort also stops cargo and Gradle
   GIROCRAB_ANDROID_APK="$ANDROID_TMP/GiroCrab-Android-alpha.apk" \
     GiroCrabAndroid/scripts/signing.sh build </dev/null >"$ANDROID_TMP/build.log" 2>&1 &
   ANDROID_PID=$!
   set +m
-  trap 'kill -- "-$ANDROID_PID" 2>/dev/null || true' EXIT
 fi
 
 # iOS: bump the build number and make sure the XCFramework exists BEFORE either
@@ -449,12 +457,13 @@ if [ "$BUILD_ANDROID" -eq 1 ]; then
   echo "==> Waiting for the Android APK"
   ANDROID_RC=0
   wait "$ANDROID_PID" || ANDROID_RC=$?
-  trap - EXIT
+  ANDROID_PID=""
   sed 's/^/[Android] /' "$ANDROID_TMP/build.log"
   [ "$ANDROID_RC" -eq 0 ] || { echo "error: Android build FAILED (exit $ANDROID_RC)" >&2; exit 1; }
   mkdir -p dist
   cp "$ANDROID_TMP/GiroCrab-Android-alpha.apk" dist/GiroCrab-Android-alpha.apk
-  rm -rf "$ANDROID_TMP"
+  cleanup_android
+  trap - EXIT
 fi
 attach_android() { # <release tag>
   if [ "$BUILD_ANDROID" -ne 1 ]; then
