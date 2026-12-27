@@ -27,6 +27,9 @@ extension AppModel {
         if case .account(let id) = shownSelection, account(for: id)?.balanceUnknown == true {
             return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
         }
+        if hasUnknownBalanceInScopedSelection {
+            return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
+        }
         if let balance = displayHeaderBalance(showUsedCredit: showUsedCredit) {
             if case .account(let id) = shownSelection,
                let a = account(for: id),
@@ -37,6 +40,17 @@ extension AppModel {
             return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
+    }
+
+    /// Whether the accounts summed in the current scope include a balance that was never reported.
+    private var hasUnknownBalanceInScopedSelection: Bool {
+        let chosen = Set(categoryAccountIDs)
+        guard !chosen.isEmpty else { return false }
+        switch shownSelection {
+        case .group, .bank, .userGroup, .accounts, .allAccounts:
+            return allAccounts.contains { chosen.contains($0.id) && $0.currency == balanceCurrency && $0.balanceUnknown }
+        default: return false
+        }
     }
 
     /// A group, „Alle Konten“ or a category narrowed to single accounts (#357, #406): the total of

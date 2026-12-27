@@ -176,11 +176,13 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val tangibleAccountIds = d.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
     val plain = counted.filter { it.id !in tangibleAccountIds }
     val plainIds = plain.map { it.id }.toSet()
-    val depotFromHoldings = d.holdings.filter { it.accountId in plainIds }.sumOf { it.valueCents }
+    val holdingsByAccount = d.holdings.filter { it.accountId in plainIds && it.valueCents > 0 }
+        .groupBy { it.accountId }
+    val depotFromHoldings = holdingsByAccount.values.flatten().sumOf { it.valueCents }
     // Only the accounts whose balance actually enters one of the sums below can make
     // the total incomplete; foreign-currency, tangible and holdings-covered depots
-    // are not summed from balanceCents at all.
-    val summed = plain.filter { !(it.kind == AccountKind.Depot && depotFromHoldings > 0) }
+    // are not summed from balanceCents at all. A depot without holdings still counts.
+    val summed = plain.filter { it.kind != AccountKind.Depot || it.id !in holdingsByAccount }
     fun sumOf(vararg kinds: AccountKind) =
         plain.filter { it.kind in kinds }.sumOf { it.balanceCents }
     val depotAccounts = plain.filter { it.kind == AccountKind.Depot }.sumOf { it.balanceCents }
@@ -607,8 +609,10 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Vermögen")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            WealthCard("Vermögenswerte", w.assets, GiroColors.Assets, masked, w.currency, Modifier.weight(1f))
-            WealthCard("Verbindlichkeiten", w.liabilities, GiroColors.Liabilities, masked, w.currency, Modifier.weight(1f))
+            WealthCard("Vermögenswerte", w.assets, GiroColors.Assets, masked, w.currency,
+                Modifier.weight(1f), w.hasUnknownBalances)
+            WealthCard("Verbindlichkeiten", w.liabilities, GiroColors.Liabilities, masked, w.currency,
+                Modifier.weight(1f), w.hasUnknownBalances)
         }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -624,11 +628,11 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
             Triple("Konten", w.cash, GiroColors.WealthCash),
             Triple("Depot", w.depot, GiroColors.WealthDepot),
             Triple("Sachwerte", w.tangibles, GiroColors.WealthTangible),
-        ), w.currency)
+        ), w.currency, w.hasUnknownBalances)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
             Triple("Kredite", w.loans, GiroColors.Liabilities),
             Triple("Kreditkarten", w.creditCards, Color(0xFFEF6C00)),
-        ), w.currency)
+        ), w.currency, w.hasUnknownBalances)
         // Silently dropping money in another currency would look like a complete total.
         if (w.foreignCurrencies.isNotEmpty() && !masked) {
             Text(
@@ -649,12 +653,16 @@ private fun WealthCard(
     masked: Boolean,
     currency: String,
     modifier: Modifier,
+    incomplete: Boolean = false,
 ) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = color.copy(alpha = 0.12f))) {
         Column(Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(formatMoney(cents, currency, masked), style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold, color = color)
+            Text(
+                if (incomplete) "— (unvollständig)" else formatMoney(cents, currency, masked),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold, color = color,
+            )
         }
     }
 }
@@ -666,6 +674,7 @@ private fun CompositionBar(
     masked: Boolean,
     parts: List<Triple<String, Long, Color>>,
     currency: String = "EUR",
+    incomplete: Boolean = false,
 ) {
     val shown = parts.filter { it.second > 0 }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -684,8 +693,9 @@ private fun CompositionBar(
                 Box(Modifier.size(8.dp).clip(CircleShape).background(c))
                 Spacer(Modifier.size(8.dp))
                 Text(label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                val pct = if (masked) "" else " · ${(v * 100.0 / total).toInt()} %"
-                Text(formatMoney(v, currency, masked) + pct, style = MaterialTheme.typography.bodySmall)
+                val pct = if (masked || incomplete) "" else " · ${(v * 100.0 / total).toInt()} %"
+                val amount = if (incomplete) "— (unvollständig)" else formatMoney(v, currency, masked)
+                Text(amount + pct, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

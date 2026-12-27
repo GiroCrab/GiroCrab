@@ -47,4 +47,13 @@ class WealthUnknownBalanceTest {
         ))
         assertFalse(wealthBreakdown(s).hasUnknownBalances)
     }
+
+    @Test
+    fun `unknown depot without holdings marks wealth incomplete`() {
+        val s = AppUiState(data = VaultSnapshot(accounts = listOf(
+            account("1", balanceCents = 100_000),
+            account("depot", kind = AccountKind.Depot, balanceUnknown = true),
+        )))
+        assertTrue(wealthBreakdown(s).hasUnknownBalances)
+    }
 }
