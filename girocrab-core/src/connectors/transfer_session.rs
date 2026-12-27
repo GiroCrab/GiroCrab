@@ -96,6 +96,14 @@ pub struct TransferSession {
     state: AsyncMutex<TransferState>,
 }
 
+/// `reason` plus the hint that the unclear collection could not be stored.
+fn not_remembered(reason: &str) -> String {
+    let hint = tr(
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht.",
+    );
+    format!("{}. {hint}", reason.trim_end_matches('.'))
+}
+
 #[uniffi::export]
 impl TransferSession {
     /// True while the session waits for the TAN of the order itself (it was sent), false during the
@@ -163,15 +171,19 @@ impl TransferSession {
                     if let OrderKind::Debit(d) = &st.order
                         && st.connector.refused_debit_may_be_open()
                     {
-                        if let Err(e) = self.vault.record_unclear_debit(d) {
-                            eprintln!("transfer: unclear direct debit, not recorded: {e}");
-                        }
+                        let recorded = self.vault.record_unclear_debit(d);
                         // the run offers the file again: say it before the user submits it twice
                         if let CoreError::Bank { message, .. } = &mut e {
                             let hint = tr(
                                 "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen.",
                             );
                             *message = format!("{}. {hint}", message.trim_end_matches('.'));
+                            if recorded.is_err() {
+                                *message = not_remembered(message);
+                            }
+                        }
+                        if let Err(e) = recorded {
+                            eprintln!("transfer: unclear direct debit, not recorded: {e}");
                         }
                     }
                     st.stage = Stage::Closed;
@@ -302,13 +314,7 @@ impl TransferSession {
         if let Err(e) = recorded {
             eprintln!("transfer: outcome unknown, not recorded: {e}");
             if matches!(st.order, OrderKind::Debit(_)) {
-                reason = format!(
-                    "{}. {}",
-                    reason.trim_end_matches('.'),
-                    tr(
-                        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht."
-                    )
-                );
+                reason = not_remembered(&reason);
             }
         }
         TransferStep::OutcomeUnknown {
