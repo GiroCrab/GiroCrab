@@ -61,6 +61,7 @@ einem nachprüfbaren Ergebnis, gleich ob ein Mensch oder ein KI-Agent den Test g
 | nur schwach belegt | nur „ohne Fix nicht baubar“ | rot |
 | nicht bewiesen | Tests vorhanden, keiner ohne den Fix rot | rot |
 | ohne Test | Produktionscode geändert, kein neuer oder geänderter Test | rot |
+| nicht bewiesen (anderer Grund) | der Bankdaten-Test scheitert ohne den Fix, aber nicht an einer Abweichung in einem geänderten Fall | rot |
 | nicht gelaufen | Tests geplant, aber kein Ergebnis | rot |
 | Ausnahme | `Fix-Proof: skip – <Grund>` im PR-Body | grün |
 | nicht anwendbar | kein Rust-Produktionscode des Root-Workspaces geändert | grün |
@@ -98,8 +99,14 @@ Cargo-Workspace.
   Integrationstests. Solche Tests können ohne den Fix nur fehlen oder in ihrer alten Fassung laufen.
   Das ergibt „nicht gelaufen“ oder „grün → grün“: Der Check wird rot, statt einen Beweis vorzutäuschen.
 - Bei Bankdaten-Fällen zählt nur eine Abweichung von `expected.json`. Bricht der Abruf ohne den Fix ganz
-  ab, braucht der Fix einen eigenen Rust-Test. `BANKDATA_UPDATE` wirkt in Fix-Proof nicht. Ob
-  `expected.json` fachlich stimmt, prüft das Review.
+  ab, braucht der Fix einen eigenen Rust-Test. `BANKDATA_UPDATE` wirkt in Fix-Proof nicht.
+- Auch eine geänderte `expected.json` eines bestehenden Falls kann den Fix beweisen, etwa wenn sie ein falsches
+  Ergebnis korrigiert. Sie kann aber auch eine ungewollte Nebenwirkung auf eine andere Bank verdecken. Die
+  Job-Summary nennt solche Fälle deshalb unter „Bestehendes Ergebnis geändert“; ob das neue Ergebnis fachlich
+  stimmt, prüft das Review.
+- Der Bankdaten-Test bricht beim ersten unlesbaren Fall ab. Ist einer der geänderten Fälle ohne den Fix nicht
+  lesbar, zählt auch die Abweichung in den anderen nicht: solche Fälle auf getrennte PRs verteilen oder einen
+  Rust-Test ergänzen.
 - Sonst zählt Rot, gleich woran der Test ohne den Fix scheitert. Ob er an der Assertion scheitert oder
   vorher, etwa an einer Spalte, die erst der Fix anlegt, zeigt die Spalte „ohne den Fix“ der
   Job-Summary. Im Review dort hinsehen.
@@ -116,7 +123,8 @@ the PR, where it must pass. The base is a `git worktree` that receives only the 
 test needs an API that only the fix adds, the files rustc names are reset and the base is rebuilt,
 so the other tests still get a real result. The job summary shows how each test failed without the
 fix. A new or changed bank data case (`girocrab-core/tests/bankdata/`) counts as a change of the test that
-replays all cases; only a difference from `expected.json` in such a case is a proof. The check fails
+replays all cases; only a difference from `expected.json` in such a case is a proof, and the summary names existing cases
+whose `expected.json` changed, for review. The check fails
 unless at least one test goes from red to green (a test that only compiles with the fix is not enough), or the PR body states `Fix-Proof: skip – <reason>`. Editing the PR
 title or description re-runs the check. Fixes to the Swift app, the Linux, Windows or Android ports, CI or docs
 are not judged. Run it locally with `python3 -I tools/fix_proof.py check --base upstream/main`.

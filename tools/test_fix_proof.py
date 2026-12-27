@@ -439,6 +439,19 @@ class BankData(unittest.TestCase):
                                ("A", f"{CASES}/bank/b/raw.txt"), ("A", f"{CASES}/../../src/x/case.json"),
                                ("A", "other/girocrab-core/tests/bankdata/bank/b/case.json")), [])
 
+    def test_only_new_content_of_an_existing_golden_file_is_a_rewrite(self):
+        class Side:
+            def __init__(self, text):
+                self.read = text.get
+        def e(case):
+            return f"{CASES}/bank/{case}/expected.json"
+        rows = [("M", e("m"), e("m")), ("A", e("new"), e("new")), ("R", e("same2"), e("same")),
+                ("R", e("moved2"), e("moved")), ("D", e("gone"), e("gone")),
+                ("M", f"{CASES}/bank/input/case.json", f"{CASES}/bank/input/case.json")]
+        base = Side({e("m"): "1", e("same"): "1", e("moved"): "1", e("gone"): "1"})
+        head = Side({e("m"): "2", e("new"): "1", e("same2"): "1", e("moved2"): "2"})
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/m", "bank/moved2"])
+
     def test_only_a_difference_in_a_changed_case_counts(self):
         out = 'x\nbank data fixtures differ from expected.json: ["a/one", "a/two"]; if intended, …\n'
         self.assertTrue(fp.bankdata_differs(out, ["a/two"]))
@@ -698,7 +711,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([t["cases"] for t in plan["tests"]], [["bank/renamed", "standard/abruf/new"]])
         self.assertEqual([t["status"] for t in res["tests"]], ["proven"])
         self.assertIn('["standard/abruf/new"]', res["tests"][0]["reason"])  # not the renamed case
-        self.assertEqual(fp.combine(plan, [res])["verdict"], "proven")
+        s = fp.combine(plan, [res])
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", []))  # a pure rename changes no result
         self.assertEqual(self.git("status", "--porcelain"), "")  # golden files untouched
 
     def test_fixture_the_base_cannot_read_is_no_proof(self):
@@ -707,8 +721,20 @@ class EndToEnd(unittest.TestCase):
             f"{CASES}/bank/new/case.json": "new:10", f"{CASES}/bank/new/expected.json": "11"})
         self.assertEqual([t["status"] for t in res["tests"]], ["base_error"])
         s = fp.combine(plan, [res])
+        self.assertEqual(s["verdict"], "base_error")
         self.assertTrue(fp.fails(s))
-        self.assertIn("unreadable case", fp.render_summary(s))
+        md = fp.render_summary(s)
+        self.assertIn("unreadable case", md)
+        self.assertNotIn("nicht gelaufen", md)
+        self.assertNotIn("Bestehendes Ergebnis geändert", md)  # a new case only
+
+    def test_fixture_result_rewritten_by_the_fix_is_named_for_review(self):
+        plan, res = self.bankdata("bd-rewritten", {
+            "girocrab-core/src/store.rs": STORE_BUG.replace("x + 1 }", "x + 2 }"),
+            f"{CASES}/bank/old/expected.json": "3"})
+        s = fp.combine(plan, [res])
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["bank/old"]))
+        self.assertIn("Bestehendes Ergebnis geändert: `bank/old`", fp.render_summary(s))
 
     def test_fixture_that_is_green_without_the_fix_is_no_proof(self):
         plan, res = self.bankdata("bd-green", {

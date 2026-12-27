@@ -63,13 +63,14 @@ VERDICTS = {
     "proven": "✅ Fix bewiesen",
     "proven_weak": "❌ Fix nur schwach belegt: ohne den Fix lassen sich die Tests nicht bauen",
     "not_red": "❌ Fix nicht bewiesen: kein neuer Test schlägt ohne den Fix fehl",
+    "base_error": "❌ Fix nicht bewiesen: der Bankdaten-Test scheitert ohne den Fix aus einem anderen Grund",
     "missing": "❌ Fix ohne neuen oder geänderten Test",
     "not_run": "⚪️ Tests nicht gelaufen",
     "skipped": "⏭️ Ausnahme begründet (Fix-Proof: skip)",
     "not_covered": "➖ Fix ohne Rust-Produktionscode des Root-Workspaces: Fix-Proof prüft hier nichts",
     "not_applicable": "➖ kein Fix: nichts zu beweisen",
 }
-FAILING_VERDICTS = ("proven_weak", "not_red", "missing", "not_run")
+FAILING_VERDICTS = ("proven_weak", "not_red", "base_error", "missing", "not_run")
 
 
 # --------------------------------------------------------------------------- shell + git
@@ -633,6 +634,14 @@ def bankdata_cases(rows):
     return sorted({m.group(1) for m in hits if m})
 
 
+def bankdata_rewritten(rows, btree, htree):
+    """Cases whose existing expected.json has new content. That can correct a wrong golden file or hide a
+    side effect on another bank; only a person can tell, so the summary names them."""
+    hits = ((BANKDATA_CASE_RE.match(path), path, old) for status, path, old in rows
+            if status in "MR" and path.endswith("/expected.json"))
+    return sorted(m.group(1) for m, path, old in hits if m and btree.read(old) != htree.read(path))
+
+
 def build_plan(root, base, head=None, title="", body=""):
     root = Path(root).resolve()
     base_sha = rev_parse(root, base)
@@ -681,6 +690,7 @@ def build_plan(root, base, head=None, title="", body=""):
         "verifier_changed": any(p in VERIFIER_PATHS for p in paths),
         "changed": [[s, p, o] for s, p, o in rows],
         "production": production,
+        "rewritten_cases": bankdata_rewritten(rows, btree, htree),
         "tests": tests,
     }
 
@@ -983,6 +993,8 @@ def combine(plan, results):
         verdict = "proven_weak"
     elif counts["not_red"]:
         verdict = "not_red"
+    elif counts["base_error"]:
+        verdict = "base_error"
     else:
         verdict = "not_run"
     if plan["exempt"] and verdict in FAILING_VERDICTS:
@@ -996,6 +1008,7 @@ def combine(plan, results):
         "base": plan["base"],
         "head": plan["head"],
         "production_files": len(plan["production"]),
+        "rewritten_cases": plan.get("rewritten_cases", []),
         "counts": counts,
         "tests": tests[:50],
         "tests_total": len(tests),
@@ -1014,6 +1027,10 @@ def render_summary(s):
     if s["verifier_changed"]:
         lines += ["⚠️ Dieser PR ändert den Prüfer selbst (`tools/fix_proof.py` oder `fix-proof.yml`): "
                   "sein Ergebnis ist kein unabhängiger Beleg.", ""]
+    if s["is_fix"] and s["rewritten_cases"]:
+        names = ", ".join(f"`{c}`" for c in s["rewritten_cases"])
+        lines += [f"⚠️ Bestehendes Ergebnis geändert: {names}. Bitte fachlich prüfen, ob die neue `expected.json` "
+                  "stimmt oder der Fix hier ungewollt wirkt.", ""]
     if s["verdict"] == "not_covered":
         lines += ["Fix-Proof prüft bisher nur Rust-Code des Root-Workspaces (`girocrab-core`, `girocrab-mcp`, …). "
                   "Für Fixes an der App für macOS und iOS oder an den Ports für Linux, Windows und Android "
