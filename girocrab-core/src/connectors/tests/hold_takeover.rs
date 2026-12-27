@@ -81,6 +81,39 @@ impl Sync {
         .unwrap()
     }
 
+    fn tag(&self, external_id: &str, name: &str) {
+        let tag = self.v.create_tag(name.into(), String::new()).unwrap().id;
+        self.v
+            .set_booking_tags(self.id(external_id), vec![tag])
+            .unwrap();
+    }
+
+    fn tags(&self, external_id: &str) -> Vec<String> {
+        let db = self.v.db().unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT g.name FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                   JOIN transactions t ON t.id = x.transaction_id
+                  WHERE t.external_id = ?1 ORDER BY 1",
+            )
+            .unwrap();
+        q.query_map([external_id], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn live(&self) -> Vec<String> {
+        let db = self.v.db().unwrap();
+        let mut q = db
+            .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY 1")
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     fn categorise(&self, external_id: &str, note: &str) {
         let id = self.id(external_id);
         self.v
@@ -201,4 +234,41 @@ fn a_cleared_note_keeps_its_time_when_only_the_category_is_taken() {
             )
             .unwrap();
     assert_eq!(note_ms, 5);
+}
+
+/// Tags alone count as an entry too.
+#[test]
+fn the_booking_takes_over_the_tags_of_its_hold() {
+    let s = Sync::new();
+    s.fetch(vec![hold("a", -26_44)]);
+    s.tag("pending-hold-comdirect-a", "Reise");
+    s.fetch(vec![booking("REF-1", "2026-05-19", -26_44)]);
+    assert_eq!(s.tags("REF-1"), ["Reise"]);
+}
+
+/// A hotel or petrol station books another amount than it reserved (#4045). With the bank's
+/// reference on both there is no doubt that they are one payment.
+#[test]
+fn a_booking_with_the_reference_of_its_hold_takes_over_whatever_the_amount() {
+    for (cents, taken) in [(-47_30, true), (-50_00, true), (47_30, false)] {
+        let mut s = Sync::new();
+        s.hold_prefix = "pending-hold-eb-";
+        let open = |reference: &str| RemoteTransaction {
+            external_id: format!("pending-hold-eb-{reference}"),
+            ..hold("", -50_00)
+        };
+        // a second open payment of the same amount must not matter
+        s.fetch(vec![open("R"), open("S")]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.tag("pending-hold-eb-R", "Reise");
+        s.fetch(vec![booking("R", "2026-05-29", cents)]);
+        assert_eq!(s.live(), ["R"], "{cents}: one booking, no hold left");
+        let (category, note) = if taken {
+            (Some(s.chosen()), "Hotel")
+        } else {
+            (None, "")
+        };
+        assert_eq!(s.entries("R"), (category, note.into()), "{cents}");
+        assert_eq!(!s.tags("R").is_empty(), taken, "{cents}");
+    }
 }
