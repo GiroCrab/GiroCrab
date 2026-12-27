@@ -53,7 +53,7 @@ AbstractButton {
         }
         Text {
             id: label
-            text: picker.title
+            text: picker.title; textFormat: Text.PlainText
             font.pixelSize: Theme.callout + 1; color: Theme.text
             elide: Text.ElideRight; Layout.fillWidth: true
             Sensitive { categoryName: true }
@@ -87,7 +87,8 @@ AbstractButton {
             ReportDialogs.track(pop)
             query.forceActiveFocus()
             const i = shown.findIndex(o => o.id === picker.categoryID)
-            if (i >= 0) list.positionViewAtIndex(i, ListView.Center)
+            // the arrow keys go on from the chosen category
+            if (i >= 0) { list.currentIndex = i; list.positionViewAtIndex(i, ListView.Center) }
         }
         onClosed: { ReportDialogs.untrack(pop); query.text = ""; shown = []; picker.forceActiveFocus() }
         Component.onDestruction: ReportDialogs.untrack(pop)
@@ -166,7 +167,7 @@ AbstractButton {
                         x: 8; width: parent.width - 16; spacing: 7
                         SFIcon { symbol: entry.modelData.symbol || "tag.fill"; size: 12; color: entry.tint; Layout.preferredWidth: 16 * Theme.textScale }
                         // a long path wraps: the telling name is at its end
-                        Text { text: entry.modelData.path; font.pixelSize: Theme.callout + 1; color: entry.tint
+                        Text { text: entry.modelData.path; textFormat: Text.PlainText; font.pixelSize: Theme.callout + 1; color: entry.tint
                                wrapMode: Text.Wrap; Layout.fillWidth: true
                                Sensitive { categoryName: true } }
                         SFIcon { visible: entry.chosen; symbol: "checkmark"; size: 11; color: Theme.accent }

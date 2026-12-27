@@ -50,3 +50,26 @@ test("picking closes the list and reports only a change", () => {
     assert.equal(ctx.pop.closed, 2);
     assert.deepEqual(ctx.chosen, [null]);
 });
+
+test("on opening, the arrow keys start at the chosen category", () => {
+    const at = source.indexOf("onOpened: {");
+    const opened = source.slice(at + "onOpened: ".length, source.indexOf("\n        }", at) + 10);
+    const down = source.match(/Keys\.onDownPressed: (list\..+)/)[1];
+    const run = categoryID => {
+        const list = { currentIndex: -1, count: 3, shownAt: null, positionViewAtIndex(i) { this.shownAt = i } };
+        const c = vm.createContext({ list, picker: { categoryID }, shown: [{ id: null }, { id: 1 }, { id: 2 }],
+            pop: {}, ReportDialogs: { track() {} }, query: { forceActiveFocus() {} }, ListView: { Center: 1 } });
+        vm.runInContext(opened, c);
+        const start = list.currentIndex;
+        vm.runInContext(down, c);
+        return [start, list.shownAt, list.currentIndex];
+    };
+    assert.deepEqual(run(1), [1, 1, 2]);
+    assert.deepEqual(run(null), [0, 0, 1]);
+    assert.deepEqual(run(99), [-1, null, 0]);
+});
+
+test("category names are shown as plain text", () => {
+    for (const text of ["picker.title", "entry.modelData.path"])
+        assert.ok(source.includes(`text: ${text}; textFormat: Text.PlainText`), text);
+});
