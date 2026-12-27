@@ -297,6 +297,7 @@ pub(crate) async fn read_body_checked(
     mut resp: reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, BodyError> {
+    crate::clock::observe(&resp);
     if resp.content_length().is_some_and(|n| n > limit as u64) {
         return Err(BodyError::TooLarge(too_large(limit)));
     }

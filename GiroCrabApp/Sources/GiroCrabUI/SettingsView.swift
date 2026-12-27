@@ -1002,6 +1002,7 @@ struct SyncFolderSection: View {
                 }
                 if let s = sync.lastStats { Text(s).appFont(.caption).foregroundStyle(.secondary) }
                 if let e = sync.lastError { Text(e).appFont(.caption).foregroundStyle(Theme.negative) }
+                if let note = sync.clockNote { Text(note).appFont(.caption).foregroundStyle(Theme.warning) }
                 #if os(macOS)
                 // „Ordner wählen …“ above grants access as well, without the system settings.
                 if sync.folderAccessDenied {

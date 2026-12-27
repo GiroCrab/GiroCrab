@@ -66,6 +66,8 @@ public final class CloudSyncManager {
     public private(set) var lastStats: String?
     public private(set) var isSyncing = false
     public private(set) var lastError: String?
+    /// What to tell the user while this device's clock is wrong (`clock_warning` in the core).
+    public private(set) var clockNote: String?
     public private(set) var keyMismatch = false
     /// The last merge read at least one snapshot of another device.
     public private(set) var lastMergeFoundSnapshot = false
@@ -294,6 +296,8 @@ public final class CloudSyncManager {
         for name in result.seen.keys { failed[name] = nil }
         defaults.set(seen, forKey: K.seen)
         defaults.set(failed, forKey: K.failed)
+        let note = clockWarning()
+        if clockNote != note { clockNote = note }
         lastSync = Date()
         defaults.set(lastSync, forKey: K.last)
         if result.stats.isEmpty {
@@ -613,6 +617,8 @@ public final class CloudSyncManager {
                 self.seen[SyncFolder.legacyName] = m
                 defaults.set(self.seen, forKey: K.seen)
             }
+            let note = clockWarning()
+            if clockNote != note { clockNote = note }
             lastSync = Date()
             defaults.set(lastSync, forKey: K.last)
             // Ein erfolgreiches Schreiben ersetzt den Hinweis „Noch nichts in iCloud gespeichert“.

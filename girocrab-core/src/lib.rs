@@ -34,6 +34,7 @@ mod android_jni;
 mod bank_balance;
 pub mod banking_gate;
 pub mod batch_csv;
+pub mod clock;
 pub mod connectors;
 pub mod crypto;
 mod data_tables;
