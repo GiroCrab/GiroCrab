@@ -471,12 +471,33 @@ class BankData(unittest.TestCase):
         head = Side(new=("X", "3"), renamed=("X", "3"), pure=("X", "2"), other=("Y", "3"))
         self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/new", "bank/renamed"])
 
+    def test_a_new_case_next_to_a_deleted_one_with_another_input_is_named(self):
+        class Side:
+            def __init__(self, files):
+                self.read = files.get
+        def p(case, file):
+            return f"{CASES}/bank/{case}/{file}.json"
+        rows = [(s, p(c, f), p(c, f)) for s, c in (("D", "old"), ("A", "moved"), ("A", "same")) for f in ("case", "expected")]
+        base = Side({p("old", "case"): "X", p("old", "expected"): "2"})
+        head = Side({p("moved", "case"): "X2", p("moved", "expected"): "3", p("same", "case"): "X3", p("same", "expected"): "2"})
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/moved"])
+        self.assertEqual(fp.bankdata_rewritten(rows[2:], base, head), [], "nothing deleted: only new cases")
+
+    def test_plan_stops_at_a_folder_name_the_runner_would_escape(self):
+        def rows(name, status="A"):
+            return [(status, f"{CASES}/bank/{name}/case.json", "")]
+        for name in ("a\u115fb", 'a"b', "a\\b", "a\tb", "a\nb", "a];b"):
+            with self.assertRaisesRegex(RuntimeError, "please rename"):
+                fp.check_bankdata_names(rows(name))
+            fp.check_bankdata_names(rows(name, "D"))
+        fp.check_bankdata_names(rows("Zwei Konten für März.v2"))
+
     def test_every_case_in_the_repo_has_a_name_fix_proof_can_match(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         found = [f.relative_to(root).as_posix() for f in (root / CASES).rglob("case.json")]
         self.assertTrue(found)
         self.assertEqual([f for f in found if not fp.BANKDATA_CASE_RE.match(f)], [])
-        for name in ("a];b", "a\tb", 'a"b', "a`b"):
+        for name in ("a];b", "a\tb", 'a"b', "a`b", "a\u115fb"):
             self.assertIsNone(fp.BANKDATA_CASE_RE.match(f"{CASES}/bank/{name}/case.json"))
 
     def test_only_a_difference_in_a_changed_case_counts(self):

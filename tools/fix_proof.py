@@ -43,9 +43,9 @@ VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/fix-proof.yml")
 RUST_TEST_DIR_RE = re.compile(r"(^|/)(tests|test_support|fixtures)(/|$)|(^|/)(tests|test_support)\.rs$|_tests?\.rs$")
 # Bank data fixtures (ADR 0009): one runner test replays every case, so a changed case is a change
 # of that test. Its message names the cases that differ (girocrab-core/tests/bankdata/README.md).
-# Folder names: letters, digits, "_", "-", "." and spaces. The runner prints them unescaped, so its message
-# can be matched by name; a case with any other character proves nothing (a test keeps them out of the repo).
-_CASE_DIR = r"(?!\.\.?/)[\w. -]+"
+# Folder names: German letters, digits, "_", "-", "." and spaces. The runner prints exactly these unescaped, so
+# its message can be matched by name; `plan` stops at a case with any other character.
+_CASE_DIR = r"(?!\.\.?/)[A-Za-z0-9ÄÖÜäöüß_. -]+"
 BANKDATA_CASE_RE = re.compile(rf"^girocrab-core/tests/bankdata/({_CASE_DIR}(?:/{_CASE_DIR})*)/(?:case|expected)\.json$")
 BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "girocrab-core", "target": "lib",
                    "path": "connectors::tests::bankdata::bank_data_fixtures_match_their_golden_files",
@@ -639,6 +639,15 @@ def bankdata_cases(rows):
     return sorted({m.group(1) for m in hits if m})
 
 
+def check_bankdata_names(rows):
+    """A case the runner replays but `BANKDATA_CASE_RE` skips would lose its proof without a word."""
+    bad = sorted({path for status, path, _ in rows if status != "D" and path.startswith("girocrab-core/tests/bankdata/")
+                  and path.endswith(("/case.json", "/expected.json")) and not BANKDATA_CASE_RE.match(path)})
+    if bad:
+        raise RuntimeError("bank data folders may only use German letters, digits, '_', '-', '.' and spaces; "
+                           f"please rename: {', '.join(map(ascii, bad))}")
+
+
 def bankdata_rewritten(rows, btree, htree):
     """Cases whose existing expected.json has new content. That can correct a wrong golden file or hide a
     side effect on another bank; only a person can tell, so the summary names them."""
@@ -650,6 +659,11 @@ def bankdata_rewritten(rows, btree, htree):
     for status, _, old in rows:
         if status in "DR" and BANKDATA_CASE_RE.match(old) and old.endswith("/case.json"):
             gone.setdefault(btree.read(old), []).append(btree.read(old.removesuffix("case.json") + "expected.json"))
+    # A deleted case whose input is nowhere in the PR may have moved with an edited input: git and the
+    # comparison above cannot tell, so a new case with a result unlike the deleted ones is named as well.
+    kept = {htree.read(path) for status, path, _ in rows if status != "D" and path.endswith("/case.json")}
+    lost = [btree.read(old.removesuffix("case.json") + "expected.json") for status, _, old in rows
+            if status == "D" and BANKDATA_CASE_RE.match(old) and old.endswith("/case.json") and btree.read(old) not in kept]
     cases = []
     for status, path, old in rows:
         m = BANKDATA_CASE_RE.match(path)
@@ -659,7 +673,7 @@ def bankdata_rewritten(rows, btree, htree):
         old_input = moved.get(new_input)
         before = [btree.read(old_input.removesuffix("case.json") + "expected.json" if old_input else old)]
         if status != "M" and not old_input:
-            before = gone.get(htree.read(new_input), before)
+            before = gone.get(htree.read(new_input)) or ([b for b in before if b is not None] or lost)
         if any(b is not None for b in before) and htree.read(path) not in before:
             cases.append(m.group(1))
     return sorted(cases)
@@ -671,6 +685,7 @@ def build_plan(root, base, head=None, title="", body=""):
     head_sha = rev_parse(root, head) if head else None
     btree, htree = Tree(root, base_sha), Tree(root, head_sha)
     rows = changed_files(root, base_sha, head_sha)
+    check_bankdata_names(rows)
     messages = commit_messages(root, base_sha, head_sha)
     tests, production = [], []
     for status, path, old in rows:
