@@ -93,8 +93,12 @@ struct CategoryManagerEditor: View {
         }
     }
 
-    /// Runs a creating call (synchronous) and remembers the category it returns.
-    private func createHere(_ create: () -> Int64?) { created = create() }
+    /// Runs a creating call (synchronous) and remembers the category it returns, if the list has it:
+    /// after a failed reload it would take the focus whenever it shows up.
+    private func createHere(_ create: () -> Int64?) {
+        let id = create()
+        created = model.categories.first { $0.id == id }?.id
+    }
 
     /// The category to select after the list changed: the one created here, also when the same
     /// reload brings others from a sync, else the first new one.
