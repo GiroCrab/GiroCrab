@@ -13529,13 +13529,13 @@
         }
       }
     },
-    "Der Advanzia-Zugang wurde inzwischen gelöscht. Das Passwort wurde nicht gespeichert." : {
+    "Der Advanzia-Zugang wurde inzwischen gelöscht. Ein gespeichertes Passwort wird entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Advanzia login has been deleted in the meantime. The password was not saved."
+            "value" : "The Advanzia login has been deleted in the meantime. Any saved password will be removed."
           }
         }
       }

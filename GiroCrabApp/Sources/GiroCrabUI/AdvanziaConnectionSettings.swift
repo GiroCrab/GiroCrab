@@ -44,7 +44,7 @@ final class AdvanziaConnectionSettingsState {
     }
 
     static var loginDeleted: String {
-        String(localized: "Der Advanzia-Zugang wurde inzwischen gelöscht. Das Passwort wurde nicht gespeichert.")
+        String(localized: "Der Advanzia-Zugang wurde inzwischen gelöscht. Ein gespeichertes Passwort wird entfernt.")
     }
 
     func save(connection: BankConnection, name: String, login: String, model: AppModel) async -> BankConnection? {

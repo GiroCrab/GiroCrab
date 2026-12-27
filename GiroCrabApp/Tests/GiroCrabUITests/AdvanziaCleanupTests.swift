@@ -190,6 +190,64 @@ final class AdvanziaCleanupTests: XCTestCase {
         XCTAssertEqual(try listed(), [])
     }
 
+    /// Two logins wait for their removal; both are back before the second one's turn. An Advanzia
+    /// login and one of another portal keep their browser data, and neither is listed again.
+    func testLoginsBackBeforeTheirTurnKeepTheirBrowserData() async throws {
+        let (id, profile) = try login()
+        let portal = UUID().uuidString, first = UUID().uuidString
+        try vault.setSetting(key: AppModel.portalStoreKey(id), value: portal)
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bak")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        try vault.writeBackup(destPath: backup.path, password: "password-123")
+        try vault.queuePortalStoreRemoval(storeId: first)
+        try vault.deleteBankConnection(connectionId: id)
+        XCTAssertEqual(Set(try listed()), [first, profile, portal])
+
+        let vault = try XCTUnwrap(vault)
+        var removed: [String] = []
+        await cleanUp(removeStore: { store in
+            if removed.isEmpty {
+                XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+            }
+            removed.append(store.uuidString)
+            return true
+        })
+        XCTAssertEqual(removed, [first])
+        XCTAssertEqual(try password(profile), "fictional")
+        XCTAssertEqual(try listed(), [])
+    }
+
+    /// WebKit still holds the data of a login deleted during a save: the password waits with it.
+    func testASaveForADeletedLoginRemovesTheBrowserDataFirst() async throws {
+        let gone = try deletedLogin()
+        let kept = try await model.keepsAdvanziaPassword(
+            profile: gone, pin: try XCTUnwrap(model.pinVault()), keychain: fake.client, removeStore: { _ in false })
+        XCTAssertFalse(kept)
+        XCTAssertEqual(try password(gone), "fictional")
+        XCTAssertEqual(try listed(), [gone])
+    }
+
+    /// Setting up a login again while it is deleted elsewhere: the form says so, the list follows.
+    func testALoginDeletedDuringTheSetupLeavesTheList() async throws {
+        let (id, profile) = try login()
+        await model.advanziaSettingsDidSave(pin: try XCTUnwrap(model.pinVault()))
+        XCTAssertTrue(model.connections.contains { $0.id == id })
+        let vault = try XCTUnwrap(vault)
+        var client = fake.client
+        let update = client.update
+        client.update = { query, attributes in
+            try? vault.deleteBankConnection(connectionId: id)
+            return update(query, attributes)
+        }
+        let state = AdvanziaAddState(keychain: client)
+        state.login = "demo"; state.password = "another"
+        let saved = await state.save(pin: try XCTUnwrap(model.pinVault()), model: model)
+        XCTAssertNil(saved)
+        XCTAssertEqual(state.error, AdvanziaConnectionSettingsState.loginDeleted)
+        XCTAssertFalse(model.connections.contains { $0.id == id })
+        XCTAssertNil(try password(profile))
+    }
+
     /// The vault cannot tell whether the login still exists: the password stays, the form says
     /// that the save failed.
     func testAnUnansweredCheckKeepsThePasswordAndReportsTheFailure() async throws {

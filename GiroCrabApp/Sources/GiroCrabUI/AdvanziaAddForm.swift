@@ -75,6 +75,7 @@ final class AdvanziaAddState {
             }.value
             if store, !(try await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
                 error = AdvanziaConnectionSettingsState.loginDeleted
+                await model.advanziaSettingsDidSave(pin: pin)
                 return nil
             }
             guard model.isCurrent(pin), generation == token, !Task.isCancelled else { return nil }

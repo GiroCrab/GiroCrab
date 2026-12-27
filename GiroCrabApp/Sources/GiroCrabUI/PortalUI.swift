@@ -495,6 +495,14 @@ extension AppModel {
             // restored vault now maps again must not be removed on the old list's orders.
             guard vaultRevision == revision else { return }
             if let uuid = UUID(uuidString: id) {
+                // A restore or sync takes a login that is back off the list: ask right before
+                // each delete, the list read above may be old by then.
+                let stillListed: @Sendable (Vault) throws -> Bool = { v in
+                    try (v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).contains { $0 == id }
+                }
+                guard let pin = pinVault() else { return }
+                guard (try? await pin.run(stillListed)) == true else { continue }
+                guard vaultRevision == revision else { return }
                 let dataGone = await tools.removeStore(uuid)
                 guard vaultRevision == revision else { return }
                 // An Advanzia login keeps its password in the keychain under the same
@@ -504,10 +512,8 @@ extension AppModel {
                 // The entry leaves the list only once both are gone.
                 guard dataGone else { continue }
                 if let keychain = tools.keychain {
-                    guard let pin = pinVault() else { return }
-                    // A sync may have brought the login back meanwhile: ask right before the delete.
                     let passwordGone = try? await pin.run { v in
-                        guard try v.advanziaPasswordWritten(profileId: id) else { return false }
+                        guard try stillListed(v) else { return false }
                         try AdvanziaLocalSecrets.delete(id, using: keychain)
                         return true
                     }
