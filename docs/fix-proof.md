@@ -36,6 +36,8 @@ einem nachprüfbaren Ergebnis, gleich ob ein Mensch oder ein KI-Agent den Test g
    Daten eines Pakets (`src/`, `data/`, `Cargo.toml`), ohne Tests, Doku, `examples/` und `benches/`;
    in gemischten Dateien zählt nur Code außerhalb der `#[cfg(test)]`-Einträge, Kommentare zählen
    nicht. Ein PR ist ein Fix, wenn sein Titel mit `fix:` oder `fix(<scope>):` beginnt.
+   Ein neuer, geänderter oder umbenannter Bankdaten-Fall (`girocrab-core/tests/bankdata/`) zählt als
+   Änderung des Tests, der alle Fälle abspielt; ein gelöschter nicht.
 2. **PR:** Genau diese Tests laufen auf dem PR-Stand (`cargo test --exact …`).
 3. **Base:** Ein `git worktree` des Base-Commits erhält nur den Testcode des PRs. Testdateien werden
    übernommen, in gemischten Dateien nur die `#[cfg(test)]`-Einträge. Kompiliert die Base nicht, weil
@@ -49,6 +51,7 @@ einem nachprüfbaren Ergebnis, gleich ob ein Mensch oder ein KI-Agent den Test g
 | rot → grün | schlägt ohne den Fix fehl, besteht mit ihm: Beweis |
 | rot (ohne Fix nicht baubar) → grün | lässt sich ohne den Fix nicht bauen, meist weil er eine API braucht, die erst der Fix einführt: schwacher Beleg |
 | grün → grün | besteht auch ohne den Fix: beweist den Fix nicht |
+| ohne den Fix rot, aber nicht am Ergebnis einer geänderten Fixture | der Bankdaten-Test scheitert ohne den Fix, aber nicht an einer Abweichung von `expected.json` in einem geänderten Fall (z. B. unbekannter Konnektor, unlesbare Datei): kein Beweis |
 | auf dem PR rot | schlägt mit dem Fix fehl (fällt auch im Job `rust` auf) |
 | nicht gelaufen | z. B. `#[ignore]`, nur unter macOS übersetzt, Zeitlimit |
 
@@ -94,7 +97,10 @@ Cargo-Workspace.
   Modulen oder `impl`-Blöcken, die es auf der Base noch nicht gibt, und Hilfsmodule von
   Integrationstests. Solche Tests können ohne den Fix nur fehlen oder in ihrer alten Fassung laufen.
   Das ergibt „nicht gelaufen“ oder „grün → grün“: Der Check wird rot, statt einen Beweis vorzutäuschen.
-- Rot zählt, gleich woran der Test ohne den Fix scheitert. Ob er an der Assertion scheitert oder
+- Bei Bankdaten-Fällen zählt nur eine Abweichung von `expected.json`. Bricht der Abruf ohne den Fix ganz
+  ab, braucht der Fix einen eigenen Rust-Test. `BANKDATA_UPDATE` wirkt in Fix-Proof nicht. Ob
+  `expected.json` fachlich stimmt, prüft das Review.
+- Sonst zählt Rot, gleich woran der Test ohne den Fix scheitert. Ob er an der Assertion scheitert oder
   vorher, etwa an einer Spalte, die erst der Fix anlegt, zeigt die Spalte „ohne den Fix“ der
   Job-Summary. Im Review dort hinsehen.
 - Fix-Proof zeigt, dass ein Test den Fehler erkennt, nicht, dass der Fix vollständig ist.
@@ -109,7 +115,8 @@ every new or changed Rust test twice: on the base commit without the fix, where 
 the PR, where it must pass. The base is a `git worktree` that receives only the PR's test code. If a
 test needs an API that only the fix adds, the files rustc names are reset and the base is rebuilt,
 so the other tests still get a real result. The job summary shows how each test failed without the
-fix. The check fails unless at least one test goes from red to green (a test that only compiles
-with the fix is not enough), or the PR body states `Fix-Proof: skip – <reason>`. Editing the PR
+fix. A new or changed bank data case (`girocrab-core/tests/bankdata/`) counts as a change of the test that
+replays all cases; only a difference from `expected.json` in such a case is a proof. The check fails
+unless at least one test goes from red to green (a test that only compiles with the fix is not enough), or the PR body states `Fix-Proof: skip – <reason>`. Editing the PR
 title or description re-runs the check. Fixes to the Swift app, the Linux, Windows or Android ports, CI or docs
 are not judged. Run it locally with `python3 -I tools/fix_proof.py check --base upstream/main`.

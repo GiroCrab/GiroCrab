@@ -41,13 +41,21 @@ MIN_SKIP_REASON = 8
 # A PR that changes the verifier itself cannot prove anything with it (the card says so).
 VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/fix-proof.yml")
 RUST_TEST_DIR_RE = re.compile(r"(^|/)(tests|test_support|fixtures)(/|$)|(^|/)(tests|test_support)\.rs$|_tests?\.rs$")
+# Bank data fixtures (ADR 0009): one runner test replays every case, so a changed case is a change
+# of that test. Its message names the cases that differ (girocrab-core/tests/bankdata/README.md).
+BANKDATA_CASE_RE = re.compile(r"^girocrab-core/tests/bankdata/((?:[\w-]+/)*[\w-]+)/(?:case|expected)\.json$")
+BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "girocrab-core", "target": "lib",
+                   "path": "connectors::tests::bankdata::bank_data_fixtures_match_their_golden_files",
+                   "file": "girocrab-core/src/connectors/tests/bankdata.rs"}
+BANKDATA_DIFF_RE = re.compile(r"^bank data fixtures differ from expected\.json: \[(.*?)\];", re.M)
 STRONG = ("proven",)
 WEAK = ("proven_build",)
-STATUSES = ("proven", "proven_build", "not_red", "head_failed", "not_run")
+STATUSES = ("proven", "proven_build", "not_red", "base_error", "head_failed", "not_run")
 LABELS = {
     "proven": "🟥→🟩 rot → grün",
     "proven_build": "🟧→🟩 rot (ohne Fix nicht baubar) → grün",
     "not_red": "🟩→🟩 grün → grün (beweist den Fix nicht)",
+    "base_error": "⚪️ ohne den Fix rot, aber nicht am Ergebnis einer geänderten Fixture (kein Beweis)",
     "head_failed": "❌ auf dem PR-Head rot",
     "not_run": "⚪️ nicht gelaufen",
 }
@@ -619,6 +627,12 @@ def find_exemption(body, messages):
     return None
 
 
+def bankdata_cases(rows):
+    """Bank data cases with a new, changed or renamed file. A deleted case leaves nothing to replay."""
+    hits = (BANKDATA_CASE_RE.match(path) for status, path, _ in rows if status != "D")
+    return sorted({m.group(1) for m in hits if m})
+
+
 def build_plan(root, base, head=None, title="", body=""):
     root = Path(root).resolve()
     base_sha = rev_parse(root, base)
@@ -649,6 +663,13 @@ def build_plan(root, base, head=None, title="", body=""):
                 full = "::".join(x for x in (prefix, name) if x)
                 tests.append({"lang": "rust", "package": pkg, "crate_dir": crate_dir, "target": target,
                               "path": full, "file": path, "change": "modified" if name in before else "added"})
+    cases = bankdata_cases(rows)
+    if cases:
+        runner = next((t for t in tests if t["path"] == BANKDATA_RUNNER["path"]), None)
+        if runner is None:
+            runner = {**BANKDATA_RUNNER, "change": "fixture"}
+            tests.append(runner)
+        runner["cases"] = cases
     paths = [p for _, p, _ in rows] + [o for s, _, o in rows if s == "R"]
     return {
         "schema": SCHEMA,
@@ -856,6 +877,13 @@ def classify(base_status, head_status, base_build_failed, base_timed_out, revert
     return "not_run"  # no base result and no compile error: nothing was proven
 
 
+def bankdata_differs(output, cases):
+    """True if the runner compared the vault with expected.json and one of `cases` differs. Any other
+    failure (unknown connector, unreadable JSON, a panic on the way) says nothing about the bug."""
+    m = BANKDATA_DIFF_RE.search(output)
+    return bool(m) and not set(cases).isdisjoint(re.findall(r'"([^"]*)"', m.group(1)))
+
+
 def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
     root = Path(root).resolve()
     tests = [t for t in plan["tests"] if t["lang"] == "rust"]
@@ -867,12 +895,13 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
         return out
     env = dict(os.environ, GIROCRAB_SKIP_SWIFT="1", CARGO_TERM_COLOR="never", RUST_BACKTRACE="0",
                CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(root / "target")))
+    env.pop("BANKDATA_UPDATE", None)  # would rewrite the golden files and pass on both sides
     # One cargo invocation per test target: a base compile error in the unit tests must not
     # hide an integration test that does compile (and can be red on its own).
     by_target = {}
     for t in tests:
         by_target.setdefault((t["package"], t["crate_dir"], t["target"]), []).append(t)
-    head_res, base_res = {}, {}
+    head_res, base_res, base_text = {}, {}, {}
     if plan["head"] and rev_parse(root, "HEAD") != plan["head"]:
         raise RuntimeError(f"the planned head {plan['head'][:10]} is not checked out")
     with BaseWorktree(root, plan["base"], keep) as wt:
@@ -911,6 +940,8 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
                     log(f"fix-proof: base does not compile with the PR's tests in {', '.join(culprits)};"
                         " those stay at base, retrying")
                 store[(pkg, target)] = (results, build_failed, rc is None, failure_reasons(text))
+                if side == "base":
+                    base_text[(pkg, target)] = text
         out["reverted"] = sorted(reverted)
     for t in tests:
         hr = head_res.get((t["package"], t["target"]), ({},))[0]
@@ -919,8 +950,10 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
         restored = t["file"] in out["reverted"]
         base = None if restored else br.get(t["path"])
         status = classify(base, hr.get(t["path"]), bfail, btime, restored)
+        if status == "proven" and "cases" in t and not bankdata_differs(base_text[(t["package"], t["target"])], t["cases"]):
+            status = "base_error"
         out["tests"].append({**t, "status": status, "base": base, "head": hr.get(t["path"]),
-                             "reason": why.get(t["path"], "") if status == "proven" else "",
+                             "reason": why.get(t["path"], "") if status in ("proven", "base_error") else "",
                              "overlay_reverted": restored})
     out["status"] = "ran"
     return out

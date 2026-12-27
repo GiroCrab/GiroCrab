@@ -400,6 +400,58 @@ class Verdict(unittest.TestCase):
         self.assertIn("| `tests::same` | 🟩→🟩 grün → grün (beweist den Fix nicht) |  |", md)
 
 
+CASES = "girocrab-core/tests/bankdata"
+STORE_BUG = ("pub fn read(s: &str) -> i64 { s.parse().expect(\"unreadable case\") }\n"
+             "pub fn store(x: i64) -> i64 { if x > 5 { x } else { x + 1 } }\n")
+STORE_FIXED = STORE_BUG.replace("{ if x > 5 { x } else { x + 1 } }", "{ x + 1 }")
+# Same path, test name, update switch and message as the real runner.
+BANKDATA_RUNNER = '''
+use std::{fs, path::{Path, PathBuf}};
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    if dir.join("case.json").is_file() { out.push(dir.to_path_buf()); }
+    for e in fs::read_dir(dir).unwrap().flatten() { if e.path().is_dir() { walk(&e.path(), out); } }
+}
+#[test]
+fn bank_data_fixtures_match_their_golden_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bankdata");
+    let (mut dirs, mut failed) = (Vec::new(), Vec::new());
+    walk(&root, &mut dirs);
+    for dir in dirs {
+        let actual = crate::store::store(crate::store::read(&fs::read_to_string(dir.join("case.json")).unwrap()));
+        if std::env::var("BANKDATA_UPDATE").is_ok() {
+            fs::write(dir.join("expected.json"), format!("{actual} updated")).unwrap();
+        } else if fs::read_to_string(dir.join("expected.json")).unwrap() != actual.to_string() {
+            failed.push(dir.strip_prefix(&root).unwrap().display().to_string());
+        }
+    }
+    assert!(failed.is_empty(), "bank data fixtures differ from expected.json: {failed:?}; if intended, …");
+}
+'''
+
+
+class BankData(unittest.TestCase):
+    def test_only_files_of_a_case_count(self):
+        def cases(*rows):
+            return fp.bankdata_cases([(s, p, p) for s, p in rows])
+        self.assertEqual(cases(("A", f"{CASES}/bank/b/case.json"), ("M", f"{CASES}/bank/b/expected.json"),
+                               ("R", f"{CASES}/standard/abruf/a/expected.json")), ["bank/b", "standard/abruf/a"])
+        self.assertEqual(cases(("D", f"{CASES}/bank/b/case.json"), ("M", f"{CASES}/README.md"),
+                               ("A", f"{CASES}/bank/b/raw.txt"), ("A", f"{CASES}/../../src/x/case.json"),
+                               ("A", "other/girocrab-core/tests/bankdata/bank/b/case.json")), [])
+
+    def test_only_a_difference_in_a_changed_case_counts(self):
+        out = 'x\nbank data fixtures differ from expected.json: ["a/one", "a/two"]; if intended, …\n'
+        self.assertTrue(fp.bankdata_differs(out, ["a/two"]))
+        self.assertFalse(fp.bankdata_differs(out, ["a/tw"]))
+        self.assertFalse(fp.bankdata_differs('unknown connector "neu"', ["a/two"]))
+
+    def test_the_real_runner_has_the_name_and_message_fix_proof_looks_for(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        src = (root / fp.BANKDATA_RUNNER["file"]).read_text(encoding="utf-8")
+        self.assertIn(fp.BANKDATA_RUNNER["path"].rsplit("::", 1)[1], fp.rust_tests_in(src))
+        self.assertIn('"bank data fixtures differ from expected.json: {failed:?}; ', src)
+
+
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("git"), "needs cargo and git")
 class EndToEnd(unittest.TestCase):
     """A real red -> green proof on a throwaway cargo workspace (offline, no dependencies)."""
@@ -603,6 +655,85 @@ class EndToEnd(unittest.TestCase):
         s = fp.combine(plan, [res])
         self.assertEqual(s["verdict"], "not_covered")
         self.assertFalse(fp.fails(s))
+
+    def bankdata(self, branch, files, remove=(), title="fix: store"):
+        """A small stand-in for girocrab-core and its fixture runner: the vault content is one number.
+        -> (plan, results) of a PR that writes `files` and deletes `remove`."""
+        self.git("checkout", "-q", "-b", branch, self.base)
+        self.addCleanup(self.git, "checkout", "-q", "main")
+        self.write({
+            "Cargo.toml": '[workspace]\nmembers = ["calc", "girocrab-core"]\nresolver = "2"\n',
+            "girocrab-core/Cargo.toml": '[package]\nname = "girocrab-core"\nversion = "0.1.0"\nedition = "2021"\n',
+            "girocrab-core/src/lib.rs": "pub mod connectors;\npub mod store;\n",
+            "girocrab-core/src/store.rs": STORE_BUG,
+            "girocrab-core/src/connectors/mod.rs": "#[cfg(test)]\nmod tests;\n",
+            "girocrab-core/src/connectors/tests/mod.rs": "mod bankdata;\n",
+            "girocrab-core/src/connectors/tests/bankdata.rs": BANKDATA_RUNNER,
+            f"{CASES}/bank/old/case.json": "1", f"{CASES}/bank/old/expected.json": "2",
+        })
+        fp.workspace_members.cache_clear()  # this branch has one member more
+        self.addCleanup(fp.workspace_members.cache_clear)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base with fixtures")
+        base = self.git("rev-parse", "HEAD").strip()
+        for path in remove:
+            self.git("rm", "-q", path)
+        self.write(files)
+        self.git("add", "-A")
+        self.git("commit", "-qm", title)
+        plan = fp.build_plan(self.repo, base, self.git("rev-parse", "HEAD").strip(), title, "")
+        logs = self.tmp / f"logs-{branch}"
+        logs.mkdir()
+        return plan, fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)
+
+    def test_changed_fixture_proves_a_fix(self):
+        """New and renamed cases are replayed on the base; BANKDATA_UPDATE must not reach the runner."""
+        os.environ["BANKDATA_UPDATE"] = "1"
+        self.addCleanup(os.environ.pop, "BANKDATA_UPDATE", None)
+        plan, res = self.bankdata("bd-proven", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/renamed/case.json": "1", f"{CASES}/bank/renamed/expected.json": "2",
+            f"{CASES}/standard/abruf/new/case.json": "10", f"{CASES}/standard/abruf/new/expected.json": "11",
+        }, remove=[f"{CASES}/bank/old/case.json", f"{CASES}/bank/old/expected.json"])
+        self.assertEqual([t["cases"] for t in plan["tests"]], [["bank/renamed", "standard/abruf/new"]])
+        self.assertEqual([t["status"] for t in res["tests"]], ["proven"])
+        self.assertIn('["standard/abruf/new"]', res["tests"][0]["reason"])  # not the renamed case
+        self.assertEqual(fp.combine(plan, [res])["verdict"], "proven")
+        self.assertEqual(self.git("status", "--porcelain"), "")  # golden files untouched
+
+    def test_fixture_the_base_cannot_read_is_no_proof(self):
+        plan, res = self.bankdata("bd-error", {
+            "girocrab-core/src/store.rs": STORE_FIXED.replace("s.parse()", 's.trim_start_matches("new:").parse()'),
+            f"{CASES}/bank/new/case.json": "new:10", f"{CASES}/bank/new/expected.json": "11"})
+        self.assertEqual([t["status"] for t in res["tests"]], ["base_error"])
+        s = fp.combine(plan, [res])
+        self.assertTrue(fp.fails(s))
+        self.assertIn("unreadable case", fp.render_summary(s))
+
+    def test_fixture_that_is_green_without_the_fix_is_no_proof(self):
+        plan, res = self.bankdata("bd-green", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/new/case.json": "3", f"{CASES}/bank/new/expected.json": "4"})
+        self.assertEqual([t["status"] for t in res["tests"]], ["not_red"])
+        self.assertTrue(fp.fails(fp.combine(plan, [res])))
+
+    def test_golden_file_that_does_not_match_the_fix_fails(self):
+        plan, res = self.bankdata("bd-head", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/new/case.json": "10", f"{CASES}/bank/new/expected.json": "99"})
+        self.assertEqual([t["status"] for t in res["tests"]], ["head_failed"])
+        self.assertTrue(fp.fails(fp.combine(plan, [res])))
+
+    def test_fixture_without_production_change_is_not_judged(self):
+        plan, res = self.bankdata("bd-only", {f"{CASES}/bank/old/expected.json": "3"})
+        self.assertEqual((res["status"], res["runs"]), ("no_production", []))
+        self.assertEqual(fp.combine(plan, [res])["verdict"], "not_covered")
+
+    def test_deleted_fixture_is_no_test(self):
+        plan, res = self.bankdata("bd-deleted", {"girocrab-core/src/store.rs": STORE_FIXED},
+                                  remove=[f"{CASES}/bank/old/case.json", f"{CASES}/bank/old/expected.json"])
+        self.assertEqual((plan["tests"], res["runs"]), ([], []))
+        self.assertEqual(fp.combine(plan, [res])["verdict"], "missing")
 
     def test_fix_without_red_test_fails(self):
         self.git("checkout", "-q", "-b", "weak", self.base)
