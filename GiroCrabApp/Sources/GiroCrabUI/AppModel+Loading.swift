@@ -49,9 +49,10 @@ extension AppModel {
         merchantSettingsRevision += 1
         reloadAccounts()
         reloadSecuritySymbols()
+        refreshSidebarCounts()
         // a merge can bring a collection submitted on another device: an open „Lastschriften“ page
-        // reloads, or it would offer those mandates again (also refreshes the sidebar counts)
-        mandatesVersion += 1
+        // would offer those mandates again. Not by `mandatesVersion`: that resets a creditor ID being typed.
+        if sidebarSelection == .directDebits { Task { await reloadMandates() } }
         mirrorDocumentsIfEnabled()
         reloadRules()
         reloadTags()

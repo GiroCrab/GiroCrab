@@ -146,11 +146,20 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.collectionFiles.map(\.mandateIds), [[model.collectionLines[i].mandate.id]])
     }
 
-    /// An open „Lastschriften“ page reloads when this version changes.
-    func testAMergeFromAnotherDeviceReloadsTheMandates() {
+    /// The collection arrives in the vault without the app's own actions, as from an iCloud merge.
+    func testACollectionFromAnotherDeviceStartsUntickedOnTheOpenPage() async throws {
+        model.sidebarSelection = .directDebits
+        await model.reloadMandates()
+        let id = try XCTUnwrap(model.mandates.first { $0.reference == "M-2025-014" }).id, due = day(5)
+        _ = try await model.vaultOffMain { try $0.markCollected(mandateIds: [id], dueDate: due) }
         let version = model.mandatesVersion
         model.reloadAllInBackground()
-        XCTAssertNotEqual(model.mandatesVersion, version)
+        for _ in 0..<300 where model.mandates.first(where: { $0.id == id })?.lastCollected != due {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        model.openCollection()
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-020"])
+        XCTAssertEqual(model.mandatesVersion, version, "a new version would reset a creditor ID being typed")
     }
 
     func testArrowKeysMoveTheMandateSelection() async throws {

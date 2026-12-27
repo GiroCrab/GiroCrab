@@ -68,6 +68,10 @@ struct DirectDebitsView: View {
                                                         saved: model.creditorID)
             creditorLoaded = true
         }
+        // a sync can bring another ID: an untouched field follows, a typed text stays
+        .onChange(of: model.creditorID) { old, new in
+            creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: old, saved: new)
+        }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
         .capturableSheet(isPresented: $model.showCollectionSheet) {
             CollectionSheet().interactiveDismissDisabled(model.transferBusy)
