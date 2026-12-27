@@ -1070,5 +1070,13 @@ fn links_of_a_part_belong_to_the_state_of_its_split() {
             rusqlite::params![rewe, uuid],
         )
         .unwrap();
-    assert_ne!(state(), with_loan);
+    let with_refund = state();
+    assert_ne!(with_refund, with_loan);
+
+    // unlinked and linked again: the same link, but later in the order of allocation
+    v.db()
+        .unwrap()
+        .execute("UPDATE refund_links SET created_ms = 2, changed_ms = 2", [])
+        .unwrap();
+    assert_ne!(state(), with_refund);
 }

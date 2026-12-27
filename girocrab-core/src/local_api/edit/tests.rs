@@ -939,7 +939,7 @@ fn set_splits_refuses_an_edit_based_on_another_split() {
             note: note.into(),
         };
     // each of these happens in the app after the client has read the booking
-    let changes: [(&str, Box<dyn Fn()>); 3] = [
+    let changes: [(&str, Box<dyn Fn()>); 4] = [
         (
             "note, which is not shared",
             Box::new(|| {
@@ -948,6 +948,19 @@ fn set_splits_refuses_an_edit_based_on_another_split() {
                     vec![part(0, a, "Garantie", None), part(1, b, "", None)],
                 )
                 .unwrap()
+            }),
+        ),
+        (
+            // two devices can write different notes with the same stamp; the merge keeps one
+            "note at the same stamp",
+            Box::new(|| {
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transaction_splits SET note = 'Zubehör' WHERE uuid = ?1",
+                        [uuid(0)],
+                    )
+                    .unwrap();
             }),
         ),
         (
@@ -981,6 +994,18 @@ fn set_splits_refuses_an_edit_based_on_another_split() {
         );
         assert_eq!(after, before, "{what}");
     }
+
+    // saving the hidden note again does not confirm it by an unchanged state
+    let known = booking(&v, id);
+    let mut guess = json!({ "transaction_id": id, "parts": known["parts"] });
+    for part in guess["parts"].as_array_mut().unwrap() {
+        let part = part.as_object_mut().unwrap();
+        part.retain(|k, _| matches!(k.as_str(), "uuid" | "amount_cents" | "category_id"));
+    }
+    guess["parts"][0]["note"] = json!(v.list_transaction_splits(id).unwrap()[0].note);
+    let saved = ok(&v, "set_splits", on_current(&v, guess));
+    assert_eq!(saved["parts"], known["parts"]);
+    assert_ne!(saved["split_state"], known["split_state"]);
 
     // a change beside the split does not get in the way
     let remove = on_current(&v, remove);

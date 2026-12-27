@@ -147,7 +147,7 @@ optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelas
 Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
 ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`. Dazu nennt eine
 aufgeteilte Buchung `split_state`, den Stand ihrer Aufteilung. Der Wert ist nur zum Zurückschicken an
-`set_splits` gedacht.
+`set_splits` gedacht und gilt bis zum nächsten Start der App.
 
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
