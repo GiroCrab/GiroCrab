@@ -184,7 +184,8 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
            FROM accounts a
            LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL
            LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
-          WHERE a.deleted_ms IS NULL AND a.kind NOT IN ('brokerage', 'loan')"
+          WHERE a.deleted_ms IS NULL AND a.balance_unknown = 0
+            AND a.kind NOT IN ('brokerage', 'loan')"
     ))?;
     let single = ids.len() == 1;
     let mut out = Vec::new();

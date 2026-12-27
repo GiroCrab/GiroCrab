@@ -59,6 +59,9 @@ extension AppModel {
             cents = category.totalCents
         case .group, .bank, .userGroup, .accounts, .allAccounts:
             let accounts = allAccounts.filter { chosen.contains($0.id) && $0.currency == balanceCurrency }
+            guard !accounts.contains(where: { $0.balanceUnknown }) else {
+                return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
+            }
             let booked = accounts.reduce(Int64(0)) { $0 + $1.balanceCents }
             cents = UsedCreditDisplay.adjust(booked, currency: balanceCurrency, accounts: accounts, enabled: showUsedCredit)
         default: return nil

@@ -526,3 +526,13 @@ fn an_unknown_balance_stays_unknown_on_a_new_account_and_clears_when_reported() 
     assert_eq!(preserved.balance_cents, 42_00);
     assert_eq!(preserved.balance_date, "2026-12-24");
 }
+
+#[test]
+fn date_fragment_in_a_later_cell_is_refused_instead_of_skipped() {
+    let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
+    let page = LOAN.replace(
+        "<td>17.11.2026</td><td>18.11.2026</td>",
+        "<td>ohne Datum</td><td>Di 17.11.2026</td>",
+    );
+    assert!(parse_bookings(&page, loan, "2019-01-01").is_err());
+}

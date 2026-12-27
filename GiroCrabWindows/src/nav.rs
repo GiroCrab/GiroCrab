@@ -631,6 +631,7 @@ fn build_with(
                     r.badge = a.new_count.to_string();
                 }
                 if a.kind == AccountKind::Loan
+                    && !a.balance_unknown
                     && let Some(p) = loan_progress(a.initial_balance_cents, a.balance_cents)
                 {
                     r.progress = p;

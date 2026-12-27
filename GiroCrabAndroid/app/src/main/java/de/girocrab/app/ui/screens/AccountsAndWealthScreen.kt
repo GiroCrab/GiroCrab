@@ -176,9 +176,13 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val tangibleAccountIds = d.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
     val plain = counted.filter { it.id !in tangibleAccountIds }
     val plainIds = plain.map { it.id }.toSet()
+    val depotFromHoldings = d.holdings.filter { it.accountId in plainIds }.sumOf { it.valueCents }
+    // Only the accounts whose balance actually enters one of the sums below can make
+    // the total incomplete; foreign-currency, tangible and holdings-covered depots
+    // are not summed from balanceCents at all.
+    val summed = plain.filter { !(it.kind == AccountKind.Depot && depotFromHoldings > 0) }
     fun sumOf(vararg kinds: AccountKind) =
         plain.filter { it.kind in kinds }.sumOf { it.balanceCents }
-    val depotFromHoldings = d.holdings.filter { it.accountId in plainIds }.sumOf { it.valueCents }
     val depotAccounts = plain.filter { it.kind == AccountKind.Depot }.sumOf { it.balanceCents }
     val cards = sumOf(AccountKind.CreditCard)
     val loanAccounts = sumOf(AccountKind.Loan)
@@ -195,7 +199,7 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
         creditCards = if (cards < 0) -cards else 0L,
         currency = currency,
         foreignCurrencies = visible.map { it.currency.ifBlank { "EUR" } }.toSet() - currency,
-        hasUnknownBalances = visible.any { it.balanceUnknown },
+        hasUnknownBalances = summed.any { it.balanceUnknown },
     )
 }
 
@@ -609,7 +613,11 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Nettovermögen", fontWeight = FontWeight.SemiBold)
-                Text(formatMoney(w.net, w.currency, masked), fontWeight = FontWeight.Bold)
+                Text(
+                    if (w.hasUnknownBalances) "— (unvollständig)"
+                    else formatMoney(w.net, w.currency, masked),
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
         CompositionBar("Zusammensetzung Vermögen", w.assets, masked, listOf(

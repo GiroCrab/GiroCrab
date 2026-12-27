@@ -1103,6 +1103,7 @@ impl Vault {
             .iter()
             .filter(|a| {
                 (single_account || a.currency == currency)
+                    && !a.balance_unknown
                     && if account_ids.is_empty() {
                         a.in_history
                     } else {
@@ -2698,5 +2699,48 @@ mod archived_history_tests {
             vec![(f(1), 100_00), (f(0), 100_00)],
             "balance_history_aggregate applies archive cutoff to explicit multi-account queries"
         );
+    }
+
+    #[test]
+    fn unknown_balance_never_enters_balance_history_or_page_balances() {
+        let (_dir, v) = open("unknown-balance-history");
+        let today = crate::dates::today();
+        let date = crate::dates::iso(today);
+        let conn = v
+            .add_bank_connection(ConnectorKind::FinTsGeneric, "Bank".into(), "u".into())
+            .unwrap();
+        let unknown = add_cash(&v, "unknown", 0, &date, Some(conn));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET balance_unknown = 1, balance_date = '' WHERE id = ?1",
+                rusqlite::params![unknown],
+            )
+            .unwrap();
+        book(&v, unknown, "b1", &date, 5_000);
+        let known = add_cash(&v, "known", 100_000, &date, Some(conn));
+        book(&v, known, "b2", &date, 2_000);
+
+        // No booking walk back from the 0 placeholder: every point stays flat zero.
+        assert!(
+            v.balance_history(vec![unknown], 5)
+                .unwrap()
+                .iter()
+                .all(|p| p.balance_cents == 0)
+        );
+        let agg = v.balance_history_aggregate(vec![], 5).unwrap();
+        assert_eq!(agg.last().map(|p| p.balance_cents), Some(100_000));
+
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                account_ids: vec![unknown],
+                ..Default::default()
+            })
+            .unwrap();
+        let db = v.db().unwrap();
+        let (balances, daily) =
+            crate::vault::balances::page_balances(&db, &[unknown], &page.transactions).unwrap();
+        assert!(balances.is_empty());
+        assert!(daily.is_empty());
     }
 }

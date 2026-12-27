@@ -82,7 +82,8 @@ enum MenuBarSummary {
     }
 
     static func totalText(of accounts: [Account]) -> String {
-        totals(of: accounts).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        guard !accounts.contains(where: { $0.balanceUnknown }) else { return "—" }
+        return totals(of: accounts).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
     }
 
     static func balanceText(_ account: Account) -> String {

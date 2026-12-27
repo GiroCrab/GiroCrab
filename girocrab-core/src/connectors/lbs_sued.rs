@@ -267,8 +267,10 @@ static BOOKINGS: LazyLock<Regex> =
 /// has no such leading date.
 static DATE_CELL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}").unwrap());
+/// A date-like fragment anywhere in a cell (weekday prefix, truncated date, date in a later
+/// cell), but not a thousands amount such as `1.234` or a number with a leading digit run.
 static DATE_FRAGMENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\d{1,4}[./-]\d{1,2}").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:^|[^\d.])(\d{1,4}[./-]\d{1,2})(?:[^\d]|$)").unwrap());
 
 /// The bookings of `contract` from `since` (`YYYY-MM-DD`) on. The page names
 /// its contract between title and table: bookings of another one are never taken over,
@@ -293,7 +295,9 @@ fn parse_bookings(
         // cell) claims to be a booking and must fail loudly instead of silently
         // losing bookings (Kodus-Review).
         if !DATE_CELL.is_match(first) {
-            if DATE_FRAGMENT.is_match(first) {
+            // A date fragment in any cell (not just the first) means a booking row whose
+            // date moved; skipping it would silently drop bookings.
+            if row.iter().any(|cell| DATE_FRAGMENT.is_match(cell)) {
                 return Err(page_changed());
             }
             continue;
