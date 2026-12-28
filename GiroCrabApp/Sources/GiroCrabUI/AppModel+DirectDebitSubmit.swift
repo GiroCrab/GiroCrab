@@ -22,10 +22,7 @@ extension AppModel {
     /// Starts submitting every built file, one after the other (own TAN each).
     func submitCollection(dueDate: Date, b2bConfirmed: Bool, pin: String) {
         guard let acc = effectiveMandateAccount?.id, !collectionFiles.isEmpty else { return }
-        let items = collectionLines.filter(\.included).compactMap { l -> CollectionItem? in
-            l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
-        }
-        let run = DebitRun(accountID: acc, items: items, due: DateText.iso(dueDate),
+        let run = DebitRun(accountID: acc, items: collectionItems, due: DateText.iso(dueDate),
                            remaining: collectionFiles, total: collectionFiles.count,
                            batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin)
         startOrder { [self] in

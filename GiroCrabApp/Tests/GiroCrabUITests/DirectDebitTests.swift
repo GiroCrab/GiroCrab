@@ -107,6 +107,42 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.mandates.first { $0.reference == "M-2025-014" }?.nextSequence, "RCUR")
     }
 
+    /// Files must show what is submitted or marked: an entry changed while they were being built drops them.
+    func testFilesBuiltFromEntriesChangedMeanwhileAreDropped() async throws {
+        let due = Calendar.current.date(byAdding: .day, value: 5, to: Date())!
+        let changes: [(String, (inout CollectionLine) -> Void)] = [
+            ("amount", { $0.amountText = "100,00" }), ("tick", { $0.included = false }),
+            ("purpose", { $0.purpose = "Anderer Zweck" }), ("last", { $0.lastCollection = true }),
+        ]
+        await model.reloadMandates()
+        for (name, change) in changes {
+            model.openCollection()
+            model.buildCollection(dueDate: due)
+            change(&model.collectionLines[0])
+            await settle()
+            XCTAssertTrue(model.collectionFiles.isEmpty, name)
+
+            model.buildCollection(dueDate: due)
+            await settle()
+            XCTAssertFalse(model.collectionFiles.isEmpty, "\(name): built again")
+        }
+    }
+
+    /// The status of a mandate changed while the form was closed and its files were still being built.
+    func testFilesBuiltWhileTheClosedFormLostATickAreDropped() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        model.showCollectionSheet = false
+        var changed = model.mandates
+        let i = try XCTUnwrap(changed.firstIndex { $0.id == model.collectionLines[0].id })
+        changed[i].unclearDues = [day(3)]
+        model.refreshCollectionLines(from: changed)
+        XCTAssertFalse(model.collectionLines[0].included)
+        await settle()
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+    }
+
     func testAFailedMarkingKeepsTheFormAndItsFilesOpen() async throws {
         await model.reloadMandates()
         model.openCollection()

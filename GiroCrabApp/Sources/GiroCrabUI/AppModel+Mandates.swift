@@ -277,19 +277,25 @@ extension AppModel {
         mandatesVersion += 1
     }
 
-    /// Builds the files for the included lines.
-    func buildCollection(dueDate: Date) {
-        guard let acc = effectiveMandateAccount?.id else { return }
-        let items = collectionLines.filter(\.included).compactMap { l -> CollectionItem? in
+    /// What the form collects as it is now.
+    var collectionItems: [CollectionItem] {
+        collectionLines.filter(\.included).compactMap { l in
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
+    }
+
+    /// Builds the files for the included lines. Files that no longer fit the lines when they are done are dropped:
+    /// what is submitted or marked must be what the file list shows.
+    func buildCollection(dueDate: Date) {
+        guard let acc = effectiveMandateAccount?.id else { return }
+        let items = collectionItems
         let due = DateText.iso(dueDate)
         collectionBuild &+= 1
         let build = collectionBuild
         Task { @MainActor in
             do {
                 guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
-                      build == collectionBuild else { return }
+                      build == collectionBuild, items == collectionItems else { return }
                 collectionFiles = files
                 mandateError = nil
             } catch {
