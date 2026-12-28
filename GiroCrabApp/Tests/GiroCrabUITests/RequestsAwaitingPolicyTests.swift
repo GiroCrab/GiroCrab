@@ -277,7 +277,8 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
-    /// The security lock stops one login: a click that waits for another one is still fetched.
+    /// The security lock stops one login: a click that waits for another one is still fetched, and
+    /// keeps its target while it runs.
     func testALockOfOneLoginLeavesAWaitingClickForAnother() async throws {
         let vault = try XCTUnwrap(model.vault)
         let id = try vault.addFintsConnection(blz: "50010517", url: "https://bank.invalid/fints", displayName: "",
@@ -287,13 +288,17 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         let locked = try XCTUnwrap(model.connections.first { $0.id == id })
         let rule = #"[{"distribution":["developer-id"],"minimumVersion":"0.7.2","connectors":["fints"]}]"#
         try holdThePolicy(rules: rule).release()
-        (model.syncQueue, model.queuedSyncTargets) = ([login], SyncTargets(syncAccountID: account.id))
+        (model.syncQueue, model.queuedSyncTargets) = ([login], SyncTargets(statementsAccountID: account.id))
         model.requestFullSync(locked)
         try await waitUntil("lock") { model.errorMessage != nil }
         XCTAssertNil(model.syncingConnectionID)
         model.errorMessage = nil
-        try await waitUntil("waiting click") { model.syncingConnectionID != nil }
-        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+        let statements = Fetch(login: login.id, account: account.id, statements: true)
+        try await waitUntil("waiting click") { model.syncingConnectionID != nil && model.activeSession != nil }
+        XCTAssertEqual(runningFetch, statements)
+        model.requestFullSync(locked)
+        try await waitUntil("lock") { model.errorMessage != nil }
+        XCTAssertTrue(runningFetch == nil || runningFetch == statements)  // it may have ended by itself
     }
 
     /// Another fetch began while the click waited and is at the bank already: the click waits for its
@@ -383,11 +388,11 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
-    /// That prompt is cancelled: a click that waits still waits for the running fetch.
+    /// That prompt is cancelled: the running fetch keeps its target, and a click still waits for its end.
     func testACancelledPromptStartsNoSecondFetch() async throws {
         XCTAssertTrue(model.setConnectionPin(scheduled.id, nil))
         let noPolicy = model.bankingPolicy
-        try await whileThePolicyIsChecked([clicks[1].click, clicks[2].click])
+        try await whileThePolicyIsChecked([clicks[0].click, clicks[1].click])
         model.bankingPolicy = noPolicy  // nothing below waits
         try await waitUntil("bank dialog") { model.activeSession != nil }
         let running = runningFetch, waiting = model.syncQueue.map(\.id)
@@ -395,7 +400,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         model.requestFullSync(scheduled)
         XCTAssertNotNil(model.pendingLogin)
         model.cancelPendingLogin()
-        XCTAssertEqual(runningFetch?.login, running?.login)
+        XCTAssertEqual(runningFetch, running)
         XCTAssertEqual(model.syncQueue.map(\.id), waiting)
 
         end()

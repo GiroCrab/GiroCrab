@@ -49,7 +49,7 @@ extension AppModel {
             }
             if waitsForBankDialog(connection, targets, askedAt: generation) { return }
             if let gate = bankingGate(for: connection) {
-                clearSyncTargets()
+                if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync
                 if syncRunActive {
                     // A lock published while "Alle abrufen" runs: skip this login and go on
                     // with the rest; a lock of all logins skips them all. The window says why.
@@ -589,7 +589,7 @@ extension AppModel {
     private func skipPrompt(for connection: BankConnection?) {
         // A cancelled "Kontoauszüge abrufen" must never carry over to the next
         // sync – it would send that login's PIN for another bank's account.
-        clearSyncTargets()
+        if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync
         guard syncRunActive else {
             endSingleSync()
             resumeAfterScheduledSync()
@@ -754,7 +754,7 @@ extension AppModel {
 
     private func syncNextInQueue() {
         guard syncQueue.isEmpty else {
-            requestSync(syncQueue.removeFirst(), targets: syncRunActive ? nil : queuedSyncTargets)
+            requestSync(syncQueue.removeFirst(), targets: syncRunActive ? SyncTargets() : queuedSyncTargets)
             return
         }
         // run over: the window stays with its summary until "Fertig"
