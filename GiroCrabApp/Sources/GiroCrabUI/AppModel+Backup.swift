@@ -57,29 +57,27 @@ extension AppModel {
         }
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
-        let logProblem: String?
+        let replaced: Bool, logProblem: String?
         do {
-            logProblem = try await trackBackupWork {
-                try await Self.offMain { () throws -> String? in
+            (replaced, logProblem) = try await trackBackupWork {
+                try await Self.offMain { () throws -> (Bool, String?) in
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    try AppLog.recordingRestoreFailure {
+                    let replaced = try AppLog.recordingRestoreFailure { () throws -> Bool in
                         try FileManager.default.copyItem(at: url, to: copy)
-                        try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
+                        return try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
                             try v.restoreConfirmedBackup(backupPath: copy.path, password: password,
                                                          expectedState: confirmed.state)
                         }
                     }
-                    return AppLog.clearShared()
+                    return (replaced, replaced ? AppLog.clearShared() : nil)
                 }
             }
         } catch {
-            if ownVault === v, let now = await restorePreview(), now.needsConfirmation, now.state != confirmed.state {
-                return .changed(now)
-            }
             toast = describe(error)
             return .failed
         }
+        guard replaced else { return await restorePreview().map { .changed($0) } ?? .failed }
         // Discard any changes made while the restore was in progress.
         AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
         AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)

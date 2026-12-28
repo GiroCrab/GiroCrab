@@ -247,18 +247,18 @@ impl Vault {
     /// Does not check what it replaces: use `restore_confirmed_backup` where the
     /// vault may already hold data.
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        self.restore(&backup_path, password, None)
+        self.restore(&backup_path, password, None).map(|_| ())
     }
 
     /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
-    /// `expected_state` is the `RestorePreview::state` they were shown. If the vault holds data
-    /// and has changed since, nothing is replaced (#4049).
+    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
+    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
     pub fn restore_confirmed_backup(
         &self,
         backup_path: String,
         password: String,
         expected_state: String,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<bool> {
         self.restore(&backup_path, password, Some(&expected_state))
     }
 }
@@ -357,7 +357,7 @@ impl Vault {
         backup_path: &str,
         password: String,
         confirmed: Option<&str>,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<bool> {
         let password = Zeroizing::new(password);
         let staging = format!("{}.restore", self.path);
         remove_with_sidecars(&staging);
@@ -375,7 +375,7 @@ impl Vault {
         backup_path: &str,
         password: &str,
         confirmed: Option<&str>,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<bool> {
         let mut tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
         // wrong password or no database: the attach or the first read fails
@@ -405,8 +405,10 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
-        if let Some(state) = confirmed {
-            self.check_restore(&main, state)?;
+        if let Some(state) = confirmed
+            && !self.may_restore(&main, state)?
+        {
+            return Ok(false);
         }
         let (device, here): (Vec<(String, String, i64)>, _) = {
             let mut stmt = main.prepare(&format!(
@@ -452,7 +454,7 @@ impl Vault {
         self.data_replaced();
         copied?;
         Self::repair(&main);
-        Ok(())
+        Ok(true)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

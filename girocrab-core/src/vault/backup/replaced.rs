@@ -6,7 +6,6 @@ use rusqlite::Connection;
 
 use super::DEVICE_SETTINGS_WHERE;
 use crate::error::{CoreError, CoreResult};
-use crate::i18n::tr;
 use crate::vault::{KNOWN_SETTINGS, Vault};
 
 /// The user's own data in this vault, all of which a restore replaces (#4049). Deleted rows,
@@ -46,9 +45,11 @@ const OTHER: [(&str, &str); 14] = [
     ("security_prices", "price_micros > 0"), // `preview` looks at what a removal left
     ("security_symbols", "symbol <> ''"),
     // subscriptions entered by hand and contract details of the apps, unless emptied again
+    // (v1 counts only without v2, as in the apps)
     (
         "settings",
-        "key IN ('subscriptions.v1', 'subscriptions.v2')
+        "(key = 'subscriptions.v2' OR key = 'subscriptions.v1'
+                AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'subscriptions.v2'))
             AND value NOT IN ('', '{}', '{\"entries\":{},\"manual\":[]}')",
     ),
     ("transfer_templates", "1"),
@@ -120,16 +121,11 @@ fn preview(conn: &Connection) -> CoreResult<RestorePreview> {
 }
 
 impl Vault {
-    /// Refuses a restore that would replace data the user was not shown: nothing or another
-    /// state than `confirmed` was confirmed. `conn` is this vault's connection, held until the
+    /// Whether a restore replaces only what the user was shown; not if the vault holds data and
+    /// nothing or another state than `confirmed` was confirmed. `conn` is this vault's connection, held until the
     /// data is replaced, so nothing changes after the check.
-    pub(super) fn check_restore(&self, conn: &Connection, confirmed: &str) -> CoreResult<()> {
-        if self.data_stamp(conn).token() == confirmed || !preview(conn)?.needs_confirmation {
-            return Ok(());
-        }
-        Err(CoreError::invalid(tr(
-            "Die Daten in diesem Tresor haben sich inzwischen geändert. Es wurde nichts ersetzt. Bitte prüfen Sie die Angaben und bestätigen Sie erneut.",
-        )))
+    pub(super) fn may_restore(&self, conn: &Connection, confirmed: &str) -> CoreResult<bool> {
+        Ok(self.data_stamp(conn).token() == confirmed || !preview(conn)?.needs_confirmation)
     }
 }
 

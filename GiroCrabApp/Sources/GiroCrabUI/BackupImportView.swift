@@ -66,9 +66,13 @@ struct BackupImportView: View {
         // always start in the home folder, not wherever the last panel of any kind ended (#779)
         .fileDialogDefaultDirectory(FileManager.default.homeDirectoryForCurrentUser)
         #endif
-        .restoreConfirmation($request) { ok in
+        .restoreConfirmation($request) { answer in
             restoring = false
-            if ok { dismiss() } else { error = model.toast; model.toast = nil }
+            switch answer {
+            case .restored: dismiss()
+            case .failed: error = model.toast; model.toast = nil
+            case .cancelled: break
+            }
         }
     }
 }

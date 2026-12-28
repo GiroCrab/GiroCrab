@@ -89,6 +89,10 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
         XCTAssertNotNil(model.toast)
         XCTAssertEqual(model.tags.count, 1)
+        // also when the data has changed since: asking again would not help
+        XCTAssertNotNil(model.createTag(named: "Urlaub"))
+        let later = await model.restoreBackup(from: url, password: "falsch", confirmed: try XCTUnwrap(shown))
+        XCTAssertEqual(later, .failed)
     }
 
     func testRestoreShowsTheBackedUpAccounts() async throws {
