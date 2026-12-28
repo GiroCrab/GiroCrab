@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::{CategoryRole, TransactionSplitInput};
+use crate::models::{AccountKind, CategoryRole, TransactionSplitInput};
 use crate::test_support::TempDir;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -132,6 +132,92 @@ fn accounts_are_an_allow_list_without_numbers_by_default() {
     share(&v, &[giro], |s| s.share_account_numbers = true);
     let accounts = ok(&v, "accounts", Value::Null);
     assert_eq!(accounts[0]["iban"], "DE89370400440532013000");
+}
+
+/// #2771: `offline` marks the accounts that take bookings by hand, as in the app. A missing
+/// IBAN, a missing sync or a missing bank connection does not say so.
+#[test]
+fn accounts_say_which_of_them_are_offline_accounts() {
+    let (_d, v) = demo();
+    let bank = account_id(&v, "Musterbank Girokonto");
+    let cash = v
+        .create_offline_account("Haushaltskasse".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    let lent = v
+        .create_offline_loan("Privat geliehen".into(), "EUR".into(), 100_00, 50_00)
+        .unwrap();
+    let planned_loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Autokredit".into(),
+            original_cents: None,
+            anchor_date: "2026-11-25".into(),
+            anchor_balance_cents: 1_000_00,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    let wallet = v.create_crypto_account("Wallet".into()).unwrap();
+    let archived = v
+        .create_offline_account("Alte Kasse".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    v.set_account_archived(archived, true).unwrap();
+    let imported = v
+        .create_offline_account("Import".into(), AccountKind::Cash, "EUR".into(), 0)
+        .unwrap();
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET iban='', account_number='' WHERE id=?1",
+            [bank],
+        )
+        .unwrap();
+        db.execute("UPDATE bank_connections SET last_sync_unix=NULL", [])
+            .unwrap();
+        db.execute(
+            "UPDATE accounts SET iban='DE89370400440532013000' WHERE id=?1",
+            [cash],
+        )
+        .unwrap();
+        // as an import leaves it: a checking account without a connection
+        db.execute(
+            "UPDATE accounts SET kind='checking', external_ref='import-1' WHERE id=?1",
+            [imported],
+        )
+        .unwrap();
+        for id in [planned_loan, wallet] {
+            let unconnected: bool = db
+                .query_row(
+                    "SELECT connection_id IS NULL FROM accounts WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(unconnected, "account {id} has no bank connection either");
+        }
+    }
+    share(
+        &v,
+        &[bank, cash, lent, planned_loan, wallet, archived, imported],
+        |_| {},
+    );
+    let offline: HashMap<i64, bool> = ok(&v, "accounts", Value::Null)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["id"].as_i64().unwrap(), a["offline"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        offline,
+        HashMap::from([
+            (bank, false),
+            (cash, true),
+            (lent, true),
+            (planned_loan, false),
+            (wallet, false),
+            (archived, true),
+            (imported, true),
+        ])
+    );
 }
 
 #[test]
