@@ -17,23 +17,29 @@ enum SidebarInput {
 }
 
 #if os(macOS)
-/// Handles sidebar double-clicks and select-all without changing row gestures.
+/// Handles sidebar double-clicks, clicks AppKit does not report and select-all without changing row gestures.
 private struct SidebarInputMonitor: NSViewRepresentable {
     let chevronIndent: () -> CGFloat?
     let onDoubleClick: (Bool) -> Void
+    /// Mouse down on the only selected row of the table; what it returns runs once it was a single click.
+    let onOnlySelectedRow: (SidebarItem) -> (() -> Void)?
     let onSelectAll: () -> Bool
 
     final class Coordinator {
         var chevronIndent: () -> CGFloat?
         var onDoubleClick: (Bool) -> Void
+        var onOnlySelectedRow: (SidebarItem) -> (() -> Void)?
         var onSelectAll: () -> Bool
         weak var hostView: NSView?
         private var monitor: Any?
+        private var pendingClick: DispatchWorkItem?
 
         init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void,
+             onOnlySelectedRow: @escaping (SidebarItem) -> (() -> Void)?,
              onSelectAll: @escaping () -> Bool) {
             self.chevronIndent = chevronIndent
             self.onDoubleClick = onDoubleClick
+            self.onOnlySelectedRow = onOnlySelectedRow
             self.onSelectAll = onSelectAll
         }
 
@@ -58,12 +64,14 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         func remove() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            pendingClick?.cancel()
         }
 
         deinit { remove() }
 
         private func handle(_ event: NSEvent) {
-            guard event.clickCount == 2,
+            if event.clickCount > 1 { pendingClick?.cancel() }
+            guard event.clickCount <= 2,
                   let host = hostView,
                   let window = host.window,
                   event.window === window,
@@ -75,6 +83,7 @@ private struct SidebarInputMonitor: NSViewRepresentable {
             let tablePt = table.convert(event.locationInWindow, from: nil)
             let row = table.row(at: tablePt)
             guard row >= 0, table.isRowSelected(row) else { return }
+            guard event.clickCount == 2 else { return handleClick(event, in: table, row: row) }
             guard let indent = chevronIndent() else { return }
             // Leave double-clicks on the disclosure chevron itself to the chevron button.
             if let rowView = table.rowView(atRow: row, makeIfNecessary: false),
@@ -90,6 +99,26 @@ private struct SidebarInputMonitor: NSViewRepresentable {
             }
         }
 
+        /// A click that leaves the table's selection as it is never reaches the List's binding. AppKit
+        /// tracks the mouse in its own loop, so the default mode runs again when the click or drag is over.
+        /// Then wait for a second click, as AppKit does before it reduces several selected rows to one.
+        private func handleClick(_ event: NSEvent, in table: NSTableView, row: Int) {
+            guard event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control]),
+                  table.numberOfSelectedRows == 1,
+                  let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+                  let item = SidebarHighlightOverride.item(in: rowView),
+                  let completeClick = onOnlySelectedRow(item) else { return }
+            let drags = NSPasteboard(name: .drag).changeCount
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                // still pressed: a drag began, or the table did not take the click
+                guard NSEvent.pressedMouseButtons & 1 == 0,
+                      NSPasteboard(name: .drag).changeCount == drags else { return }
+                let click = DispatchWorkItem(block: completeClick)
+                self?.pendingClick = click
+                DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: click)
+            }
+        }
+
         private func enclosingTableView(from host: NSView, windowPoint: NSPoint) -> NSTableView? {
             var v = host.window?.contentView?.hitTest(windowPoint)
             while let cur = v {
@@ -102,7 +131,8 @@ private struct SidebarInputMonitor: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick, onSelectAll: onSelectAll)
+        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick,
+                    onOnlySelectedRow: onOnlySelectedRow, onSelectAll: onSelectAll)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -116,6 +146,7 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         context.coordinator.hostView = nsView
         context.coordinator.chevronIndent = chevronIndent
         context.coordinator.onDoubleClick = onDoubleClick
+        context.coordinator.onOnlySelectedRow = onOnlySelectedRow
         context.coordinator.onSelectAll = onSelectAll
     }
 
@@ -969,7 +1000,11 @@ private struct SidebarBadge: ViewModifier {
 /// Keep List's selection, keyboard navigation and accessibility. Only suppress the
 /// system highlight that AppKit paints above the row background, in this table alone.
 struct SidebarHighlightOverride: NSViewRepresentable {
+    var item: SidebarItem?
+
     final class Probe: NSView {
+        var item: SidebarItem?
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -985,7 +1020,15 @@ struct SidebarHighlightOverride: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Probe { Probe() }
-    func updateNSView(_ view: Probe, context: Context) { view.apply() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.item = item
+        view.apply()
+    }
+
+    /// The item a selected row shows, from the row itself: row numbers shift while the outline changes.
+    static func item(in view: NSView) -> SidebarItem? {
+        (view as? Probe)?.item ?? view.subviews.lazy.compactMap { item(in: $0) }.first
+    }
 }
 
 private struct SidebarRowFill: View {
@@ -1017,7 +1060,7 @@ private struct SidebarItemStyle: ViewModifier {
             .foregroundStyle(SidebarInk.primary)
             .environment(\.selectedSidebarPalette, selected ? palette : nil)
             .background {
-                if selected { SidebarHighlightOverride().allowsHitTesting(false).accessibilityHidden(true) }
+                if selected { SidebarHighlightOverride(item: item).allowsHitTesting(false).accessibilityHidden(true) }
             }
             .listRowBackground(selected ? SidebarRowFill(palette: palette) : nil)
     }
@@ -1125,6 +1168,11 @@ private struct SidebarSelectionList<Content: View>: View {
                     withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
                         model.toggleSelectedSidebarNode(recursive: recursive)
                     }
+                },
+                // the other picked accounts are out of sight (folded group, search, archived): the table sees no change
+                onOnlySelectedRow: { item in
+                    guard let before = model.sidebarSelection, before != item, before.rows.contains(item) else { return nil }
+                    return { if model.sidebarSelection == before { model.selectFromSidebar(item) } }
                 },
                 onSelectAll: {
                     guard model.sidebarHasKeyboardFocus, MainColumn(model.sidebarSelection) == .bookings else { return false }
