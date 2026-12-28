@@ -1607,20 +1607,25 @@ struct Texts {
 /// (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`). Canonicalising that
 /// boilerplate to `ueber` before matching keeps the bundled `"uber "` needle
 /// and a user's own `uber` merchant from claiming a payment service's standard
-/// wording (#4053), while a custom search word naming the boilerplate still
-/// matches (#4053, #4058). Standalone `uber`/`über` is left untouched. Raw
+/// wording (#4053), while a custom search word naming the boilerplate — in full
+/// or as a partial phrase like `zahlung uber` — still matches (#4053, #4058,
+/// CodeRabbit 5068869791). Standalone `uber`/`über` is left untouched. Raw
 /// bookings keep their original text; only the texts used for matching are
 /// normalised here.
 pub(crate) fn without_sepa_uber_boilerplate(s: &str) -> String {
-    if !s.contains("lastschrift") {
+    if !s.contains("zahlung") && !s.contains("lastschrift") {
         return s.to_string();
     }
-    s.replace("zahlung über lastschrift", "zahlung ueber lastschrift")
-        .replace("zahlung uber lastschrift", "zahlung ueber lastschrift")
-        .replace("zahlungüberlastschrift", "zahlungueberlastschrift")
-        .replace("zahlunguberlastschrift", "zahlungueberlastschrift")
-        .replace("überlastschrift", "ueberlastschrift")
-        .replace("uberlastschrift", "ueberlastschrift")
+    s.replace("zahlung über", "zahlung ueber")
+        .replace("zahlung uber", "zahlung ueber")
+        .replace("zahlungueber", "zahlung ueber")
+        .replace("zahlungüber", "zahlung ueber")
+        .replace("zahlunguber", "zahlung ueber")
+        .replace("über lastschrift", "ueber lastschrift")
+        .replace("uber lastschrift", "ueber lastschrift")
+        .replace("überlastschrift", "ueber lastschrift")
+        .replace("uberlastschrift", "ueber lastschrift")
+        .replace("ueberlastschrift", "ueber lastschrift")
 }
 
 impl Texts {
@@ -2452,6 +2457,40 @@ mod tests {
                     "u:p1",
                     "compact purpose: {word} / {boilerplate}"
                 );
+            }
+        }
+        // Partial boilerplate phrases as user search words must also match the
+        // canonicalised booking text, while standalone "uber" still must not
+        // (CodeRabbit 5068869791).
+        for word in [
+            "zahlung uber",
+            "zahlung über",
+            "zahlung ueber",
+            "zahlunguber",
+            "zahlungüber",
+            "uber lastschrift",
+            "über lastschrift",
+        ] {
+            let partial = rules(&[("p2", "PayPal Direct Debit", &[word], "")], &[], true);
+            for boilerplate in [
+                "ZAHLUNG UBER LASTSCHRIFT",
+                "ZAHLUNG ÜBER LASTSCHRIFT",
+                "ZAHLUNGUEBERLASTSCHRIFT",
+                "ZAHLUNGUBERLASTSCHRIFT",
+                "ZAHLUNGÜBERLASTSCHRIFT",
+            ] {
+                assert_eq!(
+                    partial.resolve(boilerplate, "").key,
+                    "u:p2",
+                    "partial counterparty: {word} / {boilerplate}"
+                );
+                assert_eq!(
+                    partial.resolve(cp, boilerplate).key,
+                    "u:p2",
+                    "partial purpose: {word} / {boilerplate}"
+                );
+                assert_ne!(uber.resolve(boilerplate, "").key, "u:u1");
+                assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
             }
         }
     }
