@@ -218,6 +218,10 @@ impl SyncSession {
         // cancelled while the bank answered: no fetch, no challenge
         if self.is_cancelled() {
             let mut a = close(&mut st);
+            if self.kind == ConnectorKind::BitcoinDe {
+                let kept = a.connector.state_after_failed_fetch();
+                self.persist_kept_state(a.ctx.connection_id, false, kept);
+            }
             a.connector.finish(&a.ctx).await;
             return Err(CoreError::SessionClosed);
         }
@@ -236,6 +240,10 @@ impl SyncSession {
                     return Err(e);
                 }
                 let mut a = close(&mut st);
+                if self.kind == ConnectorKind::BitcoinDe {
+                    let kept = a.connector.state_after_failed_fetch();
+                    self.persist_kept_state(a.ctx.connection_id, false, kept);
+                }
                 a.connector.finish(&a.ctx).await;
                 Err(e)
             }
@@ -270,8 +278,7 @@ impl SyncSession {
             crate::depot_debug::log(&format!("sync advance: Ready, calling fetch for {kind:?}"));
             let fetched = connector.fetch(&ctx).await;
             // read before `finish` ends the bank dialog
-            let kept = fetched
-                .is_err()
+            let kept = (fetched.is_err() || kind == ConnectorKind::BitcoinDe)
                 .then(|| connector.state_after_failed_fetch())
                 .flatten();
             connector.finish(&ctx).await;
@@ -284,6 +291,34 @@ impl SyncSession {
             connection_id,
             only_account,
             tan_medium_entered,
+        }
+    }
+
+    /// Best-effort persistence of connector state returned after a failed or
+    /// cancelled fetch (`BankConnector::state_after_failed_fetch`, #1828).
+    fn persist_kept_state(
+        &self,
+        connection_id: i64,
+        tan_medium_entered: bool,
+        kept_state: Option<SecretJson>,
+    ) {
+        if let Some(mut state) = kept_state
+            && let Ok(db) = self.vault.db()
+            && fints::drop_tan_medium_emptied_meanwhile(
+                &db,
+                connection_id,
+                tan_medium_entered,
+                &mut state,
+            )
+            .is_ok()
+        {
+            // not into a login deleted meanwhile: deleting it dropped its
+            // bank session, adding it again revives the row
+            let _ = db.execute(
+                "UPDATE bank_connections SET state_json = ?1
+                 WHERE id = ?2 AND deleted_ms IS NULL",
+                rusqlite::params![state, connection_id],
+            );
         }
     }
 
@@ -318,34 +353,28 @@ impl SyncSession {
                     let Some(State::Fetching(f)) = st.take() else {
                         unreachable!("checked above")
                     };
+                    let (fetched, kept_state) = *fetched;
                     // `finish` already ended the bank dialog
                     if self.is_cancelled() {
+                        if self.kind == ConnectorKind::BitcoinDe {
+                            self.persist_kept_state(
+                                f.connection_id,
+                                f.tan_medium_entered,
+                                kept_state,
+                            );
+                        }
                         return Err(CoreError::SessionClosed);
                     }
-                    let (fetched, kept_state) = *fetched;
                     let mut data = match fetched {
                         Ok(data) => data,
                         Err(e) => {
                             // the sync failed, what the connector learned about the bank on the
                             // way stays (#1828); best effort, the failure is what gets reported
-                            if let Some(mut state) = kept_state
-                                && let Ok(db) = self.vault.db()
-                                && fints::drop_tan_medium_emptied_meanwhile(
-                                    &db,
-                                    f.connection_id,
-                                    f.tan_medium_entered,
-                                    &mut state,
-                                )
-                                .is_ok()
-                            {
-                                // not into a login deleted meanwhile: deleting it dropped its
-                                // bank session, adding it again revives the row
-                                let _ = db.execute(
-                                    "UPDATE bank_connections SET state_json = ?1
-                                     WHERE id = ?2 AND deleted_ms IS NULL",
-                                    rusqlite::params![state, f.connection_id],
-                                );
-                            }
+                            self.persist_kept_state(
+                                f.connection_id,
+                                f.tan_medium_entered,
+                                kept_state,
+                            );
                             return Err(e);
                         }
                     };
@@ -353,12 +382,14 @@ impl SyncSession {
                         data.keep_only(only);
                     }
                     data.tan_medium_entered = f.tan_medium_entered;
+                    let keep_pending_history = data.keep_pending_history;
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
                     // and for a TAN, without ever finishing. The warnings say what is missing;
                     // `request_full_history` asks for the period again.
                     if let Some(history) = &self.history
+                        && !keep_pending_history
                         && !(summary.history_incomplete
                             && ((self.kind == ConnectorKind::EnableBanking
                                 && matches!(
@@ -464,12 +495,15 @@ impl SyncSession {
                 drop(f.open.take());
                 // let the fetch run out: its requests fail before sending, and
                 // `finish` ends the bank dialog
-                loop {
+                let kept_state = loop {
                     tokio::select! {
                         biased;
-                        _ = &mut f.run => break,
+                        (_, kept) = &mut f.run => break kept,
                         Some(q) = f.questions.recv() => drop(q),
                     }
+                };
+                if self.kind == ConnectorKind::BitcoinDe {
+                    self.persist_kept_state(f.connection_id, f.tan_medium_entered, kept_state);
                 }
             }
             None => {}

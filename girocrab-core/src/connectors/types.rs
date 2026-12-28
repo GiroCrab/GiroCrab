@@ -622,6 +622,10 @@ pub struct RemoteSecurityTransaction {
 pub struct FetchResult {
     /// More history is left for the next sync (securities activities and their documents).
     pub history_incomplete: bool,
+    /// Keeps a pending `request_full_history` queued without showing an
+    /// incomplete-history banner (e.g. when a missing optional API permission
+    /// temporarily blocked ledger scanning while holdings succeeded).
+    pub keep_pending_history: bool,
     pub history_remaining: u32,
     pub history_total: u32,
     pub accounts: Vec<RemoteAccount>,
