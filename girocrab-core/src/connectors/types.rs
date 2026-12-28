@@ -876,8 +876,17 @@ pub trait BankConnector: Send {
             message: tr("Für diese Bank werden Terminüberweisungen nicht geändert.").into(),
         })
     }
-    /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…).
-    /// Same session rules as `send_transfer`.
+    /// Whatever a collection asks the bank before it goes out. `send_direct_debit` follows and sends
+    /// at once, so what the session checks in between still holds.
+    async fn prepare_direct_debit(
+        &mut self,
+        _ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…), the one of
+    /// `prepare_direct_debit`. Same session rules as `send_transfer`.
     async fn send_direct_debit(
         &mut self,
         _ctx: &ConnectContext,

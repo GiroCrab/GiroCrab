@@ -34,6 +34,8 @@ enum Bank {
     RefusesTan,
     /// Never answers a question that comes before the order.
     HangsBeforeOrder,
+    /// Never answers what is asked to prepare the order.
+    HangsWhilePreparing,
     /// The connection drops before the order left.
     DropsBeforeOrder,
     /// Refuses, may have the order all the same, and never answers the end of the dialog.
@@ -79,6 +81,12 @@ impl BankConnector for Bank {
     async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
         Ok(FetchResult::default())
     }
+    async fn prepare_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<()> {
+        match self {
+            Bank::HangsWhilePreparing => std::future::pending().await,
+            _ => Ok(()),
+        }
+    }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
         match self {
             Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
@@ -113,6 +121,7 @@ impl BankConnector for Bank {
             Bank::Refuses
                 | Bank::DropsBeforeOrder
                 | Bank::HangsBeforeOrder
+                | Bank::HangsWhilePreparing
                 | Bank::RefusesButMayHaveIt
         )
     }
@@ -542,6 +551,7 @@ async fn at_each_point(check: impl Fn(&str, Arc<Vault>, TransferSession, bool)) 
     for (point, bank, steps, open) in [
         ("not started", Bank::AsksPush, 0, false),
         ("login approval", Bank::LoginPush, 1, false),
+        ("order being prepared", Bank::HangsWhilePreparing, 1, false),
         ("order on its way", Bank::HangsOnOrder, 1, true),
         ("TAN asked", Bank::AsksTan, 1, false),
         ("TAN on its way", Bank::HangsOnTan, 2, true),
@@ -621,9 +631,14 @@ async fn a_refusal_that_may_be_open_is_unclear_before_the_dialog_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn a_session_given_up_before_the_order_left_leaves_no_trace() {
-    for cancelled in [false, true] {
+    for (bank, cancelled) in [
+        (Bank::HangsBeforeOrder, false),
+        (Bank::HangsBeforeOrder, true),
+        (Bank::HangsWhilePreparing, false),
+        (Bank::HangsWhilePreparing, true),
+    ] {
         let (v, _dir) = vault();
-        let s = session(&v, "M-1", &day(5), Bank::HangsBeforeOrder);
+        let s = session(&v, "M-1", &day(5), bank);
         cut(s.start()).await;
         if cancelled {
             assert_eq!(s.cancel().await, CancelOutcome::Cancelled);

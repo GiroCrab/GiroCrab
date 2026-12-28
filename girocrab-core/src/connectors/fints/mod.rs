@@ -1788,13 +1788,25 @@ impl BankConnector for FinTsConnector {
         r
     }
 
-    async fn send_direct_debit(
+    async fn prepare_direct_debit(
         &mut self,
         ctx: &ConnectContext,
         job: &DebitJob,
-    ) -> CoreResult<Phase> {
+    ) -> CoreResult<()> {
         self.begin_order();
-        let r = self.start_direct_debit(ctx, job).await;
+        let r = self.build_direct_debit(ctx, job).await;
+        // also when it is ready: the session may still decide against sending it
+        self.transferring = false;
+        r
+    }
+
+    async fn send_direct_debit(
+        &mut self,
+        ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<Phase> {
+        self.transferring = true;
+        let r = self.send_built_debit(ctx).await;
         if r.is_err() {
             self.transferring = false;
         }
