@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CI = ".github/workflows/ci.yml"
+RELEASE = ".github/workflows/ios-release-check.yml"
 UI = "GiroCrabApp/Sources/GiroCrabUI/"
 
 
@@ -121,6 +122,38 @@ class SimulatorJobTests(unittest.TestCase):
         filled = job("fill-ios", read(".github/workflows/macos-rust-cache.yml"))
         self.assertEqual(cache(job("ios-simulator")), cache(filled))
         self.assertIn("actions/cache/restore@", job("ios-simulator"))
+        self.assertEqual(cache(job("tests", read(RELEASE))), cache(filled))
+
+
+class ReleaseCheckTests(unittest.TestCase):
+    """The answer of ios-release-check.yml (job `result`)."""
+    SCRIPT = textwrap.dedent(job("result", read(RELEASE)).split("        run: |\n", 1)[1])
+
+    def green(self, **env):
+        base = {"PATH": os.environ["PATH"], "GITHUB_SHA": "abc", "GITHUB_STEP_SUMMARY": os.devnull, "PASSED": "",
+                "TESTED": "abc", "NAVIGATION": "success", "PACKAGE": "success", "JOB": "success"}
+        done = subprocess.run(["bash", "-e", "-c", self.SCRIPT], env=base | env, capture_output=True, text=True, check=False)
+        self.assertIn("Commit: abc", done.stdout)
+        return done.returncode == 0
+
+    def test_only_two_passed_checks_on_this_commit_are_green(self):
+        self.assertTrue(self.green())
+        self.assertFalse(self.green(TESTED="def"))
+        for check in ("NAVIGATION", "PACKAGE", "JOB"):
+            for outcome in ("skipped", "cancelled", "failure", ""):
+                self.assertFalse(self.green(**{check: outcome}), f"{check}={outcome}")
+
+    def test_no_mac_at_all_is_red(self):
+        self.assertFalse(self.green(TESTED="", NAVIGATION="", PACKAGE="", JOB="cancelled"))
+
+    def test_a_commit_that_passed_before_stays_green(self):
+        self.assertTrue(self.green(PASSED="https://example.invalid/1", TESTED="", NAVIGATION="", PACKAGE="", JOB="skipped"))
+
+    def test_the_answer_comes_always_and_a_missing_mac_is_tried_again(self):
+        self.assertIn("\n    if: always()\n", job("result", read(RELEASE)))
+        rerun = read(".github/workflows/ci-rerun.yml")
+        self.assertIn("workflows: [CI, macOS-Rust-Cache, iOS-Release-Check]", rerun)
+        self.assertIn('and .name != "result"', rerun)
 
 
 if __name__ == "__main__":
