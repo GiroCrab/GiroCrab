@@ -133,6 +133,92 @@ final class AdvanziaCleanupTests: XCTestCase {
         XCTAssertNil(try password(gone))
     }
 
+    /// The database fails as the entry leaves the list, after a password was written anew.
+    func testAFailedAcknowledgementKeepsTheEntry() async throws {
+        let gone = try deletedLogin()
+        let failing = FailingVault(unsafeFromHandle: vault.uniffiCloneHandle())
+        model.useVault(failing, demo: true)
+        await cleanUp(keychain: savingAfterTheDelete(of: gone))
+        XCTAssertEqual(try password(gone), "late")
+        XCTAssertEqual(try listed(), [gone])
+
+        failing.fails = false
+        await cleanUp()
+        XCTAssertNil(try password(gone))
+        XCTAssertEqual(try listed(), [])
+    }
+
+    /// The run is through with a login and removes another one's data when the first comes back,
+    /// signs in and is deleted again. No password tells the new browser data from the old.
+    func testALoginDeletedAgainDuringTheRunIsCleanedAgain() async throws {
+        let (id, profile) = try login()
+        try AdvanziaLocalSecrets.delete(profile, using: fake.client)
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bak")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        try vault.writeBackup(destPath: backup.path, password: "password-123")
+        try vault.deleteBankConnection(connectionId: id)
+        let other = UUID().uuidString
+        try vault.queuePortalStoreRemoval(storeId: other)
+
+        let vault = try XCTUnwrap(vault)
+        var removed: [String] = []
+        let removeStore: @MainActor (UUID) async -> Bool = { store in
+            removed.append(store.uuidString.lowercased())
+            if removed.count == 2 {
+                XCTAssertNotNil(try? vault.restoreBackup(backupPath: backup.path, password: "password-123"))
+                XCTAssertNotNil(try? vault.deleteBankConnection(connectionId: id))
+            }
+            return true
+        }
+        await cleanUp(removeStore: removeStore)
+        XCTAssertEqual(removed, [profile, other.lowercased()])
+        XCTAssertEqual(try listed(), [profile])
+        await cleanUp(removeStore: removeStore)
+        XCTAssertEqual(removed.last, profile)
+        XCTAssertEqual(removed.count, 3)
+        XCTAssertEqual(try listed(), [])
+    }
+
+    /// The login is deleted and cleaned up right before the save writes, and then the vault cannot
+    /// tell any more whether it exists: the clean-up waits for the save and finds the password.
+    func testACleanUpDuringASaveWaitsForItsPassword() async throws {
+        for adding in [false, true] {
+            let (id, profile) = try login(renamedTo: adding ? "demo" : "other")
+            let plain = try XCTUnwrap(vault), fake = try XCTUnwrap(fake)
+            model.useVault(UnansweringVault(unsafeFromHandle: plain.uniffiCloneHandle()), demo: true)
+            var client = fake.client
+            nonisolated(unsafe) var cutIn = false
+            client.update = { query, attributes in
+                if !cutIn {
+                    cutIn = true
+                    XCTAssertNotNil(try? plain.deleteBankConnection(connectionId: id))
+                    let through = DispatchSemaphore(value: 0)
+                    Task { @MainActor in await self.cleanUp(); through.signal() }
+                    XCTAssertEqual(through.wait(timeout: .now() + 20), .success)
+                }
+                return fake.client.update(query, attributes)
+            }
+            if adding {
+                let state = AdvanziaAddState(keychain: client)
+                state.login = "demo"; state.password = "another"
+                let saved = await state.save(pin: try XCTUnwrap(model.pinVault()), model: model)
+                XCTAssertNil(saved)
+                XCTAssertNotNil(state.error)
+            } else {
+                let connection = try XCTUnwrap(plain.listBankConnections().first { $0.id == id })
+                let state = AdvanziaConnectionSettingsState(keychain: client)
+                await state.load(connectionID: id, model: model)
+                state.password = "another"
+                let saved = await state.save(connection: connection, name: "", login: "other", model: model)
+                XCTAssertNil(saved)
+                XCTAssertNotNil(state.error)
+            }
+            XCTAssertTrue(cutIn)
+            XCTAssertNil(try password(profile), "adding: \(adding)")
+            XCTAssertEqual(try listed(), [])
+        }
+    }
+
     func testALockDuringTheRunLeavesTheRestForLater() async throws {
         let gone = try deletedLogin()
         let model = try XCTUnwrap(model)
@@ -291,8 +377,16 @@ private final class UnansweringVault: Vault, @unchecked Sendable {
 
 private final class CancellingVault: Vault, @unchecked Sendable {
     var onForget: () -> Void = {}
-    override func forgetPortalStoreRemovals(storeIds: [String]) throws {
-        try super.forgetPortalStoreRemovals(storeIds: storeIds)
+    override func acknowledgePortalStoreRemovals(removals: [PortalStoreRemoval]) throws {
+        try super.acknowledgePortalStoreRemovals(removals: removals)
         onForget()
+    }
+}
+
+private final class FailingVault: Vault, @unchecked Sendable {
+    nonisolated(unsafe) var fails = true
+    override func acknowledgePortalStoreRemovals(removals: [PortalStoreRemoval]) throws {
+        if fails { throw CoreError.Database(message: "test") }
+        try super.acknowledgePortalStoreRemovals(removals: removals)
     }
 }

@@ -48,6 +48,11 @@ final class AdvanziaConnectionSettingsState {
     }
 
     func save(connection: BankConnection, name: String, login: String, model: AppModel) async -> BankConnection? {
+        await model.holdingPortalCleanup {
+            await persist(connection: connection, name: name, login: login, model: model)
+        }
+    }
+    private func persist(connection: BankConnection, name: String, login: String, model: AppModel) async -> BankConnection? {
         guard loaded, !busy, let pin, let oldProfile = profile, model.isCurrent(pin) else { return nil }
         let login = login.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !login.isEmpty else { error = String(localized: "Bitte den Advanzia-Benutzernamen eintragen."); return nil }
