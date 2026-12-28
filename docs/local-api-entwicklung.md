@@ -26,6 +26,8 @@ LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_req
   In `local_api/rules.rs`: `rules` (nur Regeln, die ein geteiltes Konto erreichen; Muster nur bei geteiltem
   Feld) und `create_rule`, abgesichert durch `ShareScope::allow_rule_edits` und beschränkt auf geteilte
   Konten und Felder.
+  In `local_api/groups.rs`: `account_groups` (die eigenen Kontogruppen, soweit geteilte Konten sie zeigen;
+  leere Gruppen und Gruppen nur aus nicht geteilten Konten bleiben verborgen).
   Jeder neue Schreibbereich bekommt nach #2886 (Entscheidung 2) einen eigenen `ShareScope::allow_*`-Schalter
   (standardmäßig `false`), eine eigene `WriteArea`-Zuordnung in `ApiMethod::access` (`local_api.rs`),
   das Gegenstück `allows_*` in `ApiInfo`, einen Schalter auf macOS, Linux und Windows sowie einen Eintrag in
@@ -58,6 +60,7 @@ LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_req
 |---|---|
 | `get_info` | `info` |
 | `list_accounts` | `accounts` |
+| `list_account_groups` | `account_groups` |
 | `list_categories` | `categories` |
 | `list_transactions` | `transactions` |
 | `get_summary` | `summary` |

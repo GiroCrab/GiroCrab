@@ -70,6 +70,25 @@ fn tools_read_what_the_user_shares_and_stop_with_the_app() {
         accounts["structuredContent"]["items"][0]["id"],
         app.shared_account
     );
+    let groups = call(&mut mcp, "list_account_groups", json!({}));
+    assert_eq!(groups["isError"], false, "{}", text(&groups));
+    let mut grouped: Vec<Value> = groups["structuredContent"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["account_ids"].as_array().unwrap().clone())
+        .collect();
+    grouped.extend(
+        groups["structuredContent"]["ungrouped_account_ids"]
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    assert_eq!(
+        grouped,
+        [json!(app.shared_account)],
+        "the demo has groups, and only the shared account is in them"
+    );
     let page = call(&mut mcp, "list_transactions", json!({ "limit": 3 }));
     let bookings = page["structuredContent"]["transactions"]
         .as_array()

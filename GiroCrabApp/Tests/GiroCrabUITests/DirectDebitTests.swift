@@ -107,6 +107,130 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.mandates.first { $0.reference == "M-2025-014" }?.nextSequence, "RCUR")
     }
 
+    func testAFailedMarkingKeepsTheFormAndItsFilesOpen() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        let files = model.collectionFiles.count
+        XCTAssertGreaterThan(files, 0)
+        // the core refuses a year with five digits
+        model.markCollected(model.collectionFiles, dueDate: Date(timeIntervalSince1970: 300_000_000_000))
+        await settle()
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertEqual(model.collectionFiles.count, files)
+
+        model.markCollected(model.collectionFiles, dueDate: Date())
+        await settle()
+        XCTAssertNil(model.mandateError)
+        XCTAssertFalse(model.showCollectionSheet)
+    }
+
+    private func day(_ offset: Int) -> String {
+        DateText.iso(Calendar.current.date(byAdding: .day, value: offset, to: Date())!)
+    }
+
+    /// Records a collection of the mandate as the submission does, then opens the form.
+    private func openCollection(after collected: [(reference: String, due: String)]) async throws {
+        await model.reloadMandates()
+        for c in collected {
+            let id = try XCTUnwrap(model.mandates.first { $0.reference == c.reference }).id
+            _ = try await model.vaultOffMain { try $0.markCollected(mandateIds: [id], dueDate: c.due) }
+        }
+        await model.reloadMandates()
+        model.openCollection()
+    }
+
+    private var ticked: Set<String> { Set(model.collectionLines.filter(\.included).map(\.mandate.reference)) }
+
+    func testAMandateSubmittedAndNotYetDueStartsUnticked() async throws {
+        try await openCollection(after: [("M-2025-014", day(5)), ("M-2024-001", day(0))])
+        XCTAssertEqual(model.collectionLines.count, 3, "the mandates stay in the list")
+        XCTAssertEqual(ticked, ["M-2025-020"], "due in five days and due today are both still open")
+    }
+
+    func testAMandateWithAPastDueDateStartsTicked() async throws {
+        try await openCollection(after: [("M-2025-014", day(-1))])
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-014", "M-2025-020"])
+    }
+
+    func testASubmittedMandateCanBeTickedByHand() async throws {
+        try await openCollection(after: [("M-2024-001", day(5)), ("M-2025-014", day(5)), ("M-2025-020", day(5))])
+        XCTAssertEqual(ticked, [], "nothing is collected again unasked")
+        let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.mandate.reference == "M-2025-014" })
+        model.collectionLines[i].included = true
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 10, to: Date())!)
+        await settle()
+        XCTAssertNil(model.mandateError, model.mandateError ?? "")
+        XCTAssertEqual(model.collectionFiles.map(\.mandateIds), [[model.collectionLines[i].mandate.id]])
+    }
+
+    /// The core sets `unclearDue` when a submission ends without a clear answer (`direct_debit_unclear.rs`).
+    func testAMandateWithAnUnclearCollectionStartsUntickedAndSaysWhy() async throws {
+        await model.reloadMandates()
+        let i = try XCTUnwrap(model.mandates.firstIndex { $0.reference == "M-2025-014" })
+        model.mandates[i].unclearDue = day(5)
+        model.openCollection()
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-020"])
+        let line = try XCTUnwrap(model.collectionLines.first { $0.mandate.reference == "M-2025-014" })
+        XCTAssertEqual(line.mandate.openCollectionHint,
+                       String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(day(5))))"))
+        // still the user's choice
+        let l = try XCTUnwrap(model.collectionLines.firstIndex { $0.id == line.id })
+        model.collectionLines[l].included = true
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-014", "M-2025-020"])
+    }
+
+    /// The form comes back after the submission: its rows say what became of them.
+    func testTheReturningFormShowsTheHintAndKeepsItsEntries() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        let i = try XCTUnwrap(model.collectionLines.firstIndex { $0.mandate.reference == "M-2025-014" })
+        model.collectionLines[i].amountText = "7,00"
+        let id = model.collectionLines[i].id, due = day(5)
+        // what the core stores for an unclear outcome
+        _ = try await model.vaultOffMain { try $0.setSetting(key: "mandate.unclear.\(id)", value: "\(due) 1 open") }
+        model.debitOutcomeUnknown(reason: "")
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertNil(model.collectionLines[i].mandate.openCollectionHint, "control: not loaded yet")
+        await model.reloadMandates()  // the page does it for the new `mandatesVersion`
+        XCTAssertEqual(model.collectionLines.compactMap(\.mandate.openCollectionHint).count, 1)
+        XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
+        XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
+    }
+
+    func testTheHintNamesTheUnclearCollectionBeforeAnAcceptedOne() async throws {
+        await model.reloadMandates()
+        var mandate = try XCTUnwrap(model.mandates.first { $0.reference == "M-2025-014" })
+        (mandate.lastCollected, mandate.unclearDue) = (day(-1), nil)
+        XCTAssertNil(mandate.openCollectionHint, "past and settled")
+        mandate.lastCollected = day(3)
+        XCTAssertEqual(mandate.openCollectionHint, String(localized: "bereits eingereicht, fällig am \(DateText.medium(day(3)))"))
+        mandate.unclearDue = day(-1)
+        XCTAssertEqual(mandate.openCollectionHint, String(localized: "bereits eingereicht, fällig am \(DateText.medium(day(3)))"),
+                       "the page stayed open past the due date")
+        mandate.unclearDue = day(5)
+        XCTAssertEqual(mandate.openCollectionHint,
+                       String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(day(5))))"))
+    }
+
+    /// The collection arrives in the vault without the app's own actions, as from an iCloud merge.
+    func testACollectionFromAnotherDeviceStartsUntickedOnTheOpenPage() async throws {
+        model.sidebarSelection = .directDebits
+        await model.reloadMandates()
+        let id = try XCTUnwrap(model.mandates.first { $0.reference == "M-2025-014" }).id, due = day(5)
+        _ = try await model.vaultOffMain { try $0.markCollected(mandateIds: [id], dueDate: due) }
+        let version = model.mandatesVersion
+        model.reloadAllInBackground()
+        for _ in 0..<300 where model.mandates.first(where: { $0.id == id })?.lastCollected != due {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        model.openCollection()
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-020"])
+        XCTAssertEqual(model.mandatesVersion, version, "a new version would reset a creditor ID being typed")
+    }
+
     func testArrowKeysMoveTheMandateSelection() async throws {
         await model.reloadMandates()
         let ids = model.mandates.map(\.id)
