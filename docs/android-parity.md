@@ -72,7 +72,7 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   Snapshots außerhalb des Main-Threads. Offene PRs zu 4.1/4.7/4.4/4.5-Rest/4.8-Rest/#1472
   (siehe Prolog) zählen erst nach Merge in den Paritätsstand.
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
-  R8-Smoke-Test und lädt sie nicht hoch. JVM-Unit-Tests (`testDebugUnitTest`) und instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
+  R8-Smoke-Test und lädt sie nicht hoch. JVM-Unit-Tests (`testDebugUnitTest`) laufen im Job `android-apk`, instrumentierte Tests im Job `android-instrumented` (bei PRs, die nur den Core ändern, erst nach dem Merge auf `main`). Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
 ## Ist-Stand im Einzelnen
 
 **Native Schicht.** Das Build-Skript baut standardmäßig drei ABIs im Release-Profil; `--debug`,
