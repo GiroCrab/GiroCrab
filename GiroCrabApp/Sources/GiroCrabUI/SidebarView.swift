@@ -33,7 +33,8 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         weak var hostView: NSView?
         private var monitor: Any?
         private var pendingClick: DispatchWorkItem?
-        private var tableTracked = false
+        /// The click of the latest mouse down, as long as its mouse up may still show that the table did not take it.
+        private var latestClick: DispatchWorkItem?
 
         init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void,
              onOnlySelectedRow: @escaping (SidebarItem) -> (() -> Void)?,
@@ -46,7 +47,7 @@ private struct SidebarInputMonitor: NSViewRepresentable {
 
         func install() {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
                 guard let self else { return event }
                 if event.type == .keyDown {
                     guard event.charactersIgnoringModifiers?.lowercased() == "a",
@@ -57,6 +58,11 @@ private struct SidebarInputMonitor: NSViewRepresentable {
                           self.onSelectAll() else { return event }
                     return nil
                 }
+                if event.type == .leftMouseUp {
+                    self.latestClick?.cancel()
+                    return event
+                }
+                self.latestClick = nil
                 self.handle(event)
                 return event
             }
@@ -101,10 +107,10 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         }
 
         /// A click that leaves the table's selection as it is never reaches the List's binding. When the
-        /// table takes a click, it tracks the mouse in the event tracking mode, and the default mode runs again
-        /// once the click or drag is over. A click that only activates the app is not tracked and selects nothing,
-        /// here as on any other row. Then wait for a second click, as AppKit does before it reduces several
-        /// selected rows to one.
+        /// table takes a click, it tracks the mouse and swallows the mouse up; the default mode runs again once
+        /// the click or drag is over. A click that only activates the app is not tracked: its mouse up arrives
+        /// here, and it selects nothing, as on any other row. Then wait for a second click, as AppKit does before
+        /// it reduces several selected rows to one.
         private func handleClick(_ event: NSEvent, in table: NSTableView, row: Int) {
             guard event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control]),
                   table.numberOfSelectedRows == 1,
@@ -112,11 +118,11 @@ private struct SidebarInputMonitor: NSViewRepresentable {
                   let item = SidebarHighlightOverride.item(in: rowView),
                   let completeClick = onOnlySelectedRow(item) else { return }
             let drags = NSPasteboard(name: .drag).changeCount
-            tableTracked = false
-            RunLoop.main.perform(inModes: [.eventTracking]) { [weak self] in self?.tableTracked = true }
+            let click = DispatchWorkItem(block: completeClick)
+            latestClick = click
             RunLoop.main.perform(inModes: [.default]) { [weak self] in
-                guard let self, self.tableTracked, NSPasteboard(name: .drag).changeCount == drags else { return }
-                let click = DispatchWorkItem(block: completeClick)
+                guard let self, !click.isCancelled, NSEvent.pressedMouseButtons & 1 == 0,
+                      NSPasteboard(name: .drag).changeCount == drags else { return }
                 self.pendingClick = click
                 DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: click)
             }

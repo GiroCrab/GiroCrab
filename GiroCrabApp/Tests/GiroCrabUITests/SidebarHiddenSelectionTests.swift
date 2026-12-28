@@ -188,6 +188,16 @@ final class SidebarHiddenSelectionTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, first)
     }
 
+    /// A quick click on something else, whose mouse up the monitor sees, does not take the first one back.
+    func test_quick_click_elsewhere_keeps_the_first_click() throws {
+        selectBothAndFoldSecondGroup()
+        try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
+        XCTAssertEqual(model.sidebarSelection, both, "precondition: the click is still waiting")
+        window.holdsBackClicks = true
+        try click(NSPoint(x: 160, y: 1))
+        XCTAssertEqual(model.sidebarSelection, first)
+    }
+
     func test_other_selection_within_double_click_interval_wins() throws {
         selectBothAndFoldSecondGroup()
         try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
