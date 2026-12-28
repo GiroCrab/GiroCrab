@@ -104,6 +104,87 @@ fn an_edit_of_the_whole_booking_reaches_the_parts_of_a_later_split() {
     );
 }
 
+/// B's corrected amount drops the parts, C's later one matches its own split again: the first
+/// part is there in the end, with the tag A gave it last.
+#[test]
+fn a_tag_edit_survives_an_amount_correction_on_another_device() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", 400);
+            {
+                // as the import of a corrected order does
+                let db = v[1].db().unwrap();
+                crate::tags::hide_entries(&db, BOOKING, &["first".into(), "second".into()])
+                    .unwrap();
+                db.execute_batch(
+                    "UPDATE transactions SET amount_cents=-9000, amount_ms=200, splits_ms=200 WHERE id=70001;
+                     DELETE FROM transaction_splits WHERE transaction_id=70001;",
+                )
+                .unwrap();
+                crate::tags::normalize_part_tags(&db, Some(BOOKING)).unwrap();
+            }
+            resplit(&v[2], 300, &RESIZED);
+            v[2].db()
+                .unwrap()
+                .execute("UPDATE transactions SET amount_ms=300 WHERE id=70001", [])
+                .unwrap();
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -4000), (WORK, -6000)],
+            )
+        },
+    );
+}
+
+/// A's clock is far ahead. B sees its tag, hides the part, shows it again and edits it last.
+#[test]
+fn an_edit_of_a_part_that_came_back_wins_over_a_clock_far_ahead() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", 1 << 50);
+            resplit(&v[1], 200, &NEW_FIRST);
+            resplit(&v[2], 300, &RESIZED);
+            merge_into(&v[1], &v[0]);
+            merge_into(&v[1], &v[2]);
+            v[1].set_part_tags(BOOKING, "first".into(), vec![TRIP, WORK])
+                .unwrap();
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit", "Sync-Urlaub"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -10000), (WORK, -6000)],
+            )
+        },
+    );
+}
+
+#[test]
+fn a_tag_deleted_while_the_part_is_hidden_stays_deleted_on_three_devices() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", 400);
+            resplit(&v[1], 200, &NEW_FIRST);
+            resplit(&v[2], 300, &RESIZED);
+            merge_into(&v[1], &v[0]);
+            v[1].delete_tag(WORK).unwrap();
+        },
+        |v| check(v, [vec![], vec!["Sync-Urlaub"]], &[(TRIP, -4000)]),
+    );
+}
+
 #[test]
 fn a_part_removed_for_good_changes_nothing_and_further_merges_neither() {
     three_devices(

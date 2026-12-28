@@ -191,12 +191,17 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
-            // with the tags of the parts it had before (#3974)
-            conn.execute(
-                "UPDATE OR IGNORE hidden_part_tags SET transaction_id = ?1 WHERE transaction_id = ?2",
-                params![k, o],
-            )?;
         }
+        // the tags of parts either booking had before stay known, the newest per part (#3974)
+        conn.execute(
+            "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+             SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags WHERE transaction_id = ?2
+             ON CONFLICT(transaction_id, part_uuid) DO UPDATE
+                SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
+              WHERE (excluded.tags_ms, excluded.tag_uuids)
+                    > (hidden_part_tags.tags_ms, hidden_part_tags.tag_uuids)",
+            params![k, o],
+        )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
         // a loan link of `keep` wins ((transaction_id, part_uuid) is the key); part-level links
@@ -1959,6 +1964,60 @@ mod tests {
             )
             .unwrap();
         assert_eq!(hidden, 1, "moved with the parts");
+    }
+
+    /// #3974: the tags the duplicate only remembers survive when both bookings are split, and
+    /// of an entry both remember the newer one stays, whichever booking has it.
+    #[test]
+    fn dedup_keeps_the_newest_hidden_tags_of_both_bookings() {
+        for (both_split, stamps, expected) in [
+            (true, [None, Some(5)], 5),
+            (false, [Some(5), Some(6)], 6),
+            (false, [Some(6), Some(5)], 6),
+        ] {
+            let dir = crate::test_support::TempDir::new("dedup-hidden");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![4u8; 32],
+            )
+            .unwrap();
+            {
+                let db = v.db().unwrap();
+                db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                    .unwrap();
+                for (i, stamp) in (0i64..).zip(stamps) {
+                    let id = 900 + i;
+                    db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
+                    db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
+                    db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                    if both_split || i == 1 {
+                        db.execute("INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -100, 'p' || ?1, 0)", [id]).unwrap();
+                    }
+                    if let Some(ms) = stamp {
+                        db.execute(
+                            "INSERT INTO hidden_part_tags VALUES (?1, 'old', ?2, '[\"t' || ?2 || '\"]')",
+                            [id, ms],
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let kept: Vec<(i64, String)> = v
+                .db()
+                .unwrap()
+                .prepare("SELECT tags_ms, tag_uuids FROM hidden_part_tags WHERE part_uuid = 'old'")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                kept,
+                [(expected, format!(r#"["t{expected}"]"#))],
+                "both split: {both_split}, stamps: {stamps:?}"
+            );
+        }
     }
 
     /// A duplicate login: a booking present in both accounts keeps its own tags and
