@@ -465,6 +465,8 @@ extension AppModel {
     /// Saves of a password under way, and the clean-up that came up meanwhile.
     private static var portalCleanupHolds = 0
     private static var heldPortalCleanup: PortalCleanupTools?
+    /// The clean-up made up for after a save, for tests to wait for.
+    private(set) static var heldPortalCleanupTask: Task<Void, Never>?
 
     /// Runs a save that may write a password, and holds the clean-up of deleted logins until it
     /// is through. A login deleted meanwhile stays listed, so its password is still found if the
@@ -475,8 +477,9 @@ extension AppModel {
         Self.portalCleanupHolds -= 1
         if Self.portalCleanupHolds == 0, let tools = Self.heldPortalCleanup {
             Self.heldPortalCleanup = nil
-            // a task of its own: closing the form cancels the save, not the clean-up
-            await Task { await removeDeletedPortalStores(using: tools) }.value
+            // Not awaited: the save's caller still holds the vault open, and its file lock must be
+            // free if the user locks and unlocks while WebKit removes a store.
+            Self.heldPortalCleanupTask = Task { await removeDeletedPortalStores(using: tools) }
         }
         return result
     }

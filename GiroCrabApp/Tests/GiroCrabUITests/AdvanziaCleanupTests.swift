@@ -214,6 +214,7 @@ final class AdvanziaCleanupTests: XCTestCase {
                 XCTAssertNotNil(state.error)
             }
             XCTAssertTrue(cutIn)
+            await AppModel.heldPortalCleanupTask?.value
             XCTAssertNil(try password(profile), "adding: \(adding)")
             XCTAssertEqual(try listed(), [])
         }
@@ -248,6 +249,41 @@ final class AdvanziaCleanupTests: XCTestCase {
             return true
         })
         XCTAssertTrue(closed)
+    }
+
+    /// The same for a clean-up that waited for a save, whose caller holds the vault until it returns.
+    func testALockDuringAHeldCleanUpLetsGoOfTheVault() async throws {
+        _ = try deletedLogin()
+        let model = try XCTUnwrap(model)
+        weak var held = vault
+        vault = nil
+        var closed: Bool?
+        var client = fake.client
+        let update = client.update
+        client.update = { query, attributes in
+            let asked = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                await self.cleanUp(removeStore: { _ in
+                    model.releaseVaultState()
+                    for _ in 0..<200 where held != nil { try? await Task.sleep(for: .milliseconds(10)) }
+                    closed = held == nil
+                    return true
+                })
+                asked.signal()
+            }
+            XCTAssertEqual(asked.wait(timeout: .now() + 20), .success)
+            return update(query, attributes)
+        }
+        func save(_ state: AdvanziaAddState) async throws {
+            let pin = try XCTUnwrap(model.pinVault())
+            _ = await state.save(pin: pin, model: model)
+            withExtendedLifetime(pin) {}
+        }
+        let state = AdvanziaAddState(keychain: client)
+        state.login = "demo"; state.password = "another"
+        try await save(state)
+        await AppModel.heldPortalCleanupTask?.value
+        XCTAssertEqual(closed, true)
     }
 
     /// The run has read its list when a restore brings the login back under the same profile:
@@ -348,6 +384,7 @@ final class AdvanziaCleanupTests: XCTestCase {
         XCTAssertNil(saved)
         XCTAssertEqual(state.error, AdvanziaConnectionSettingsState.loginDeleted)
         XCTAssertFalse(model.connections.contains { $0.id == id })
+        await AppModel.heldPortalCleanupTask?.value
         XCTAssertNil(try password(profile))
     }
 

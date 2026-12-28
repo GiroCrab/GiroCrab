@@ -74,6 +74,7 @@ final class AdvanziaAddTests: XCTestCase {
         settings.password = "another-password"
         let saved = await settings.save(connection: connection, name: "", login: "demo", model: model)
         XCTAssertNil(saved)
+        await AppModel.heldPortalCleanupTask?.value
         XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: fake.client))
         // the form says so and no longer claims a stored password
         XCTAssertEqual(settings.error, AdvanziaConnectionSettingsState.loginDeleted)
