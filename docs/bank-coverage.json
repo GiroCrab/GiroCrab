@@ -271,6 +271,17 @@
       "testers_wanted": true
     },
     {
+      "id": "dab",
+      "bank": "DAB BNP Paribas",
+      "adapter": "dab",
+      "interface": "WebPortal",
+      "generic": false,
+      "active_maintainers": 0,
+      "active_testers": 0,
+      "maintainers_wanted": true,
+      "testers_wanted": true
+    },
+    {
       "id": "easybank",
       "bank": "easybank (ehem. Barclays)",
       "adapter": "easybank",

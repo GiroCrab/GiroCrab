@@ -63,7 +63,7 @@ def catalog(root=ROOT):
     def add(key, name, adapter, interface, curated, generic=False):
         require(key not in routes, f'duplicate catalogue route: {key}')
         routes[key] = dict(id=key, bank=name, adapter=adapter, interface=interface,
-                           curated=curated, generic=generic)
+                           curated=curated, generic=generic, aliases=[])
 
     for row in matrix:
         kind, interface, name = row['kind'], row['interface'], row['name']
@@ -75,6 +75,7 @@ def catalog(root=ROOT):
         else:
             adapter = key
         add(key, name, adapter, interface, True, key in {'fints', 'enablebanking'})
+    named = {(r['bank'].casefold(), r['adapter']): r for r in routes.values() if not r['generic']}
     for filename, interface in [('fints_directory.tsv', 'Fints'), ('psd2_directory.tsv', 'EnableBanking')]:
         for line in (root / 'girocrab-core/data' / filename).read_text(encoding='utf-8').splitlines():
             if not line or line.startswith('#'):
@@ -86,9 +87,17 @@ def catalog(root=ROOT):
             else:
                 require(len(fields) == 2 and re.fullmatch('[A-Z]{2}', fields[0]), 'invalid PSD2 directory row')
                 key, name, adapter = f'enablebanking:{fields[0]}:{fields[1]}', fields[1] + f' ({fields[0]})', 'enablebanking'
-            if key not in routes:
+            # The same access listed twice: the directory ID is an alias of the curated route.
+            twin = named.get((name.casefold(), adapter))
+            if twin:
+                twin['aliases'].append(key)
+            elif key not in routes:
                 add(key, name, adapter, interface, False)
     return routes
+
+
+def find_route(routes, key):
+    return routes.get(key) or next((r for r in routes.values() if key in r['aliases']), None)
 
 
 def load(root=ROOT):
@@ -122,7 +131,9 @@ def load(root=ROOT):
             elif role == 'tester':
                 require(set(assignment) == {'role', 'connection', 'platforms', 'last_confirmed'}, 'invalid tester fields')
                 key = assignment['connection']
-                require(isinstance(key, str) and key in routes and not routes[key]['generic'], 'unknown or generic test connection')
+                route = find_route(routes, key) if isinstance(key, str) else None
+                require(route and not route['generic'], 'unknown or generic test connection')
+                key = assignment['connection'] = route['id']
                 platforms = assignment['platforms']
                 require(isinstance(platforms, list) and platforms and all(isinstance(p, str) and p in PLATFORMS for p in platforms), 'invalid platforms')
                 require(len(platforms) == len(set(platforms)), 'duplicate platform')
@@ -195,6 +206,8 @@ def render_site(export, page):
         values = (r['bank'], sync_docs.INTERFACES['de'][r['interface']], str(r['active_maintainers']), '–' if r['generic'] else str(r['active_testers']))
         lines.append('<tr>' + ''.join('<td>' + esc(v) + '</td>' for v in values) + '<td>' + esc(wanted) + '</td></tr>')
     lines += ['</tbody></table></div>', '<p class="matrix-note">Stand: ' + esc(export['as_of']) + '. Betreuung, nicht technischer Funktionsstatus. Entwickler gemeinsamer Adapter werden gemeinsam gezählt.</p>']
+    markers = ('<!-- sync:bank-community:start -->', '<!-- sync:bank-community:end -->')
+    require(all(page.count(m) == 1 for m in markers), 'community section must have exactly one marker pair')
     new, count = sync_docs.replace_block(page, lambda _: '\n' + '\n'.join(lines) + '\n', '<!-- sync:bank-community:start -->', '<!-- sync:bank-community:end -->')
     require(count == 1, 'community section must have exactly one marker pair')
     return new
@@ -322,8 +335,9 @@ def explicit_route(body, routes):
         return None
     value = values[0]
     # Explicit routing ID (e.g. fints:12030000), or exact catalogue name plus adapter.
-    if value in routes and not routes[value]['generic'] and ':' in value:
-        return routes[value]
+    route = find_route(routes, value)
+    if route and not route['generic'] and ':' in value:
+        return route
     # PayPal has a dedicated connector and distinct PSD2 routes.
     # Require the exact case-sensitive dedicated ID, not a bare display name.
     if value.casefold() == 'paypal' and value != 'paypal':
