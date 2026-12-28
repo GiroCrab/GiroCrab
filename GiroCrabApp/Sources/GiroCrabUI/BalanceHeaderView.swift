@@ -743,8 +743,12 @@ struct StreamHeaderCard: View {
             let active = model.sidebarSelection == .uncategorized
             Button { model.toggleUncategorizedPill() } label: {
                 HStack(spacing: 3) {
-                    Text(model.uncategorizedLabel).sensitive(.labels)
-                    if let count = model.uncategorizedPillCount { Text(verbatim: "(\(count))") }
+                    if active, endsWithSymbol {
+                        Image(systemName: "xmark").accessibilityLabel("Zurück zur vorherigen Ansicht")
+                    } else {
+                        Text(model.uncategorizedLabel).sensitive(.categoryNames)
+                        if let count = model.uncategorizedPillCount { Text(verbatim: "(\(count))") }
+                    }
                 }
                 // system size like the filter pills beside it (same height as the pills with an icon)
                 .font(.app(.body).weight(active ? .semibold : .medium))
@@ -755,6 +759,15 @@ struct StreamHeaderCard: View {
             .filterPill(active: active, amber: true)
             .help(active ? "Zurück zur vorherigen Ansicht" : "Nur Buchungen ohne Kategorie zeigen")
         }
+    }
+
+    /// „Einfach“: the band above names „Ohne Kategorie“ already, and the words do not fit beside „Eingänge / Ausgänge“.
+    private var endsWithSymbol: Bool {
+        #if os(macOS)
+        model.viewMode.template == .simple
+        #else
+        false
+        #endif
     }
 
     private var uncheckedPill: some View {
@@ -779,7 +792,9 @@ struct StreamHeaderCard: View {
         let header = BookingHeaderLayoutStore.shared.layout
         var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
         if let openedFilter { inEffect.insert(openedFilter) }
-        return header.visibleRows(inEffect: inEffect)
+        return header.visibleRows(inEffect: inEffect).filter { row in
+            if case .item(let item) = row { model.offersHeaderItem(item) } else { true }
+        }
     }
 
     /// The filters whose button is switched off, at the end of the menu „Filter“.
@@ -791,9 +806,10 @@ struct StreamHeaderCard: View {
             model.showsAccountFilter && model.accountFilterCandidates.count > 1 ? .accounts : nil,
             .amount,
             model.scope == .all ? .uncategorized : nil,
-        ].compactMap { $0 }.filter { !visible.contains(.item($0)) }
+        ].compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
         if !offered.isEmpty {
-            Section("Weitere Filter") {
+            // nothing above them in „Neue Umsätze“
+            Section(model.offersOnlyEffectiveFilters ? "Filter" : "Weitere Filter") {
                 ForEach(offered, id: \.self) { item in
                     switch item {
                     case .tags: Button("Tags …") { openedFilter = .tags }
@@ -881,8 +897,22 @@ struct StreamHeaderCard: View {
         #endif
     }
 
-    /// The direction the filter menu names on its label.
-    private var menuDirection: BookingDirection { showsDirectionControl ? .all : model.directionFilter }
+    /// Status and direction have no effect in „Neue Umsätze“; „Einfach“ leaves them out there.
+    private var menuOffersStatus: Bool {
+        #if os(macOS)
+        !model.offersOnlyEffectiveFilters
+        #else
+        true
+        #endif
+    }
+
+    private var menuIsActive: Bool {
+        #if os(macOS)
+        model.filterMenuLabel(directionShown: showsDirectionControl).active
+        #else
+        model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories)
+        #endif
+    }
 
     @ViewBuilder
     private var bookingFilterMenu: some View {
@@ -890,14 +920,16 @@ struct StreamHeaderCard: View {
         // One filter menu keeps the row narrow.
         Menu {
             // Inline pickers show no title in a menu: name each group with a section header.
-            Section("Status") {
-                Picker("Status", selection: $model.interactiveStatusFilter) {
-                    ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
+            if menuOffersStatus {
+                Section("Status") {
+                    Picker("Status", selection: $model.interactiveStatusFilter) {
+                        ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
-            if !showsDirectionControl {
+            if !showsDirectionControl, menuOffersStatus {
                 Section("Buchungsart") {
                     Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
                         ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
@@ -925,21 +957,14 @@ struct StreamHeaderCard: View {
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
             #else
-            Label {
-                if model.statusFilter == .all && menuDirection == .all {
-                    Text("Filter")
-                } else {
-                    Text(model.filterTitle(direction: menuDirection))
-                }
-            } icon: {
-                Image(systemName: model.filterSymbol(direction: menuDirection))
-            }
-            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            let label = model.filterMenuLabel(directionShown: showsDirectionControl)
+            Label(label.title, systemImage: label.symbol)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             #endif
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .filterPill(active: model.statusFilter != .all || menuDirection != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
+        .filterPill(active: menuIsActive)
         .help("Buchungen filtern")
     }
 

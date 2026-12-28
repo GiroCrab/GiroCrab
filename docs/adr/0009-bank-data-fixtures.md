@@ -184,12 +184,10 @@ these are extensions of the same kind.
 - The runner is part of `cargo test -p girocrab-core`, which CI runs on every
   pull request.
 - `CODEOWNERS` lists the reviewers per bank folder and per `standard/` area.
+  Not set up yet (#3042).
 - The PR checklist asks for a bank data fixture for `fix:` changes behind
   `store_fetch` where possible.
-- Fix-Proof selects changed Rust test functions only, so a `fix:` PR that adds
-  just a fixture is not covered yet. Fix-Proof is to be extended to treat a
-  changed fixture folder as a change of the runner test and to replay it
-  against the base (#3042). Until then such a PR states
-  `Fix-Proof: skip – bank data fixture` and shows the failing run without the
-  fix in its description.
+- Fix-Proof treats a new or changed fixture folder as a change of the runner
+  test and replays it against the base. Only a difference from `expected.json`
+  in such a case counts as proof ([docs/fix-proof.md](../fix-proof.md)).
 - A lint rejects fixtures with valid non-test IBANs or known credential fields.

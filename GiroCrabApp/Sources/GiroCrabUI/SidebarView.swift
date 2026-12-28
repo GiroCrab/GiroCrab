@@ -400,7 +400,7 @@ struct SidebarView: View {
         .background(sidebarFill)
         .navigationTitle("GiroCrab")
         #if os(iOS)
-        .modifier(AppMenuToolbar())
+        .modifier(AppMenuToolbar(inSidebar: true))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -426,7 +426,6 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)
-                SidebarOptionsButton(model: model)
                 Menu {
                     creationActions
                 } label: {
@@ -1385,6 +1384,10 @@ struct InstitutionLogoIcon<Fallback: View>: View {
     @ViewBuilder let fallback: () -> Fallback
     @State private var loaded: (domain: String, image: Image)?
 
+    func load(using model: AppModel) async -> Image? {
+        await model.institutionLogo(domain: domain, localOnly: localOnly)
+    }
+
     var body: some View {
         let size = self.size * textScale
         let logo = model.cachedInstitutionLogo(domain: domain)
@@ -1403,7 +1406,7 @@ struct InstitutionLogoIcon<Fallback: View>: View {
         .task(id: domain + model.logoProvider) {
             // also for a logo already in memory: its cache is not observed, so without this a row
             // created after the logo arrived would keep the symbol
-            let image = await model.institutionLogo(domain: domain, localOnly: localOnly)
+            let image = await load(using: model)
             guard !Task.isCancelled else { return }
             loaded = image.map { (domain, $0) }
         }

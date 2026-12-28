@@ -50,6 +50,22 @@ final class KeychainBypassTests: XCTestCase {
     // folder and remove the old `tresor.key` there, `setRequireBiometrics` would
     // switch off the Touch ID prompt in the real keychain.
     #if DEBUG
+    /// The automatic unlock waits for Touch ID only where `unlock()` asks for it (#3729).
+    func testUnlockAsksForBiometryUnlessTheBypassSkipsIt() {
+        XCTAssertTrue(VaultKeyManager.unlockAsksForBiometry)
+        #if os(macOS)
+        // without the bypass this preference has no effect
+        AppDefaults.store.set(false, forKey: VaultKeyManager.requireBiometricsDefaultsKey)
+        XCTAssertTrue(VaultKeyManager.unlockAsksForBiometry)
+        setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
+        XCTAssertFalse(VaultKeyManager.unlockAsksForBiometry)
+        AppDefaults.store.set(true, forKey: VaultKeyManager.requireBiometricsDefaultsKey)
+        XCTAssertTrue(VaultKeyManager.unlockAsksForBiometry)
+        #endif
+        setenv("GIROCRAB_DEMO_SEED", "1", 1)
+        XCTAssertFalse(VaultKeyManager.unlockAsksForBiometry)
+    }
+
     func testBypassNeverSyncsToICloud() async throws {
         setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
         let path = NSTemporaryDirectory() + "bypass-\(UUID().uuidString).girocrab"

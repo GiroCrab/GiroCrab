@@ -1,6 +1,3 @@
-#if os(macOS)
-import AppKit
-#endif
 import SwiftUI
 import XCTest
 @testable import GiroCrabUI
@@ -22,6 +19,9 @@ final class PrivacyModeTests: XCTestCase {
         XCTAssertTrue(BugReport.Options().redaction(demo: false).contains(.tagNames))
         XCTAssertTrue(PrivacyMode.redaction(enabled: true, scope: PrivacyMode.defaultScope).contains(.tagNames))
         XCTAssertFalse(ReportRedaction.labels.contains(.tagNames))
+        XCTAssertEqual(ReportRedaction.categoryNames, .labels)
+        XCTAssertEqual(ReportRedaction.groupNames, .labels)
+        XCTAssertEqual(ReportRedaction.securityNames, .labels)
     }
 
     func testPrivacyModeRedaction() {
@@ -66,28 +66,26 @@ final class PrivacyModeTests: XCTestCase {
         XCTAssertEqual(allPersonal.redaction, [.personal, .amounts])
     }
 
-    #if os(macOS)
-    /// Hidden content is not drawn at all. Red stands for the content: the smudge has no colour,
-    /// so any red left is a leak, and no two pictures have to match.
+    @MainActor
+    func testOpaqueMonochromeContentIsDistinguishableFromTheMask() throws {
+        let marker = Color.black.frame(width: 40, height: 20).sensitive(.labels)
+        XCTAssertTrue(try drawsColor(marker, .opaqueInk))
+        try assertMasked(marker.environment(\.reportRedaction, .labels))
+    }
+
+    /// Hidden content is not drawn at all, neither its text nor its colours. The tests of the views rely on it.
     @MainActor
     func testSensitiveContentIsNotDrawnWhileHidden() throws {
-        func drawsContent(_ kind: ReportRedaction, _ redaction: ReportRedaction) throws -> Bool {
-            let renderer = ImageRenderer(content: Color(red: 1, green: 0, blue: 0).frame(width: 40, height: 20)
-                .sensitive(kind).environment(\.reportRedaction, redaction))
-            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
-            return (0..<image.pixelsWide).contains { x in
-                (0..<image.pixelsHigh).contains { y in
-                    guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return true }
-                    return c.alphaComponent > 0.02 && c.redComponent - max(c.greenComponent, c.blueComponent) > 0.1
-                }
-            }
+        func drawsContent(_ kind: ReportRedaction, _ redaction: ReportRedaction) throws -> (text: Bool, color: Bool) {
+            let view = Text(verbatim: "Geheim").padding().background(MarkerColor.red)
+                .sensitive(kind).environment(\.reportRedaction, redaction)
+            return (try DrawnContent(view).contains("Geheim"), try drawsColor(view))
         }
         for kind: ReportRedaction in [.personal, .amounts, .labels] {
-            XCTAssertTrue(try drawsContent(kind, []))
-            XCTAssertFalse(try drawsContent(kind, kind))
+            XCTAssertTrue(try drawsContent(kind, []) == (text: true, color: true))
+            XCTAssertTrue(try drawsContent(kind, kind) == (text: false, color: false))
         }
-        XCTAssertFalse(try drawsContent(.amounts, .personal), "hiding names hides amounts too")
-        XCTAssertTrue(try drawsContent(.amounts, .labels))
+        XCTAssertTrue(try drawsContent(.amounts, .personal) == (text: false, color: false), "hiding names hides amounts too")
+        XCTAssertTrue(try drawsContent(.amounts, .labels) == (text: true, color: true))
     }
-    #endif
 }
