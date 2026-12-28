@@ -74,7 +74,7 @@ struct TagFilterPopover: View {
 
     /// On opening, and again when a sync changes the bookings while the choice is open.
     private func loadTotals() async {
-        let loadedCurrency = model.balanceCurrency
+        let loadedCurrency = model.flowCurrency(forAccounts: model.currentFilter.accountIds)
         let loaded = await model.loadTagTotals()
         if !Task.isCancelled { (totals, currency) = (loaded, loadedCurrency) }
     }

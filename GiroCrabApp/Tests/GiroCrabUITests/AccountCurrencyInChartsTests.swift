@@ -209,6 +209,25 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(popover, money(500_00, "USD"), not: "€") // „Ohne Tag“
     }
 
+    /// A loan counts the rates that name its number in other accounts: euros here, though the loan is in dollars.
+    func testEuroRatesOfADollarLoanStayEuros() async throws {
+        defaults.set(true, forKey: ViewLayout.cashflowCollapsedKey)
+        let vault = try XCTUnwrap(model.vault), iban = "DE02120300000000202051"
+        let loan = try vault.createOfflineLoan(name: "Darlehen USA", currency: "USD", originalCents: 100_000_00, remainingCents: 90_000_00)
+        try vault.setAccountIban(accountId: loan, iban: iban)
+        model.offlineStore.accountIDs.insert(loan)
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id
+        let rate = try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -700_07, counterparty: "Bank", purpose: "Rate \(iban)",
+            categoryId: nil, note: ""))
+        model.reloadTags()
+        try vault.setBookingTags(bookingId: rate, tagIds: [try XCTUnwrap(model.tags.first).id])
+        model.reloadAccounts()
+        model.sidebarSelection = .account(loan)
+        try await assertDrawn(show(CashflowCard(), height: 80), money(700_07, "EUR"), not: "$")
+        try await assertDrawn(show(TagFilterPopover(), height: 700), money(700_07, "EUR"), not: "$")
+    }
+
     func testRecurringCardShowsTheBookingCurrency() async throws {
         model.sidebarSelection = .account(usd)
         model.reloadBookings()

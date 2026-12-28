@@ -957,7 +957,7 @@ struct CashflowCard: View {
                 guard !Task.isCancelled else { return }
                 guard context == calculationContext else { return }
                 rows = loaded
-                currency = model.sumCurrency(forAccounts: ids)
+                currency = model.flowCurrency(forAccounts: ids)
                 loadedContext = context
                 loadedGranularity = requestedGranularity
                 hovered = nil
