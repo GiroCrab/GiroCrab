@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use rusqlite::params;
 
+use crate::booking_category::{Assignment, Stamp, Stored, write_category};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
@@ -322,7 +323,12 @@ impl Vault {
             ensure_live_category(&tx, category)?;
         }
         store_splits(&tx, transaction_id, &[])?;
-        crate::vault::bookings::write_manual_category(&tx, transaction_id, category_id)?;
+        write_category(
+            &tx,
+            transaction_id,
+            Assignment::by_hand(category_id),
+            Stamp::Edit,
+        )?;
         // a loan link the split took away comes back (#1662)
         crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
         tx.commit()?;
@@ -1270,14 +1276,16 @@ pub(crate) fn enforce_split_rules_on(
     conn: &rusqlite::Connection,
     split: &str,
 ) -> Result<(), CoreError> {
-    conn.execute(
-        &format!(
-            "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none',
-                    category_ms = MAX(category_ms + 1, splits_ms)
+    let stamps: Vec<(i64, i64)> = conn
+        .prepare(&format!(
+            "SELECT id, MAX(category_ms + 1, splits_ms) FROM transactions
               WHERE category_id IS NOT NULL AND id IN {split}"
-        ),
-        [],
-    )?;
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, ms) in stamps {
+        write_category(conn, id, Assignment::None, Stamp::Exactly(ms))?;
+    }
     // vaults from before the loan feature (schema 9 adds the table)
     if !crate::schema::has_table(conn, "main", "loan_links")? {
         return Ok(());
@@ -1326,12 +1334,10 @@ pub(crate) fn ensure_live_category(
 /// A booking turned into a split booking by an import keeps no category of its
 /// own (its splits carry them, #654), unless the user set it.
 pub(crate) fn clear_split_category(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
-    conn.prepare_cached(
-        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL,
-                category_ms = next_version_stamp(category_ms)
-          WHERE id = ?1 AND category_id IS NOT NULL AND category_source != 'manual'",
-    )?
-    .execute([id])?;
+    let stored = Stored::read(conn, id)?;
+    if matches!(stored.assignment, Assignment::Rule { .. }) {
+        write_category(conn, id, Assignment::None, stored.next_stamp())?;
+    }
     Ok(())
 }
 

@@ -18,6 +18,7 @@ pub(crate) mod loan_payments;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::booking_category::{Assignment, Stamp, clear_categories, write_category};
 use crate::connectors::group_for;
 use crate::dates::{now_ms, today_iso as today};
 use crate::error::{CoreError, CoreResult};
@@ -468,13 +469,9 @@ impl Vault {
                     )?;
                 }
                 if old.0 != setup.category_id {
-                    tx.execute(
-                        // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
-                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = next_version_stamp(category_ms),
-                                category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END
-                          WHERE id = ?2",
-                        params![setup.category_id, id],
-                    )?;
+                    // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
+                    let category = Assignment::by_hand(setup.category_id);
+                    write_category(&tx, id, category, Stamp::Edit)?;
                 }
                 id
             }
@@ -504,9 +501,9 @@ impl Vault {
             )?;
             // rules can match amounts: a rule-assigned category is evaluated again by `finish`
             // (the sync merge takes the result along); manual categories and splits stay
-            tx.execute(
-                "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
-                  WHERE id = ?1 AND category_source = 'rule'
+            clear_categories(
+                &tx,
+                "id = ?1 AND category_source = 'rule'
                     AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
                 [id],
             )?;
