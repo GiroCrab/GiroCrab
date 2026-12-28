@@ -220,6 +220,9 @@ fn subscriptions_need_a_confirmation() {
         assert_eq!(v.get_setting(key.into()).unwrap().as_deref(), Some(value));
     }
     let v = fresh("no-subscriptions");
+    // left over from before v2, which the apps read instead
+    v.set_setting("subscriptions.v1".into(), r#"{"serie":"Notiz"}"#.into())
+        .unwrap();
     v.set_setting(
         "subscriptions.v2".into(),
         r#"{"entries":{},"manual":[]}"#.into(),

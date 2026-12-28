@@ -46,9 +46,11 @@ const OTHER: [(&str, &str); 14] = [
     ("security_prices", "price_micros > 0"), // `preview` looks at what a removal left
     ("security_symbols", "symbol <> ''"),
     // subscriptions entered by hand and contract details of the apps, unless emptied again
+    // (v1 counts only without v2, as in the apps)
     (
         "settings",
-        "key IN ('subscriptions.v1', 'subscriptions.v2')
+        "(key = 'subscriptions.v2' OR key = 'subscriptions.v1'
+                AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'subscriptions.v2'))
             AND value NOT IN ('', '{}', '{\"entries\":{},\"manual\":[]}')",
     ),
     ("transfer_templates", "1"),
