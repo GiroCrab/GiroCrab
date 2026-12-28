@@ -54,6 +54,8 @@ public final class AppModel {
             showRuleEditor = false
             ruleDraft = nil
             advanziaWorkflow?.cancel()
+            // connection ids repeat across vaults: no fetch goes on with this vault's login
+            if vault !== oldValue, webLoginConnection?.connector == .quirion { webLoginConnection = nil }
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
             // account ids of another vault: an archived account of this one must not stay in the menu
@@ -958,6 +960,8 @@ public final class AppModel {
     /// Not opened while the banking policy blocks this login (security lock).
     var webLoginConnection: BankConnection? {
         didSet {
+            // at once, not with the next view update: nothing it still delivers counts
+            if quirionSession?.connection.id != webLoginConnection?.id { quirionSession?.stop(); quirionSession = nil }
             if let c = webLoginConnection, let gate = bankingGate(for: c) {
                 // a portal login of "Alle Konten abrufen" whose sheet never opens: skipped,
                 // the batch goes on (no sheet, so no onDismiss would continue it)
@@ -2646,7 +2650,6 @@ public final class AppModel {
         // the sheet may go without its onDismiss: a stale wait would block scheduled syncs (#1831)
         afterSettingsDismiss = nil
         webLoginConnection = nil
-        updateQuirionSession()   // its view goes with the lock and cannot stop it
         syncingConnectionID = nil
         historyIncomplete = [:]
         quietSyncConnectionID = nil

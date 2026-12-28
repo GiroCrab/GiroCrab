@@ -566,17 +566,14 @@ extension AppModel {
         set { webLoginConnection = newValue }
     }
 
-    /// Starts or ends the quirion fetch to match `webLoginConnection`.
+    /// Starts the quirion fetch of `webLoginConnection`, whose `didSet` ends it.
     func updateQuirionSession() {
-        let wanted = webLoginConnection.flatMap { $0.connector == .quirion ? $0 : nil }
-        guard quirionSession?.connection.id != wanted?.id else { return }
-        quirionSession?.stop()
-        quirionSession = nil
-        guard let wanted else { return }
+        guard let wanted = webLoginConnection, wanted.connector == .quirion, quirionSession == nil else { return }
+        let revision = vaultRevision
         Task {
             // its own store: in a shared one the fetch could run in another login's session
             let store = await portalDataStore(wanted)
-            guard webLoginConnection?.id == wanted.id, quirionSession == nil else { return }
+            guard vaultRevision == revision, webLoginConnection?.id == wanted.id, quirionSession == nil else { return }
             quirionSession = QuirionSession(connection: wanted, model: self, dataStore: store)
             quirionSession?.start()
         }
@@ -624,9 +621,8 @@ extension AppModel {
         // sync – it would send that login's PIN for another bank's account.
         clearSyncTargets()
         guard syncRunActive else { resetSyncBatch(); return }
-        if let id = connection?.id {
+        if let id = connection?.id, !finishBrowserImport(id) {
             syncRun?.skip(id, reason: Self.skippedByUser)
-            syncRunBrowserImports[id] = nil
         }
         syncNextInQueue()
     }
@@ -694,14 +690,20 @@ extension AppModel {
                   self.syncRun?.running?.connectionID == connection.id,
                   self.pendingLogin == nil, self.setupRequest == nil, self.activeChallenge == nil,
                   self.webLoginConnection == nil else { return }
-            if let (imported, note) = self.syncRunBrowserImports.removeValue(forKey: connection.id) {
-                self.syncRun?.finish(connection.id, imported: imported,
-                                     detail: [String(localized: "Im Browser-Fenster abgerufen"), note].compactMap { $0 }.joined(separator: " · "))
-            } else {
+            if !self.finishBrowserImport(connection.id) {
                 self.syncRun?.skip(connection.id, reason: Self.browserClosed)
             }
             self.syncNextInQueue()
         }
+    }
+
+    /// Marks a login fetched whose browser window reported an import: its bookings are stored,
+    /// also when the rest was skipped. False without one.
+    private func finishBrowserImport(_ id: Int64) -> Bool {
+        guard let (imported, note) = syncRunBrowserImports.removeValue(forKey: id) else { return false }
+        syncRun?.finish(id, imported: imported,
+                        detail: [String(localized: "Im Browser-Fenster abgerufen"), note].compactMap { $0 }.joined(separator: " · "))
+        return true
     }
 
     /// Errors answered with a prompt (setup form, browser login, FinTS registration)

@@ -417,6 +417,22 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncRun?.status(of: logins[0].id), .skipped(reason: AppModel.skippedByUser))
     }
 
+    /// Bookings a browser login already stored are not reported as skipped.
+    func testSkipKeepsWhatABrowserLoginAlreadyImported() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2, "demo vault needs at least two logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+        model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))
+        model.webLoginImportedInSyncRun(logins[0].id, imported: 7, note: "PDFs fehlen")
+        model.skipCurrentSync()
+        try await waitForChallenge(of: logins[1])
+        guard case .done(7, let detail)? = model.syncRun?.status(of: logins[0].id) else {
+            return XCTFail("browser import not counted")
+        }
+        XCTAssertEqual(detail?.hasSuffix(" · PDFs fehlen"), true)
+    }
+
     /// "Alle abbrechen" while a PIN prompt is open (no bank dialog yet) ends the run at once:
     /// nothing stays waiting, and a retry starts right away.
     func testCancelAllAtAPromptEndsTheRunAtOnce() async throws {

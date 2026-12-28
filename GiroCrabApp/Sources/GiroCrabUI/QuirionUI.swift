@@ -45,7 +45,7 @@ enum QuirionScripts {
         if (request && trusted(request.url)) request.headers[name] = value;
         return setHeader.apply(this, arguments);
       };
-      const request = async (path, body) => {
+      const request = async (path, body, read) => {
         if (location.origin !== 'https://banking.quirion.de' || !authorization)
           throw new Error('quirion: Bitte erneut anmelden.');
         if (!path.startsWith(prefix) || path.includes('://')) throw new Error('quirion: Ungültiger Abruf.');
@@ -61,10 +61,10 @@ enum QuirionScripts {
             if (r.status === 401 || r.status === 403) authorization = null;
             throw new Error('quirion: Abruf fehlgeschlagen (HTTP ' + r.status + '). Bitte erneut anmelden.');
           }
-          return r;
+          return await read(r);  // the time limit covers the body too
         } finally { clearTimeout(timeout); }
       };
-      const json = async (path, body) => (await request(path, body)).json();
+      const json = (path, body) => request(path, body, r => r.json());
       const identifier = n => {
         if (!Number.isSafeInteger(n) || n <= 0) throw new Error('quirion: Ungültige Konto-ID.');
         return String(n);
@@ -127,7 +127,7 @@ enum QuirionScripts {
         },
         pdf: async id => {
           if (typeof id !== 'string' || !id) throw new Error('quirion: Ungültige Dokument-ID.');
-          let encoded = await (await request(prefix + 'postbox/download', {doc:id})).text();
+          let encoded = await request(prefix + 'postbox/download', {doc:id}, r => r.text());
           if (encoded.startsWith('"')) encoded = JSON.parse(encoded);
           if (!atob(encoded).startsWith('%PDF-')) throw new Error('quirion: Der Download ist kein PDF.');
           return encoded;
@@ -174,6 +174,8 @@ final class QuirionSession {
     @ObservationIgnored private var loginSubmitted = false
     @ObservationIgnored private var autoFetched = false
     @ObservationIgnored private var loggedOutPolls = 0
+    /// Bookings stored so far: a retry for missing PDFs brings none and must not hide them.
+    @ObservationIgnored private var imported = 0
     /// Polls (one per second) without progress while hidden.
     @ObservationIgnored private var idlePolls = 0
 
@@ -270,8 +272,9 @@ final class QuirionSession {
                 // ended meanwhile: a newer attempt of a sync run must not count this import
                 try Task.checkCancellation()
                 let withDocuments = includeDocuments && !model.documentsOffConnectionIDs.contains(connectionId)
+                imported += Int(summary.transactionsImported)
                 // the bookings are stored; the note stays unless the documents get through too
-                model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported),
+                model.webLoginImportedInSyncRun(connectionId, imported: imported,
                                                 note: withDocuments ? String(localized: "PDF-Postbox nicht vollständig abgerufen") : nil)
                 var downloaded = 0
                 var failed = 0
@@ -302,7 +305,7 @@ final class QuirionSession {
                 try Task.checkCancellation()
                 model.toast = message
                 if failed == 0 {
-                    model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported))
+                    model.webLoginImportedInSyncRun(connectionId, imported: imported)
                     close()
                 }
                 else { notice = message + " " + String(localized: "\(failed) PDFs nicht abrufbar. Ein erneuter Abruf lädt nur fehlende Dokumente.") }

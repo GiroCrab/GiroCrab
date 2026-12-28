@@ -1378,7 +1378,7 @@ final class PortalBrowser {
         if (pw && password && pw.value === '') {
           set(pw, password);
           // only this field, untouched since, may be submitted (`submitFilledLogin`)
-          window.__gcFilledLogin = {user: user, pw: pw};
+          window.__gcFilledLogin = {user: user, field: loginUser, pw: pw, form: pw.form};
           pw.addEventListener('input', function() { delete window.__gcFilledLogin; }, {once: true});
         }
         return pw ? true : (!password && !!u);
@@ -1400,14 +1400,14 @@ final class PortalBrowser {
     }
 
     /// Presses the submit button of a login form `fillLogin` put the stored password into.
-    /// False when it did not, the password was edited or its field replaced since, another user
+    /// False when it did not, the password was edited or the form replaced since, another user
     /// name is in the form now, or there is not exactly one usable submit button. At most one click per filled form.
     func submitFilledLogin(onlyHost: String) async -> Bool {
         guard onPortal else { return false }
         let js = Self.loginFieldsJS + """
 
         var filled = window.__gcFilledLogin;
-        if (!filled || !pw || pw !== filled.pw || !pw.form || !loginUser || loginUser.value !== filled.user || pw.value === '') return false;
+        if (!filled || !pw || pw !== filled.pw || !pw.form || pw.form !== filled.form || !loginUser || loginUser !== filled.field || loginUser.value !== filled.user || pw.value === '') return false;
         var buttons = Array.from(pw.form.querySelectorAll('button[type=submit], input[type=submit], button:not([type])'))
           .filter(function(b) { return vis(b) && !b.disabled; });
         if (buttons.length !== 1) return false;

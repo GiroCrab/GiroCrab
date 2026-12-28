@@ -543,10 +543,12 @@ struct ConnectionEditSheet: View {
                         Button {
                             guard save() else { return }
                             // a changed account selection first: the fetch may start by itself
-                            let draft = selection
+                            let draft = selection, revision = model.vaultRevision
                             Task { @MainActor in
                                 if await draft.saveIfChanged(model: model, connectionId: connection.id) {
                                     dismiss()
+                                    // locked or switched meanwhile: the login is not this vault's
+                                    guard model.isUnlocked, model.vaultRevision == revision else { return }
                                     model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
                                 } else if let message = draft.error {
                                     model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
