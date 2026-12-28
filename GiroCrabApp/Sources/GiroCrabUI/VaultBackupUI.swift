@@ -4,7 +4,10 @@ import UniformTypeIdentifiers
 /// Rules and names for „Tresor sichern …“ (see `AppModel+Backup.swift`).
 enum VaultBackup {
     static let minPasswordLength = 8
-    static let contentType = UTType(filenameExtension: "girocrab-backup", conformingTo: .data) ?? .data
+    static let fileExtension = "girocrab-backup"
+    /// Declared with that extension in `Xcode/LaunchInfo.plist` and `package-macos-app.sh`: for an
+    /// undeclared (dynamic) type the macOS save panel adds the extension a second time.
+    static let contentType = UTType(exportedAs: "de.girocrab.backup", conformingTo: .data)
 
     /// Long enough and typed the same twice.
     static func acceptable(_ password: String, repeated: String) -> Bool {
@@ -27,7 +30,7 @@ enum VaultBackup {
     /// E.g. "GiroCrab-Sicherung 2026-11-15.girocrab-backup".
     static func fileName(date: Date = .now) -> String {
         let day = date.formatted(.iso8601.year().month().day())
-        return "GiroCrab-Sicherung \(day).girocrab-backup"
+        return "GiroCrab-Sicherung \(day).\(fileExtension)"
     }
 }
 
