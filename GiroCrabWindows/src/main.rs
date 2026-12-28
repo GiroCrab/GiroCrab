@@ -54,8 +54,8 @@ mod views_ui;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use girocrab_core::connectors::PayeeCheck;
@@ -1287,6 +1287,9 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
     });
 }
 
+/// How often a waiting dialog looks at its stop signal.
+const REPLY_STEP: Duration = Duration::from_millis(50);
+
 /// Bridges the sync worker thread to the Slint dialog. The worker blocks on `replies` until the
 /// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
@@ -1312,32 +1315,48 @@ impl DialogBridge {
         });
     }
 
-    /// Waits for an answer, at most `limit`; a stopped sync stops waiting (`Ok(None)`). The
-    /// queue is only looked at, never held: several runs may wait at once, and each one must
-    /// end with its own stop signal.
-    fn wait_reply(&self, limit: Option<Duration>) -> Result<Option<String>, RecvTimeoutError> {
-        const STEP: Duration = Duration::from_millis(50);
+    /// The dialog belongs to whoever holds the answer queue, from the prompt to its answer,
+    /// so no run takes another's PIN or TAN. A sync stopped while it waits for its turn gets
+    /// `None`.
+    fn turn(&self) -> Option<MutexGuard<'_, Receiver<Option<String>>>> {
+        loop {
+            if self.stopped() {
+                return None;
+            }
+            match self.replies.try_lock() {
+                Ok(replies) => return Some(replies),
+                Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(REPLY_STEP),
+            }
+        }
+    }
+
+    /// Waits for an answer, at most `limit`; a stopped sync stops waiting (`Ok(None)`).
+    fn wait_reply(
+        &self,
+        replies: &Receiver<Option<String>>,
+        limit: Option<Duration>,
+    ) -> Result<Option<String>, RecvTimeoutError> {
         let deadline = limit.map(|l| Instant::now() + l);
         loop {
             if self.stopped() {
                 return Ok(None);
             }
-            match self.replies.lock().unwrap().try_recv() {
-                Ok(reply) => return Ok(reply),
-                Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
-                Err(TryRecvError::Empty) => {}
+            let left = deadline.map_or(REPLY_STEP, |d| d.saturating_duration_since(Instant::now()));
+            match replies.recv_timeout(left.min(REPLY_STEP)) {
+                Err(RecvTimeoutError::Timeout) if deadline.is_none() || left > REPLY_STEP => {}
+                reply => return reply,
             }
-            let left = deadline.map_or(STEP, |d| d.saturating_duration_since(Instant::now()));
-            if left.is_zero() {
-                return Err(RecvTimeoutError::Timeout);
-            }
-            std::thread::sleep(left.min(STEP));
         }
     }
 
-    /// The next answer of the user; `None` = cancelled.
-    fn reply(&self) -> Option<String> {
-        let reply = self.wait_reply(None).ok().flatten();
+    /// Takes the dialog, shows the prompt and waits for the user; `None` = cancelled.
+    fn prompt(&self, show: impl FnOnce()) -> Option<String> {
+        let replies = self.turn()?;
+        // a click left over from before does not answer this prompt
+        while replies.try_recv().is_ok() {}
+        show();
+        let reply = self.wait_reply(&replies, None).ok().flatten();
         reply.filter(|_| !self.stopped())
     }
 
@@ -1373,47 +1392,45 @@ impl DialogBridge {
     }
 
     fn ask_import_password(&self) -> Option<Zeroizing<String>> {
-        self.drain();
-        self.show(
-            "pin",
-            "Passwort der Datenbank".into(),
-            "Das Passwort wird nur für diesen Import im Speicher gehalten.".into(),
-            None,
-        );
-        self.reply().filter(|p| !p.is_empty()).map(Zeroizing::new)
+        self.prompt(|| {
+            self.show(
+                "pin",
+                "Passwort der Datenbank".into(),
+                "Das Passwort wird nur für diesen Import im Speicher gehalten.".into(),
+                None,
+            )
+        })
+        .filter(|p| !p.is_empty())
+        .map(Zeroizing::new)
     }
 
     fn drain(&self) {
-        while self.replies.lock().unwrap().try_recv().is_ok() {}
+        if let Some(replies) = self.turn() {
+            while replies.try_recv().is_ok() {}
+        }
     }
 
     /// One masked entry in the PIN dialog (`"pin"` = password field). Empty stays `Some("")`
     /// so the flow can name the missing field.
     fn ask_masked(&self, title: &str, message: String) -> Option<Zeroizing<String>> {
-        self.drain();
-        if self.stopped() {
-            return None;
-        }
-        self.show("pin", title.into(), message, None);
-        self.reply().map(Zeroizing::new)
+        self.prompt(|| self.show("pin", title.into(), message, None))
+            .map(Zeroizing::new)
     }
 
     fn ask(&self, mode: &'static str, c: &Challenge) -> Option<Zeroizing<String>> {
-        self.drain();
-        if self.stopped() {
-            return None;
-        }
         let title = if c.title.is_empty() {
             "TAN eingeben".to_string()
         } else {
             c.title.clone()
         };
-        self.show(mode, title, challenge_text(c), c.image.clone());
-        // #949: only the order's own TAN gets the comparison, never login SCA or an account sync
-        if let Some(cmp) = tan_comparison_ui::current() {
-            self.show_comparison(cmp);
-        }
-        self.reply().map(Zeroizing::new)
+        self.prompt(|| {
+            self.show(mode, title, challenge_text(c), c.image.clone());
+            // #949: only the order's own TAN gets the comparison, never login SCA or an account sync
+            if let Some(cmp) = tan_comparison_ui::current() {
+                self.show_comparison(cmp);
+            }
+        })
+        .map(Zeroizing::new)
     }
 }
 
@@ -1456,19 +1473,12 @@ impl sync_flow::Ui for DialogBridge {
     }
 
     fn ask_secret(&self, bank: &str) -> Option<Zeroizing<String>> {
-        self.drain();
-        if self.stopped() {
-            return None;
-        }
-        self.show(
-            "pin",
-            "PIN eingeben".into(),
+        self.ask_masked(
+            "PIN eingeben",
             format!(
                 "PIN / Passwort für {bank}. Sie wird nur für diesen Abruf im Speicher gehalten."
             ),
-            None,
-        );
-        self.reply().map(Zeroizing::new)
+        )
     }
 
     fn ask_code(&self, c: &Challenge) -> Option<Zeroizing<String>> {
@@ -1485,15 +1495,15 @@ impl sync_flow::Ui for DialogBridge {
             c.title.clone()
         };
         let mode = if retrying { "push-retry" } else { "push" };
-        if self.stopped() {
+        let Some(replies) = self.turn() else {
             return false;
-        }
+        };
         self.show(mode, title, challenge_text(c), None);
         // #949: the order's push approval shows the comparison as well; login push stays without
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
         }
-        let reply = self.wait_reply(Some(interval));
+        let reply = self.wait_reply(&replies, Some(interval));
         match reply {
             Ok(None) | Err(RecvTimeoutError::Disconnected) => false,
             Ok(Some(_)) | Err(RecvTimeoutError::Timeout) => !self.stopped(),
@@ -2607,14 +2617,15 @@ impl transfer_flow::TransferStepper for CoreTransfer {
 
 impl transfer_flow::TransferUi for DialogBridge {
     fn confirm_payee(&self, check: &PayeeCheck) -> bool {
-        self.drain();
-        self.show(
-            "confirm",
-            "Empfänger prüfen".into(),
-            transfer_flow::payee_text(check),
-            None,
-        );
-        self.reply().is_some()
+        self.prompt(|| {
+            self.show(
+                "confirm",
+                "Empfänger prüfen".into(),
+                transfer_flow::payee_text(check),
+                None,
+            )
+        })
+        .is_some()
     }
 }
 
@@ -4408,6 +4419,29 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         runs.cancel();
         assert!(waiting.into_iter().all(|w| w.join().unwrap()));
+    }
+
+    /// #3992: a second run waits its turn and never takes the first one's answer.
+    #[test]
+    fn an_answer_goes_to_the_run_whose_prompt_is_open() {
+        use sync_flow::Ui;
+        let (tx, first) = bridge(Some(stop::Stop::default()));
+        let second = DialogBridge {
+            win: Default::default(),
+            replies: first.replies.clone(),
+            stop: Some(stop::Stop::default()),
+        };
+        let pin = |b: DialogBridge| std::thread::spawn(move || b.ask_secret("Testbank"));
+        let wait = || std::thread::sleep(Duration::from_millis(200));
+        let first = pin(first);
+        wait();
+        let second = pin(second);
+        wait();
+        tx.send(Some("111".into())).unwrap();
+        assert_eq!(first.join().unwrap().unwrap().as_str(), "111");
+        wait();
+        tx.send(Some("222".into())).unwrap();
+        assert_eq!(second.join().unwrap().unwrap().as_str(), "222");
     }
 
     /// #3992: once locked, no connection of the run starts and nothing is logged.

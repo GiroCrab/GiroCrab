@@ -222,11 +222,12 @@ pub fn ensure_api_signature<U: Ui, T: SignatureStore + ?Sized>(
         .ask_api_signature(bank)
         .ok_or_else(|| CANCELLED.to_string())?;
     sig.validate()?;
+    // locked after the last field: store nothing. Once the first field is written the other two
+    // follow, a mix of old and new values would pass as complete and never be asked for again
+    if ui.stopped() {
+        return Err(CANCELLED.to_string());
+    }
     for (key, value) in API_SIGNATURE_KEYS.into_iter().zip(sig.values()) {
-        // each field is a write of its own: none starts once locked
-        if ui.stopped() {
-            return Err(CANCELLED.to_string());
-        }
         store.store(&own_key(key, connection_id), value.trim())?;
     }
     Ok(())
