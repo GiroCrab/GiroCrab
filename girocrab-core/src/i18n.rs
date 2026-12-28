@@ -2040,8 +2040,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitcoin.de: Unerwartete Antwort der API (HTTP {0})." => {
             "Bitcoin.de: Unexpected API response (HTTP {0})."
         }
-        "Bitcoin.de: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen." => {
-            "Bitcoin.de: Incomplete data in the response. No data was taken over."
+        "Bitcoin.de: Unvollständige Daten in der Antwort." => {
+            "Bitcoin.de: Incomplete data in the response."
         }
         "Affiliate-Provision" => "Affiliate commission",
         "Willkommensbonus" => "Welcome bonus",
@@ -2074,6 +2074,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Bitcoin.de: Der Kontoauszug für {0} konnte nicht abgerufen werden ({1})." => {
             "Bitcoin.de: The account ledger for {0} could not be fetched ({1})."
+        }
+        "Bitcoin.de: Der angeforderte Zeitraum für {0} wurde abgelehnt; der Kontoauszug ist unvollständig." => {
+            "Bitcoin.de: The requested period for {0} was rejected; the account ledger is incomplete."
         }
         "Bitcoin.de Trading-API v4 (API-Schlüssel und Secret)" => {
             "Bitcoin.de Trading API v4 (API key and secret)"

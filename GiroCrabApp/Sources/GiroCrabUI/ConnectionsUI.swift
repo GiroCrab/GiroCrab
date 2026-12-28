@@ -1140,6 +1140,14 @@ struct ConnectionEditSheet: View {
         }
     }
 
+    /// Persists or clears a connection's stored secret (PIN, password or API secret).
+    /// Returns `false` when the vault write fails so the sheet stays open and keeps the draft.
+    static func applyStoredSecret(store: Bool, entered: String, write: (String?) -> Bool) -> Bool {
+        if !store { return write(nil) }
+        guard !entered.isEmpty else { return true }
+        return write(entered)
+    }
+
     /// A blank field preserves an existing vault secret, but cannot create one.
     static func portalPasswordReady(store: Bool, entered: String, hasSaved: Bool) -> Bool {
         !store || (entered.isEmpty ? hasSaved : !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1187,10 +1195,8 @@ struct ConnectionEditSheet: View {
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
         if usesPin {
-            if !storePin {
-                model.setConnectionPin(connection.id, nil)
-            } else if !pin.isEmpty {
-                model.setConnectionPin(connection.id, pin)
+            guard Self.applyStoredSecret(store: storePin, entered: pin, write: { model.setConnectionPin(connection.id, $0) }) else {
+                return false
             }
         }
         if saveCredentials {

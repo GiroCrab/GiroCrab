@@ -23,4 +23,47 @@ final class BitcoinDeConnectorTests: XCTestCase {
         let hits = searchBanks(query: "bitcoin.de", livePsd2: [], perGroupLimit: 10)
         XCTAssertTrue(hits.contains { $0.connector == .bitcoinDe })
     }
+
+    func testApplyStoredSecretPreservesDraftWhenVaultWriteFails() {
+        var written: String?? = nil
+        XCTAssertFalse(ConnectionEditSheet.applyStoredSecret(store: true, entered: "draft-secret") {
+            written = .some($0)
+            return false
+        })
+        XCTAssertEqual(written, .some("draft-secret"))
+
+        written = nil
+        XCTAssertFalse(ConnectionEditSheet.applyStoredSecret(store: false, entered: "draft-secret") {
+            written = .some($0)
+            return false
+        })
+        XCTAssertEqual(written, .some(nil))
+
+        // Blank secret leaves an existing stored secret untouched without writing.
+        XCTAssertTrue(ConnectionEditSheet.applyStoredSecret(store: true, entered: "") { _ in
+            XCTFail("Blank field must not overwrite an existing stored secret")
+            return false
+        })
+
+        written = nil
+        XCTAssertTrue(ConnectionEditSheet.applyStoredSecret(store: true, entered: "new-secret") {
+            written = .some($0)
+            return true
+        })
+        XCTAssertEqual(written, .some("new-secret"))
+    }
+
+    @MainActor
+    func testSetConnectionPinReportsSuccessAndFailure() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        XCTAssertEqual(model.vaultState, .open)
+        let vault = try XCTUnwrap(model.vault)
+        let cid = try vault.addBankConnection(connector: .bitcoinDe, displayName: "Bitcoin.de", loginName: "demo")
+        XCTAssertTrue(model.setConnectionPin(cid, "demo-api-secret"))
+        XCTAssertTrue(model.connectionStatus(cid)?.hasPin == true)
+        XCTAssertTrue(model.setConnectionPin(cid, nil))
+        XCTAssertTrue(model.connectionStatus(cid)?.hasPin == false)
+        model.releaseVaultState()
+        XCTAssertFalse(model.setConnectionPin(cid, "unsaved-draft"))
+    }
 }

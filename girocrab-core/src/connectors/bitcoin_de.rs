@@ -87,15 +87,66 @@ const ERR_IP_RESTRICTED: i64 = 94;
 const ERR_PAIR_DELISTED: i64 = 116;
 const ERR_CURRENCY_DELISTED: i64 = 117;
 
+/// Resumable per-currency pagination cursor persisted in `State`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LedgerCursor {
+    /// Effective `datetime_start` parameter used for pagination (`None` = API default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    datetime_start: Option<String>,
+    /// Original requested `datetime_start` when a `DateTooLow` (Code 25) fallback
+    /// narrowed the query to `datetime_start`. Used to detect genuinely wider
+    /// requests without restarting an already-accepted fallback scan at page 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested_start: Option<String>,
+    /// Next 1-based page to request, or `None` once this coin completed its
+    /// scan while another coin is still paginating the same multi-sync run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_page: Option<usize>,
+}
+
+impl LedgerCursor {
+    /// Earliest requested bound already covered by this cursor.
+    fn covered_start(&self) -> Option<&str> {
+        self.requested_start
+            .as_deref()
+            .or(self.datetime_start.as_deref())
+    }
+}
+
 /// Persistent state stored encrypted in the vault between syncs.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
     last_nonce: u64,
-    /// Lower-case crypto tickers previously seen with balance > 0, so a coin
-    /// sold or withdrawn to zero still imports its closing ledger entries.
+    /// Lower-case crypto tickers ever seen with balance > 0 (strictly monotonic,
+    /// never retired), so a coin sold or withdrawn to zero always keeps
+    /// importing its closing ledger entries.
     #[serde(default)]
     tracked_currencies: Vec<String>,
+    /// Active pagination cursors when a multi-page ledger scan spans more than
+    /// one sync (`MAX_PAGES` cap or transient mid-pagination error).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ledger_cursors: BTreeMap<String, LedgerCursor>,
+}
+
+/// Result of paginating one cryptocurrency's account ledger within a single sync.
+enum LedgerOutcome {
+    Complete {
+        txs: Vec<RemoteSecurityTransaction>,
+        /// Set when Bitcoin.de rejected an earlier `datetime_start` (Code 25)
+        /// and the fetch fell back to an explicit shorter window (`YYYY-MM-DD`).
+        refused_fallback_day: Option<String>,
+    },
+    Paused {
+        txs: Vec<RemoteSecurityTransaction>,
+        cursor: LedgerCursor,
+        refused_fallback_day: Option<String>,
+    },
+    Failed {
+        txs: Vec<RemoteSecurityTransaction>,
+        cursor: LedgerCursor,
+        error: ApiFailure,
+    },
 }
 
 /// Classification of a Bitcoin.de API error so callers can isolate optional
@@ -148,9 +199,17 @@ fn unexpected(status: u16) -> CoreError {
 }
 
 fn incomplete() -> CoreError {
-    CoreError::protocol(tr(
-        "Bitcoin.de: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen.",
-    ))
+    CoreError::protocol(tr("Bitcoin.de: Unvollständige Daten in der Antwort."))
+}
+
+/// Whether `requested_start` reaches further back than a saved cursor's
+/// `datetime_start` (`None` = API default / unbounded earliest window).
+fn cursor_is_superseded(saved_start: Option<&str>, requested_start: Option<&str>) -> bool {
+    match (saved_start, requested_start) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(saved), Some(req)) => req < saved,
+    }
 }
 
 // ------------------------------------------------------------------ signing & helpers
@@ -178,11 +237,15 @@ fn text(v: &Value) -> &str {
     v.as_str().map(str::trim).unwrap_or_default()
 }
 
-fn retry_wait(retry_after: Option<&str>, fallback: u64) -> u64 {
-    retry_after
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(fallback)
-        .clamp(1, RATE_LIMIT_WAIT_CAP)
+/// Parses a numeric `Retry-After` header in seconds, or falls back to `fallback`.
+/// Returns `None` when the server asks for a delay longer than `RATE_LIMIT_WAIT_CAP`
+/// so the caller fails retryably instead of retrying before `Retry-After` expires.
+fn retry_wait(retry_after: Option<&str>, fallback: u64) -> Option<u64> {
+    match retry_after.and_then(|s| s.trim().parse::<u64>().ok()) {
+        Some(secs) if secs > RATE_LIMIT_WAIT_CAP => None,
+        Some(secs) => Some(secs.max(1)),
+        None => Some(fallback.clamp(1, RATE_LIMIT_WAIT_CAP)),
+    }
 }
 
 /// First numeric error code in Bitcoin.de's `errors` array, if any.
@@ -586,6 +649,7 @@ impl BitcoinDeConnector {
         {
             self.state.last_nonce = self.state.last_nonce.max(s.last_nonce);
             self.state.tracked_currencies = s.tracked_currencies;
+            self.state.ledger_cursors = s.ledger_cursors;
         }
     }
 
@@ -658,8 +722,10 @@ impl BitcoinDeConnector {
 
             if status == 429 || code == Some(ERR_INSUFFICIENT_CREDITS) {
                 rate_tries += 1;
-                if rate_tries <= RATE_LIMIT_TRIES {
-                    let wait = retry_wait(retry_after.as_deref(), credit_cost.max(3) as u64);
+                if rate_tries <= RATE_LIMIT_TRIES
+                    && let Some(wait) =
+                        retry_wait(retry_after.as_deref(), credit_cost.max(3) as u64)
+                {
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                     continue;
                 }
@@ -792,22 +858,34 @@ impl BitcoinDeConnector {
         }
     }
 
-    /// Fetches all ledger pages for one cryptocurrency from `datetime_start` on.
+    /// Fetches up to `MAX_PAGES` ledger pages for one cryptocurrency starting at
+    /// `start_page` for `datetime_start`, returning a resumable cursor if capped
+    /// or interrupted mid-pagination.
     async fn fetch_currency_ledger(
         &mut self,
         cancelled: &CancelFlag,
         coin: &str,
+        start_page: usize,
         mut datetime_start: Option<String>,
-    ) -> Result<(Vec<RemoteSecurityTransaction>, bool), ApiFailure> {
+        mut requested_start: Option<String>,
+    ) -> LedgerOutcome {
         let path = format!("/{coin}/account/ledger");
         let mut out = Vec::new();
-        let mut page = 1usize;
-        let mut incomplete_history = false;
+        let mut page = start_page.max(1);
+        let mut pages_fetched = 0usize;
+        let mut refused_fallback_day: Option<String> = None;
 
         loop {
-            if page > MAX_PAGES {
-                incomplete_history = true;
-                break;
+            if pages_fetched >= MAX_PAGES {
+                return LedgerOutcome::Paused {
+                    txs: out,
+                    cursor: LedgerCursor {
+                        datetime_start,
+                        requested_start,
+                        next_page: Some(page),
+                    },
+                    refused_fallback_day,
+                };
             }
             let page_str = page.to_string();
             let mut query: Vec<(&str, &str)> = vec![("type", "all"), ("page", page_str.as_str())];
@@ -816,27 +894,88 @@ impl BitcoinDeConnector {
             }
             let v = match self.get(cancelled, &path, &query, COST_LEDGER).await {
                 Ok(v) => v,
-                Err(ApiFailure::DateTooLow) if datetime_start.is_some() => {
-                    // Start date predates Bitcoin.de's minimum: retry with API default window.
-                    datetime_start = None;
-                    continue;
+                Err(ApiFailure::DateTooLow) => {
+                    // Never omit `datetime_start` (Bitcoin.de defaults to only 10 days).
+                    // Try the explicit 90-day bound once; otherwise report the limitation.
+                    let fallback_day = crate::dates::iso(
+                        crate::dates::today() - crate::dates::days(super::history::QUIET_MAX_DAYS),
+                    );
+                    let fallback_start = rfc3339_start(&fallback_day);
+                    let can_narrow = match (datetime_start.as_deref(), fallback_start.as_deref()) {
+                        (Some(cur), Some(fb)) => cur < fb,
+                        _ => false,
+                    };
+                    if can_narrow && refused_fallback_day.is_none() {
+                        if requested_start.is_none() {
+                            requested_start = datetime_start.clone();
+                        }
+                        datetime_start = fallback_start;
+                        refused_fallback_day = Some(fallback_day);
+                        page = 1;
+                        continue;
+                    }
+                    return LedgerOutcome::Failed {
+                        txs: out,
+                        cursor: LedgerCursor {
+                            datetime_start,
+                            requested_start,
+                            next_page: Some(page),
+                        },
+                        error: ApiFailure::DateTooLow,
+                    };
                 }
                 Err(ApiFailure::PageTooHigh) => break,
-                Err(e) => return Err(e),
+                Err(error) => {
+                    return LedgerOutcome::Failed {
+                        txs: out,
+                        cursor: LedgerCursor {
+                            datetime_start,
+                            requested_start,
+                            next_page: Some(page),
+                        },
+                        error,
+                    };
+                }
             };
-            let entries = v["account_ledger"].as_array().ok_or_else(incomplete)?;
+            let Some(entries) = v["account_ledger"].as_array() else {
+                return LedgerOutcome::Failed {
+                    txs: out,
+                    cursor: LedgerCursor {
+                        datetime_start,
+                        requested_start,
+                        next_page: Some(page),
+                    },
+                    error: ApiFailure::Core(incomplete()),
+                };
+            };
             for entry in entries {
-                if let Some(tx) = parse_ledger_entry(coin, entry)? {
-                    out.push(tx);
+                match parse_ledger_entry(coin, entry) {
+                    Ok(Some(tx)) => out.push(tx),
+                    Ok(None) => {}
+                    Err(e) => {
+                        return LedgerOutcome::Failed {
+                            txs: out,
+                            cursor: LedgerCursor {
+                                datetime_start,
+                                requested_start,
+                                next_page: Some(page),
+                            },
+                            error: ApiFailure::Core(e),
+                        };
+                    }
                 }
             }
+            pages_fetched += 1;
             let last = v["page"]["last"].as_u64().unwrap_or(page as u64) as usize;
             if page >= last || entries.is_empty() {
                 break;
             }
             page += 1;
         }
-        Ok((out, incomplete_history))
+        LedgerOutcome::Complete {
+            txs: out,
+            refused_fallback_day,
+        }
     }
 }
 
@@ -906,9 +1045,15 @@ impl BankConnector for BitcoinDeConnector {
         let (crypto_balances, eur_balance) = parse_balances(&account_info)?;
         let today = super::today();
         let mut out = FetchResult::default();
+        let fetch_fiat = ctx
+            .only_account
+            .as_deref()
+            .is_none_or(|r| r == FIAT_EUR_REF);
+        let fetch_depot = ctx.only_account.as_deref().is_none_or(|r| r == DEPOT_REF);
 
         // Optional EUR fiat account when reported by Bitcoin.de.
-        if let Some(eur) = eur_balance
+        if fetch_fiat
+            && let Some(eur) = eur_balance
             && (!eur.is_zero() || ctx.since_by_account.contains_key(FIAT_EUR_REF))
         {
             out.accounts.push(RemoteAccount {
@@ -925,101 +1070,213 @@ impl BankConnector for BitcoinDeConnector {
             out.balances_reported.push(FIAT_EUR_REF.into());
         }
 
-        // Value held coins in EUR. On a transient network error we keep the
-        // stored depot intact instead of writing a 0 balance (ADR 0001).
-        let mut rates: BTreeMap<String, Option<Decimal>> = BTreeMap::new();
-        let mut rate_error: Option<CoreError> = None;
-        for (coin, qty) in &crypto_balances {
-            if qty.is_zero() {
-                continue;
-            }
-            match self.eur_rate(cancelled, coin).await {
-                Ok(Some(r)) => {
-                    rates.insert(coin.clone(), Some(r));
-                }
-                Ok(None) => {
-                    rates.insert(coin.clone(), None);
-                    out.warnings.push(trf(
-                        "Bitcoin.de: Für {0} ist kein Euro-Kurs verfügbar; die Position wird mit 0,00 € bewertet.",
-                        &[&coin.to_ascii_uppercase()],
-                    ));
-                }
-                Err(e @ (CoreError::Authentication { .. } | CoreError::SessionClosed)) => {
-                    return Err(e);
-                }
-                Err(e) => {
-                    rate_error = Some(e);
-                    break;
-                }
-            }
-        }
+        if fetch_depot {
+            // Keep `tracked_currencies` strictly monotonic (union of all currencies
+            // ever reported in `/account`, including zero-balance coins so a first
+            // sync still imports historical sales/withdrawals). Only positive
+            // balances are valued as depot holdings below.
+            let mut ledger_coins: BTreeSet<String> =
+                self.state.tracked_currencies.iter().cloned().collect();
+            ledger_coins.extend(crypto_balances.keys().cloned());
+            self.state.tracked_currencies = ledger_coins.iter().cloned().collect();
 
-        if let Some(e) = rate_error {
-            out.warnings.push(trf(
-                "Bitcoin.de: Die aktuellen Kurse konnten nicht abgerufen werden ({0}). Der gespeicherte Depotstand bleibt.",
-                &[&e],
-            ));
-        } else {
-            build_depot(&crypto_balances, &rates, &today, &mut out)?;
-        }
-
-        // Query ledger for currently held coins and previously tracked coins
-        // (so a coin sold down to 0 still imports its closing ledger entries).
-        let mut ledger_coins: BTreeSet<String> =
-            self.state.tracked_currencies.iter().cloned().collect();
-        for (coin, qty) in &crypto_balances {
-            if !qty.is_zero() {
-                ledger_coins.insert(coin.clone());
-            }
-        }
-        self.state.tracked_currencies = crypto_balances
-            .iter()
-            .filter(|(_, q)| !q.is_zero())
-            .map(|(c, _)| c.clone())
-            .collect();
-
-        let datetime_start = rfc3339_start(ctx.since_for(DEPOT_REF));
-        let mut ledger_permitted = true;
-        for coin in &ledger_coins {
-            if !ledger_permitted {
-                break;
-            }
-            match self
-                .fetch_currency_ledger(cancelled, coin, datetime_start.clone())
-                .await
-            {
-                Ok((txs, cut)) => {
-                    out.security_transactions.extend(txs);
-                    if cut {
-                        out.history_incomplete = true;
+            // Value held coins in EUR. On a transient network error we keep the
+            // stored depot intact instead of writing a 0 balance (ADR 0001).
+            let mut rates: BTreeMap<String, Option<Decimal>> = BTreeMap::new();
+            let mut rate_error: Option<CoreError> = None;
+            for (coin, qty) in &crypto_balances {
+                if qty.is_zero() {
+                    continue;
+                }
+                match self.eur_rate(cancelled, coin).await {
+                    Ok(Some(r)) => {
+                        rates.insert(coin.clone(), Some(r));
+                    }
+                    Ok(None) => {
+                        rates.insert(coin.clone(), None);
+                        out.warnings.push(trf(
+                            "Bitcoin.de: Für {0} ist kein Euro-Kurs verfügbar; die Position wird mit 0,00 € bewertet.",
+                            &[&coin.to_ascii_uppercase()],
+                        ));
+                    }
+                    Err(e @ (CoreError::Authentication { .. } | CoreError::SessionClosed)) => {
+                        return Err(e);
+                    }
+                    Err(e) => {
+                        rate_error = Some(e);
+                        break;
                     }
                 }
-                Err(ApiFailure::NoPermission) => {
-                    ledger_permitted = false;
-                    out.warnings.push(
-                        tr(
-                            "Bitcoin.de: Ohne die API-Berechtigung „showAccountLedger“ werden nur Bestände abgerufen, keine Depot-Aktivitäten.",
+            }
+
+            if let Some(e) = rate_error {
+                out.history_incomplete = true;
+                out.warnings.push(trf(
+                    "Bitcoin.de: Die aktuellen Kurse konnten nicht abgerufen werden ({0}). Der gespeicherte Depotstand bleibt.",
+                    &[&e],
+                ));
+            } else {
+                build_depot(&crypto_balances, &rates, &today, &mut out)?;
+
+                // Work on a local copy of `ledger_cursors` so a mid-loop abort
+                // (`SessionClosed` / auth error) never marks unsaved coins done in
+                // `state_after_failed_fetch()`.
+                let requested_start = rfc3339_start(ctx.since_for(DEPOT_REF));
+                let mut next_cursors = self.state.ledger_cursors.clone();
+                let mut ledger_permitted = true;
+
+                for coin in &ledger_coins {
+                    if !ledger_permitted {
+                        break;
+                    }
+                    let (start_page, coin_start, coin_requested) = match next_cursors.get(coin) {
+                        Some(c)
+                            if !cursor_is_superseded(
+                                c.covered_start(),
+                                requested_start.as_deref(),
+                            ) =>
+                        {
+                            match c.next_page {
+                                None => continue,
+                                Some(p) => (
+                                    p.max(1),
+                                    c.datetime_start.clone(),
+                                    c.requested_start.clone(),
+                                ),
+                            }
+                        }
+                        _ => (1, requested_start.clone(), None),
+                    };
+
+                    match self
+                        .fetch_currency_ledger(
+                            cancelled,
+                            coin,
+                            start_page,
+                            coin_start.clone(),
+                            coin_requested.clone(),
                         )
-                        .into(),
-                    );
+                        .await
+                    {
+                        LedgerOutcome::Complete {
+                            txs,
+                            refused_fallback_day,
+                        } => {
+                            out.security_transactions.extend(txs);
+                            if let Some(day) = refused_fallback_day {
+                                out.warnings.push(super::history::refused_warning(
+                                    &format!("Bitcoin.de ({})", coin.to_ascii_uppercase()),
+                                    &day,
+                                ));
+                            }
+                            next_cursors.insert(
+                                coin.clone(),
+                                LedgerCursor {
+                                    datetime_start: coin_start,
+                                    requested_start: coin_requested,
+                                    next_page: None,
+                                },
+                            );
+                        }
+                        LedgerOutcome::Paused {
+                            txs,
+                            cursor,
+                            refused_fallback_day,
+                        } => {
+                            out.security_transactions.extend(txs);
+                            if let Some(day) = refused_fallback_day {
+                                out.warnings.push(super::history::refused_warning(
+                                    &format!("Bitcoin.de ({})", coin.to_ascii_uppercase()),
+                                    &day,
+                                ));
+                            }
+                            next_cursors.insert(coin.clone(), cursor);
+                        }
+                        LedgerOutcome::Failed {
+                            error: ApiFailure::NoPermission,
+                            ..
+                        } => {
+                            ledger_permitted = false;
+                            next_cursors.clear();
+                            out.warnings.push(
+                                tr(
+                                    "Bitcoin.de: Ohne die API-Berechtigung „showAccountLedger“ werden nur Bestände abgerufen, keine Depot-Aktivitäten.",
+                                )
+                                .into(),
+                            );
+                        }
+                        LedgerOutcome::Failed {
+                            error: ApiFailure::UnsupportedMarket,
+                            ..
+                        } => {
+                            next_cursors.remove(coin);
+                        }
+                        LedgerOutcome::Failed {
+                            error:
+                                ApiFailure::Core(
+                                    e @ (CoreError::Authentication { .. }
+                                    | CoreError::SessionClosed),
+                                ),
+                            ..
+                        } => return Err(e),
+                        LedgerOutcome::Failed {
+                            txs,
+                            cursor,
+                            error: ApiFailure::Core(e),
+                        } => {
+                            out.security_transactions.extend(txs);
+                            next_cursors.insert(coin.clone(), cursor);
+                            out.warnings.push(trf(
+                                "Bitcoin.de: Der Kontoauszug für {0} konnte nicht abgerufen werden ({1}).",
+                                &[&coin.to_ascii_uppercase(), &e],
+                            ));
+                        }
+                        LedgerOutcome::Failed {
+                            txs,
+                            cursor,
+                            error: ApiFailure::DateTooLow,
+                        } => {
+                            out.security_transactions.extend(txs);
+                            next_cursors.insert(coin.clone(), cursor);
+                            out.warnings.push(trf(
+                                "Bitcoin.de: Der angeforderte Zeitraum für {0} wurde abgelehnt; der Kontoauszug ist unvollständig.",
+                                &[&coin.to_ascii_uppercase()],
+                            ));
+                        }
+                        LedgerOutcome::Failed {
+                            txs,
+                            cursor,
+                            error: ApiFailure::PageTooHigh,
+                        } => {
+                            out.security_transactions.extend(txs);
+                            next_cursors.insert(
+                                coin.clone(),
+                                LedgerCursor {
+                                    datetime_start: cursor.datetime_start,
+                                    requested_start: cursor.requested_start,
+                                    next_page: None,
+                                },
+                            );
+                        }
+                    }
                 }
-                Err(ApiFailure::UnsupportedMarket) => {}
-                Err(ApiFailure::Core(
-                    e @ (CoreError::Authentication { .. } | CoreError::SessionClosed),
-                )) => return Err(e),
-                Err(ApiFailure::Core(e)) => {
+
+                next_cursors.retain(|k, _| ledger_coins.contains(k));
+                if next_cursors.values().any(|c| c.next_page.is_some()) {
                     out.history_incomplete = true;
-                    out.warnings.push(trf(
-                        "Bitcoin.de: Der Kontoauszug für {0} konnte nicht abgerufen werden ({1}).",
-                        &[&coin.to_ascii_uppercase(), &e],
-                    ));
+                    self.state.ledger_cursors = next_cursors;
+                } else {
+                    self.state.ledger_cursors.clear();
                 }
-                Err(ApiFailure::DateTooLow | ApiFailure::PageTooHigh) => {}
             }
         }
 
         out.state = SecretJson::encode(&self.state).ok();
         Ok(out)
+    }
+
+    fn state_after_failed_fetch(&self) -> Option<SecretJson> {
+        SecretJson::encode(&self.state).ok()
     }
 }
 
@@ -1322,6 +1579,13 @@ mod tests {
                     "errors": [],
                     "credits": 9
                 })),
+                // 5. GET /v4/eth/account/ledger (zero-balance coin checked on first sync)
+                ok_json(json!({
+                    "account_ledger": [],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 6
+                })),
             ],
             no_spot(),
         );
@@ -1346,7 +1610,7 @@ mod tests {
         // Verify every outgoing request targeted https://api.bitcoin.de/v4/... with
         // strictly increasing nonces and valid HMAC-SHA256 signatures.
         let reqs = recorded.lock().unwrap().clone();
-        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs.len(), 5);
         assert_eq!(reqs[0].uri, "https://api.bitcoin.de/v4/account");
         assert_eq!(reqs[1].uri, "https://api.bitcoin.de/v4/btceur/rates");
         assert!(
@@ -1356,6 +1620,11 @@ mod tests {
         );
         assert!(reqs[2].uri.contains("page=1"));
         assert!(reqs[3].uri.contains("page=2"));
+        assert!(
+            reqs[4]
+                .uri
+                .starts_with("https://api.bitcoin.de/v4/eth/account/ledger?")
+        );
         let mut prev_nonce = 0u64;
         for r in &reqs {
             assert_eq!(r.api_key, "test-api-key");
@@ -1367,7 +1636,7 @@ mod tests {
         // State records last_nonce and tracked currencies
         let saved: State = res.state.clone().unwrap().decode().unwrap();
         assert_eq!(saved.last_nonce, prev_nonce);
-        assert_eq!(saved.tracked_currencies, vec!["btc"]);
+        assert_eq!(saved.tracked_currencies, vec!["btc", "eth"]);
 
         // Persist into a real encrypted Vault twice and verify deduplication
         let path = crate::test_support::thread_temp_path("bitcoinde-sync.db");
@@ -1471,7 +1740,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn rate_network_failure_does_not_overwrite_depot_with_zero() {
-        let (mut c, _) = mock_connector(
+        let (mut c, recorded) = mock_connector(
             vec![
                 // showAccountInfo OK
                 ok_json(json!({
@@ -1485,26 +1754,495 @@ mod tests {
                     None,
                     json!({ "errors": [{ "message": "Trading api currently unavailable", "code": 13 }], "credits": 10 }),
                 ),
-                // showAccountLedger -> empty OK
-                ok_json(json!({
-                    "account_ledger": [],
-                    "page": { "current": 1, "last": 1 },
-                    "errors": [],
-                    "credits": 7
-                })),
             ],
             no_spot(),
         );
 
-        let context = ctx("k", "s");
+        let mut context = ctx("k", "s");
+        context.state = SecretJson::encode(&json!({
+            "last_nonce": 50,
+            "tracked_currencies": ["btc"],
+            "ledger_cursors": {
+                "btc": { "datetime_start": "2024-01-01T00:00:00+00:00", "next_page": 3 }
+            }
+        }))
+        .unwrap();
         c.begin(&context).await.unwrap();
         let res = c.fetch(&context).await.unwrap();
 
-        // Depot must NOT be overwritten with a bogus 0 balance!
+        // Depot must NOT be overwritten with a bogus 0 balance, ledger is not
+        // queried while rates are failing, and existing cursors stay intact.
         assert!(res.accounts.is_empty());
         assert!(res.holdings.is_empty());
         assert!(res.holdings_fetched.is_empty());
+        assert!(res.history_incomplete);
         assert_eq!(res.warnings.len(), 1);
+        assert_eq!(recorded.lock().unwrap().len(), 2);
+        let state_val: Value = res.state.unwrap().decode().unwrap();
+        assert_eq!(state_val["ledger_cursors"]["btc"]["next_page"], 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_balance_coin_stays_tracked_after_ledger_failure_and_recovers_closing_activity() {
+        // Sync 1: btc held -> added to tracked_currencies
+        let (mut c1, _) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 10
+                })),
+                ok_json(json!({
+                    "rates": { "rate_weighted": "60000.00" },
+                    "errors": [],
+                    "credits": 10
+                })),
+                ok_json(json!({
+                    "account_ledger": [],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 10
+                })),
+            ],
+            no_spot(),
+        );
+        let ctx1 = ctx("k", "s");
+        c1.begin(&ctx1).await.unwrap();
+        let res1 = c1.fetch(&ctx1).await.unwrap();
+
+        // Sync 2: btc sold to 0, ledger call fails with 503 -> btc must stay tracked
+        let (mut c2, _) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0" } } },
+                    "errors": [],
+                    "credits": 10
+                })),
+                (
+                    503,
+                    None,
+                    json!({ "errors": [{ "message": "Unavailable", "code": 13 }], "credits": 10 }),
+                ),
+            ],
+            no_spot(),
+        );
+        let mut ctx2 = ctx("k", "s");
+        ctx2.state = res1.state.unwrap();
+        c2.begin(&ctx2).await.unwrap();
+        let res2 = c2.fetch(&ctx2).await.unwrap();
+        assert!(res2.history_incomplete);
+        let s2: Value = res2.state.clone().unwrap().decode().unwrap();
+        assert_eq!(s2["tracked_currencies"], json!(["btc"]));
+
+        // Sync 3: btc still 0, ledger recovers -> closing sell entry is imported
+        let (mut c3, _) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0" } } },
+                    "errors": [],
+                    "credits": 10
+                })),
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2026-02-10T10:00:00+01:00",
+                        "type": "sell",
+                        "reference": "CLOSE1",
+                        "cashflow": "-0.5",
+                        "balance": "0"
+                    }],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 10
+                })),
+            ],
+            no_spot(),
+        );
+        let mut ctx3 = ctx("k", "s");
+        ctx3.state = res2.state.unwrap();
+        c3.begin(&ctx3).await.unwrap();
+        let res3 = c3.fetch(&ctx3).await.unwrap();
+        assert!(!res3.history_incomplete);
+        assert_eq!(res3.security_transactions.len(), 1);
+        assert_eq!(
+            res3.security_transactions[0].external_id,
+            "bitcoinde:btc:sell:CLOSE1"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scoped_cash_sync_skips_depot_and_preserves_tracking_and_cursors() {
+        let (mut c, recorded) = mock_connector(
+            vec![ok_json(json!({
+                "data": {
+                    "balances": {
+                        "btc": { "total_amount": "0" },
+                        "eur": { "total_amount": "250.00" }
+                    }
+                },
+                "errors": [],
+                "credits": 10
+            }))],
+            no_spot(),
+        );
+        let mut context = ctx("k", "s");
+        context.only_account = Some(FIAT_EUR_REF.into());
+        context.state = SecretJson::encode(&json!({
+            "last_nonce": 100,
+            "tracked_currencies": ["btc"],
+            "ledger_cursors": {
+                "btc": { "datetime_start": "2025-01-01T00:00:00+00:00", "next_page": 2 }
+            }
+        }))
+        .unwrap();
+
+        c.begin(&context).await.unwrap();
+        let res = c.fetch(&context).await.unwrap();
+
+        let reqs = recorded.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].uri, "https://api.bitcoin.de/v4/account");
+        assert_eq!(res.accounts.len(), 1);
+        assert_eq!(res.accounts[0].external_ref, FIAT_EUR_REF);
+        assert_eq!(res.accounts[0].balance_cents, 25_000);
+        assert!(res.holdings.is_empty());
+        assert!(res.security_transactions.is_empty());
+        assert!(!res.history_incomplete);
+
+        let state_val: Value = res.state.unwrap().decode().unwrap();
+        assert!(state_val["last_nonce"].as_u64().unwrap() > 100);
+        assert_eq!(state_val["tracked_currencies"], json!(["btc"]));
+        assert_eq!(state_val["ledger_cursors"]["btc"]["next_page"], 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ledger_pagination_persists_cursor_at_page_cap_and_resumes_without_repeating_completed_coins()
+     {
+        let total_btc_pages = MAX_PAGES + 2;
+        let mut replies1 = vec![
+            ok_json(json!({
+                "data": {
+                    "balances": {
+                        "btc": { "total_amount": "0.5" },
+                        "eth": { "total_amount": "1.0" }
+                    }
+                },
+                "errors": [],
+                "credits": 100
+            })),
+            ok_json(json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 100 })),
+            ok_json(json!({ "rates": { "rate_weighted": "3000" }, "errors": [], "credits": 100 })),
+        ];
+        for p in 1..=MAX_PAGES {
+            replies1.push(ok_json(json!({
+                "account_ledger": [{
+                    "date": "2020-02-01T10:00:00+01:00",
+                    "type": "inpayment",
+                    "reference": format!("BTC-P{p}"),
+                    "cashflow": "0.01",
+                    "balance": "0.5"
+                }],
+                "page": { "current": p, "last": total_btc_pages },
+                "errors": [],
+                "credits": 100
+            })));
+        }
+        replies1.push(ok_json(json!({
+            "account_ledger": [{
+                "date": "2020-02-01T10:00:00+01:00",
+                "type": "inpayment",
+                "reference": "ETH-P1",
+                "cashflow": "1.0",
+                "balance": "1.0"
+            }],
+            "page": { "current": 1, "last": 1 },
+            "errors": [],
+            "credits": 100
+        })));
+
+        let (mut c1, _) = mock_connector(replies1, no_spot());
+        let mut ctx1 = ctx("k", "s");
+        ctx1.since = "2020-01-01".into();
+        c1.begin(&ctx1).await.unwrap();
+        let res1 = c1.fetch(&ctx1).await.unwrap();
+        assert!(res1.history_incomplete);
+        assert_eq!(res1.security_transactions.len(), MAX_PAGES + 1);
+
+        // Sync 2: later incremental `since` must still resume btc at page MAX_PAGES + 1
+        // with the original 2020-01-01 window and skip already-completed eth.
+        let mut replies2 = vec![
+            ok_json(json!({
+                "data": {
+                    "balances": {
+                        "btc": { "total_amount": "0.5" },
+                        "eth": { "total_amount": "1.0" }
+                    }
+                },
+                "errors": [],
+                "credits": 100
+            })),
+            ok_json(json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 100 })),
+            ok_json(json!({ "rates": { "rate_weighted": "3000" }, "errors": [], "credits": 100 })),
+        ];
+        for p in (MAX_PAGES + 1)..=total_btc_pages {
+            replies2.push(ok_json(json!({
+                "account_ledger": [{
+                    "date": "2020-02-01T10:00:00+01:00",
+                    "type": "inpayment",
+                    "reference": format!("BTC-P{p}"),
+                    "cashflow": "0.01",
+                    "balance": "0.5"
+                }],
+                "page": { "current": p, "last": total_btc_pages },
+                "errors": [],
+                "credits": 100
+            })));
+        }
+
+        let (mut c2, recorded2) = mock_connector(replies2, no_spot());
+        let mut ctx2 = ctx("k", "s");
+        ctx2.since = "2026-06-01".into();
+        ctx2.state = res1.state.unwrap();
+        c2.begin(&ctx2).await.unwrap();
+        let res2 = c2.fetch(&ctx2).await.unwrap();
+
+        assert!(!res2.history_incomplete);
+        assert_eq!(res2.security_transactions.len(), 2);
+        let reqs2 = recorded2.lock().unwrap().clone();
+        assert!(
+            reqs2.iter().all(|r| !r.uri.contains("/eth/account/ledger")),
+            "completed coin must not be re-fetched while resuming another coin"
+        );
+        let btc_ledger: Vec<&str> = reqs2
+            .iter()
+            .filter(|r| r.uri.contains("/btc/account/ledger"))
+            .map(|r| r.uri.as_str())
+            .collect();
+        assert_eq!(btc_ledger.len(), 2);
+        assert!(btc_ledger[0].contains(&format!("page={}", MAX_PAGES + 1)));
+        assert!(btc_ledger[0].contains("datetime_start=2020-01-01"));
+        assert!(btc_ledger[1].contains(&format!("page={total_btc_pages}")));
+
+        let state2: Value = res2.state.unwrap().decode().unwrap();
+        assert!(state2.get("ledger_cursors").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ledger_transient_error_keeps_earlier_pages_and_resumes_at_failed_page() {
+        let (mut c1, _) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 20
+                })),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 20 }),
+                ),
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2025-02-01T10:00:00+01:00",
+                        "type": "inpayment",
+                        "reference": "P1",
+                        "cashflow": "0.25",
+                        "balance": "0.25"
+                    }],
+                    "page": { "current": 1, "last": 2 },
+                    "errors": [],
+                    "credits": 20
+                })),
+                (
+                    503,
+                    None,
+                    json!({ "errors": [{ "message": "Unavailable", "code": 13 }], "credits": 20 }),
+                ),
+            ],
+            no_spot(),
+        );
+        let mut ctx1 = ctx("k", "s");
+        ctx1.since = "2025-01-01".into();
+        c1.begin(&ctx1).await.unwrap();
+        let res1 = c1.fetch(&ctx1).await.unwrap();
+        assert!(res1.history_incomplete);
+        assert_eq!(res1.security_transactions.len(), 1);
+        assert_eq!(
+            res1.security_transactions[0].external_id,
+            "bitcoinde:btc:inpayment:P1"
+        );
+        assert_eq!(res1.warnings.len(), 1);
+
+        let (mut c2, recorded2) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 20
+                })),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 20 }),
+                ),
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2025-02-02T10:00:00+01:00",
+                        "type": "inpayment",
+                        "reference": "P2",
+                        "cashflow": "0.25",
+                        "balance": "0.5"
+                    }],
+                    "page": { "current": 2, "last": 2 },
+                    "errors": [],
+                    "credits": 20
+                })),
+            ],
+            no_spot(),
+        );
+        let mut ctx2 = ctx("k", "s");
+        ctx2.since = "2026-06-01".into();
+        ctx2.state = res1.state.unwrap();
+        c2.begin(&ctx2).await.unwrap();
+        let res2 = c2.fetch(&ctx2).await.unwrap();
+        assert!(!res2.history_incomplete);
+        assert_eq!(res2.security_transactions.len(), 1);
+        assert_eq!(
+            res2.security_transactions[0].external_id,
+            "bitcoinde:btc:inpayment:P2"
+        );
+        let ledger_uri = &recorded2.lock().unwrap()[2].uri;
+        assert!(ledger_uri.contains("page=2"));
+        assert!(ledger_uri.contains("datetime_start=2025-01-01"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wider_since_supersedes_saved_cursor() {
+        let (mut c, recorded) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 20
+                })),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 20 }),
+                ),
+                ok_json(json!({
+                    "account_ledger": [],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 20
+                })),
+            ],
+            no_spot(),
+        );
+        let mut context = ctx("k", "s");
+        context.since = "2024-01-01".into();
+        context.state = SecretJson::encode(&json!({
+            "last_nonce": 10,
+            "tracked_currencies": ["btc"],
+            "ledger_cursors": {
+                "btc": { "datetime_start": "2026-01-01T00:00:00+00:00", "next_page": 5 }
+            }
+        }))
+        .unwrap();
+        c.begin(&context).await.unwrap();
+        let res = c.fetch(&context).await.unwrap();
+        assert!(!res.history_incomplete);
+        let ledger_uri = &recorded.lock().unwrap()[2].uri;
+        assert!(ledger_uri.contains("page=1"));
+        assert!(ledger_uri.contains("datetime_start=2024-01-01"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn partial_sync_incomplete_ledger_warning_does_not_claim_no_data_imported() {
+        let (mut c, _) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 20
+                })),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 20 }),
+                ),
+                ok_json(json!({
+                    "account_ledger": [{ "type": "buy", "cashflow": "0.5" }],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 20
+                })),
+            ],
+            no_spot(),
+        );
+        let context = ctx("k", "s");
+        c.begin(&context).await.unwrap();
+        let res = c.fetch(&context).await.unwrap();
+        assert_eq!(res.holdings.len(), 1);
+        assert_eq!(res.warnings.len(), 1);
+        assert!(
+            !res.warnings[0].contains("keine Daten"),
+            "partial-sync warning must not claim no data was imported: {}",
+            res.warnings[0]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn state_after_failed_fetch_keeps_nonce_without_marking_unsaved_coins_done() {
+        let context = ctx("k", "s");
+        let cancel_flag = context.cancelled.clone();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_bg = recorded.clone();
+        let replies = Arc::new(Mutex::new(VecDeque::from(vec![
+            ok_json(json!({
+                "data": {
+                    "balances": {
+                        "btc": { "total_amount": "0.5" },
+                        "eth": { "total_amount": "1.0" }
+                    }
+                },
+                "errors": [],
+                "credits": 50
+            })),
+            ok_json(json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 50 })),
+            ok_json(json!({ "rates": { "rate_weighted": "3000" }, "errors": [], "credits": 50 })),
+            ok_json(json!({
+                "account_ledger": [{
+                    "date": "2026-02-01T10:00:00+01:00",
+                    "type": "inpayment",
+                    "reference": "B1",
+                    "cashflow": "0.5",
+                    "balance": "0.5"
+                }],
+                "page": { "current": 1, "last": 1 },
+                "errors": [],
+                "credits": 50
+            })),
+        ])));
+        let transport: MockTransport = Box::new(move |req| {
+            let is_btc_ledger = req.uri.contains("/btc/account/ledger");
+            recorded_bg.lock().unwrap().push(req);
+            if is_btc_ledger {
+                // Cancel right after btc ledger finishes, before eth ledger starts.
+                cancel_flag.set();
+            }
+            Ok(replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| (500, None, json!({"errors": [{"code": 12}]}))))
+        });
+        let mut c = BitcoinDeConnector::with_mock(transport, no_spot());
+        c.begin(&context).await.unwrap();
+        let err = c.fetch(&context).await.unwrap_err();
+        assert!(matches!(err, CoreError::SessionClosed));
+
+        let kept = c
+            .state_after_failed_fetch()
+            .expect("failed fetch must preserve advanced nonce");
+        let state_val: Value = kept.decode().unwrap();
+        let last_sent = recorded.lock().unwrap().last().unwrap().nonce;
+        assert_eq!(state_val["last_nonce"].as_u64(), Some(last_sent));
+        assert!(
+            state_val.get("ledger_cursors").is_none(),
+            "unsaved btc ledger must not be marked complete in cursors"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1552,5 +2290,304 @@ mod tests {
         let err = c.begin(&ctx("k", "s")).await.unwrap_err();
         assert!(matches!(err, CoreError::Authentication { .. }));
         assert!(err.to_string().contains("showAccountInfo"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_sync_queries_ledger_for_zero_balance_currencies_without_valuing_them() {
+        let (mut c, recorded) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": {
+                        "balances": {
+                            "btc": { "total_amount": "0.5" },
+                            "eth": { "total_amount": "0" }
+                        }
+                    },
+                    "errors": [],
+                    "credits": 30
+                })),
+                // Only btc is valued; eth (0 balance) must NOT call /rates
+                ok_json(json!({
+                    "rates": { "rate_weighted": "60000.00" },
+                    "errors": [],
+                    "credits": 27
+                })),
+                ok_json(json!({
+                    "account_ledger": [],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 24
+                })),
+                // eth ledger IS queried even though balance is 0 on first sync
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2026-02-05T10:00:00+01:00",
+                        "type": "sell",
+                        "reference": "ETH-SOLD",
+                        "cashflow": "-1.0",
+                        "balance": "0"
+                    }],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 21
+                })),
+            ],
+            no_spot(),
+        );
+
+        let context = ctx("k", "s");
+        c.begin(&context).await.unwrap();
+        let res = c.fetch(&context).await.unwrap();
+
+        assert_eq!(res.holdings.len(), 1);
+        assert_eq!(res.holdings[0].holding.wkn, "BTC");
+        assert_eq!(res.security_transactions.len(), 1);
+        assert_eq!(
+            res.security_transactions[0].external_id,
+            "bitcoinde:eth:sell:ETH-SOLD"
+        );
+        let reqs = recorded.lock().unwrap().clone();
+        assert!(reqs.iter().all(|r| !r.uri.contains("/etheur/rates")));
+        assert!(reqs.iter().any(|r| r.uri.contains("/eth/account/ledger")));
+        let saved: Value = res.state.unwrap().decode().unwrap();
+        assert_eq!(saved["tracked_currencies"], json!(["btc", "eth"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn date_too_low_retries_with_explicit_90d_bound_and_warns_instead_of_default_window() {
+        // Subcase A: 2015-01-01 rejected with Code 25 -> retries with explicit 90-day
+        // `datetime_start` (never omitting `datetime_start`), emits warning, imports rows.
+        let (mut c, recorded) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 30
+                })),
+                ok_json(json!({
+                    "rates": { "rate_weighted": "60000" },
+                    "errors": [],
+                    "credits": 27
+                })),
+                (
+                    400,
+                    None,
+                    json!({ "errors": [{ "message": "Date too low", "code": 25 }], "credits": 24 }),
+                ),
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2026-11-01T10:00:00+01:00",
+                        "type": "buy",
+                        "reference": "FALLBACK90",
+                        "cashflow": "0.5",
+                        "balance": "0.5"
+                    }],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 21
+                })),
+            ],
+            no_spot(),
+        );
+        let mut context = ctx("k", "s");
+        context.since = "2015-01-01".into();
+        c.begin(&context).await.unwrap();
+        let res = c.fetch(&context).await.unwrap();
+
+        assert_eq!(res.security_transactions.len(), 1);
+        assert_eq!(
+            res.security_transactions[0].external_id,
+            "bitcoinde:btc:buy:FALLBACK90"
+        );
+        assert!(!res.history_incomplete);
+        assert_eq!(res.warnings.len(), 1);
+        let ledger_reqs: Vec<String> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.uri.contains("/btc/account/ledger"))
+            .map(|r| r.uri.clone())
+            .collect();
+        assert_eq!(ledger_reqs.len(), 2);
+        assert!(ledger_reqs[0].contains("datetime_start=2015-01-01"));
+        assert!(
+            ledger_reqs[1].contains("datetime_start="),
+            "retry must pass an explicit lower bound, not omit datetime_start: {}",
+            ledger_reqs[1]
+        );
+        assert!(!ledger_reqs[1].contains("datetime_start=2015-01-01"));
+
+        // Subcase B: even the explicit 90-day fallback is rejected -> never omit
+        // datetime_start; report warning and preserve history_incomplete.
+        let (mut c2, recorded2) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 30
+                })),
+                ok_json(json!({
+                    "rates": { "rate_weighted": "60000" },
+                    "errors": [],
+                    "credits": 27
+                })),
+                (
+                    400,
+                    None,
+                    json!({ "errors": [{ "message": "Date too low", "code": 25 }], "credits": 24 }),
+                ),
+                (
+                    400,
+                    None,
+                    json!({ "errors": [{ "message": "Date too low", "code": 25 }], "credits": 21 }),
+                ),
+            ],
+            no_spot(),
+        );
+        c2.begin(&context).await.unwrap();
+        let res2 = c2.fetch(&context).await.unwrap();
+        assert!(res2.history_incomplete);
+        assert_eq!(res2.warnings.len(), 1);
+        let ledger_reqs2: Vec<String> = recorded2
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.uri.contains("/btc/account/ledger"))
+            .map(|r| r.uri.clone())
+            .collect();
+        assert_eq!(ledger_reqs2.len(), 2);
+        assert!(ledger_reqs2.iter().all(|u| u.contains("datetime_start=")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_after_above_cap_fails_without_early_retry() {
+        let (mut c, recorded) = mock_connector(
+            vec![
+                (
+                    429,
+                    Some("120".into()),
+                    json!({ "errors": [{ "message": "Insufficient credits", "code": 6 }], "credits": -5 }),
+                ),
+                ok_json(json!({
+                    "data": { "balances": {} },
+                    "errors": [],
+                    "credits": 10
+                })),
+            ],
+            no_spot(),
+        );
+
+        let err = c.begin(&ctx("k", "s")).await.unwrap_err();
+        assert!(matches!(err, CoreError::Network { .. }));
+        assert_eq!(
+            recorded.lock().unwrap().len(),
+            1,
+            "must not send an early retry before Retry-After expires"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn date_too_low_fallback_that_hits_page_cap_resumes_under_same_requested_since() {
+        let total_pages = MAX_PAGES + 1;
+        let mut replies1 = vec![
+            ok_json(json!({
+                "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                "errors": [],
+                "credits": 100
+            })),
+            ok_json(json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 100 })),
+            // Initial 2015-01-01 rejected with Code 25 -> falls back to explicit 90-day window
+            (
+                400,
+                None,
+                json!({ "errors": [{ "message": "Date too low", "code": 25 }], "credits": 100 }),
+            ),
+        ];
+        for p in 1..=MAX_PAGES {
+            replies1.push(ok_json(json!({
+                "account_ledger": [{
+                    "date": "2026-11-01T10:00:00+01:00",
+                    "type": "inpayment",
+                    "reference": format!("FB-P{p}"),
+                    "cashflow": "0.01",
+                    "balance": "0.5"
+                }],
+                "page": { "current": p, "last": total_pages },
+                "errors": [],
+                "credits": 100
+            })));
+        }
+
+        let (mut c1, recorded1) = mock_connector(replies1, no_spot());
+        let mut ctx1 = ctx("k", "s");
+        ctx1.since = "2015-01-01".into();
+        c1.begin(&ctx1).await.unwrap();
+        let res1 = c1.fetch(&ctx1).await.unwrap();
+        assert!(res1.history_incomplete);
+        assert_eq!(res1.security_transactions.len(), MAX_PAGES);
+        assert_eq!(res1.warnings.len(), 1);
+        let fallback_uri = recorded1
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.uri.contains("/btc/account/ledger") && !r.uri.contains("2015-01-01"))
+            .unwrap()
+            .uri
+            .clone();
+
+        // Sync 2 runs with the SAME pending full-history `since = 2015-01-01`:
+        // it must resume directly at page MAX_PAGES + 1 with the accepted fallback bound,
+        // without restarting at page 1 or re-sending 2015-01-01.
+        let (mut c2, recorded2) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": { "balances": { "btc": { "total_amount": "0.5" } } },
+                    "errors": [],
+                    "credits": 100
+                })),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 100 }),
+                ),
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2026-11-02T10:00:00+01:00",
+                        "type": "inpayment",
+                        "reference": format!("FB-P{total_pages}"),
+                        "cashflow": "0.01",
+                        "balance": "0.5"
+                    }],
+                    "page": { "current": total_pages, "last": total_pages },
+                    "errors": [],
+                    "credits": 100
+                })),
+            ],
+            no_spot(),
+        );
+        let mut ctx2 = ctx("k", "s");
+        ctx2.since = "2015-01-01".into();
+        ctx2.state = res1.state.unwrap();
+        c2.begin(&ctx2).await.unwrap();
+        let res2 = c2.fetch(&ctx2).await.unwrap();
+
+        assert!(!res2.history_incomplete);
+        assert_eq!(res2.security_transactions.len(), 1);
+        let ledger_reqs2: Vec<String> = recorded2
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.uri.contains("/btc/account/ledger"))
+            .map(|r| r.uri.clone())
+            .collect();
+        assert_eq!(ledger_reqs2.len(), 1);
+        assert!(ledger_reqs2[0].contains(&format!("page={total_pages}")));
+        assert!(!ledger_reqs2[0].contains("2015-01-01"));
+        // Same fallback datetime_start as Sync 1's accepted fallback request.
+        let fallback_start_param = fallback_uri
+            .split('&')
+            .find(|p| p.starts_with("datetime_start="))
+            .unwrap();
+        assert!(ledger_reqs2[0].contains(fallback_start_param));
+        let state2: Value = res2.state.unwrap().decode().unwrap();
+        assert!(state2.get("ledger_cursors").is_none());
     }
 }

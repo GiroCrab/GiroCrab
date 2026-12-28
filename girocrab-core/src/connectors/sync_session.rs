@@ -359,12 +359,13 @@ impl SyncSession {
                     // and for a TAN, without ever finishing. The warnings say what is missing;
                     // `request_full_history` asks for the period again.
                     if let Some(history) = &self.history
-                        && !(self.kind == ConnectorKind::EnableBanking
-                            && matches!(
-                                super::HistoryRange::parse(history),
-                                super::HistoryRange::Days { .. }
-                            )
-                            && summary.history_incomplete)
+                        && !(summary.history_incomplete
+                            && ((self.kind == ConnectorKind::EnableBanking
+                                && matches!(
+                                    super::HistoryRange::parse(history),
+                                    super::HistoryRange::Days { .. }
+                                ))
+                                || self.kind == ConnectorKind::BitcoinDe))
                     {
                         let db = self.vault.db()?;
                         super::history::finish(&db, f.connection_id, self.kind, history)?;

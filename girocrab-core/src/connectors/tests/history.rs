@@ -497,3 +497,137 @@ fn a_listed_period_grows_only_without_a_gap() {
         "2026-01-01"
     );
 }
+
+#[tokio::test]
+async fn bitcoin_de_full_history_stays_pending_while_incomplete_and_clears_when_done() {
+    struct Stub(bool);
+    #[async_trait::async_trait]
+    impl BankConnector for Stub {
+        async fn begin(&mut self, _ctx: &ConnectContext) -> CoreResult<Phase> {
+            Ok(Phase::Ready)
+        }
+        async fn respond(
+            &mut self,
+            _ctx: &ConnectContext,
+            _r: ChallengeResponse,
+        ) -> CoreResult<Phase> {
+            Ok(Phase::Ready)
+        }
+        async fn fetch(&mut self, _ctx: &ConnectContext) -> CoreResult<FetchResult> {
+            Ok(FetchResult {
+                history_incomplete: self.0,
+                ..Default::default()
+            })
+        }
+    }
+
+    let path = crate::test_support::thread_temp_path("bitcoinde-full-history.db");
+    let v = Vault::open(path.to_string_lossy().into(), vec![5u8; 32]).unwrap();
+    let id = v
+        .add_bank_connection(ConnectorKind::BitcoinDe, "Bitcoin.de".into(), "key".into())
+        .unwrap();
+    v.request_full_history(id, HistoryRange::Maximum).unwrap();
+
+    let ctx = ConnectContext {
+        connection_id: id,
+        since: "2020-01-01".into(),
+        ..Default::default()
+    };
+    let s1 = SyncSession::new(
+        v.clone(),
+        ConnectorKind::BitcoinDe,
+        Box::new(Stub(true)),
+        ctx.clone(),
+        Some("max".into()),
+    );
+    let step1 = s1.start().await.unwrap();
+    assert!(matches!(step1, SyncStep::Finished { summary } if summary.history_incomplete));
+    assert_eq!(
+        v.pending_full_history(id).unwrap(),
+        Some(HistoryRange::Maximum),
+        "pending full history must stay queued while Bitcoin.de reports history_incomplete"
+    );
+
+    let s2 = SyncSession::new(
+        v.clone(),
+        ConnectorKind::BitcoinDe,
+        Box::new(Stub(false)),
+        ctx,
+        Some("max".into()),
+    );
+    let step2 = s2.start().await.unwrap();
+    assert!(matches!(step2, SyncStep::Finished { summary } if !summary.history_incomplete));
+    assert_eq!(v.pending_full_history(id).unwrap(), None);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn bitcoin_de_request_and_cancel_full_history_clear_ledger_cursors_and_keep_nonce_and_tracked() {
+    let path = crate::test_support::thread_temp_path("bitcoinde-cursor-reset.db");
+    let v = Vault::open(path.to_string_lossy().into(), vec![6u8; 32]).unwrap();
+    let id = v
+        .add_bank_connection(ConnectorKind::BitcoinDe, "Bitcoin.de".into(), "key".into())
+        .unwrap();
+    let seed = serde_json::json!({
+        "last_nonce": 42_000,
+        "tracked_currencies": ["btc", "eth"],
+        "ledger_cursors": {
+            "btc": { "datetime_start": "2025-01-01T00:00:00+00:00", "next_page": 51 }
+        }
+    })
+    .to_string();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+            rusqlite::params![seed, id],
+        )
+        .unwrap();
+
+    v.request_full_history(id, HistoryRange::Days { days: 365 })
+        .unwrap();
+    let raw: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let after_req: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(after_req["last_nonce"], 42_000);
+    assert_eq!(
+        after_req["tracked_currencies"],
+        serde_json::json!(["btc", "eth"])
+    );
+    assert!(after_req.get("ledger_cursors").is_none());
+
+    // Re-seed cursors, then cancel_full_history must clear them too.
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+            rusqlite::params![seed, id],
+        )
+        .unwrap();
+    v.cancel_full_history(id).unwrap();
+    assert_eq!(v.pending_full_history(id).unwrap(), None);
+    let raw: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let after_cancel: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(after_cancel["last_nonce"], 42_000);
+    assert_eq!(
+        after_cancel["tracked_currencies"],
+        serde_json::json!(["btc", "eth"])
+    );
+    assert!(after_cancel.get("ledger_cursors").is_none());
+    let _ = std::fs::remove_file(path);
+}

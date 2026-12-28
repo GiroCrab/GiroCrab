@@ -613,6 +613,33 @@ pub(crate) fn clear(db: &Connection, connection_id: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// Drops stored Bitcoin.de ledger pagination cursors while preserving
+/// `last_nonce` and `tracked_currencies`.
+fn clear_bitcoin_de_cursors(db: &Connection, connection_id: i64) -> CoreResult<()> {
+    let raw: Option<SecretJson> = db
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(state) = raw.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let cleared = state.with_value(|v| {
+        let obj = v.as_object_mut()?;
+        obj.remove("ledger_cursors")?;
+        Some(SecretJson::encode(v))
+    });
+    if let Some(updated) = cleared {
+        db.execute(
+            "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2 AND deleted_ms IS NULL",
+            params![updated?, connection_id],
+        )?;
+    }
+    Ok(())
+}
+
 #[uniffi::export]
 impl Vault {
     /// The next full sync the user starts for this login reaches back `range`
@@ -625,19 +652,25 @@ impl Vault {
         range: HistoryRange,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let live: Option<i64> = db
+        let connector: Option<String> = db
             .query_row(
-                "SELECT id FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
                 |r| r.get(0),
             )
             .optional()?;
-        if live.is_none() {
+        let Some(connector) = connector else {
             return Err(CoreError::NotFound {
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
+        };
+        let tx = db.unchecked_transaction()?;
+        if ConnectorKind::from_str(&connector) == Some(ConnectorKind::BitcoinDe) {
+            clear_bitcoin_de_cursors(&tx, connection_id)?;
         }
-        request_first_fetch(&db, connection_id, Some(range))
+        request_first_fetch(&tx, connection_id, Some(range))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// No full fetch for this login: its next sync goes on from each
@@ -651,10 +684,17 @@ impl Vault {
                 |r| r.get(0),
             )
             .optional()?;
+        let tx = db.unchecked_transaction()?;
         match connector.as_deref().and_then(ConnectorKind::from_str) {
-            Some(ConnectorKind::AmazonVisa) => replace_visa_request(&db, connection_id, ""),
-            _ => clear(&db, connection_id),
+            Some(ConnectorKind::AmazonVisa) => replace_visa_request(&tx, connection_id, "")?,
+            Some(ConnectorKind::BitcoinDe) => {
+                clear_bitcoin_de_cursors(&tx, connection_id)?;
+                clear(&tx, connection_id)?;
+            }
+            _ => clear(&tx, connection_id)?,
         }
+        tx.commit()?;
+        Ok(())
     }
 
     /// The period the next full sync of this login reaches back, while that
