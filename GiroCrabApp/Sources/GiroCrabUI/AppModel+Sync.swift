@@ -124,12 +124,7 @@ extension AppModel {
         if syncRunActive, syncRun?.status(of: connection.id) == .waiting,
            !syncQueue.contains(where: { $0.id == connection.id }) {
             syncRun?.skip(connection.id, reason: reason)
-            if syncRun?.running == nil, !syncRunPromptShown,
-               webLoginConnection == nil, syncingConnectionID == nil {
-                // No prompt or running dialog owns the queue. Otherwise its
-                // normal completion/cancellation path resumes the remaining logins.
-                syncNextInQueue()
-            }
+            // The active prompt still owns continuation of the remaining queue.
         }
         toast = reason
     }
@@ -635,6 +630,12 @@ extension AppModel {
     /// connection the batch waits for (no outer sheet will fire `afterWebLoginDismiss`).
     func endPortalBatch(for connection: BankConnection) {
         if portalBatchConnectionID == connection.id { portalBatchConnectionID = nil }
+        if connection.connector == .dab, webLoginConnection?.id == connection.id,
+           syncRun?.running == nil || syncRun?.running?.connectionID == connection.id {
+            // Inline DAB never drains a sheet-dismiss callback. A previous
+            // portal's continuation cannot own this running (or idle) entry.
+            afterWebLoginDismiss = nil
+        }
     }
 
     /// A partial browser import stays retryable even if earlier products committed.

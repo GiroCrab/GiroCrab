@@ -61,6 +61,8 @@ final class PortalStoreCleanupTests: XCTestCase {
         XCTAssertEqual(left, [nil, nil])
     }
 
+    #endif
+
     func testMigrationFailureStillRemovesWebKitStore() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let legacy = UUID(), portal = AppModel.removedPortalStoresKey
@@ -98,7 +100,6 @@ final class PortalStoreCleanupTests: XCTestCase {
         }
         XCTAssertEqual(left, [nil, legacy.uuidString, "1"])
     }
-    #endif
 
 
     /// Right after an unlock the process has made no WebKit data store yet: removing a

@@ -9,6 +9,18 @@ import PDFKit
 
 // Synthetic fixtures only. No account, network access or WebKit session required.
 final class DABImportTests: XCTestCase {
+    func testManualBatchRequiresKnownProductButSupportsInitialSetup() {
+        let cash = DABTable.productRef("cash:000000001234")
+        XCTAssertEqual(cash, DABTable.productRef("cash:USD:000000001234"))
+        XCTAssertNil(DABTable.productRef("unrelated:000000001234"))
+        let known = Set([cash!, "depot:000000009876"])
+        XCTAssertTrue(DABTable.manualScopeAllows([], "cash", "000000005678"))
+        XCTAssertTrue(DABTable.manualScopeAllows(known, "cash", "000000001234"))
+        XCTAssertTrue(DABTable.manualScopeAllows(known, "depot", "000000009876"))
+        XCTAssertFalse(DABTable.manualScopeAllows(known, "depot", "000000001234"))
+        XCTAssertFalse(DABTable.manualScopeAllows(known, "cash", "000000005678"))
+    }
+
     func testSelectedRetryDoesNotClearBatchFailure() {
         var progress = DABAccountProgress()
         XCTAssertEqual(progress.result, .idle)
@@ -540,12 +552,15 @@ final class DABImportTests: XCTestCase {
         stage19(resetLogin+"button.innerText='Login »';button.disabled=true;fields[1].dispatchEvent=()=>button.disabled=false","sent")
         stage19(resetLogin+"controls=[{...button,tagName:'INPUT',type:'button',innerText:'',getAttribute:k=>k==='value'?'Log-in':null}]","sent")
         stage19(resetLogin+"controls=[button,button]","click")
+        XCTAssertTrue(js19.evaluateScript("fields.every(f=>f.value==='') && !globalThis.dabLoginSent")!.toBool())
+        stage19("submit=false","ready")
+        stage19("submit=true;controls=[button]","sent")
         stage19("","pending")
         stage19(resetLogin+"controls=[]","click")
         stage19(resetLogin+"controls=[{...button,getAttribute:()=> 'https://invalid.example'}]","click")
         stage19(resetLogin+"controls=[{...button,innerText:'Login vergessen'}]","click")
         stage19(resetLogin+"controls=[button];fields[0].dispatchEvent=()=>{fields[0].value='changed'}","click")
-        XCTAssertTrue(js19.evaluateScript("sent")!.toInt32()==3)
+        XCTAssertTrue(js19.evaluateScript("sent")!.toInt32()==4)
 
     }
 

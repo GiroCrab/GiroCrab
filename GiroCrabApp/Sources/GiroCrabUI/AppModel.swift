@@ -968,10 +968,14 @@ public final class AppModel {
             // while this one is still being dismissed
             if webLoginConnection == nil, let id = portalBatchConnectionID, let closed = oldValue, closed.id == id {
                 portalBatchConnectionID = nil
-                let generation = syncBatchGeneration
-                let openedAt = portalBatchOpenedAt
-                afterWebLoginDismiss = { [weak self] in
-                    self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                if closed.connector != .dab {
+                    let generation = syncBatchGeneration
+                    let openedAt = portalBatchOpenedAt
+                    afterWebLoginDismiss = { [weak self] in
+                        self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
+                    }
+                } else if syncRun?.running == nil || syncRun?.running?.connectionID == closed.id {
+                    afterWebLoginDismiss = nil
                 }
             }
             if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
