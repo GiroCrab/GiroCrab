@@ -531,6 +531,17 @@ class BankData(unittest.TestCase):
             self.assertIn(kept, stored.partition("(cwd:")[2])
         self.assertNotIn("Miete", stored.partition("(cwd:")[2])
 
+    def test_the_stored_log_leaves_out_data_cut_off_by_the_timeout(self):
+        script = r'''printf -- '--- bank/a/expected.json\n+++ actual\n{\n  "purpose": "Mi""ete'; exec sleep 60'''
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "run.log"
+            rc, text = fp.run_logged(["sh", "-c", script], d, None, path, 1)
+            stored = path.read_text(encoding="utf-8")
+        self.assertEqual((rc, stored), (None, text))
+        for kept in ("\n--- bank/a/expected.json\n", "\n[fix-proof] exit=None"):
+            self.assertIn(kept, stored.partition("(cwd:")[2])
+        self.assertNotIn('"purpose"', stored.partition("(cwd:")[2])
+
 
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("git"), "needs cargo and git")
 class EndToEnd(unittest.TestCase):

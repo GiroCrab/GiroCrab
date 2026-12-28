@@ -52,7 +52,8 @@ BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "gir
                    "file": "girocrab-core/src/connectors/tests/bankdata.rs"}
 BANKDATA_DIFF_RE = re.compile(r" panicked at [^\n]*\nbank data fixtures differ from expected\.json: \[(.*?)\];")
 # What the runner prints for a case that differs: the booked data, not needed for the proof.
-BANKDATA_ACTUAL_RE = re.compile(r"^(--- [^\n]+/expected\.json\n\+\+\+ actual\n)\{\n.*?^\}$", re.M | re.S)
+# A timeout can cut it off before the closing brace; the line run_logged adds ends it then.
+BANKDATA_ACTUAL_RE = re.compile(r"^(--- [^\n]+/expected\.json\n\+\+\+ actual\n)\{\n.*?(?:^\}$|(?=\n\[fix-proof\] exit=))", re.M | re.S)
 STRONG = ("proven",)
 WEAK = ("proven_build",)
 STATUSES = ("proven", "proven_build", "not_red", "base_error", "head_failed", "not_run")
