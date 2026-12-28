@@ -1095,7 +1095,7 @@ extension AppModel {
         }
     }
 
-    /// The list shows running balances: Ansicht › Saldo anzeigen and a selection of accounts.
+    /// The list shows running balances: „Saldo anzeigen“ and a selection of accounts.
     var listHasBalances: Bool {
         AppDefaults.store.bool(forKey: ViewLayout.runningBalanceKey) && selectionHasBalances
     }
@@ -1120,7 +1120,7 @@ extension AppModel {
         }
     }
 
-    /// Ansicht › Saldo anzeigen changed (also from the settings window): switching it on
+    /// „Saldo anzeigen“ changed (also from the settings window): switching it on
     /// reloads a list that can show balances; switching it off only drops them.
     func runningBalanceSettingChanged(on: Bool) {
         if on, selectionHasBalances {
