@@ -452,6 +452,63 @@ async fn an_order_executed_with_the_name_check_needs_no_confirmation() {
     }
 }
 
+/// "Executed", yet the approval is still open and the name does not match: the user sees the name
+/// first, then the challenge the bank already sent. Confirming never sends the order again; without a
+/// challenge to go on with (no 3091) its state is unclear.
+#[tokio::test]
+async fn an_open_approval_waits_for_the_name_even_if_the_bank_says_executed() {
+    let mismatch = "HIVPP:6:1:3+@4@ABCD+++++DE89370400440532013000::::RVNM'";
+    let challenge = "HITAN:7:7:5+4++ORDER+Bitte in der App freigeben.'";
+    for (code, asks) in [
+        ("3091::Kein VOP-Auftrag noetig.", true),
+        ("3060::Hinweis.", false),
+    ] {
+        let answer = format!(
+            "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+{code}'HIRMS:4:2:4+0020::Auftrag ausgefuehrt.'HIRMS:5:2:5+3955::Bitte in der App freigeben.'{mismatch}{challenge}"
+        );
+        let (url, seen) = mock_bank(vec![message(&answer), message(EXECUTED)]);
+        let mut c = name_checking(url, true);
+        let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+        if asks {
+            assert!(matches!(phase, Ok(Phase::ConfirmPayee(_))), "{phase:?}");
+            let phase = c.confirm_payee(&test_ctx()).await;
+            let open = matches!(phase, Ok(Phase::Challenge(_) | Phase::Pending(_)));
+            assert!(open, "{phase:?}");
+        } else {
+            assert!(
+                matches!(phase, Ok(Phase::Ready)) && is_unclear(&c),
+                "{phase:?}"
+            );
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "{code}");
+    }
+}
+
+/// "Executed" counts only where the bank says it of the order: on the signature or on a segment
+/// GiroCrab never sent it confirms nothing, and on the signature it does not blur a clear refusal.
+#[test]
+fn executed_counts_only_for_a_segment_that_carries_the_order() {
+    let sent = [(2, "HNSHK"), (3, "HKVPA"), (4, "HKTAN"), (5, "HNSHA")];
+    for (seg, confirms, refused) in [
+        (2, false, true),
+        (3, true, false),
+        (4, true, false),
+        (5, false, true),
+        // no telling what it means: neither a confirmation nor a clear refusal
+        (9, false, false),
+    ] {
+        let executed = format!("HIRMS:3:2:{seg}+0020::Auftrag ausgefuehrt.'");
+        let classify = |rest: &str| {
+            let mut bank = reply(format!("HIRMG:2:2+3060::Hinweise.'{executed}{rest}").as_bytes());
+            bank.sent = sent.map(|(n, id)| (n, id.to_string())).into();
+            classify_approval_reply(&bank, false)
+        };
+        assert_eq!(classify("") == OrderReply::Accepted, confirms, "{seg}");
+        let got = classify("HIRMS:4:2:4+9941::TAN ungueltig.'");
+        assert_eq!(got == OrderReply::Rejected, refused, "{seg}: {got:?}");
+    }
+}
+
 /// The approval went out with HKVPA, which has the order executed: "executed" there and a refusal
 /// next to it is as contradictory as on the approval itself, so nothing may be offered again.
 #[test]

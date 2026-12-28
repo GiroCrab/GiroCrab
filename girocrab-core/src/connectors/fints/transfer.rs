@@ -114,12 +114,13 @@ fn confirms_order(reply: &BankReply, instant: bool) -> bool {
         let confirms =
             matches!(c.0.as_str(), "0010" | "0020" | "0021") || (instant && c.0 == "3045");
         confirms
-            && match c.1.and_then(|n| reply.sent.get(&n)).map(String::as_str) {
-                Some("HKVPP") => false,
+            && match c.1.map(|n| reply.sent.get(&n).map(String::as_str)) {
+                None => message_is_the_order(reply),
+                // a segment GiroCrab did not send, the signature, the name check
+                Some(None | Some("HNSHK" | "HNSHA" | "HKVPP")) => false,
                 // HKVPA has the order executed, but next to the order only the order counts
-                Some("HKVPA") => is_executed(&c.0) && !sends_order(reply),
-                _ if c.1.is_none() => message_is_the_order(reply),
-                _ => true,
+                Some(Some("HKVPA")) => is_executed(&c.0) && !sends_order(reply),
+                Some(Some(_)) => true,
             }
     });
     let open = [
@@ -240,8 +241,16 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
         return accepted_or_unknown(reply, instant);
     }
     // Executed and refused at once: contradictory, as in the reply to the order itself. An approval
-    // goes out as HKTAN, or with HKVPA, which has the order executed: either one speaks for it.
-    let executed = reply.codes.iter().any(|c| is_executed(&c.0));
+    // goes out as HKTAN, or with HKVPA, which has the order executed: either one speaks for it. The
+    // signature does not; a segment GiroCrab did not send may mean anything, so it stays unclear.
+    let signature = |n: u32| {
+        let sent = reply.sent.get(&n).map(String::as_str);
+        matches!(sent, Some("HNSHK" | "HNSHA"))
+    };
+    let executed = reply
+        .codes
+        .iter()
+        .any(|c| is_executed(&c.0) && !c.1.is_some_and(signature));
     if executed || reply.has(STATUS_INDIFFERENT) {
         return OrderReply::Unknown(reason_text(reply));
     }
@@ -846,7 +855,8 @@ impl FinTsConnector {
             return Ok(early);
         }
         // executed already: confirming the name would send the order a second time
-        if !polled && self.order_executed(&reply) {
+        let executed = !polled && self.order_executed(&reply);
+        if executed && !demands_sca(&reply) {
             return self.finish_submit(&reply);
         }
         let Some(check) = self.evaluate_payee(&reply) else {
@@ -861,6 +871,13 @@ impl FinTsConnector {
             return self.finish_submit(&reply);
         };
         self.keep_challenge_on_3091(&reply, polled)?;
+        // Executed, yet to be approved: the user sees the name first, but only if confirming it goes
+        // on with the bank's challenge instead of sending the order again.
+        if executed && self.vop_resume.is_none() {
+            let reason = unconfirmed_text(&reply);
+            self.result = TransferResult::Unknown { reason };
+            return Ok(Phase::Ready);
+        }
         // Anything but a clean match: nothing more is sent until the user
         // confirms (`confirm_payee`); cancelling ends the dialog instead.
         self.vop_pending = Some(check.result);
