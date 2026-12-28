@@ -60,6 +60,18 @@ CREATE TABLE IF NOT EXISTS transaction_tags (
 CREATE INDEX IF NOT EXISTS transaction_tags_tag ON transaction_tags(tag_id, transaction_id);
 ";
 
+/// Step 83 (#3974): the tags of the entries a booking does not show at the moment. They live
+/// as long as the booking: a device that was away for long may still show the entry.
+pub(crate) const HIDDEN_PART_TAGS: &str = "
+CREATE TABLE IF NOT EXISTS hidden_part_tags (
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    part_uuid      TEXT    NOT NULL,                -- '' = the whole booking, while it is split
+    tags_ms        INTEGER NOT NULL,                -- edit stamp of these tags
+    tag_uuids      TEXT    NOT NULL,                -- JSON array, sorted; [] = no tags
+    PRIMARY KEY (transaction_id, part_uuid)
+) WITHOUT ROWID;
+";
+
 /// Longest tag name (characters).
 const MAX_NAME: usize = 64;
 
