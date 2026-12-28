@@ -239,7 +239,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Neue Umsätze"].exists, "Die Seitenleiste bleibt offen")
     }
 
-    /// „Seitenleiste anpassen“ in der Fußzeile: das Menü bleibt beim Setzen der Häkchen offen und auch erreichbar, wenn alles aus ist.
+    /// „Seitenleiste anpassen“ in der Fußzeile: erreichbar, auch wenn alles aus ist; ausgeblendete Seiten stehen im ⋯-Menü der Leiste.
     func testSidebarPartsCanBeHidden() {
         XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -248,17 +248,19 @@ final class NavigationTests: XCTestCase {
         openSidebarOptions(in: app)
         let parts = ["Neue Umsätze", "Vermögen", "Knöpfe und Suche bei „Konten“", "Zahlungen", "Dokumente", "Kategorien"]
         for part in parts {
-            tapMenuEntry(part, in: app)
+            setSwitch(part, to: false, in: app)
         }
         attachNavigationScreenshot("sidebar-options-open")
+        closeSidebarOptions(in: app)
+        XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10), "Die Konten fehlen")
+        XCTAssertFalse(app.staticTexts["Neue Umsätze"].exists, "„Neue Umsätze“ steht noch da")
+        attachNavigationScreenshot("sidebar-all-hidden")
+        app.navigationBars["GiroCrab"].buttons["Mehr"].firstMatch.tap()
         tapMenuEntry("Ausgeblendete Seite öffnen", in: app)
         tapMenuEntry("Lastschriften", in: app)
         XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10), "Ausgeblendete Seite öffnet sich nicht")
 
         if !isPad { app.buttons["navigation.accounts"].firstMatch.tap() }
-        XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10), "Die Konten fehlen")
-        XCTAssertFalse(app.staticTexts["Neue Umsätze"].exists, "„Neue Umsätze“ steht noch da")
-        attachNavigationScreenshot("sidebar-all-hidden")
         openSidebarOptions(in: app)
     }
 
@@ -275,8 +277,8 @@ final class NavigationTests: XCTestCase {
         let other = app.staticTexts["Bargeld"].firstMatch
         XCTAssertTrue(other.waitForNonExistence(timeout: 5), "Die Suche filtert nicht")
         openSidebarOptions(in: app)
-        tapMenuEntry("Knöpfe und Suche bei „Konten“", in: app)
-        tapMenuEntry("Zahlungen", in: app)
+        setSwitch("Knöpfe und Suche bei „Konten“", to: false, in: app)
+        setSwitch("Zahlungen", to: false, in: app)
         closeSidebarOptions(in: app)
         XCTAssertFalse(search.exists, "Das Suchfeld steht noch da")
         XCTAssertTrue(other.waitForExistence(timeout: 5), "Die Suche wirkt ohne Feld weiter")
@@ -284,7 +286,7 @@ final class NavigationTests: XCTestCase {
         attachNavigationScreenshot("sidebar-open-page-hidden")
 
         openSidebarOptions(in: app)
-        tapMenuEntry("Knöpfe und Suche bei „Konten“", in: app)
+        setSwitch("Knöpfe und Suche bei „Konten“", to: true, in: app)
         closeSidebarOptions(in: app)
         XCTAssertTrue(search.waitForExistence(timeout: 5), "Das Suchfeld kommt nicht zurück")
         XCTAssertNotEqual(search.value as? String, "PayPal", "Der alte Suchtext steht noch im Feld")
@@ -293,7 +295,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 5), "Die offene Seite wechselt")
     }
 
-    /// Kontenansicht und Archiv stehen auch im Menü, damit sie ohne die Knöpfe bei „Konten“ erreichbar bleiben.
+    /// Kontenansicht und Archiv stehen auch auf der Seite, damit sie ohne die Knöpfe bei „Konten“ erreichbar bleiben.
     func testSidebarOptionsSwitchAccountViewAndArchive() {
         XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -308,15 +310,18 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(account.exists, "Das archivierte Konto fehlt, obwohl das Archiv angezeigt wird")
 
         openSidebarOptions(in: app)
-        tapMenuEntry("Knöpfe und Suche bei „Konten“", in: app)
-        tapMenuEntry("Archivierte Konten anzeigen", in: app)
+        setSwitch("Knöpfe und Suche bei „Konten“", to: false, in: app)
+        setSwitch("Archivierte Konten anzeigen", to: false, in: app)
         attachNavigationScreenshot("sidebar-options-archive")
+        closeSidebarOptions(in: app)
         XCTAssertTrue(account.waitForNonExistence(timeout: 5), "Das archivierte Konto steht noch da")
 
+        openSidebarOptions(in: app)
         let accountView = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Konten anzeigen'")).firstMatch
-        XCTAssertTrue(accountView.waitForExistence(timeout: 5), "Kontenansicht fehlt im Menü")
+        XCTAssertTrue(accountView.waitForExistence(timeout: 5), "Kontenansicht fehlt auf der Seite")
         accountView.tap()
         tapMenuEntry("Nach Bank", in: app)
+        closeSidebarOptions(in: app)
         XCTAssertTrue(app.staticTexts["Alltag"].firstMatch.waitForNonExistence(timeout: 5), "Die Kontenansicht wechselt nicht")
         XCTAssertTrue(app.staticTexts["Musterbank"].firstMatch.waitForExistence(timeout: 5), "Die Bank fehlt als Gruppe")
     }
@@ -325,18 +330,6 @@ final class NavigationTests: XCTestCase {
         let entry = app.buttons[title].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "Menüeintrag „\(title)“ fehlt oder das Menü ist zu")
         entry.tap()
-    }
-
-    private func openSidebarOptions(in app: XCUIApplication) {
-        let entry = app.buttons["sidebar.options"].firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 5), "Fußzeile ohne „Seitenleiste anpassen“")
-        entry.tap()
-    }
-
-    /// Ein Tipp neben das Menü schließt nur das Menü.
-    private func closeSidebarOptions(in app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
-        XCTAssertTrue(app.buttons["Kategorien"].waitForNonExistence(timeout: 5), "Das Menü schließt sich nicht")
     }
 
     /// iPad quer: die Seitenleiste steht zunächst da, lässt sich mit dem Systemknopf aus- und einblenden.
@@ -424,6 +417,31 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "„Alltag“ fehlt im Menü")
         entry.tap()
         XCTAssertTrue(app.staticTexts["Alltag & Konsum"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    /// „+“ in der Regelliste öffnet das Formular, auch nach dem Zurückgehen wieder.
+    func testNewRuleOpensTheForm() {
+        let app = launchApp(extraArguments: ["--demo-sheet", "rules"])
+        let add = app.buttons["Neue Regel"].firstMatch
+        let save = app.buttons["Speichern & anwenden"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "Regelliste öffnet sich nicht")
+        for _ in 1...2 {
+            add.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 5), "„+“ öffnet kein Formular")
+            let back = app.buttons["BackButton"].firstMatch // fehlt, wo Liste und Formular nebeneinander stehen
+            if back.exists { back.tap() }
+            XCTAssertTrue(add.waitForExistence(timeout: 5), "kein Weg zurück zur Liste")
+        }
+    }
+
+    func testRuleFromABookingOpensTheForm() {
+        let app = launchApp(view: "alle")
+        let booking = app.descendants(matching: .any)["bookings.list"].descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'EDEKA'")).firstMatch
+        XCTAssertTrue(booking.waitForExistence(timeout: 10))
+        booking.press(forDuration: 1.2)
+        tapMenuEntry("Regel für diesen Händler erstellen …", in: app)
+        XCTAssertTrue(app.buttons["Speichern & anwenden"].firstMatch.waitForExistence(timeout: 5), "Aus der Buchung öffnet sich kein Formular")
     }
 
     func testPortraitTabsRestorePaymentView() {
@@ -516,13 +534,6 @@ final class NavigationTests: XCTestCase {
         let entered = app.searchFields.matching(NSPredicate(format: "value == %@", "EDEKA")).firstMatch
         XCTAssertTrue(entered.waitForExistence(timeout: 10), "Das Suchfeld soll die gesamte Eingabe erhalten")
         XCTAssertFalse(app.staticTexts["Neue Umsätze"].exists, "Die Tastatur darf die iPad-Seitenleiste nicht einblenden")
-    }
-
-    private func attachNavigationScreenshot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
     }
 
     private func assertWealthTitle(_ title: String, in view: String, file: StaticString = #filePath, line: UInt = #line) {

@@ -80,46 +80,38 @@ extension SidebarPart {
     }
 }
 
-/// Footer button. A menu of its own: a submenu of ⋯ closes after every check mark.
+/// Footer button: „Ansicht anpassen“ › „Seitenleiste“.
 struct SidebarOptionsButton: View {
-    @Environment(\.sidebarPicked) private var sidebarPicked
-    @Bindable var model: AppModel
+    let model: AppModel
 
     var body: some View {
-        Menu {
-            Section("In der Seitenleiste anzeigen") {
-                SidebarPartToggles(model: model)
-                    .menuActionDismissBehavior(.disabled) // several check marks in one go
-            }
-            Section {
-                Picker("Konten anzeigen", selection: $model.accountView) {
-                    ForEach(AccountSidebarMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.menu) // a submenu, not three more rows
-                if model.hasArchivedAccounts {
-                    Toggle("Archivierte Konten anzeigen", isOn: $model.showArchivedAccounts)
-                        .menuActionDismissBehavior(.disabled)
-                }
-            }
-            // no ⌘K here, and in portrait no tab for „Neue Umsätze“
-            let pages = SidebarPart.allCases.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
-            if !pages.isEmpty {
-                Menu("Ausgeblendete Seite öffnen") { // a submenu: the names already stand above
-                    ForEach(pages, id: \.self) { page in
-                        Button(Self.title(page)) {
-                            model.interactiveSidebarSelection = page
-                            sidebarPicked?()
-                        }
-                    }
-                }
-            }
-        } label: {
+        Button { model.openViewCustomize(.sidebar) } label: {
             Image(systemName: "switch.2").appFont(.body).frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
+        .buttonStyle(.borderless)
         .padding(.vertical, -8) // the tap area fills the footer's own padding
         .accessibilityLabel("Seitenleiste anpassen")
         .accessibilityIdentifier("sidebar.options")
+    }
+}
+
+/// In the sidebar's ⋯ menu while a page has no row: no ⌘K here, and in portrait no tab for „Neue Umsätze“.
+struct HiddenPagesMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.sidebarPicked) private var sidebarPicked
+
+    var body: some View {
+        let pages = SidebarPart.allCases.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
+        if !pages.isEmpty {
+            Menu {
+                ForEach(pages, id: \.self) { page in
+                    Button(Self.title(page)) {
+                        model.interactiveSidebarSelection = page
+                        sidebarPicked?()
+                    }
+                }
+            } label: { Label("Ausgeblendete Seite öffnen", systemImage: "eye") }
+        }
     }
 
     private static func title(_ page: SidebarItem) -> LocalizedStringKey {

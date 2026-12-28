@@ -956,9 +956,13 @@ impl Vault {
     }
 
     /// Number of rows changed through this vault since it was opened; the
-    /// app compares it to notice local changes worth syncing.
+    /// app compares it to notice local changes worth syncing. A restore moves
+    /// it too, although it replaces pages and not rows.
     pub fn change_count(&self) -> u64 {
-        self.db().map(|c| c.total_changes()).unwrap_or(0)
+        self.db().map_or(0, |c| {
+            let replaced = self.data_generation.load(Ordering::SeqCst);
+            c.total_changes().wrapping_add(replaced)
+        })
     }
     /// Flushes the WAL into the main vault file (`wal_checkpoint(TRUNCATE)`),
     /// so copying the file (e.g. to iCloud) never misses committed frames.
