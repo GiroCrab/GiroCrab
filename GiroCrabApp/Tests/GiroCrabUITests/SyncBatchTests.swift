@@ -379,6 +379,7 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
         let prompt = PendingLogin(connection: other)
         model.pendingLogin = prompt
+        XCTAssertFalse(model.canRequestBrowserLogin(other))
         XCTAssertFalse(model.requestBrowserLogin(other))
         XCTAssertEqual(model.pendingLogin?.id, prompt.id)
         model.pendingLogin = nil
@@ -405,6 +406,23 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncRun?.status(of: next.id), .waiting)
         XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, dabID)
+        model.cancelWebLogin()
+        XCTAssertNil(model.dabConflictPausedByBrowserID)
+        XCTAssertTrue(model.syncQueue.isEmpty, "Explicit close advances the paused queue only once")
+    }
+
+    func testUnrelatedBrowserCloseDoesNotAdvanceIdleRun() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2)
+        let first = logins[0], next = logins[1]
+        model.syncRun = SyncRun(logins: [(first.id, first.displayName), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.webLoginConnection = first
+        model.webLoginConnection = nil
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
+        XCTAssertNil(model.syncRun?.running)
     }
 
     func testInlineDABCompletionDiscardsStalePortalCallback() throws {
@@ -454,7 +472,9 @@ final class SyncBatchTests: XCTestCase {
         model.syncQueue = [dab]
         model.portalBatchConnectionID = dabID
         model.webLoginConnection = dab
+        model.afterWebLoginDismiss = { XCTFail("Stale portal continuation") }
         model.failDABLogin(dab)
+        XCTAssertNil(model.afterWebLoginDismiss)
         XCTAssertEqual(model.syncRun?.status(of: other.id), .running)
         guard case .failed? = model.syncRun?.status(of: dabID) else { return XCTFail("DAB failure not recorded") }
         XCTAssertNil(model.webLoginConnection)

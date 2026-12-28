@@ -1058,7 +1058,8 @@ struct DABImportSheet: View {
 
     private func beginQuick(_ value: DABAccess, persist: Bool) {
         details = false
-        guard !saving, let c = connection, !model.isDemo else { return }
+        guard !saving, let c = connection, !model.isDemo, let original = model.pinVault() else { return }
+        let revision = model.vaultRevision
         access = ""
         identifier = ""
         phase = .signingIn
@@ -1069,9 +1070,14 @@ struct DABImportSheet: View {
             var manualContinuation = false
             var waits = 0
             var code = "L01"
+            func stillCurrent() -> Bool {
+                session.permitted && model.isCurrent(original) && model.vaultRevision == revision
+                    && model.webLoginConnection?.id == c.id
+                    && model.connections.contains(where: { $0.id == c.id && $0.connector == .dab })
+            }
             for _ in 0..<70 {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-                guard session.permitted, model.pinVault() != nil, model.connections.contains(where: { $0.id == c.id && $0.connector == .dab }) else { break }
+                guard stillCurrent() else { break }
                 guard !web.isLoading, DABTable.allowed(web.url), web.url?.path.hasPrefix("/Tradingcenter") == true else { continue }
                 if attempted {
                     let state = try? await web.callAsyncJavaScript("return " + DABLogin.script,
@@ -1090,6 +1096,7 @@ struct DABImportSheet: View {
                 let probe = try? await web.callAsyncJavaScript("return " + DABLogin.script,
                     arguments: ["submit":false], in:nil, contentWorld:.defaultClient)
                 guard !Task.isCancelled else { return }
+                guard stillCurrent() else { break }
                 if probe as? String == "loading" { continue }
                 if probe as? String == "signedIn" {
                     // A session that was already signed in is not proof that
@@ -1099,9 +1106,10 @@ struct DABImportSheet: View {
                 }
                 if probe as? String == "form" { code = "L02" }
                 if probe as? String == "manual" { code = "L04" }
-                guard session.permitted, probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
+                guard stillCurrent(), probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
                 if !persist {
-                    guard let uuid = profile, let pin = model.pinVault() else { break }
+                    guard let uuid = profile else { break }
+                    let pin = original
                     let key = AppModel.portalStoreKey(c.id)
                     do {
                         try await pin.run { vault in
@@ -1118,8 +1126,8 @@ struct DABImportSheet: View {
                         keyHint = String(localized: "Automatische Anmeldung gestoppt. Bitte Zugangsdaten erneut eingeben.")
                         return
                     }
-                    guard session.permitted, !Task.isCancelled, !web.isLoading, DABTable.allowed(web.url),
-                          model.pinVault() != nil, model.webLoginConnection?.id == c.id else { return }
+                    guard !Task.isCancelled else { return }
+                    guard stillCurrent(), !web.isLoading, DABTable.allowed(web.url) else { break }
                 }
                 attempted = true
                 let result = try? await web.callAsyncJavaScript("return " + DABLogin.script,
@@ -1142,7 +1150,7 @@ struct DABImportSheet: View {
                 } else { attempted = false; break }
             }
             guard !Task.isCancelled else { return }
-            if attempted && !manualContinuation {
+            if attempted && !manualContinuation && stillCurrent() && incarnation != nil && !saving {
                 phase = .challenge
                 syncAll()
             } else {

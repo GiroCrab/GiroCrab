@@ -103,24 +103,37 @@ extension AppModel {
         if webLoginConnection?.connector == .dab { return true }
         return connection.connector == .dab && usesPortal(connection)
             && (syncRunPromptShown
+                || (syncRun?.running != nil && syncRun?.running?.connectionID != connection.id)
                 || (webLoginConnection != nil && webLoginConnection?.id != connection.id)
                 || (syncingConnectionID != nil && syncingConnectionID != connection.id))
     }
 
-    /// Direct browser buttons in settings must respect the same DAB interlock.
-    @discardableResult
-    func requestBrowserLogin(_ connection: BankConnection) -> Bool {
+    /// Check before a browser button saves any form edits. The actual request
+    /// rechecks after the synchronous save in case the connection changed.
+    func canRequestBrowserLogin(_ connection: BankConnection) -> Bool {
         #if !os(macOS)
         if connection.connector == .dab {
             toast = String(localized: "Der DAB-Abruf ist in dieser Version nicht verfügbar.")
             return false
         }
         #endif
-        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return true }
-        guard !dabConflictsWithActiveSync(connection) else {
-            refuseDABConflict(connection)
+        if let gate = bankingGate(for: connection) {
+            showError(gate.title, gate.detail)
             return false
         }
+        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return true }
+        guard !dabConflictsWithActiveSync(connection) else {
+            toast = String(localized: "Abruf läuft")
+            return false
+        }
+        return true
+    }
+
+    /// Direct browser buttons in settings must respect the same DAB interlock.
+    @discardableResult
+    func requestBrowserLogin(_ connection: BankConnection) -> Bool {
+        guard canRequestBrowserLogin(connection) else { return false }
+        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return true }
         webLoginConnection = connection
         return webLoginConnection?.id == connection.id
     }
@@ -132,7 +145,11 @@ extension AppModel {
         if syncRunActive, syncRun?.status(of: connection.id) == .waiting,
            !syncQueue.contains(where: { $0.id == connection.id }) {
             syncRun?.skip(connection.id, reason: reason)
-            // The active prompt still owns continuation of the remaining queue.
+            if syncRun?.running == nil, !syncQueue.isEmpty {
+                // Only this prompt (not an unrelated standalone close while
+                // a policy check is pending) can resume the paused queue.
+                dabConflictPausedByBrowserID = webLoginConnection?.id
+            }
         }
         toast = reason
     }
@@ -564,6 +581,7 @@ extension AppModel {
                 return
             }
             syncBatchGeneration &+= 1
+            dabConflictPausedByBrowserID = nil
             syncQueue = Array(allowed.dropFirst())
             syncAccountID = nil
             syncRunActions = [:]
@@ -651,10 +669,9 @@ extension AppModel {
     /// connection the batch waits for (no outer sheet will fire `afterWebLoginDismiss`).
     func endPortalBatch(for connection: BankConnection) {
         if portalBatchConnectionID == connection.id { portalBatchConnectionID = nil }
-        if connection.connector == .dab, webLoginConnection?.id == connection.id,
-           syncRun?.running == nil || syncRun?.running?.connectionID == connection.id {
-            // Inline DAB never drains a sheet-dismiss callback. A previous
-            // portal's continuation cannot own this running (or idle) entry.
+        if connection.connector == .dab, webLoginConnection?.id == connection.id {
+            // Inline DAB never drains a sheet-dismiss callback. Do not retain
+            // a continuation from an earlier browser presentation.
             afterWebLoginDismiss = nil
         }
     }
@@ -681,9 +698,16 @@ extension AppModel {
             syncRun?.fail(connection.id, message: failure)
         }
         else { syncRun?.skip(connection.id, reason: skipReason) }
+        // This terminalization owns advancement; the didSet must not
+        // schedule a competing resumption for the same closed prompt.
+        let pausedThisBrowser = dabConflictPausedByBrowserID == connection.id
+        if pausedThisBrowser { dabConflictPausedByBrowserID = nil }
         webLoginConnection = nil
-        // Do not advance another login's running entry or clear its targets.
-        guard running == connection.id || (running == nil && !syncRunPromptShown && syncingConnectionID == nil) else { return }
+        // An idle run may be waiting for another policy check. Only resume
+        // it if this browser explicitly paused its dequeued entry.
+        guard running == connection.id
+            || (running == nil && (!syncRunActive || pausedThisBrowser)
+                && !syncRunPromptShown && syncingConnectionID == nil) else { return }
         clearSyncTargets()
         if syncRun != nil { syncNextInQueue() } else { resetSyncBatch() }
     }
@@ -719,6 +743,7 @@ extension AppModel {
     /// Ends a run at once, its window included (lock, off to Settings).
     func resetSyncBatch() {
         syncBatchGeneration &+= 1
+        dabConflictPausedByBrowserID = nil
         syncQueue = []
         syncRun = nil
         syncRunActions = [:]
@@ -780,7 +805,9 @@ extension AppModel {
         // after its dequeued entry was skipped. Resume only if the same next
         // entry is still waiting when that prompt closes; an explicit DAB
         // finish or sheet-dismiss continuation may already have advanced it.
-        if syncRun?.running == nil, let next = syncQueue.first?.id, afterWebLoginDismiss == nil {
+        let resumesPausedQueue = dabConflictPausedByBrowserID == connection.id
+        if resumesPausedQueue { dabConflictPausedByBrowserID = nil }
+        if resumesPausedQueue, syncRun?.running == nil, let next = syncQueue.first?.id, afterWebLoginDismiss == nil {
             let generation = syncGeneration
             let batchGeneration = syncBatchGeneration
             Task { @MainActor [weak self] in
