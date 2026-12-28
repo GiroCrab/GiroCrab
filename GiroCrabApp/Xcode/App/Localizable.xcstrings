@@ -34932,6 +34932,17 @@
         }
       }
     },
+    "PDF-Postbox nicht vollständig abgerufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF inbox not fully fetched"
+          }
+        }
+      }
+    },
     "PDF-Postkorb inkl. Archiv" : {
       "extractionState" : "manual",
       "localizations" : {

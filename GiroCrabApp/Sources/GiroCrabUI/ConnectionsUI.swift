@@ -542,10 +542,19 @@ struct ConnectionEditSheet: View {
                     Section {
                         Button {
                             guard save() else { return }
-                            dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            // a changed account selection first: the fetch may start by itself
+                            let draft = selection
+                            Task { @MainActor in
+                                if await draft.saveIfChanged(model: model, connectionId: connection.id) {
+                                    dismiss()
+                                    model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                                } else if let message = draft.error {
+                                    model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                }
+                            }
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
+                            .disabled(selection.saving)
                         if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {

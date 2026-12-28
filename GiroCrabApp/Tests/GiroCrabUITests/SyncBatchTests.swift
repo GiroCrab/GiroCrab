@@ -387,6 +387,36 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(imported, 7)
     }
 
+    /// What a browser import left out stays visible in the row of the run.
+    func testABrowserImportKeepsItsNote() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2, "demo vault needs at least two logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+        model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))
+        model.webLoginImportedInSyncRun(logins[0].id, imported: 7, note: "PDFs fehlen")
+        model.webLoginConnection = nil
+        try await waitForChallenge(of: logins[1])
+        guard case .done(7, let detail)? = model.syncRun?.status(of: logins[0].id) else {
+            return XCTFail("browser import not counted")
+        }
+        XCTAssertEqual(detail?.hasSuffix(" · PDFs fehlen"), true)
+    }
+
+    /// "Überspringen" in the run's window while a browser login runs without its own window.
+    func testSkipEndsABrowserLoginWithoutAWindow() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2, "demo vault needs at least two logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+        model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))
+        XCTAssertNotNil(model.webLoginConnection)
+        model.skipCurrentSync()
+        XCTAssertNil(model.webLoginConnection)
+        try await waitForChallenge(of: logins[1])
+        XCTAssertEqual(model.syncRun?.status(of: logins[0].id), .skipped(reason: AppModel.skippedByUser))
+    }
+
     /// "Alle abbrechen" while a PIN prompt is open (no bank dialog yet) ends the run at once:
     /// nothing stays waiting, and a retry starts right away.
     func testCancelAllAtAPromptEndsTheRunAtOnce() async throws {

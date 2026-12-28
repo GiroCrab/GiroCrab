@@ -526,6 +526,8 @@ extension AppModel {
     /// on with the next one (on the last one it ends the batch with its notice).
     func skipCurrentSync() {
         guard syncRunActive, activeTransfer == nil else { cancelSync(); return }
+        // a browser login without its window (quirion) has no bank dialog to end
+        if activeChallenge == nil, syncingConnectionID == nil, webLoginConnection != nil { cancelWebLogin(); return }
         if let id = activeChallenge?.connection.id ?? syncingConnectionID {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
@@ -569,8 +571,15 @@ extension AppModel {
         let wanted = webLoginConnection.flatMap { $0.connector == .quirion ? $0 : nil }
         guard quirionSession?.connection.id != wanted?.id else { return }
         quirionSession?.stop()
-        quirionSession = wanted.map { QuirionSession(connection: $0, model: self) }
-        quirionSession?.start()
+        quirionSession = nil
+        guard let wanted else { return }
+        Task {
+            // its own store: in a shared one the fetch could run in another login's session
+            let store = await portalDataStore(wanted)
+            guard webLoginConnection?.id == wanted.id, quirionSession == nil else { return }
+            quirionSession = QuirionSession(connection: wanted, model: self, dataStore: store)
+            quirionSession?.start()
+        }
     }
 
     /// "Alle abbrechen": ends the running sync and closes whichever prompt of
@@ -667,10 +676,10 @@ extension AppModel {
     }
 
     /// The browser window of a run's login imported it itself (FNZ): its row is done.
-    /// Counted when the window closes, which moves the run on.
-    func webLoginImportedInSyncRun(_ id: Int64, imported: Int) {
+    /// Counted when the window closes, which moves the run on. `note`: what is still missing.
+    func webLoginImportedInSyncRun(_ id: Int64, imported: Int, note: String? = nil) {
         guard syncRun?.status(of: id) == .running else { return }
-        syncRunBrowserImports[id] = imported
+        syncRunBrowserImports[id] = (imported, note)
     }
 
     /// A browser login of the run closed without a sync of its own: the run goes on. Only an
@@ -685,9 +694,9 @@ extension AppModel {
                   self.syncRun?.running?.connectionID == connection.id,
                   self.pendingLogin == nil, self.setupRequest == nil, self.activeChallenge == nil,
                   self.webLoginConnection == nil else { return }
-            if let imported = self.syncRunBrowserImports.removeValue(forKey: connection.id) {
+            if let (imported, note) = self.syncRunBrowserImports.removeValue(forKey: connection.id) {
                 self.syncRun?.finish(connection.id, imported: imported,
-                                     detail: String(localized: "Im Browser-Fenster abgerufen"))
+                                     detail: [String(localized: "Im Browser-Fenster abgerufen"), note].compactMap { $0 }.joined(separator: " · "))
             } else {
                 self.syncRun?.skip(connection.id, reason: Self.browserClosed)
             }

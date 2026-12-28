@@ -1219,7 +1219,7 @@ public final class AppModel {
     /// registration …). Shown once the run is over; using one closes the window first.
     @ObservationIgnored var syncRunActions: [Int64: [(title: String, action: @MainActor () -> Void)]] = [:]
     /// Bookings a browser window of the run imported itself (FNZ), counted when it closes.
-    @ObservationIgnored var syncRunBrowserImports: [Int64: Int] = [:]
+    @ObservationIgnored var syncRunBrowserImports: [Int64: (imported: Int, note: String?)] = [:]
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
@@ -2646,6 +2646,7 @@ public final class AppModel {
         // the sheet may go without its onDismiss: a stale wait would block scheduled syncs (#1831)
         afterSettingsDismiss = nil
         webLoginConnection = nil
+        updateQuirionSession()   // its view goes with the lock and cannot stop it
         syncingConnectionID = nil
         historyIncomplete = [:]
         quietSyncConnectionID = nil

@@ -386,6 +386,28 @@ final class PortalFillLoginTests: XCTestCase {
         }
     }
 
+    func testQuirionLoginEditedOrReplacedSinceIsNotSubmitted() async throws {
+        for change in ["password.value = 'anders'; password.dispatchEvent(new Event('input', {bubbles: true}))",
+                       "var p = password.cloneNode(); p.value = 'fremd'; password.replaceWith(p)"] {
+            try await withBrowser(html: quirionForm) { browser in
+                let filled = await browser.fillLogin(user: "max@example.com", password: "fiktiv-pw", onlyHost: "portal.example", requireLoginForm: true)
+                XCTAssertTrue(filled)
+                _ = try await browser.webView.evaluateJavaScript(change + "; 1")
+                let sent = await browser.submitFilledLogin(onlyHost: "portal.example")
+                XCTAssertFalse(sent, change)
+            }
+        }
+    }
+
+    func testABugReportCaptureCountsAsRedactedNow() {
+        let before = ReportRedactionState.shared.current
+        defer { ReportRedactionState.shared.current = before }
+        ReportRedactionState.shared.current = []
+        XCTAssertFalse(PortalWebSheet.redactedNow())
+        ReportRedactionState.shared.current = .personal
+        XCTAssertTrue(PortalWebSheet.redactedNow(), "nothing is filled or submitted")
+    }
+
     func testHiddenQuirionFetchShowsItsWindowOnlyWhenStuck() {
         func needs(_ filled: Bool, _ submitted: Bool, _ polls: Int) -> Bool {
             QuirionSession.needsUser(loginFilled: filled, loginSubmitted: submitted, idlePolls: polls)
@@ -412,7 +434,7 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertTrue(model.setConnectionPin(quirion.id, "fiktiv-pw"))
         try vault.setDocumentsFetch(connectionId: quirion.id, enabled: false)
         model.connections = try vault.listBankConnections()
-        let session = QuirionSession(connection: quirion, model: model)   // not started: no login, no polling
+        let session = QuirionSession(connection: quirion, model: model, dataStore: .nonPersistent())   // not started: no login, no polling
         defer { session.stop() }
         XCTAssertTrue(session.hidden)
         XCTAssertFalse(session.includeDocuments, "follows „Dokumente abrufen“")
@@ -422,10 +444,19 @@ final class PortalFillLoginTests: XCTestCase {
         session.show()
         XCTAssertEqual(model.presentedWebLogin?.id, quirion.id)
 
+        model.webLoginConnection = nil
+        model.updateQuirionSession()
+        XCTAssertNil(model.quirionSession)
+        model.quirionSession = session
+        model.webLoginConnection = quirion
+
         XCTAssertTrue(model.setConnectionPin(quirion.id, nil))
-        let unsaved = QuirionSession(connection: quirion, model: model)
+        let unsaved = QuirionSession(connection: quirion, model: model, dataStore: .nonPersistent())
         defer { unsaved.stop() }
         XCTAssertFalse(unsaved.hidden, "without a stored login the user signs in")
+
+        model.releaseVaultState()   // what `lock()` runs (it leaves a demo vault open)
+        XCTAssertNil(model.quirionSession, "no session keeps running behind the lock")
     }
 
     func testQuirionLoggedOutPage() {

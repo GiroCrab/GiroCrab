@@ -177,15 +177,18 @@ final class QuirionSession {
     /// Polls (one per second) without progress while hidden.
     @ObservationIgnored private var idlePolls = 0
 
-    init(connection: BankConnection, model: AppModel) {
+    init(connection: BankConnection, model: AppModel, dataStore: WKWebsiteDataStore) {
         self.connection = connection
         self.model = model
-        hidden = model.connectionStatus(connection.id)?.hasPin == true
-            && !AppDefaults.store.bool(forKey: AppModel.portalLoginAutofillDisabledKey(connection.id))
+        hidden = model.connectionStatus(connection.id)?.hasPin == true && !Self.autofillDisabled(connection)
         includeDocuments = !model.documentsOffConnectionIDs.contains(connection.id)
         browser = PortalBrowser(url: QuirionScripts.loginURL, domains: PortalDomains(kind: .quirion),
-                                captureTraffic: false, userScript: QuirionScripts.hook)
+                                captureTraffic: false, userScript: QuirionScripts.hook, websiteDataStore: dataStore)
         browser.webView.uiDelegate = uiDelegate
+    }
+
+    private static func autofillDisabled(_ c: BankConnection) -> Bool {
+        AppDefaults.store.bool(forKey: AppModel.portalLoginAutofillDisabledKey(c.id))
     }
 
     /// Whether a hidden fetch shows its window: the form did not take the stored login, or the
@@ -225,8 +228,11 @@ final class QuirionSession {
                 missingTries: Binding(get: { self.missingTries }, set: { self.missingTries = $0 }), requireLoginForm: true)
             if loginFilled { idlePolls = 0 }
         }
-        // Only a login GiroCrab filled in; a code or approval stays with the user.
-        if !ready, loginFilled, !loginSubmitted, !browser.loading, let host = QuirionScripts.loginURL.host {
+        // Only a login GiroCrab filled in; a code or approval stays with the user. Asked again
+        // here: the session may have ended or privacy mode begun since it was filled in.
+        guard !Task.isCancelled else { return }
+        if !ready, loginFilled, !loginSubmitted, !browser.loading,
+           !PortalWebSheet.redactedNow(), !Self.autofillDisabled(connection), let host = QuirionScripts.loginURL.host {
             loginSubmitted = await browser.submitFilledLogin(onlyHost: host)
             if loginSubmitted { idlePolls = 0 }
         }
@@ -261,9 +267,15 @@ final class QuirionSession {
                 progress = String(localized: "Depotpositionen und Umsatzhistorie abrufen …")
                 let snapshot = try await run("return await window.__gcQuirion.collect(debug);", arguments: ["debug": AppModel.debugLogEnabled])
                 let summary = try await pin.run { try $0.importQuirionSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
+                // ended meanwhile: a newer attempt of a sync run must not count this import
+                try Task.checkCancellation()
+                let withDocuments = includeDocuments && !model.documentsOffConnectionIDs.contains(connectionId)
+                // the bookings are stored; the note stays unless the documents get through too
+                model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported),
+                                                note: withDocuments ? String(localized: "PDF-Postbox nicht vollständig abgerufen") : nil)
                 var downloaded = 0
                 var failed = 0
-                if includeDocuments && !model.documentsOffConnectionIDs.contains(connectionId) {
+                if withDocuments {
                     progress = String(localized: "Postbox und Archiv auflisten …")
                     let list = try await run("return await window.__gcQuirion.documents();")
                     let pending = try await pin.run { try $0.pendingQuirionDocuments(connectionId: connectionId, documentsJson: list) }
@@ -287,9 +299,12 @@ final class QuirionSession {
                     }
                 }
                 let message = String(localized: "quirion: \(summary.accountsUpdated) Konten/Depots aktualisiert, \(summary.transactionsImported) neue Buchungen, \(downloaded) neue PDFs.")
+                try Task.checkCancellation()
                 model.toast = message
-                model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported))
-                if failed == 0 { close() }
+                if failed == 0 {
+                    model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported))
+                    close()
+                }
                 else { notice = message + " " + String(localized: "\(failed) PDFs nicht abrufbar. Ein erneuter Abruf lädt nur fehlende Dokumente.") }
             } catch is CancellationError {
             } catch { notice = describe(error) }
