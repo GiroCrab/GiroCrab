@@ -33,8 +33,7 @@ These rules apply to all synced data.
    `merge(a, a) = a`. Equal edit times are decided by an order on synced values or sync keys
    that the merge step documents, never by local ids or iteration order. A merge takes no
    edit time from the clock. Where a repair under rule 4 has to win on every device, its edit
-   time is computed from the merged values (for example `max(x + 1, splits_ms)`), so every
-   device computes the same one.
+   time is computed from the merged values and is the same whatever merges came before.
 2. **Stamped fields hold edits.** A value the merge computes from other rows (a survivor, an
    inherited value, a total) is not stored as an edit. It is computed when reading, or stored
    without an edit time. The same holds for cascades and cleanup after a deletion: they carry
@@ -49,7 +48,9 @@ These rules apply to all synced data.
    parts, `deleted_ms` and `merged_into`, a parent that must not form a cycle) share one edit
    time, or the merge repairs a violation deterministically. A peer value that breaks an
    invariant against a field it cannot change is repaired or rejected the same way on every
-   device. A repair is the only place where a merge writes an edit time (rule 1).
+   device. A repair is the only place where a merge writes an edit time. If its result would
+   depend on which vaults were merged first, the merge keeps the merged values as they are,
+   and the repaired value is computed when reading (rules 1 and 2).
 5. **Values from the app rank lowest.** A value the app sets itself or derives from defaults
    (an upgrade, starter data, a category role, an automatic placement) carries edit time `0`,
    loses against every edit and is never carried to another row. Repairs in a merge follow
@@ -101,10 +102,11 @@ These rules apply to all synced data.
 ## Confirmation
 
 - Per kind of synced data, a randomized test: simulated devices make random edits and merge
-  in every order, including the steps after the merge; all orders yield the same data
-  (rules 1–4).
+  in every order and grouping, including the steps after the merge; all of them yield the
+  same data and edit times (rules 1–4). For each repair, one case has three vaults of which
+  only some pairs need it.
 - Per schema step that writes synced fields, an upgrade-and-merge test: one device upgrades
   and then edits, another edits and then upgrades; merged in both orders they hold the same
-  data and the figures from before the upgrade (rules 7 and 8, driver 3).
+  data and the same figures as with these edits and no upgrade (rules 7 and 8, driver 3).
 - A review checklist for changes under `sync_merge/` and for schema steps that write synced
   fields.
