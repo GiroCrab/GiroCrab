@@ -14,6 +14,7 @@ use crate::vault::bookings::{SumsScope, sums_over_totals};
 
 pub(crate) mod entry_sql;
 pub(crate) mod parts;
+mod replace;
 mod split_ids;
 pub(crate) mod split_state;
 pub(crate) use split_ids::migrate as stable_split_ids;
@@ -300,7 +301,8 @@ impl Vault {
 
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
     /// booking has either its own category or a split (#1662). For the question the apps ask
-    /// when a split booking gets a category.
+    /// when a split booking gets a category. Does not check what it removes:
+    /// `replace_splits_with_category` does.
     pub fn replace_split_with_category(
         &self,
         transaction_id: i64,

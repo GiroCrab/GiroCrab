@@ -243,6 +243,45 @@ final class SplitBookingTests: XCTestCase {
         for b in all { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
     }
 
+    /// #4049: the question names what goes with the parts besides their categories.
+    func testTheQuestionNamesNotesOfTheParts() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try split(XCTUnwrap(splittable(in: model).first), in: model)
+        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId }).id
+        model.setCategory(target, for: [booking])
+        XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [])
+        model.splitCategoryRequest = nil
+
+        let parts = try XCTUnwrap(model.vault).listTransactionSplits(transactionId: booking.id)
+        XCTAssertNil(model.saveSplits(parts.map {
+            TransactionSplitInput(uuid: $0.uuid, categoryId: $0.categoryId, amountCents: $0.amountCents, note: "Geschenk")
+        }, for: booking))
+        model.setCategory(target, for: [booking])
+        XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [String(localized: "Notizen")])
+    }
+
+    /// #4049: a split changed while the question was open (here past the model, as a sync does it) stays,
+    /// and none of the selected bookings gets the category.
+    func testAnOutdatedAnswerReplacesNoSplit() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let candidates = try splittable(in: model)
+        let booking = try split(candidates[0], in: model)
+        let plain = try XCTUnwrap(model.bookings.first { $0.id == candidates[1].id })
+        let target = try XCTUnwrap(model.categories.first { c in ![booking, plain].contains { $0.categoryId == c.id } }).id
+        model.setCategory(target, for: [plain, booking])
+        let request = try XCTUnwrap(model.splitCategoryRequest)
+        try vault.setTransactionSplits(transactionId: booking.id, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: 1, note: "vom iPhone"),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: booking.amountCents - 1, note: ""),
+        ])
+
+        model.confirmSplitCategory(request)
+        XCTAssertEqual(model.errorMessage?.contains("inzwischen geändert"), true, model.errorMessage ?? "replaced")
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).map(\.note), ["vom iPhone", ""])
+        XCTAssertEqual(model.bookings.first { $0.id == plain.id }?.categoryId, plain.categoryId)
+    }
+
     /// CodeRabbit #2374: a question still open when another vault takes over (a background sync
     /// adopting the own vault) goes with the old vault; its bookings are never written into the new one.
     func testOpenQuestionsGoWhenTheVaultChanges() throws {

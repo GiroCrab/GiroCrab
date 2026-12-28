@@ -2410,17 +2410,6 @@
         }
       }
     },
-    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld of %lld bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%@” removes their split and loan assignments."
-          }
-        }
-      }
-    },
     "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12507,6 +12496,17 @@
       },
       "shouldTranslate" : false
     },
+    "Damit gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is lost as well: %@."
+          }
+        }
+      }
+    },
     "Darlehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12591,6 +12591,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Loan assignment"
+          }
+        }
+      }
+    },
+    "Darlehenszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loan assignments"
           }
         }
       }
@@ -14918,17 +14929,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The bank still requires your explicit confirmation before it asks for the approval."
-          }
-        }
-      }
-    },
-    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%@” removes its split and loan assignments."
           }
         }
       }
@@ -19191,6 +19191,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net refunds against their original booking"
+          }
+        }
+      }
+    },
+    "Erstattungszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refund assignments"
           }
         }
       }

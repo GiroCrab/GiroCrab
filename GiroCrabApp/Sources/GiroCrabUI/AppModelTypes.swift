@@ -1198,8 +1198,17 @@ struct SplitCategoryRequest {
     /// Split bookings of 0 € left out (they exist only through their parts); said after the answer,
     /// never as a second alert next to the question.
     var skippedZero = 0
-    var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
-    var hasPartLoanLinks: Bool { bookings.contains { $0.parts.contains { $0.loanAccountId != nil } } }
+    /// What goes with the splits, and how they looked when this was asked: the core replaces
+    /// nothing else (#4049).
+    let replacement: CategoryReplacement
+    var splitCount: Int { Int(replacement.splitCount) }
+
+    /// What the parts carry besides their categories, for the question.
+    var alsoLost: [String] {
+        (replacement.notes ? [String(localized: "Notizen")] : [])
+            + (replacement.refunds ? [String(localized: "Erstattungszuordnungen")] : [])
+            + (replacement.loans ? [String(localized: "Darlehenszuordnungen")] : [])
+    }
 }
 
 extension Vault {

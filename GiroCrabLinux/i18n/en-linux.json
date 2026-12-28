@@ -394,5 +394,7 @@
   "Nur Summe": "Total only",
   "Aufgeteilt": "Split",
   "Nur die Gesamtlinie": "Only the total line",
-  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter"
+  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter",
+  "%1 von %2 Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%3“ wird ihre Aufteilung samt Darlehenszuordnung entfernt.": "%1 of %2 bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%3” removes their split and loan assignments.",
+  "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%1“ wird die Aufteilung samt Darlehenszuordnung entfernt.": "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%1” removes its split and loan assignments."
 }
