@@ -78,8 +78,9 @@ struct TransferState {
     order: OrderKind,
     account_id: i64,
     stage: Stage,
-    /// Kind of the challenge the user was last asked, login included.
-    asked: Option<ChallengeKind>,
+    /// A collection, or its TAN, may be at the bank and no answer told what became of it. Also true
+    /// after a step the caller dropped.
+    in_flight: bool,
 }
 
 impl TransferState {
@@ -148,8 +149,36 @@ impl TransferSession {
                 order,
                 account_id,
                 stage: Stage::LoggingIn,
-                asked: None,
+                in_flight: false,
             }),
+        }
+    }
+
+    /// Before a collection, or its TAN, leaves for the bank: stored, because the app may end before the answer.
+    /// A failed write does not stop the order.
+    fn mark_in_flight(&self, st: &mut TransferState) {
+        if let OrderKind::Debit(d) = &st.order
+            && !std::mem::replace(&mut st.in_flight, true)
+            && let Err(e) = self.vault.record_sending_debit(d)
+        {
+            eprintln!("transfer: direct debit on its way, not recorded: {e}");
+        }
+    }
+
+    /// The bank certainly does not have the collection, or executes nothing before the next step.
+    fn withdraw_in_flight(&self, st: &mut TransferState) {
+        if let OrderKind::Debit(d) = &st.order
+            && std::mem::take(&mut st.in_flight)
+            && let Err(e) = self.vault.withdraw_sending_debit(d)
+        {
+            eprintln!("transfer: direct debit not sent, still recorded: {e}");
+        }
+    }
+
+    /// Only an approval in the bank's app can complete the order without another step from here.
+    fn asked(&self, st: &mut TransferState, c: &Challenge) {
+        if c.kind != ChallengeKind::DecoupledPush {
+            self.withdraw_in_flight(st);
         }
     }
 
@@ -161,6 +190,9 @@ impl TransferSession {
         let mut st = self.state.lock().await;
         if !matches!(st.stage, Stage::LoggingIn | Stage::Submitted) {
             return Err(CoreError::SessionClosed);
+        }
+        if st.stage == Stage::Submitted {
+            self.mark_in_flight(&mut st);
         }
         let phase = call(&mut st).await;
         self.advance(phase, &mut st).await
@@ -179,18 +211,29 @@ impl TransferSession {
                     let unknown = st.stage == Stage::Submitted
                         && st.connector.order_submitted()
                         && error_leaves_outcome_unknown(&e);
+                    if !unknown && !st.connector.refused_debit_may_be_open() {
+                        self.withdraw_in_flight(st);
+                    }
+                    // stored before the dialog ends: that waits for the network
+                    let maybe_open = match &st.order {
+                        OrderKind::Debit(d) if st.connector.refused_debit_may_be_open() => {
+                            let recorded = self.vault.record_unclear_debit(d);
+                            st.in_flight = false;
+                            st.stage = Stage::OutcomeUnknown;
+                            Some(recorded)
+                        }
+                        _ => None,
+                    };
                     st.connector.finish(&st.ctx).await;
                     if unknown {
                         return Ok(self.outcome_unknown(st, e.to_string()));
                     }
-                    st.stage = Stage::Closed;
                     // still a refusal (the run keeps its files), but the mandates remember it, and a
                     // cancel that waited for this answer must not say "cancelled"
-                    if let OrderKind::Debit(d) = &st.order
-                        && st.connector.refused_debit_may_be_open()
-                    {
-                        let recorded = self.vault.record_unclear_debit(d);
-                        st.stage = Stage::OutcomeUnknown;
+                    if maybe_open.is_none() {
+                        st.stage = Stage::Closed;
+                    }
+                    if let Some(recorded) = maybe_open {
                         // the run offers the file again: say it before the user submits it twice
                         if let CoreError::Bank { message, .. } = &mut e {
                             let hint = tr(
@@ -208,19 +251,19 @@ impl TransferSession {
                     return Err(e);
                 }
                 Ok(Phase::Challenge(c)) => {
-                    st.asked = Some(c.kind);
+                    self.asked(st, &c);
                     return Ok(TransferStep::NeedsChallenge { challenge: c });
                 }
                 Ok(Phase::Pending(c)) => {
-                    st.asked = Some(c.kind);
+                    self.asked(st, &c);
                     return Ok(TransferStep::StillWaiting { challenge: c });
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
-                    st.asked = None;
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
                 Ok(Phase::Ready) if st.stage == Stage::LoggingIn => {
                     st.stage = Stage::Submitted;
+                    self.mark_in_flight(st);
                     phase = match &st.order {
                         OrderKind::Single(job) => st.connector.send_transfer(&st.ctx, job).await,
                         OrderKind::Batch { batch, .. } => {
@@ -249,6 +292,7 @@ impl TransferSession {
                                 .record_executed(st, instant)
                                 .err()
                                 .map(|e| e.to_string());
+                            st.in_flight = false;
                             Ok(TransferStep::Finished {
                                 outcome: TransferOutcome {
                                     instant,
@@ -310,6 +354,7 @@ impl TransferSession {
     /// stays visible (until the bank's booking arrives or 14 days pass).
     fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
+        st.in_flight = false;
         let recorded = match &st.order {
             // A standing order is no booking: nothing to show until the next
             // fetch, where it appears (or does not). The user checks with the
@@ -343,6 +388,25 @@ impl TransferSession {
         TransferStep::OutcomeUnknown {
             reason,
             end_to_end_id: st.order.end_to_end_id(),
+        }
+    }
+}
+
+/// Given up without `cancel()`: the bank may have the collection.
+impl Drop for TransferSession {
+    fn drop(&mut self) {
+        let st = self.state.get_mut();
+        if let OrderKind::Debit(d) = &st.order
+            && st.in_flight
+        {
+            let stored = if st.connector.order_submitted() {
+                self.vault.record_unclear_debit(d)
+            } else {
+                self.vault.withdraw_sending_debit(d)
+            };
+            if let Err(e) = stored {
+                eprintln!("transfer: direct debit given up, not recorded: {e}");
+            }
         }
     }
 }
@@ -414,7 +478,7 @@ impl TransferSession {
         if matches!(st.order, OrderKind::Debit(_))
             && st.stage == Stage::Submitted
             && st.connector.order_submitted()
-            && st.asked == Some(ChallengeKind::DecoupledPush)
+            && st.in_flight
         {
             // stored before the dialog ends: that waits for the network
             let reason = st.unclear_reason();
@@ -426,6 +490,7 @@ impl TransferSession {
             connector.finish(ctx).await;
             return CancelOutcome::CancellationUnknown { reason };
         }
+        self.withdraw_in_flight(&mut st);
         let TransferState { connector, ctx, .. } = &mut *st;
         let outcome = connector.cancel_transfer(ctx).await;
         // Refused, and nothing left to withdraw: the bank had already accepted the order.

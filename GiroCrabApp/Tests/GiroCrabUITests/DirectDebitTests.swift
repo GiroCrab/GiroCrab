@@ -215,6 +215,30 @@ final class DirectDebitTests: XCTestCase {
                        String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(day(5))))"))
     }
 
+    /// The core refuses to collect it again, and one such line would keep the others from getting their files.
+    func testAOneOffMandateAlreadyCollectedStartsUntickedAndSaysWhy() async throws {
+        await model.reloadMandates()
+        let once = "M-2025-014"
+        var draft = MandateDraft(try XCTUnwrap(model.mandates.first { $0.reference == once }))
+        draft.oneOff = true
+        let (id, input) = (draft.id, draft.input)
+        _ = try await model.vaultOffMain { try $0.saveMandate(id: id, input: input) }
+        try await openCollection(after: [])
+        XCTAssertTrue(ticked.contains(once), "control: not collected yet")
+        try await openCollection(after: [(once, day(-1)), ("M-2024-001", day(-1))])
+        XCTAssertEqual(ticked, ["M-2024-001", "M-2025-020"], "control: the others are")
+        func hint() -> String? { model.collectionLines.first { $0.mandate.reference == once }?.mandate.openCollectionHint }
+        XCTAssertEqual(hint(), String(localized: "Einmalmandat, bereits eingezogen am \(DateText.medium(day(-1)))"))
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 10, to: Date())!)
+        await settle()
+        XCTAssertNil(model.mandateError, model.mandateError ?? "")
+        XCTAssertFalse(model.collectionFiles.isEmpty)
+        // not due yet: the hint every mandate gets
+        try await openCollection(after: [(once, day(5))])
+        XCTAssertFalse(ticked.contains(once))
+        XCTAssertEqual(hint(), String(localized: "bereits eingereicht, fällig am \(DateText.medium(day(5)))"))
+    }
+
     /// The collection arrives in the vault without the app's own actions, as from an iCloud merge.
     func testACollectionFromAnotherDeviceStartsUntickedOnTheOpenPage() async throws {
         model.sidebarSelection = .directDebits
