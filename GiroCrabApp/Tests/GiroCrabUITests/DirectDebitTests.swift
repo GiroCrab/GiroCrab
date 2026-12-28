@@ -143,6 +143,37 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertTrue(model.collectionFiles.isEmpty)
     }
 
+    /// Set again by hand before the files are done: they still have the sequence type from before the change.
+    func testFilesBuiltBeforeAStatusChangeAreDroppedAlsoWhenTheTickIsSetAgain() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        model.showCollectionSheet = false
+        var changed = model.mandates
+        let i = try XCTUnwrap(changed.firstIndex { $0.id == model.collectionLines[0].id })
+        changed[i].unclearDues = [day(3)]
+        model.refreshCollectionLines(from: changed)
+        XCTAssertFalse(model.collectionLines[0].included)
+        model.collectionLines[0].included = true
+        await settle()
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+    }
+
+    /// The core refuses after the login because a mandate changed: the files must not be saved or marked either.
+    func testFilesRefusedByTheCoreAreGoneWhenTheFormComesBack() async throws {
+        await model.reloadMandates()
+        for (error, kept) in [(CoreError.BankingBlocked(message: "Status"), false), (CoreError.Network(message: "Netz"), true)] {
+            model.openCollection()
+            model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+            await settle()
+            XCTAssertFalse(model.collectionFiles.isEmpty, "control")
+            model.showCollectionSheet = false
+            model.failDebitRun(error)
+            XCTAssertTrue(model.showCollectionSheet)
+            XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(error)")
+        }
+    }
+
     func testAFailedMarkingKeepsTheFormAndItsFilesOpen() async throws {
         await model.reloadMandates()
         model.openCollection()

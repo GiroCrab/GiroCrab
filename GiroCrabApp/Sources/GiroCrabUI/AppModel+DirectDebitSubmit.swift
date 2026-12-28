@@ -63,7 +63,6 @@ extension AppModel {
             activeTransfer = session
             sendOrder(session, connection: connection)
         } catch {
-            // Refused by the core (a mandate changed meanwhile): the files must not be saved or marked either.
             collectionFiles = []
             failDebitRun(error)
         }
@@ -99,7 +98,11 @@ extension AppModel {
         }
     }
 
-    func failDebitRun(_ error: Error) { failDebitRun(message: describe(error)) }
+    func failDebitRun(_ error: Error) {
+        // Refused by the core (a mandate changed meanwhile): the files must not be saved or marked either.
+        if case CoreError.BankingBlocked = error { collectionFiles = [] }
+        failDebitRun(message: describe(error))
+    }
 
     private func failDebitRun(message: String) {
         activeTransferIsDebit = false

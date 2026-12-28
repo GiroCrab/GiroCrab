@@ -60,9 +60,10 @@ extension AppModel {
             }
             collectionLines[i].mandate = m
         }
+        // files still being built have the old selection, also when the form is closed and the tick is set again
+        if unticked { collectionBuild &+= 1 }
         guard unticked, showCollectionSheet, debitRun == nil else { return }
         dropOutdatedFiles()
-        collectionBuild &+= 1  // files still being built have the old selection
         tellStatusChanged()
     }
 
