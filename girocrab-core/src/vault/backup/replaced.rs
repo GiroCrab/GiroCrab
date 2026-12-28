@@ -1,0 +1,121 @@
+//! What a restore would replace, and the check that the user confirmed exactly that (#4049).
+//! A vault without accounts is not an empty vault: it may hold categories, rules, tags,
+//! documents and more.
+
+use rusqlite::Connection;
+
+use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
+use crate::vault::Vault;
+
+/// The user's own data in this vault, all of which a restore replaces (#4049). Deleted rows,
+/// the untouched starter categories and rules, caches and settings do not count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RestorePreview {
+    /// Whether there is anything to lose: ask before restoring.
+    pub needs_confirmation: bool,
+    pub accounts: u32,
+    pub bookings: u32,
+    /// 0 while the categories and rules are still the untouched starter set.
+    pub categories: u32,
+    pub rules: u32,
+    pub tags: u32,
+    /// Stored documents and linked receipts.
+    pub documents: u32,
+    /// Anything else, for example bank connections without accounts, transfer templates or
+    /// own merchants.
+    pub other: bool,
+    /// The state these figures belong to, for `restore_confirmed_backup`.
+    pub state: String,
+}
+
+/// Rows of the user's that need no account, with the condition for a live one. What hangs on
+/// an account or a booking goes with it and is not listed.
+const OTHER: [(&str, &str); 12] = [
+    ("account_groups", "builtin_role IS NULL"),
+    ("bank_connections", "deleted_ms IS NULL"),
+    ("custom_merchants", "deleted_ms IS NULL"),
+    ("hidden_recipients", "hidden = 1"),
+    ("merchant_domain_overrides", "1"),
+    ("merchant_switches", "enabled = 0"),
+    ("recurring_series", "1"),
+    ("security_classifications", "1"),
+    ("security_prices", "1"),
+    ("security_symbols", "1"),
+    ("transfer_templates", "1"),
+    ("user_groups", "deleted_ms IS NULL"),
+];
+
+fn preview(conn: &Connection) -> CoreResult<RestorePreview> {
+    let count = |table: &str, live: &str| -> CoreResult<u32> {
+        Ok(conn.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE {live}"),
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    let live = "deleted_ms IS NULL";
+    let starter = crate::demo::is_untouched_starter(conn)?;
+    let own = |table| if starter { Ok(0) } else { count(table, live) };
+    let mut p = RestorePreview {
+        accounts: count("accounts", live)?,
+        bookings: count("transactions", live)?,
+        categories: own("categories")?,
+        rules: own("rules")?,
+        tags: count("tags", live)?,
+        documents: count("booking_documents", "1")? + count("document_links", live)?,
+        ..Default::default()
+    };
+    for (table, live) in OTHER {
+        p.other = p.other
+            || conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE {live})"),
+                [],
+                |r| r.get(0),
+            )?;
+    }
+    p.needs_confirmation = p.other
+        || [
+            p.accounts,
+            p.bookings,
+            p.categories,
+            p.rules,
+            p.tags,
+            p.documents,
+        ]
+        .iter()
+        .any(|n| *n > 0);
+    Ok(p)
+}
+
+impl Vault {
+    /// Refuses a restore that would replace data the user was not shown: nothing or another
+    /// state than `confirmed` was confirmed. `conn` is this vault's connection, held until the
+    /// data is replaced, so nothing changes after the check.
+    pub(super) fn check_restore(&self, conn: &Connection, confirmed: &str) -> CoreResult<()> {
+        if self.data_stamp(conn).token() == confirmed || !preview(conn)?.needs_confirmation {
+            return Ok(());
+        }
+        Err(CoreError::invalid(tr(
+            "Die Daten in diesem Tresor haben sich inzwischen geändert. Es wurde nichts ersetzt. Bitte prüfen Sie die Angaben und bestätigen Sie erneut.",
+        )))
+    }
+}
+
+#[uniffi::export]
+impl Vault {
+    /// What a restore would replace here. Show it before restoring when `needs_confirmation`
+    /// is set, and pass its `state` to `restore_confirmed_backup`.
+    pub fn restore_preview(&self) -> Result<RestorePreview, CoreError> {
+        let conn = self.db()?;
+        let state = self.data_stamp(&conn).token();
+        Ok(RestorePreview {
+            state,
+            ..preview(&conn)?
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

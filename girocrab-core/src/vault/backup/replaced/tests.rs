@@ -1,0 +1,234 @@
+use std::sync::Arc;
+
+use super::{OTHER, RestorePreview};
+use crate::error::CoreError;
+use crate::vault::Vault;
+
+const PASSWORD: &str = "Krabbe am Strand 7";
+
+fn path(tag: &str) -> String {
+    crate::test_support::thread_temp_path(&format!("replaced-{tag}.db"))
+        .to_string_lossy()
+        .into()
+}
+
+fn open(tag: &str) -> Arc<Vault> {
+    Vault::open(path(tag), vec![7; 32]).unwrap()
+}
+
+fn run(v: &Vault, sql: &str) {
+    v.db().unwrap().execute_batch(sql).unwrap();
+}
+
+/// A vault as a new user has it: the starter categories and rules, nothing else.
+fn fresh(tag: &str) -> Arc<Vault> {
+    let v = open(tag);
+    v.seed_starter_categories().unwrap();
+    v
+}
+
+/// A backup of a vault with accounts.
+fn backup() -> String {
+    let src = open("src");
+    src.seed_demo_data().unwrap();
+    let file = path("bak");
+    src.write_backup(file.clone(), PASSWORD.into()).unwrap();
+    file
+}
+
+fn restore(v: &Vault, file: &str, state: &str) -> Result<(), CoreError> {
+    v.restore_confirmed_backup(file.into(), PASSWORD.into(), state.into())
+}
+
+#[test]
+fn a_new_vault_has_nothing_to_lose() {
+    for v in [open("empty"), fresh("fresh")] {
+        let p = v.restore_preview().unwrap();
+        let state = p.state.clone();
+        assert_eq!(
+            p,
+            RestorePreview {
+                state,
+                ..Default::default()
+            }
+        );
+    }
+    // so it needs no confirmation either, whatever state is passed
+    let v = fresh("fresh-restore");
+    restore(&v, &backup(), "").unwrap();
+    assert!(v.account_count().unwrap() > 0);
+}
+
+/// (what the vault holds, SQL that adds it, the expected figures)
+fn data_without_accounts() -> Vec<(&'static str, &'static str, RestorePreview)> {
+    let p = RestorePreview::default;
+    vec![
+        (
+            "tag",
+            "INSERT INTO tags(uuid, name) VALUES ('t', 'Urlaub')",
+            RestorePreview { tags: 1, ..p() },
+        ),
+        (
+            "stored document",
+            "INSERT INTO booking_documents(title, pdf_bytes) VALUES ('Beleg', x'00')",
+            RestorePreview {
+                documents: 1,
+                ..p()
+            },
+        ),
+        (
+            "linked receipt",
+            "INSERT INTO document_links(uuid, url) VALUES ('l', 'https://example.org/1')",
+            RestorePreview {
+                documents: 1,
+                ..p()
+            },
+        ),
+        (
+            "transfer template",
+            "INSERT INTO transfer_templates(name, recipient_name, recipient_iban)
+             VALUES ('Miete', 'Vermietung', 'DE00')",
+            RestorePreview { other: true, ..p() },
+        ),
+        (
+            "bank connection",
+            "INSERT INTO bank_connections(connector, display_name) VALUES ('fints', 'Bank')",
+            RestorePreview { other: true, ..p() },
+        ),
+    ]
+}
+
+#[test]
+fn a_vault_without_accounts_is_replaced_only_after_a_confirmation() {
+    let file = backup();
+    for (i, (what, sql, want)) in data_without_accounts().into_iter().enumerate() {
+        let v = fresh(&format!("data-{i}"));
+        run(&v, sql);
+        let p = v.restore_preview().unwrap();
+        let want = RestorePreview {
+            needs_confirmation: true,
+            state: p.state.clone(),
+            ..want
+        };
+        assert_eq!(p, want, "{what}");
+
+        assert!(restore(&v, &file, "").is_err(), "{what}: not confirmed");
+        assert_eq!(v.restore_preview().unwrap(), want, "{what}: nothing lost");
+        restore(&v, &file, &p.state).unwrap();
+        assert!(v.account_count().unwrap() > 0, "{what}: restored");
+    }
+}
+
+#[test]
+fn an_own_category_or_rule_needs_a_confirmation() {
+    let v = fresh("own-category");
+    let starter: u32 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT count(*) FROM categories", [], |r| r.get(0))
+        .unwrap();
+    run(
+        &v,
+        "INSERT INTO categories(name, uuid) VALUES ('Boot', 'c')",
+    );
+    let p = v.restore_preview().unwrap();
+    assert!(p.needs_confirmation);
+    assert_eq!(p.categories, starter + 1);
+
+    let v = fresh("own-rule");
+    run(
+        &v,
+        "UPDATE rules SET pattern = 'Hafen', updated_ms = 5
+          WHERE id = (SELECT min(id) FROM rules)",
+    );
+    let p = v.restore_preview().unwrap();
+    assert!(p.needs_confirmation);
+    assert!(p.rules > 0);
+}
+
+#[test]
+fn an_outdated_confirmation_replaces_nothing() {
+    let file = backup();
+    let v = fresh("outdated");
+    v.create_tag("Urlaub".into(), String::new()).unwrap();
+    let shown = v.restore_preview().unwrap();
+    // a sync or the local API adds something while the question is open
+    v.create_tag("Arbeit".into(), String::new()).unwrap();
+
+    assert!(matches!(
+        restore(&v, &file, &shown.state),
+        Err(CoreError::InvalidInput { .. })
+    ));
+    let names: Vec<String> = v.list_tags().unwrap().into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["Urlaub", "Arbeit"]);
+    assert_eq!(v.account_count().unwrap(), 0);
+
+    // shown again and confirmed again
+    let again = v.restore_preview().unwrap();
+    assert_eq!(again.tags, 2);
+    restore(&v, &file, &again.state).unwrap();
+    // and that confirmation is used up
+    assert!(restore(&v, &file, &again.state).is_err());
+}
+
+#[test]
+fn a_confirmation_does_not_outlive_the_open_vault() {
+    let file = path("reopen");
+    let open = || Vault::open(file.clone(), vec![7; 32]).unwrap();
+    let v = open();
+    v.create_tag("Urlaub".into(), String::new()).unwrap();
+    drop(v);
+    let v = open();
+    let shown = v.restore_preview().unwrap().state;
+    drop(v);
+    assert!(restore(&open(), &backup(), &shown).is_err());
+}
+
+#[test]
+fn a_wrong_password_loses_nothing_after_a_confirmation() {
+    let v = fresh("wrong-password");
+    v.create_tag("Urlaub".into(), String::new()).unwrap();
+    let state = v.restore_preview().unwrap().state;
+    let res = v.restore_confirmed_backup(backup(), "falsches Passwort".into(), state.clone());
+    assert!(res.is_err());
+    // the vault is unchanged, so the confirmation still holds for the next try
+    assert_eq!(v.restore_preview().unwrap().state, state);
+    assert_eq!(v.list_tags().unwrap().len(), 1);
+}
+
+/// A new table that stands on its own must be counted or named here as not the user's.
+#[test]
+fn every_table_without_a_parent_is_classified() {
+    const COUNTED: [&str; 1] = ["tags"];
+    const NOT_COUNTED: [&str; 9] = [
+        "asset_price_fetch",
+        "asset_prices",
+        "crypto_prices",
+        "document_tombstones",
+        "mandate_deletions",
+        "merchant_logo_cache",
+        "settings",
+        "sqlite_sequence",
+        "sync_log",
+    ];
+    let v = open("tables");
+    let db = v.db().unwrap();
+    let mut alone: Vec<String> = db
+        .prepare(
+            "SELECT name FROM sqlite_master m WHERE type = 'table' AND name NOT LIKE 'sqlite_stat%'
+               AND NOT EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name))",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut known: Vec<String> = (OTHER.iter().map(|t| t.0))
+        .chain(COUNTED)
+        .chain(NOT_COUNTED)
+        .map(Into::into)
+        .collect();
+    alone.sort();
+    known.sort();
+    assert_eq!(alone, known);
+}
