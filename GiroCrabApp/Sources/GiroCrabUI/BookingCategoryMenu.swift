@@ -312,7 +312,7 @@ struct BookingCategoryPicker: View {
                 .accessibilityHidden(true)
             Text(title)
                 .foregroundStyle(highlighted ? selection.primary : color)
-                .sensitive(.labels)
+                .sensitive(.categoryNames)
                 .lineLimit(search.isActive ? 3 : 1)
                 .multilineTextAlignment(.leading)
             Spacer(minLength: 4)

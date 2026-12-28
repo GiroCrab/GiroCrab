@@ -122,6 +122,13 @@ extension AppModel {
             return false
         }
         if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return true }
+        // A direct browser button must not take over a waiting batch entry,
+        // including the idle interval while its policy check is outstanding.
+        if connection.connector == .dab, syncRunActive,
+           syncRun?.running?.connectionID != connection.id {
+            toast = String(localized: "Abruf läuft")
+            return false
+        }
         guard !dabConflictsWithActiveSync(connection) else {
             toast = String(localized: "Abruf läuft")
             return false

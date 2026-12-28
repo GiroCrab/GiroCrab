@@ -412,6 +412,21 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertTrue(model.syncQueue.isEmpty, "Explicit close advances the paused queue only once")
     }
 
+    func testDirectDABBrowserDoesNotTakeOverWaitingBatch() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(other.id, other.displayName), (dab.id, dab.displayName)])
+        model.syncQueue = [dab]
+        XCTAssertFalse(model.canRequestBrowserLogin(dab))
+        XCTAssertFalse(model.requestBrowserLogin(dab))
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertEqual(model.syncRun?.status(of: dab.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [dab.id])
+    }
+
     func testUnrelatedBrowserCloseDoesNotAdvanceIdleRun() async throws {
         let logins = batch
         try XCTSkipIf(logins.count < 2)
