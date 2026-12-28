@@ -6,25 +6,32 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
-  "run "*) echo "$2" >> "$LOG" ;;
-  */jobs*) echo "$JOB" ;;
-  */workflows/*) echo "$NEWEST" ;;
+  "run "*) echo "$2" >> "$LOG"; [ "$2 ${FAKE:-}" != "rerun refused" ] ;;
+  */jobs*)   # FAKE=taken: the Mac takes the job after the two checks of the loop
+    echo . >> "$LOG.jobs"
+    if [ "${FAKE:-}" = taken ] && [ "$(wc -l < "$LOG.jobs")" -gt 2 ]; then echo "in_progress macmini-ci"
+    else echo "$JOB"; fi ;;
+  */workflows/*)   # FAKE=pushed: a newer run appears once this one is cancelled
+    if [ "${FAKE:-}" = pushed ] && grep -q cancel "$LOG"; then echo 8; else echo "$NEWEST"; fi ;;
   *.head_branch) echo some-branch ;;
   *.status) echo completed ;;
 esac
 GH
 chmod +x "$tmp/gh"
 fail=0
-check() { # expected gh calls, swift job, newest run id
-  : > "$tmp/log"
-  PATH="$tmp:$PATH" LOG="$tmp/log" JOB=$2 NEWEST=$3 PAUSE=0 LIMIT=2 REPO=o/r RUN_ID=7 "$here/watch.sh" >/dev/null
+check() { # expected gh calls, swift job, newest run id, fake case, exit code
+  : > "$tmp/log"; : > "$tmp/log.jobs"; code=0
+  PATH="$tmp:$PATH" LOG="$tmp/log" JOB=$2 NEWEST=$3 PAUSE=0 LIMIT=2 REPO=o/r RUN_ID=7 FAKE=${4:-} "$here/watch.sh" >/dev/null || code=$?
   got=$(echo $(cat "$tmp/log"))
-  [ "$got" = "$1" ] || { echo "FAIL $*: got '$got'"; fail=1; }
+  [ "$got $code" = "$1 ${5:-0}" ] || { echo "FAIL $*: got '$got', exit $code"; fail=1; }
 }
 check "cancel rerun" "queued macmini-ci"      7
 check ""             "queued macmini-ci"      8
 check ""             "queued macos-latest"    7
 check ""             "in_progress macmini-ci" 7
 check ""             ""                       7
+check ""             "queued macmini-ci"      7 taken
+check "cancel"       "queued macmini-ci"      7 pushed
+check "cancel rerun rerun rerun" "queued macmini-ci" 7 refused 1
 [ $fail = 0 ] && echo "watch.sh: ok"
 exit $fail
