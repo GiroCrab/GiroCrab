@@ -139,7 +139,9 @@ struct EmptyVaultCard: View {
                 Label("Aus iCloud wiederherstellen …", systemImage: "icloud.and.arrow.down")
             }
             Divider()
-            VaultKeyHint()
+            Label("Sichern Sie Ihren Tresor, sobald Konten eingerichtet sind: „Tresor sichern …“ unter Einstellungen › Sicherheit. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen.", systemImage: "exclamationmark.shield")
+                .appFont(.callout).foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text("Erst einmal ansehen?").appFont(.caption).foregroundStyle(Theme.secondary)
                 Button("Demo-Daten & Demo-Banken laden (Kennung: demo / PIN: 12345)") { model.loadDemoData() }

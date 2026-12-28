@@ -2034,7 +2034,7 @@ public final class AppModel {
                 defer { key.resetBytes(in: 0..<key.count) }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                if VaultKeyManager.shared.lastUnlockCreatedKey { self.forgetVaultKeyCopy() }
+                if VaultKeyManager.shared.lastUnlockCreatedKey { self.vaultKeyChanged() }
                 // Opening (key derivation, migrations) and the emptiness check run off the
                 // main thread: the lock screen's crab keeps moving meanwhile.
                 let path = Self.vaultURL.path
@@ -2170,8 +2170,8 @@ public final class AppModel {
                     return
                 }
                 if pasted != current {
-                    // First, so that quitting halfway never leaves the new key marked as copied.
-                    self.forgetVaultKeyCopy()
+                    // First, so that quitting halfway never hides the reminder.
+                    self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
@@ -2199,6 +2199,8 @@ public final class AppModel {
     var vaultKeyCopiedUntil: Date?
     /// Counts key changes: a copy that waited for Touch ID meanwhile is dropped.
     @ObservationIgnored var vaultKeyGeneration = 0
+    /// The key generation of the last backup made with accounts in it, see `backupSaved()`.
+    @ObservationIgnored var backupGeneration: Int?
     /// Tests replace both: no Keychain, no real clipboard.
     @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
     @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
@@ -2231,7 +2233,7 @@ public final class AppModel {
                         return (v, try v.accountCount() == 0 && connections.isEmpty)
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
-                    self.forgetVaultKeyCopy() // before the key: quitting in between must not hide the reminder
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
@@ -2268,7 +2270,7 @@ public final class AppModel {
                         return
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
-                    self.forgetVaultKeyCopy() // before the key: quitting in between must not hide the reminder
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
                     keepFile = true
                     self.vaultState = .unlocking

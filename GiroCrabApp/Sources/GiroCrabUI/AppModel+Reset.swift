@@ -32,7 +32,7 @@ extension AppModel {
             if vaultState == .starting { restartAfterReset() }
             return
         }
-        forgetVaultKeyCopy()
+        vaultKeyChanged()
         #if os(macOS)
         prepareViewSets()
         #endif

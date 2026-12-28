@@ -2,8 +2,8 @@ import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// The reminder to back up the vault key (#3032): shown until the key was copied once,
-/// and only a copy that worked counts. No Keychain and no real clipboard in here.
+/// „Tresor-Schlüssel kopieren“ (#3032): only from the own, open vault, also without the
+/// sync. No Keychain and no real clipboard in here.
 @MainActor
 final class VaultKeyCopyReminderTests: XCTestCase {
     private let key = Data(repeating: 7, count: 32).base64EncodedString()
@@ -11,11 +11,6 @@ final class VaultKeyCopyReminderTests: XCTestCase {
     private var clipboard: [String] = []
     /// The export waiting for „Touch ID“ (`startHeldCopy`).
     private var waiting: CheckedContinuation<Void, Never>?
-
-    override func setUp() async throws { AppDefaults.store.removeObject(forKey: AppModel.vaultKeyCopiedKey) }
-    override func tearDown() async throws { AppDefaults.store.removeObject(forKey: AppModel.vaultKeyCopiedKey) }
-
-    private var copied: Bool { AppDefaults.store.bool(forKey: AppModel.vaultKeyCopiedKey) }
 
     /// An own, empty vault in a temporary file, or the demo.
     private func makeModel(_ argument: String = "--fresh-vault") -> AppModel {
@@ -38,30 +33,20 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         return copy
     }
 
-    func testCopyHidesTheHintButKeepsTheButton() async {
+    func testCopyKeepsTheButton() async {
         let model = makeModel()
-        XCTAssertTrue(model.showsVaultKeyHint(copied: copied))
         let error = await model.copyVaultKey()
         XCTAssertNil(error)
         XCTAssertEqual(exports, 1)
         XCTAssertEqual(clipboard, [key])
         XCTAssertNotNil(model.vaultKeyCopiedUntil)
-        XCTAssertFalse(model.showsVaultKeyHint(copied: copied))
-        XCTAssertFalse(makeModel().showsVaultKeyHint(copied: copied), "still known after a restart")
 
         XCTAssertTrue(model.canCopyVaultKey)
         _ = await model.copyVaultKey()
         XCTAssertEqual(clipboard, [key, key])
     }
 
-    /// Only the answer is stored, never the key.
-    func testStoresNothingOfTheKey() async {
-        _ = await makeModel().copyVaultKey()
-        XCTAssertEqual(AppDefaults.store.object(forKey: AppModel.vaultKeyCopiedKey) as? Bool, true)
-        XCTAssertFalse(AppDefaults.store.dictionaryRepresentation().values.contains { "\($0)".contains(key) })
-    }
-
-    func testCancelledOrFailedCopyKeepsTheHint() async {
+    func testCancelledOrFailedCopy() async {
         let model = makeModel()
         model.exportVaultKey = { throw VaultKeyManager.KeyError.cancelled }
         let cancelled = await model.copyVaultKey()
@@ -78,7 +63,6 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertNotNil(refused)
 
         XCTAssertNil(model.vaultKeyCopiedUntil)
-        XCTAssertFalse(copied)
         XCTAssertFalse(model.isCopyingVaultKey)
     }
 
@@ -98,16 +82,13 @@ final class VaultKeyCopyReminderTests: XCTestCase {
 
     func testDemoAndLockedVaultNeverExport() async {
         let demo = makeModel("--demo-seed")
-        XCTAssertFalse(demo.showsVaultKeyHint(copied: false))
         _ = await demo.copyVaultKey()
 
         let locked = makeModel()
         locked.lock()
-        XCTAssertFalse(locked.showsVaultKeyHint(copied: false))
         _ = await locked.copyVaultKey()
 
         XCTAssertEqual(exports, 0)
-        XCTAssertFalse(copied)
     }
 
     /// Privacy mode blocks copying every secret, also when it is switched on during the prompt.
@@ -116,7 +97,6 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         let model = makeModel()
         AppDefaults.store.set(true, forKey: PrivacyMode.enabledKey)
         XCTAssertFalse(model.canCopyVaultKey)
-        XCTAssertTrue(model.showsVaultKeyHint(copied: false))
         _ = await model.copyVaultKey()
         XCTAssertEqual(exports, 0)
 
@@ -158,7 +138,7 @@ final class VaultKeyCopyReminderTests: XCTestCase {
     /// Lock, demo or another key while Touch ID is asked: the key is not copied afterwards.
     func testChangeDuringThePromptDropsTheCopy() async {
         let changes: [(String, (AppModel) -> Void)] = [
-            ("lock", { $0.lock() }), ("demo", { $0.showDemo() }), ("other key", { $0.forgetVaultKeyCopy() }),
+            ("lock", { $0.lock() }), ("demo", { $0.showDemo() }), ("other key", { $0.vaultKeyChanged() }),
         ]
         for (name, change) in changes {
             let model = makeModel()
@@ -168,7 +148,6 @@ final class VaultKeyCopyReminderTests: XCTestCase {
             let error = await copy.value
             XCTAssertNil(error, name)
             XCTAssertTrue(clipboard.isEmpty, name)
-            XCTAssertFalse(copied, name)
         }
     }
 
@@ -189,13 +168,22 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         XCTAssertTrue(clipboard.isEmpty)
     }
 
+    /// The countdown was the earlier key's; copying a key never counts as a backup.
+    func testAnotherKeyEndsTheCountdown() async {
+        let model = makeModel()
+        _ = await model.copyVaultKey()
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
+        XCTAssertNotNil(model.vaultKeyCopiedUntil)
+        model.vaultKeyChanged()
+        XCTAssertNil(model.vaultKeyCopiedUntil)
+    }
+
     func testCancelledTaskDropsTheCopy() async {
         let copy = await startHeldCopy(makeModel())
         copy.cancel()
         waiting?.resume()
         _ = await copy.value
         XCTAssertTrue(clipboard.isEmpty)
-        XCTAssertFalse(copied)
     }
 
     func testOnlyOneCopyAtATime() async {
@@ -207,15 +195,5 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         waiting?.resume()
         _ = await copy.value
         XCTAssertEqual(clipboard, [key])
-    }
-
-    func testLockKeepsTheAnswerAndAnotherKeyClearsIt() async {
-        let model = makeModel()
-        _ = await model.copyVaultKey()
-        model.lock()
-        XCTAssertTrue(copied)
-        model.forgetVaultKeyCopy()
-        XCTAssertFalse(copied)
-        XCTAssertNil(model.vaultKeyCopiedUntil, "the countdown was the earlier key's")
     }
 }

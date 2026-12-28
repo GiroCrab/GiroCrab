@@ -57,12 +57,14 @@ inzwischen kopiert wurde, bleibt erhalten. Im Ruhezustand geschieht das erst bei
 sie zwangsweise beendet, kann sie nicht aufräumen: Der Schlüssel bleibt dann liegen, bis etwas anderes kopiert wird. Auf
 iPhone und iPad gibt GiroCrab dem System das Ablaufdatum mit, dort muss die App dafür nicht laufen.
 
-**Hinweis zur Sicherung:** In der Willkommenskarte und unter Einstellungen › Sicherheit › Tresor erinnert GiroCrab daran, den
-Tresor zu sichern, bis der Schlüssel auf diesem Gerät einmal kopiert wurde. Das Kopieren ist keine Sicherung. Dauerhaft
-sichert **Tresor sichern …**: Diese Datei öffnet mit ihrem Passwort auch dann, wenn der Schlüssel fehlt oder gewechselt hat.
-Bekommt dieses Gerät einen neuen Schlüssel, erscheint der Hinweis wieder. Ändert dagegen ein anderes Gerät den Schlüssel
-über den iCloud-Schlüsselbund, bemerkt dieses Gerät das nicht: Der Hinweis bleibt weg, und solange der Tresor hier noch mit
-dem alten Schlüssel offen ist, passt eine Kopie nicht zu ihm.
+**Hinweis zur Sicherung:** Unter Einstellungen › Sicherheit › Sicherung erinnert GiroCrab daran, den Tresor zu sichern, bis
+auf diesem Gerät einmal eine Sicherung mit Konten gespeichert wurde. Den Schlüssel zu kopieren genügt nicht: Die Kopie liegt
+nur kurz in der Zwischenablage. **Tresor sichern …** schreibt eine Datei, die mit ihrem Passwort auch dann öffnet, wenn der
+Schlüssel fehlt oder gewechselt hat. Bekommt dieses Gerät einen neuen Schlüssel, erscheint der Hinweis wieder. Ob die Datei
+noch vorhanden oder aktuell ist, weiß GiroCrab nicht.
+
+Ändert ein anderes Gerät den Schlüssel über den iCloud-Schlüsselbund, bemerkt dieses Gerät das nicht. Solange der Tresor hier
+noch mit dem alten Schlüssel offen ist, passt ein kopierter Schlüssel nicht zu ihm. Eine Sicherung ist davon nicht betroffen.
 
 **Altlast aus v0.4.0:** Damals lag der Schlüssel als Datei `tresor.key` im iCloud-Ordner. GiroCrab löscht sie beim
 nächsten Abgleich. In iCloud-Versionen oder im Papierkorb kann sie noch liegen; einen Schlüsselwechsel gibt es bisher nicht.

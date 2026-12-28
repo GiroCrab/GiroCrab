@@ -1,14 +1,8 @@
 import Foundation
 import os
 
-/// „Tresor-Schlüssel kopieren“ and the reminder to do so (#3032).
+/// „Tresor-Schlüssel kopieren“ (#3032).
 extension AppModel {
-    /// Remembers only that the current key was copied once on this device: never the key,
-    /// a hash of it or whose it is. The developer vault has a key (and an answer) of its own.
-    nonisolated static var vaultKeyCopiedKey: String {
-        VaultKeyManager.keychainBypassed ? "girocrab.vaultKeyCopied.dev" : "girocrab.vaultKeyCopied"
-    }
-
     /// Only the own, open vault: in the demo the export would hand out the real key.
     /// Never in privacy mode (`--privacy` / `--redact` included), like every other secret.
     var canCopyVaultKey: Bool {
@@ -16,12 +10,9 @@ extension AppModel {
         return !isDemo && !SecretClipboard.actionsBlocked(privacyEnabled: privacy, isUnlocked: isUnlocked)
     }
 
-    /// The reminder goes with the first copy; the copy button in Settings stays.
-    func showsVaultKeyHint(copied: Bool) -> Bool { isUnlocked && !isDemo && !copied }
-
     /// Exports the key (asks for Touch ID / Face ID) and puts it on the clipboard.
     /// Returns the error to show; nil when it worked, was cancelled or the vault was
-    /// locked or changed meanwhile. Only a copy that worked is remembered.
+    /// locked or changed meanwhile.
     func copyVaultKey() async -> String? {
         guard canCopyVaultKey, !isCopyingVaultKey else { return nil }
         isCopyingVaultKey = true
@@ -45,7 +36,6 @@ extension AppModel {
                 return String(localized: "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal.")
             }
             vaultKeyCopiedUntil = Date().addingTimeInterval(VaultKeyManager.keyClipboardLifetime)
-            AppDefaults.store.set(true, forKey: Self.vaultKeyCopiedKey)
             return nil
         } catch VaultKeyManager.KeyError.cancelled {
             return nil
@@ -54,10 +44,10 @@ extension AppModel {
         }
     }
 
-    /// This device has another key now (created, taken over, reset): remind again.
-    func forgetVaultKeyCopy() {
+    /// This device has another key now (created, taken over, reset): remind again to back up.
+    func vaultKeyChanged() {
         vaultKeyGeneration += 1
         vaultKeyCopiedUntil = nil
-        AppDefaults.store.removeObject(forKey: Self.vaultKeyCopiedKey)
+        AppDefaults.store.removeObject(forKey: Self.vaultBackedUpKey)
     }
 }

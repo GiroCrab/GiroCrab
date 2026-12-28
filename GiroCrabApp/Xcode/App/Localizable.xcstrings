@@ -38411,13 +38411,24 @@
         }
       }
     },
-    "Sichern Sie Ihren Tresor. Geht der Schlüssel verloren, lässt sich der Tresor ohne passenden Schlüssel oder eine geeignete verschlüsselte Sicherung nicht öffnen. Auf diesem Gerät liegt die Kopie nur 60 Sekunden in der Zwischenablage. Dauerhaft sichern Sie mit „Tresor sichern …“ unter Einstellungen › Sicherheit." : {
+    "Sichern Sie Ihren Tresor, sobald Konten eingerichtet sind: „Tresor sichern …“ unter Einstellungen › Sicherheit. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Back up your vault. If the key is lost, the vault cannot be opened without the matching key or a suitable encrypted backup. On this device, the copy stays on the clipboard for only 60 seconds. For a lasting backup, use “Back Up Vault…” under Settings › Security."
+            "value" : "Back up your vault once accounts are set up: “Back Up Vault…” under Settings › Security. If this device’s key is lost, the vault cannot be opened without a backup or the matching key."
+          }
+        }
+      }
+    },
+    "Sichern Sie Ihren Tresor. Geht der Schlüssel dieses Geräts verloren, lässt sich der Tresor ohne Sicherung oder passenden Schlüssel nicht öffnen. Den Schlüssel zu kopieren ist keine Sicherung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back up your vault. If this device’s key is lost, the vault cannot be opened without a backup or the matching key. Copying the key is not a backup."
           }
         }
       }
