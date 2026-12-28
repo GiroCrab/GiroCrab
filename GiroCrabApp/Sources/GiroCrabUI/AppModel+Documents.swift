@@ -106,6 +106,15 @@ extension AppModel {
         runCore { try vault.setComdirectPostbox(connectionId: connectionID, enabled: on) }
     }
 
+    func c24AllAccounts(_ connectionID: Int64) -> Bool {
+        (try? vault?.c24AllAccounts(connectionId: connectionID)) ?? false
+    }
+
+    func setC24AllAccounts(_ connectionID: Int64, _ all: Bool) {
+        guard let vault else { return }
+        runCore { try vault.setC24AllAccounts(connectionId: connectionID, all: all) }
+    }
+
     /// "Postbox jetzt abrufen": syncs the login with the Postbox, however recent the last fetch.
     func fetchComdirectPostbox(_ connection: BankConnection) {
         guard syncingConnectionID == nil else { return }

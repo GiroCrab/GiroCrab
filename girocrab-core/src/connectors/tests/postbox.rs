@@ -80,6 +80,19 @@ fn postbox_needs_comdirect_fints_and_api_credentials() {
 }
 
 #[test]
+fn switching_the_c24_account_selection_fetches_everything_again() {
+    let (_dir, v) = vault("girocrab-c24-selection");
+    let c = connection(&v, "c24");
+    for all in [true, false] {
+        v.set_setting(postbox_last_key(c), "2026-11-01".into())
+            .unwrap();
+        v.set_c24_all_accounts(c, all).unwrap();
+        assert_eq!(v.c24_all_accounts(c).unwrap(), all);
+        assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    }
+}
+
+#[test]
 fn postbox_and_statements_are_refused_while_document_retrieval_is_off() {
     let (_dir, v) = vault("girocrab-postbox-docs-off");
     let c = connection(&v, "fints:20041155");

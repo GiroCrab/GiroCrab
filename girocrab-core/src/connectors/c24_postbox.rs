@@ -39,6 +39,9 @@ enum Login {
 
 pub(crate) struct C24Postbox {
     known: HashSet<String>,
+    all_accounts: bool,
+    /// IBANs and numbers of the connection's active accounts.
+    linked: HashSet<String>,
     login: Login,
     /// `source_url` -> (IBAN, account or pocket number) of the listed statements.
     owners: HashMap<String, (String, String)>,
@@ -46,9 +49,11 @@ pub(crate) struct C24Postbox {
 }
 
 impl C24Postbox {
-    pub(crate) fn new(known: HashSet<String>) -> Self {
+    pub(crate) fn new(known: HashSet<String>, all_accounts: bool) -> Self {
         Self {
             known,
+            all_accounts,
+            linked: HashSet::new(),
             login: Login::Idle,
             owners: HashMap::new(),
             incomplete: false,
@@ -135,6 +140,50 @@ fn text(v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         _ => String::new(),
     }
+}
+
+fn compact(s: &str) -> String {
+    s.replace(' ', "").to_uppercase()
+}
+
+fn is_linked(item: &Value, number: &str, linked: &HashSet<String>) -> bool {
+    [text(&item["iban"]), text(&item[number])]
+        .iter()
+        .any(|v| !v.is_empty() && linked.contains(&compact(v)))
+}
+
+fn is_joint(item: &Value) -> bool {
+    item["accountplan_key"] == "jointaccount" || item["product_type"] == "joint_pocket"
+}
+
+/// The linked accounts and their pockets. C24 names no parent account for a
+/// pocket: joint pockets go with a joint account, own ones with any other.
+fn selected<'a>(
+    accounts: &'a [Value],
+    pockets: &'a [Value],
+    linked: &HashSet<String>,
+) -> (Vec<&'a Value>, Vec<&'a Value>) {
+    let chosen: Vec<&Value> = accounts
+        .iter()
+        .filter(|a| is_linked(a, "account_number", linked))
+        .collect();
+    let joint = chosen.iter().any(|a| is_joint(a));
+    let single = chosen.iter().any(|a| !is_joint(a));
+    let pockets = pockets
+        .iter()
+        .filter(|p| {
+            let parent = accounts
+                .iter()
+                .find(|a| !text(&a["iban"]).is_empty() && a["iban"] == p["iban"]);
+            match parent {
+                _ if is_linked(p, "pocket_number", linked) => true,
+                Some(a) => is_linked(a, "account_number", linked),
+                None if is_joint(p) => joint,
+                None => single && p["shared"]["me"]["role"] != "participant",
+            }
+        })
+        .collect();
+    (chosen, pockets)
 }
 
 /// `MM/yyyy` -> last day of that month as `YYYY-MM-DD`.
@@ -308,12 +357,23 @@ impl PostboxSource for C24Postbox {
     async fn list(&mut self, since: &str) -> Option<Vec<Value>> {
         let accounts = self.get("/user/me/accounts/internal/").await.ok()?;
         let pockets = self.get("/v3/pockets/").await.ok()?;
+        let accounts = accounts["accounts"].as_array()?;
+        let pockets = pockets["pockets"].as_array()?;
+        let (accounts, pockets) = if self.all_accounts {
+            (accounts.iter().collect(), pockets.iter().collect())
+        } else {
+            let chosen = selected(accounts, pockets, &self.linked);
+            if chosen.0.is_empty() && chosen.1.is_empty() {
+                return None;
+            }
+            chosen
+        };
         let mut out = Vec::new();
         for (list, key, kind) in [
-            (&accounts["accounts"], "account_number", "account"),
-            (&pockets["pockets"], "pocket_number", "pocket"),
+            (accounts, "account_number", "account"),
+            (pockets, "pocket_number", "pocket"),
         ] {
-            for item in list.as_array()? {
+            for item in list {
                 let number = text(&item[key]);
                 if number.is_empty() || !number.chars().all(|c| c.is_ascii_alphanumeric()) {
                     self.incomplete = true;
@@ -378,6 +438,14 @@ impl PostboxSource for C24Postbox {
         self.incomplete
     }
 
+    fn set_accounts(&mut self, accounts: &[&RemoteAccount]) {
+        self.linked = accounts
+            .iter()
+            .flat_map(|a| [compact(&a.iban), compact(&a.account_number)])
+            .filter(|v| !v.is_empty())
+            .collect();
+    }
+
     async fn finish(&mut self, _ctx: &ConnectContext) {
         if matches!(self.login, Login::Ready { .. }) {
             let _ = self
@@ -397,7 +465,6 @@ impl PostboxSource for C24Postbox {
         accounts: &[&'a RemoteAccount],
     ) -> Option<&'a RemoteAccount> {
         let (iban, number) = self.owners.get(&doc.source_url)?;
-        let compact = |s: &str| s.replace(' ', "").to_uppercase();
         accounts.iter().copied().find(|a| {
             (!iban.is_empty() && compact(&a.iban) == compact(iban))
                 || compact(&a.account_number) == compact(number)
@@ -408,6 +475,39 @@ impl PostboxSource for C24Postbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_linked_pocket_counts_without_its_account() {
+        let accounts = [json!({"account_number": "1", "iban": "DE01"})];
+        let pockets = [json!({"pocket_number": "11", "iban": "DE01"})];
+        let linked = HashSet::from(["11".to_string()]);
+        let (a, p) = selected(&accounts, &pockets, &linked);
+        assert!(a.is_empty());
+        assert_eq!(p.len(), 1);
+    }
+
+    #[test]
+    fn only_linked_accounts_and_their_pockets() {
+        let accounts = [
+            json!({"account_number": "1", "iban": "DE01"}),
+            json!({"account_number": "2", "iban": "DE02", "accountplan_key": "jointaccount"}),
+        ];
+        let pockets = [
+            json!({"pocket_number": "11", "shared": {"me": {"role": "owner"}}}),
+            json!({"pocket_number": "21", "product_type": "joint_pocket"}),
+            json!({"pocket_number": "31", "shared": {"me": {"role": "participant"}}}),
+        ];
+        let numbers = |linked: &str| {
+            let (a, p) = selected(&accounts, &pockets, &HashSet::from([linked.to_string()]));
+            a.iter()
+                .map(|v| text(&v["account_number"]))
+                .chain(p.iter().map(|v| text(&v["pocket_number"])))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(numbers("DE01"), ["1", "11"]);
+        assert_eq!(numbers("DE02"), ["2", "21"]);
+        assert!(numbers("DE99").is_empty());
+    }
 
     #[test]
     fn month_end_is_the_last_day() {

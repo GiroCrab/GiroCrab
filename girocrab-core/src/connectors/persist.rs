@@ -3321,6 +3321,10 @@ pub(crate) fn postbox_last_key(connection_id: i64) -> String {
 }
 
 /// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
+fn c24_all_key(connection_id: i64) -> String {
+    format!("c24.all_accounts.{connection_id}")
+}
+
 fn postbox_failed_key(connection_id: i64) -> String {
     format!("comdirect.postbox.failed.{connection_id}")
 }
@@ -3491,6 +3495,26 @@ impl Vault {
             [postbox_key(connection_id)],
         )?;
         Ok(())
+    }
+
+    /// C24: statements of every account at the bank, not only the connection's.
+    pub fn set_c24_all_accounts(&self, connection_id: i64, all: bool) -> Result<(), CoreError> {
+        let db = self.db()?;
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![c24_all_key(connection_id), if all { "1" } else { "0" }],
+        )?;
+        db.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [postbox_last_key(connection_id)],
+        )?;
+        Ok(())
+    }
+
+    pub fn c24_all_accounts(&self, connection_id: i64) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        Ok(Vault::setting_inner(&db, &c24_all_key(connection_id))?.as_deref() == Some("1"))
     }
 
     /// Is the PostBox fetch through comdirect's REST API on for this login?
@@ -4031,9 +4055,10 @@ impl Vault {
             && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
         {
             let known = self.c24_known_documents()?;
+            let all = self.c24_all_accounts(connection_id)?;
             connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
                 connector,
-                Box::new(super::c24_postbox::C24Postbox::new(known)),
+                Box::new(super::c24_postbox::C24Postbox::new(known, all)),
                 since,
             ));
         } else if !demo

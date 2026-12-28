@@ -330,6 +330,7 @@ struct ConnectionEditSheet: View {
     @State private var confirmSwitch = false
     /// comdirect via FinTS: Postbox through the bank's API as well (#838).
     @State private var postbox = false
+    @State private var c24All = false
     /// comdirect logins can switch between FinTS and comdirect's own API.
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     private var isConsorsbankFinTS: Bool {
@@ -658,6 +659,13 @@ struct ConnectionEditSheet: View {
                                 .appFont(.caption).foregroundStyle(Theme.secondary)
                         }
                         if postbox {
+                            Toggle("Auch andere C24-Konten abrufen", isOn: Binding(
+                                get: { c24All },
+                                set: { on in
+                                    model.setC24AllAccounts(connection.id, on)
+                                    c24All = model.c24AllAccounts(connection.id)
+                                }))
+                                .disabled(documentsBlocked)
                             Button {
                                 guard save() else { return }
                                 // a changed account selection first, as for the normal fetch
@@ -676,7 +684,7 @@ struct ConnectionEditSheet: View {
                                 .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
                         }
                     } footer: {
-                        Text("Kontoauszüge aus dem C24 Web-Banking, höchstens einmal pro Woche beim Abruf. Sie scannen dafür einen QR-Code mit der C24-App und geben Ihre Web-PIN ein. Die PIN wird nicht gespeichert. Die Schnittstelle ist inoffiziell.")
+                        Text("Kontoauszüge aus dem C24 Web-Banking für die hier aktiven Konten und ihre Pockets, höchstens einmal pro Woche beim Abruf. Sie scannen dafür einen QR-Code mit der C24-App und geben Ihre Web-PIN ein. Die PIN wird nicht gespeichert. Die Schnittstelle ist inoffiziell.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .leadingFooter()
                     }
@@ -1112,6 +1120,7 @@ struct ConnectionEditSheet: View {
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
         if isC24 || ((isComdirect || isConsorsbankFinTS || isIngFinTS) && connection.connector == .finTsGeneric) { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isC24 { c24All = model.c24AllAccounts(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
