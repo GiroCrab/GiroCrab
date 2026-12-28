@@ -1166,12 +1166,13 @@ impl Vault {
         ids: &[i64],
         checked: bool,
     ) -> Result<(), CoreError> {
-        let now = crate::dates::now_ms();
         for chunk in ids.chunks(500) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let sql =
-                format!("UPDATE transactions SET checked = ?1, checked_ms = ?2 WHERE id IN ({ph})");
-            let mut owned: Vec<Box<dyn ToSql>> = vec![Box::new(checked as i64), Box::new(now)];
+            let sql = format!(
+                "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms)
+                 WHERE id IN ({ph})"
+            );
+            let mut owned: Vec<Box<dyn ToSql>> = vec![Box::new(checked as i64)];
             owned.extend(chunk.iter().map(|id| Box::new(*id) as Box<dyn ToSql>));
             tx.execute(&sql, params_from_iter(owned.iter().map(|b| b.as_ref())))?;
         }
@@ -2809,8 +2810,8 @@ impl Vault {
         checked: bool,
     ) -> Result<(), CoreError> {
         self.db()?.execute(
-            "UPDATE transactions SET checked = ?1, checked_ms = ?3 WHERE id = ?2",
-            params![checked as i64, transaction_id, crate::dates::now_ms()],
+            "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms) WHERE id = ?2",
+            params![checked as i64, transaction_id],
         )?;
         Ok(())
     }
@@ -2846,8 +2847,8 @@ impl Vault {
         note: String,
     ) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE transactions SET note = ?1, note_ms = ?3 WHERE id = ?2",
-            params![note.trim(), transaction_id, crate::dates::now_ms()],
+            "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
+            params![note.trim(), transaction_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {

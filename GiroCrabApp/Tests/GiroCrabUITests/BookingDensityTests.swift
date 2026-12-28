@@ -47,6 +47,32 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(fallback.wrappedValue, .standard)
     }
 
+    /// #3062: only the iPhone is tighter, and only with the default density.
+    func testOnlyThePhoneTightensTheStandardList() {
+        XCTAssertEqual(BookingDensity.standard.verticalPadding(phone: true), 2)
+        XCTAssertEqual(BookingDensity.standard.verticalPadding(phone: false), 4)
+        for density in [BookingDensity.compact, .spacious] {
+            XCTAssertEqual(density.verticalPadding(phone: true), density.verticalPadding(phone: false))
+        }
+        XCTAssertEqual(ViewLayout.dayHeaderPadding(.standard, phone: true), 3)
+        XCTAssertEqual(ViewLayout.dayHeaderPadding(.standard, phone: false), 6)
+        XCTAssertEqual(ViewLayout.dayHeaderPadding(.compact, phone: false), 3)
+    }
+
+    /// The short day header drops the weekday and abbreviates the month, in the device's locale.
+    func testShortDayHeaderDropsTheWeekday() throws {
+        let day = "2020-09-16"
+        let date = try XCTUnwrap(DateText.date(day))
+        let template = DateFormatter()
+        template.locale = .autoupdatingCurrent
+        template.setLocalizedDateFormatFromTemplate("dMMMyyyy")
+        XCTAssertEqual(DateText.dayHeader(day, short: true), template.string(from: date))
+        template.setLocalizedDateFormatFromTemplate("EEEE")
+        let weekday = template.string(from: date)
+        XCTAssertTrue(DateText.dayHeader(day).contains(weekday))
+        XCTAssertFalse(DateText.dayHeader(day, short: true).contains(weekday))
+    }
+
     func testPurposeOmitsEmptyTextAndDuplicateTitle() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var booking = try XCTUnwrap(model.bookings.first)
@@ -265,9 +291,7 @@ final class BookingDensityTests: XCTestCase {
     }
 
     func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
-        let domain = testDefaultsSuite("CompactBookingBalance")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = InMemoryDefaults() // a suite on disk lost writes on CI runners
         defaults.set(BookingDensity.compact.rawValue, forKey: BookingDensity.defaultsKey)
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
@@ -418,9 +442,7 @@ final class BookingDensityTests: XCTestCase {
     /// Exercises real SwiftUI layout with narrow widths, long text and large type.
     /// Optional local QA images contain only the fictional fixture below.
     func testNarrowRowsGrowForDetailsAndLargeText() throws {
-        let domain = testDefaultsSuite("BookingDensityRendering")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = InMemoryDefaults() // a suite on disk lost writes on CI runners
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
         model.selectedBookingID = nil
@@ -486,6 +508,24 @@ final class BookingDensityTests: XCTestCase {
         }
         XCTAssertLessThan(try XCTUnwrap(expandedHeights[1000]), try XCTUnwrap(expandedHeights[360]),
                           "Wide details use fewer lines while preserving all fields")
+    }
+
+    /// „Mehr Abstand zwischen den Zeilen“ adds space above and below and moves nothing else.
+    func testRoomyRowsOnlyAddSpaceAboveAndBelow() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        model.selectedBookingID = nil
+        for density in BookingDensity.allCases {
+            for size in [AppTextSize.standard, .larger] {
+                func height(_ roomy: Bool) throws -> CGFloat {
+                    let row = NSHostingView(rootView: BookingRow(booking: booking)
+                        .environment(model).environment(\.bookingDensity, density).environment(\.roomyBookingRows, roomy)
+                        .appTextSize(size).frame(width: 900))
+                    return row.fittingSize.height
+                }
+                XCTAssertEqual(try height(true) - height(false), 8 * size.scale, accuracy: 1, "\(density) \(size)")
+            }
+        }
     }
     #endif
 }

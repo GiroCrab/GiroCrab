@@ -148,7 +148,7 @@ struct AccountsSectionHeader: View {
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
             .sidebarOptionsMenu(model)
-            if model.showsInSidebar(.accountTools), open || model.isSidebarAccountSearching {
+            if model.showsAccountSearch(open: open) {
                 PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")

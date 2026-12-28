@@ -102,7 +102,8 @@ einem Absturz liegen, erkennt der nächste Start sie über `girocrab.sock.lock` 
 ```
 
 Fehler: `{"v":1,"error":{"code":"…","message":"…"}}` mit `disabled`, `unauthorized`, `locked`,
-`unsupported_version`, `unknown_method`, `invalid_params`, `not_shared`, `read_only` (Änderungen sind
+`unsupported_version`, `unknown_method`, `invalid_params`, `not_shared`, `conflict` (die Änderung beruht
+auf einem veralteten Stand, nichts wurde geändert), `read_only` (Änderungen sind
 nicht erlaubt), `busy` (zu viele Verbindungen, später erneut versuchen), `internal`. Ohne gültigen Schlüssel verrät keine Antwort etwas über die
 Freigabe oder die Daten: Anfragen mit gültigem Format erhalten `unauthorized`, auch wenn die Freigabe
 ausgeschaltet ist. Fehlerhafte oder zu große Anfragen, eine fremde Version, `busy` und `locked` werden vor der
@@ -120,7 +121,7 @@ Schlüsselprüfung beantwortet.
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
-| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`, `tags`; `[]` hebt die Aufteilung auf), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
+| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`, `tags`; `[]` hebt die Aufteilung auf), `expected_split_state` (Pflicht bei einer aufgeteilten Buchung), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
@@ -144,7 +145,9 @@ mit `uuid`, `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow
 optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelassen), so wie
 `summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
 Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
-ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
+ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`. Dazu nennt eine
+aufgeteilte Buchung `split_state`, den Stand ihrer Aufteilung. Der Wert ist nur zum Zurückschicken an
+`set_splits` gedacht und gilt bis zum nächsten Start der App.
 
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
@@ -188,6 +191,10 @@ App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
   `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
   Kategorien oder UUIDs sowie vorgemerkte oder einem Darlehen zugeordnete Buchungen ergeben
   `invalid_params`. Antwort ist die geänderte Buchung im Format von `transactions`.
+  Ist die Buchung schon aufgeteilt, muss `expected_split_state` dem `split_state` entsprechen, mit dem sie
+  gelesen wurde. Fehlt der Wert, ist er `null` oder haben sich Teile, Notizen, Tags oder Verknüpfungen seitdem geändert,
+  antwortet `set_splits` mit `conflict` und ändert nichts. Dann die Buchung neu lesen und die Änderung
+  auf dieser Grundlage wiederholen (#4049).
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
 

@@ -113,7 +113,7 @@ struct MerchantRecognitionSettings: View {
             .font(nil) // a list ignores a row's font that equals its own: `CardColumn` sets the scaled one
             // a merchant's height (measured at the three text sizes): the list takes it for rows not built yet, so
             // its scroll bar is right from the start. No row may be lower (`merchantRows`).
-            .environment(\.defaultMinListRowHeight, textScale == 1 ? 65 : textScale < 1.3 ? 72 : 75)
+            .environment(\.defaultMinListRowHeight, textScale == 1 ? 67 : textScale < 1.3 ? 74 : 77)
             .disabled(!enabled)
     }
 
