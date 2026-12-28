@@ -53,7 +53,7 @@ mod views_ui;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -1297,6 +1297,24 @@ struct DialogBridge {
     replies: Arc<Mutex<Receiver<Option<String>>>>,
     /// The manual sync's stop signal; `None` for payments and imports.
     stop: Option<stop::Stop>,
+    /// The last prompt shown is a sync's, shared by all bridges (`cancel_prompt`).
+    sync_prompt: Arc<AtomicBool>,
+}
+
+/// "Abbrechen" on the PIN/TAN window, on the UI thread: it never waits for the answer queue,
+/// which the waiting prompt holds. A sync's prompt ends by its stop signal and no answer is
+/// queued, so none can reach the next connection. Payments and imports have no stop signal and
+/// get the answer. `true` = syncs were stopped.
+fn cancel_prompt(
+    sync_prompt: &AtomicBool,
+    runs: &Mutex<stop::Runs>,
+    replies: &Sender<Option<String>>,
+) -> bool {
+    if sync_prompt.load(Ordering::SeqCst) && runs.lock().unwrap().cancel() {
+        return true;
+    }
+    let _ = replies.send(None);
+    false
 }
 
 impl DialogBridge {
@@ -1350,11 +1368,18 @@ impl DialogBridge {
         }
     }
 
+    /// Before a prompt is shown: whose "Abbrechen" it is.
+    fn mark_prompt(&self) {
+        self.sync_prompt
+            .store(self.stop.is_some(), Ordering::SeqCst);
+    }
+
     /// Takes the dialog, shows the prompt and waits for the user; `None` = cancelled.
     fn prompt(&self, show: impl FnOnce()) -> Option<String> {
         let replies = self.turn()?;
         // a click left over from before does not answer this prompt
         while replies.try_recv().is_ok() {}
+        self.mark_prompt();
         show();
         let reply = self.wait_reply(&replies, None).ok().flatten();
         reply.filter(|_| !self.stopped())
@@ -1498,6 +1523,7 @@ impl sync_flow::Ui for DialogBridge {
         let Some(replies) = self.turn() else {
             return false;
         };
+        self.mark_prompt();
         self.show(mode, title, challenge_text(c), None);
         // #949: the order's push approval shows the comparison as well; login push stays without
         if let Some(cmp) = tan_comparison_ui::current() {
@@ -2915,6 +2941,7 @@ fn main() -> Result<(), slint::PlatformError> {
         win: win.as_weak(),
         replies: Arc::new(Mutex::new(reply_rx)),
         stop: None,
+        sync_prompt: Arc::default(),
     });
     // Stop signals of the running manual syncs, for "Abbrechen" and the lock (#3992).
     let running_sync: Arc<Mutex<stop::Runs>> = Arc::default();
@@ -2924,14 +2951,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = tx.send(Some(text.to_string()));
         });
         let (weak, running_sync, tx) = (win.as_weak(), running_sync.clone(), reply_tx.clone());
-        let replies = bridge.replies.clone();
+        let sync_prompt = bridge.sync_prompt.clone();
         win.on_tan_cancel(move || {
-            // Answer and stop as one step (no worker can take from the queue meanwhile): else
-            // a run could move on, and this answer would cancel its next connection.
-            let _queue = replies.lock().unwrap();
-            let _ = tx.send(None);
-            // a running bank step ends at once; payments have no stop signal
-            if running_sync.lock().unwrap().cancel()
+            // a running bank step ends at once
+            if cancel_prompt(&sync_prompt, &running_sync, &tx)
                 && let Some(win) = weak.upgrade()
             {
                 close_tan_dialog(&win);
@@ -3391,6 +3414,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 win: bridge.win.clone(),
                 replies: bridge.replies.clone(),
                 stop: Some(stop.clone()),
+                sync_prompt: bridge.sync_prompt.clone(),
             };
             let running_sync = running_sync.clone();
             win.set_busy(true);
@@ -4367,6 +4391,7 @@ mod tests {
             win: Default::default(),
             replies: Arc::new(Mutex::new(rx)),
             stop,
+            sync_prompt: Arc::default(),
         };
         (tx, bridge)
     }
@@ -4410,6 +4435,7 @@ mod tests {
         let second = DialogBridge {
             win: Default::default(),
             replies: first.replies.clone(),
+            sync_prompt: first.sync_prompt.clone(),
             stop: Some(runs.add()),
         };
         let waiting: Vec<_> = [first, second]
@@ -4429,6 +4455,7 @@ mod tests {
         let second = DialogBridge {
             win: Default::default(),
             replies: first.replies.clone(),
+            sync_prompt: first.sync_prompt.clone(),
             stop: Some(stop::Stop::default()),
         };
         let pin = |b: DialogBridge| std::thread::spawn(move || b.ask_secret("Testbank"));
@@ -4442,6 +4469,48 @@ mod tests {
         wait();
         tx.send(Some("222".into())).unwrap();
         assert_eq!(second.join().unwrap().unwrap().as_str(), "222");
+    }
+
+    /// #3992: "Abbrechen" (`on_tan_cancel`) and the lock end a waiting prompt without the UI
+    /// thread waiting for it, and leave no answer for the next connection.
+    #[test]
+    fn cancelling_an_open_prompt_returns_at_once() {
+        use sync_flow::Ui;
+        for lock in [false, true] {
+            let runs = Arc::new(Mutex::new(stop::Runs::default()));
+            let (tx, sync) = bridge(Some(runs.lock().unwrap().add()));
+            let (replies, sync_prompt) = (sync.replies.clone(), sync.sync_prompt.clone());
+            let waiting = std::thread::spawn(move || sync.ask_secret("Testbank").is_none());
+            std::thread::sleep(Duration::from_millis(200));
+            // the UI thread; a blocked one fails the test instead of hanging it
+            let (done, clicked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if lock {
+                    runs.lock().unwrap().lock();
+                } else {
+                    assert!(cancel_prompt(&sync_prompt, &runs, &tx));
+                }
+                done.send(()).unwrap();
+            });
+            clicked.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(waiting.join().unwrap());
+            assert!(replies.lock().unwrap().try_recv().is_err());
+        }
+    }
+
+    /// #3992: a payment's "Abbrechen" answers the payment and leaves a waiting sync alone.
+    #[test]
+    fn cancelling_a_payment_prompt_does_not_stop_a_sync() {
+        use sync_flow::Ui;
+        let runs = Mutex::new(stop::Runs::default());
+        let run = runs.lock().unwrap().add();
+        let (tx, payment) = bridge(None);
+        let sync_prompt = payment.sync_prompt.clone();
+        let waiting = std::thread::spawn(move || payment.ask_secret("Testbank").is_none());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!cancel_prompt(&sync_prompt, &runs, &tx));
+        assert!(waiting.join().unwrap());
+        assert!(!run.stopped());
     }
 
     /// #3992: once locked, no connection of the run starts and nothing is logged.
