@@ -190,6 +190,60 @@ fn an_own_category_or_rule_needs_a_confirmation() {
     assert!(p.rules > 0);
 }
 
+/// The financial role of a starter category is the user's choice, too.
+#[test]
+fn a_changed_role_of_a_starter_category_needs_a_confirmation() {
+    let v = fresh("own-role");
+    run(
+        &v,
+        "UPDATE categories SET role = 'transfer', role_ms = 5
+          WHERE id = (SELECT min(id) FROM categories)",
+    );
+    assert!(v.restore_preview().unwrap().categories > 0);
+}
+
+/// The apps keep subscriptions entered by hand and contract details in a setting.
+#[test]
+fn subscriptions_need_a_confirmation() {
+    let file = backup();
+    for (key, value) in [
+        (
+            "subscriptions.v2",
+            r#"{"entries":{},"manual":[{"id":"1","name":"Zeitung"}]}"#,
+        ),
+        ("subscriptions.v1", r#"{"serie":"Notiz"}"#),
+    ] {
+        let v = fresh(key);
+        v.set_setting(key.into(), value.into()).unwrap();
+        assert!(v.restore_preview().unwrap().other, "{key}");
+        assert!(restore(&v, &file, "").is_err(), "{key}: not confirmed");
+        assert_eq!(v.get_setting(key.into()).unwrap().as_deref(), Some(value));
+    }
+    let v = fresh("no-subscriptions");
+    v.set_setting(
+        "subscriptions.v2".into(),
+        r#"{"entries":{},"manual":[]}"#.into(),
+    )
+    .unwrap();
+    assert!(!v.restore_preview().unwrap().needs_confirmation);
+}
+
+/// A removed price or symbol leaves a marker, also under the other key of a coin.
+#[test]
+fn removed_prices_and_symbols_need_no_confirmation() {
+    let v = fresh("removed");
+    run(
+        &v,
+        "INSERT INTO security_symbols(isin, symbol, exchange, currency, source, changed_ms)
+         VALUES ('IE00B4L5Y983', '', '', '', 'manual', 5);
+         INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
+         VALUES ('IE00B4L5Y983', '2026-01-02', 0, 'EUR', 'csv', '2026-01-02', 5)",
+    );
+    assert!(!v.restore_preview().unwrap().needs_confirmation);
+    run(&v, "UPDATE security_prices SET price_micros = 9");
+    assert!(v.restore_preview().unwrap().other);
+}
+
 #[test]
 fn an_outdated_confirmation_replaces_nothing() {
     let file = backup();
@@ -243,7 +297,7 @@ fn a_wrong_password_loses_nothing_after_a_confirmation() {
 /// A new table that stands on its own must be counted or named here as not the user's.
 #[test]
 fn every_table_without_a_parent_is_classified() {
-    const COUNTED: [&str; 2] = ["settings", "tags"];
+    const COUNTED: [&str; 1] = ["tags"];
     const NOT_COUNTED: [&str; 7] = [
         "asset_price_fetch",
         "crypto_prices",
