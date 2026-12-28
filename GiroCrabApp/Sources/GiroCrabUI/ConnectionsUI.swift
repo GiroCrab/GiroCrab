@@ -77,6 +77,7 @@ struct PinSheet: View {
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         saveLoginIfChanged()
                         guard model.requestBrowserLogin(currentConnection) else { return }
                         model.pendingLogin = nil
@@ -94,6 +95,7 @@ struct PinSheet: View {
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         saveLoginIfChanged()
                         guard model.requestBrowserLogin(currentConnection) else { return }
                         model.pendingLogin = nil
@@ -493,7 +495,7 @@ struct ConnectionEditSheet: View {
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
-                            guard save() else { return }
+                            guard model.canRequestBrowserLogin(connection), save() else { return }
                             guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
                             dismiss()
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
@@ -544,7 +546,7 @@ struct ConnectionEditSheet: View {
                 if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
                     Section {
                         Button {
-                            guard save() else { return }
+                            guard model.canRequestBrowserLogin(connection), save() else { return }
                             guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
                             dismiss()
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
@@ -765,7 +767,7 @@ struct ConnectionEditSheet: View {
                     }
                     if isTR {
                         Button {
-                            guard save() else { return }
+                            guard model.canRequestBrowserLogin(connection), save() else { return }
                             guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
                             dismiss()
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }

@@ -439,10 +439,11 @@ enum DABPost {
         if let archive = try? PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any],
            let main = archive["WebMainResource"] as? [String: Any],
            let data = main["WebResourceData"] as? Data { html = data }
+        let tablePattern = #"<table\b[^>]*\bid\s*=\s*["']tableInhalt["'][^>]*>"#
         guard let source = String(data: html, encoding: .utf8),
-              let first = source.range(of: #"<table\b[^>]*\bid\s*=\s*["']tableInhalt["'][^>]*>"#, options: [.regularExpression,.caseInsensitive]),
+              let first = source.range(of: tablePattern, options: [.regularExpression,.caseInsensitive]),
               let end = source[first.upperBound...].range(of: "</table>", options: .caseInsensitive),
-              !source[end.upperBound...].contains("id=\"tableInhalt\"") else { return nil }
+              source[first.upperBound...].range(of: tablePattern, options: [.regularExpression,.caseInsensitive]) == nil else { return nil }
         let slice = String(source[first.lowerBound..<end.upperBound])
         guard !slice.localizedCaseInsensitiveContains("<!ENTITY"),
               let doc = try? XMLDocument(xmlString: "<html><body>" + slice + "</body></html>",
@@ -1640,7 +1641,8 @@ struct DABImportSheet: View {
 
     private func beginQuick(_ value: DABAccess, persist: Bool) {
         details = false
-        guard !saving, let c = connection, !model.isDemo else { return }
+        guard !saving, let c = connection, !model.isDemo, let original = model.pinVault() else { return }
+        let revision = model.vaultRevision
         access = ""
         identifier = ""
         phase = .signingIn
@@ -1651,9 +1653,14 @@ struct DABImportSheet: View {
             var manualContinuation = false
             var waits = 0
             var code = "L01"
+            func stillCurrent() -> Bool {
+                session.permitted && model.isCurrent(original) && model.vaultRevision == revision
+                    && model.webLoginConnection?.id == c.id
+                    && model.connections.contains(where: { $0.id == c.id && $0.connector == .dab })
+            }
             for _ in 0..<70 {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-                guard session.permitted, model.pinVault() != nil, model.connections.contains(where: { $0.id == c.id && $0.connector == .dab }) else { break }
+                guard stillCurrent() else { break }
                 guard !web.isLoading, DABTable.allowed(web.url), web.url?.path.hasPrefix("/Tradingcenter") == true else { continue }
                 if attempted {
                     let state = try? await web.callAsyncJavaScript("return " + DABLogin.script,
@@ -1672,6 +1679,7 @@ struct DABImportSheet: View {
                 let probe = try? await web.callAsyncJavaScript("return " + DABLogin.script,
                     arguments: ["submit":false], in:nil, contentWorld:.defaultClient)
                 guard !Task.isCancelled else { return }
+                guard stillCurrent() else { break }
                 if probe as? String == "loading" { continue }
                 if probe as? String == "signedIn" {
                     // A session that was already signed in is not proof that
@@ -1681,9 +1689,10 @@ struct DABImportSheet: View {
                 }
                 if probe as? String == "form" { code = "L02" }
                 if probe as? String == "manual" { code = "L04" }
-                guard session.permitted, probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
+                guard stillCurrent(), probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
                 if !persist {
-                    guard let uuid = profile, let pin = model.pinVault() else { break }
+                    guard let uuid = profile else { break }
+                    let pin = original
                     let key = AppModel.portalStoreKey(c.id)
                     do {
                         try await pin.run { vault in
@@ -1700,8 +1709,8 @@ struct DABImportSheet: View {
                         keyHint = String(localized: "Automatische Anmeldung gestoppt. Bitte Zugangsdaten erneut eingeben.")
                         return
                     }
-                    guard session.permitted, !Task.isCancelled, !web.isLoading, DABTable.allowed(web.url),
-                          model.pinVault() != nil, model.webLoginConnection?.id == c.id else { return }
+                    guard !Task.isCancelled else { return }
+                    guard stillCurrent(), !web.isLoading, DABTable.allowed(web.url) else { break }
                 }
                 attempted = true
                 let result = try? await web.callAsyncJavaScript("return " + DABLogin.script,
@@ -1724,7 +1733,7 @@ struct DABImportSheet: View {
                 } else { attempted = false; break }
             }
             guard !Task.isCancelled else { return }
-            if attempted && !manualContinuation {
+            if attempted && !manualContinuation && stillCurrent() && incarnation != nil && !saving {
                 phase = .challenge
                 syncAll()
             } else {
@@ -2012,6 +2021,7 @@ struct DABImportSheet: View {
         }
         guard let items = listing["items"] as? [[String]] else { return (failure, false) }
         var filtered = 0
+        var excluded = 0
         var added = 0, known = 0, skipped = listing["skipped"] as? Int ?? 0
         var issue = ""
         session.batchPDF = true
@@ -2046,7 +2056,9 @@ struct DABImportSheet: View {
                     try $0.dabPostAccountAvailable(connectionId: id, incarnation: incarnation, number: number)
                 }
                 if available == false {
-                    skipped += 1
+                    // Confirmed exclusion before opening the document: bank
+                    // read status is unchanged and the requested batch is complete.
+                    excluded += 1
                     continue
                 }
                 issue = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
@@ -2098,6 +2110,7 @@ struct DABImportSheet: View {
         }
         var result = String(localized: "PDFs · ") + String(added) + String(localized: " neu · ") + String(known) + String(localized: " vorhanden")
         if filtered > 0 { result += " · " + String(filtered) + String(localized: " Ex-ante-Kostenausweise ausgefiltert") }
+        if excluded > 0 { result += " · " + String(excluded) + String(localized: " Dokumente ausgeschlossener Konten/Depots übersprungen") }
         if skipped > 0 { result += " · " + String(skipped) + String(localized: " übersprungen") }
         if listing["paged"] as? Bool == true { result += String(localized: " · Nur aktuelle Seite") }
         if !issue.isEmpty { result += " · " + issue + String(localized: " · Bitte auch gelesene Dokumente prüfen") }

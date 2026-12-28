@@ -378,6 +378,18 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(updated.filter, false)
     }
 
+    func testPostArchiveRejectsDuplicateTables() {
+        let header = ["", "", "Titel", "Konto/Depot", "Status", "Eingang", "Gelesen", "Funktionen"]
+        let row = ["", "", "Dokument", "000000001234", "Ungelesen", "01.03.2026", "", ""]
+        func tr(_ cells: [String]) -> String {
+            "<tr>" + cells.map { "<td>\($0)</td>" }.joined() + "</tr>"
+        }
+        let table = "<table id=\"tableInhalt\">" + tr(header) + tr(row) + "</table>"
+        XCTAssertNotNil(DABPost.read(Data(table.utf8)))
+        XCTAssertNil(DABPost.read(Data((table + "<table ID = 'tableInhalt'></table>").utf8)))
+        XCTAssertNil(DABPost.read(Data((table + table).utf8)))
+    }
+
     func testPostSearch() throws {
 
         let pm = JSContext()!

@@ -768,11 +768,16 @@ impl super::BankConnector for WebOnlyConnector {
     }
 }
 
-fn dab_document_account(
+enum DabDocumentAccount {
+    Active(Option<i64>),
+    Excluded,
+}
+
+fn dab_document_account_resolution(
     db: &rusqlite::Connection,
     connection_id: i64,
     number: &str,
-) -> CoreResult<Option<i64>> {
+) -> CoreResult<DabDocumentAccount> {
     if !(6..=16).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());
     }
@@ -788,7 +793,7 @@ fn dab_document_account(
                         && *n == number)
         })
     {
-        return Err(invalid());
+        return Ok(DabDocumentAccount::Excluded);
     }
     use rusqlite::params;
     let (count, account, depots, currencies, archived): (i64, Option<i64>, i64, i64, i64) = db
@@ -808,11 +813,11 @@ fn dab_document_account(
     // The Postmanager supplies no currency. An excluded sibling might be
     // the actual owner of the PDF, so accept only entirely active numbers.
     if archived > 0 {
-        return Err(invalid());
+        return Ok(DabDocumentAccount::Excluded);
     }
     // Keep distinct active cash currencies under the same login unassigned.
     if count > 1 && depots == 0 && currencies == count {
-        return Ok(None);
+        return Ok(DabDocumentAccount::Active(None));
     }
     if count != 1 {
         return Err(CoreError::InvalidInput {
@@ -820,7 +825,18 @@ fn dab_document_account(
                 .into(),
         });
     }
-    Ok(account)
+    Ok(DabDocumentAccount::Active(account))
+}
+
+fn dab_document_account(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+) -> CoreResult<Option<i64>> {
+    match dab_document_account_resolution(db, connection_id, number)? {
+        DabDocumentAccount::Active(account) => Ok(account),
+        DabDocumentAccount::Excluded => Err(invalid()),
+    }
 }
 
 // A vault's numeric connection ID is local. Hash the portable connection
@@ -972,10 +988,11 @@ impl Vault {
         {
             return Err(invalid());
         }
-        match dab_document_account(&db, connection_id, &number) {
-            Ok(_) => Ok(true),
-            Err(CoreError::InvalidInput { .. }) => Ok(false),
-            Err(error) => Err(error),
+        // False is reserved for a deliberate exclusion. Unknown, invalid
+        // or ambiguous numbers remain errors, never a successful skip.
+        match dab_document_account_resolution(&db, connection_id, &number)? {
+            DabDocumentAccount::Active(_) => Ok(true),
+            DabDocumentAccount::Excluded => Ok(false),
         }
     }
 
@@ -3050,6 +3067,13 @@ mod tests {
             )
             .unwrap();
             assert_eq!(dab_document_account(&db, 7, number).is_ok(), accepted);
+            assert_eq!(
+                matches!(
+                    dab_document_account_resolution(&db, 7, number).unwrap(),
+                    DabDocumentAccount::Active(_)
+                ),
+                accepted
+            );
         }
         db.execute("DELETE FROM settings", []).unwrap();
         db.execute("UPDATE accounts SET archived_unix = 1 WHERE id = 1", [])
@@ -3077,6 +3101,7 @@ mod tests {
         )
         .unwrap();
         assert!(dab_document_account(&db, 7, number).is_err());
+        assert!(dab_document_account_resolution(&db, 7, number).is_err());
     }
 
     #[test]
@@ -3109,6 +3134,14 @@ mod tests {
         assert!(
             v.dab_post_account_available_inner(id, token, number.into())
                 .unwrap()
+        );
+        assert!(
+            v.dab_post_account_available_inner(id, token, "000000009999".into())
+                .is_err()
+        );
+        assert!(
+            v.dab_post_account_available_inner(id, token, "invalid".into())
+                .is_err()
         );
         assert!(
             v.dab_post_needed_inner(

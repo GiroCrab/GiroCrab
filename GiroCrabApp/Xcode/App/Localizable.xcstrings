@@ -12,6 +12,17 @@
         }
       }
     },
+    " Dokumente ausgeschlossener Konten/Depots übersprungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " documents of excluded accounts/portfolios skipped"
+          }
+        }
+      }
+    },
     " Ex-ante-Kostenausweise ausgefiltert" : {
       "extractionState" : "manual",
       "localizations" : {

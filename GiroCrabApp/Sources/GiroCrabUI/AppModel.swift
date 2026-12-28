@@ -983,11 +983,13 @@ public final class AppModel {
                     afterWebLoginDismiss = { [weak self] in
                         self?.continueSyncBatchAfterPortal(generation: generation, connection: closed, openedAt: openedAt)
                     }
-                } else if syncRun?.running == nil || syncRun?.running?.connectionID == closed.id {
-                    afterWebLoginDismiss = nil
                 }
             }
-            if webLoginConnection == nil, let closed = oldValue { webLoginClosedInSyncRun(closed) }
+            if webLoginConnection == nil, let closed = oldValue {
+                // Inline DAB has no outer sheet dismissal continuation.
+                if closed.connector == .dab { afterWebLoginDismiss = nil }
+                webLoginClosedInSyncRun(closed)
+            }
         }
     }
     /// The portal login "Alle Konten abrufen" opened and waits for (`webLoginConnection`).
@@ -1000,6 +1002,8 @@ public final class AppModel {
     /// Bumped whenever a sync batch starts or ends: a continuation scheduled for an
     /// earlier batch must not resume a later one.
     @ObservationIgnored var syncBatchGeneration = 0
+    /// A dequeued entry was refused because this specific browser prompt was open.
+    @ObservationIgnored var dabConflictPausedByBrowserID: Int64?
     /// Connector key per login (`fints:<BLZ>`, …) for the banking policy.
     var connectionKeys: [Int64: String] = [:]
     /// Showing the throw-away demo vault (also when the own vault is still empty).
