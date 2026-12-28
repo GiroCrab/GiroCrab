@@ -1409,13 +1409,20 @@ impl DialogBridge {
         });
     }
 
-    fn hide(&self) {
+    /// Closes this caller's dialog. Another one that waits for an answer holds the queue: its
+    /// prompt has replaced ours and stays open. `false` = left alone.
+    fn hide(&self) -> bool {
+        // held while the close is queued: a later prompt's window then opens after it
+        let Ok(_queue) = self.replies.try_lock() else {
+            return false;
+        };
         self.post(|w| {
             w.set_tan_open(false);
             w.set_tan_image(Default::default());
             w.set_tan_has_image(false);
             clear_tan_comparison(&w);
         });
+        true
     }
 
     fn ask_import_password(&self) -> Option<Zeroizing<String>> {
@@ -4500,6 +4507,26 @@ mod tests {
             let _ = done.send(ask());
         });
         (prompts, result)
+    }
+
+    /// #4048: a worker that ends does not close the prompt another one waits at.
+    #[test]
+    fn hiding_leaves_another_prompt_open() {
+        use sync_flow::Ui;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let first = DialogBridge {
+            win: Default::default(),
+            replies: Arc::new(Mutex::new(rx)),
+            order: None,
+        };
+        let second = first.for_order(&order_guard::Locked::default());
+        assert!(second.hide());
+        let (shown, waiting) = on_thread(move || first.ask_secret("Testbank").is_none());
+        shown.recv_timeout(SOON).unwrap();
+        assert!(!second.hide());
+        tx.send(None).unwrap();
+        assert!(waiting.recv_timeout(SOON).unwrap());
+        assert!(second.hide());
     }
 
     /// #4048: the lock ends a prompt that already waits, even when its "cancel" was drained.

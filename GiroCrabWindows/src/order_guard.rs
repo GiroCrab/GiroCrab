@@ -33,9 +33,9 @@ impl Locked {
 pub struct Orders {
     /// With the vault it was sent from (`true` = demo).
     running: Option<(Locked, bool)>,
-    /// Outcomes of orders that ended after a lock or unseen, for the next send from the same vault:
-    /// own vault and demo.
-    notices: [Option<String>; 2],
+    /// Outcome of an order from the own vault that ended after a lock or unseen, for the next
+    /// send from it. The demo vault is thrown away and made anew, so it keeps none.
+    notice: Option<String>,
 }
 
 impl Orders {
@@ -45,7 +45,7 @@ impl Orders {
             return Err(STILL_RUNNING.into());
         }
         // told once: the user has to confirm again to send this order
-        if let Some(previous) = self.notices[usize::from(demo)].take() {
+        if !demo && let Some(previous) = self.notice.take() {
             return Err(format!(
                 "Noch nicht gesendet. Zum vorigen Auftrag: {previous}\nZum Senden erneut bestätigen."
             ));
@@ -66,8 +66,8 @@ impl Orders {
             return false;
         };
         let text = result.as_ref().unwrap_or_else(|e| e);
-        if (locked.is_set() || !shown) && text != CANCELLED_TRANSFER {
-            self.notices[usize::from(demo)] = Some(text.clone());
+        if !demo && (locked.is_set() || !shown) && text != CANCELLED_TRANSFER {
+            self.notice = Some(text.clone());
         }
         locked.is_set()
     }
@@ -154,12 +154,16 @@ mod tests {
     }
 
     #[test]
-    fn the_outcome_stays_with_the_vault_it_was_sent_from() {
+    fn the_outcome_stays_with_the_own_vault() {
         let mut orders = Orders::default();
         orders.begin(false).unwrap();
         orders.lock();
         orders.end(&Ok("Referenz: GC1".into()), false);
         // the demo is told nothing and does not use the notice up
+        orders.begin(true).unwrap();
+        orders.lock();
+        orders.end(&Ok("Demo".into()), false);
+        // a demo made anew hears nothing of the one before
         orders.begin(true).unwrap();
         orders.end(&Ok("Demo".into()), true);
         assert!(orders.begin(false).unwrap_err().contains("GC1"));
