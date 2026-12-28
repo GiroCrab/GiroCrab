@@ -18,16 +18,21 @@ function body(marker) {
 }
 function schedule() {
     const s = { questions: [], started: 0, isIdle: true, active: true, timer: { interval: 0, running: true, restart() { this.running = true; } } };
-    s.AppModel = { vaultGeneration: 1, coreAsync: (method, args, done, failed) => s.questions.push({ method, done, failed }) };
+    s.AppModel = { vaultGeneration: 1, coreAsync: (method, args, done, failed) => method === "connection_status" ? done({ has_pin: true }) : s.questions.push({ method, done, failed }),
+        connections: [], fetched: [], bankingGate: () => null, missingSettings: () => [], withFreshBankingPolicy: then => then(),
+        startSync: c => s.AppModel.fetched.push(c.id), refreshAssetPrices: () => { s.started++; } };
     s.idle = () => s.isIdle;
-    s.startDue = () => { s.started++; };
+    s.supports = () => true;
+    s.hasScheduled = () => true;
+    s.inheritedHours = 4;
+    s.decide = () => "run";
     s.auto = s;
     vm.createContext(s);
     s.catchingUp = false;
     s.schedule = () => 4;
     s.attemptKey = id => "attempt." + id;
-    s.store = { setValue() {} };
-    for (const f of ["tick()", "askAgainSoon()", "whenUnlocked(generation, then)", "run(due, generation, nowUnix)"])
+    s.store = { setValue() {}, value: () => 0 };
+    for (const f of ["tick()", "askAgainSoon()", "keepCatchingUp()", "whenUnlocked(generation, then)", "startDue()", "pick(candidates, i, generation, nowUnix)", "run(due, generation, nowUnix)"])
         vm.runInContext(`function ${f} {${body(`function ${f} {`)}}`, s);
     // Timer.onTriggered
     vm.runInContext(`function trigger() { with (timer) {${body("onTriggered: {")}} }`, s);
@@ -110,4 +115,43 @@ test("locked while the fetch is prepared: not started, asked again in a minute",
         assert.deepEqual(fetched, locked ? [] : [7]);
         if (locked) assert.equal(s.timer.interval, minute);
     }
+});
+
+test("busy while the missed fetch is prepared: caught up a minute later, not a quarter of an hour", () => {
+    // before the first answer of the lock, before the second one, and the login changed meanwhile
+    for (const step of [1, 2, 3]) {
+        const s = schedule();
+        s.AppModel.connections = [{ id: 7 }];
+        s.trigger();
+        s.answer(true);
+        s.trigger();
+        if (step === 1) s.isIdle = false;
+        s.answer(false);
+        if (step > 1) {
+            if (step === 2) s.isIdle = false; else s.AppModel.bankingGate = () => ({});
+            s.answer(false);
+        }
+        assert.deepEqual(s.AppModel.fetched, []);
+        assert.equal(s.timer.interval, minute, `step ${step}`);
+        s.isIdle = true;
+        s.AppModel.bankingGate = () => null;
+        s.trigger();
+        s.answer(false);
+        s.answer(false);
+        assert.deepEqual(s.AppModel.fetched, [7], "caught up once");
+        assert.equal(s.timer.interval, 15 * minute);
+        s.isIdle = false;
+        s.trigger();
+        assert.equal(s.timer.interval, 15 * minute, "nothing is missed any more");
+    }
+});
+
+test("nothing due after the unlock: back to the quarter of an hour", () => {
+    const s = schedule();
+    s.trigger();
+    s.answer(true);
+    s.trigger();
+    s.answer(false);
+    assert.equal(s.catchingUp, false);
+    assert.equal(s.timer.interval, 15 * minute);
 });

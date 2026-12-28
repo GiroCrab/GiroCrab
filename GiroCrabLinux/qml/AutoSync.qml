@@ -105,12 +105,14 @@ QtObject {
     /// shortly after the unlock, once and not per missed slot.
     function tick() {
         // busy after a lock: a missed fetch does not wait for the next quarter of an hour
-        if (!idle()) { if (catchingUp) askAgainSoon(); return }
-        whenUnlocked(AppModel.vaultGeneration, () => { catchingUp = false; startDue() })
+        if (!idle()) { keepCatchingUp(); return }
+        whenUnlocked(AppModel.vaultGeneration, startDue)
     }
-    /// The screen was locked at a tick and no tick has got through since.
+    /// The screen was locked at a tick, and since then no fetch has started and none was found due.
     property bool catchingUp: false
     function askAgainSoon() { catchingUp = true; timer.interval = 60 * 1000; timer.restart() }
+    /// Something else began before the missed fetch could start: it stays due in a minute.
+    function keepCatchingUp() { if (catchingUp) askAgainSoon() }
     /// `then` runs unless the screen is locked now; without an answer the schedule goes on.
     function whenUnlocked(generation, then) {
         AppModel.coreAsync("screen_locked", {}, locked => {
@@ -121,7 +123,7 @@ QtObject {
     /// autoSyncTick: starts at most one quiet sync when nothing else is going on. The
     /// connection states are read off the GUI thread, the sync runs there as well.
     function startDue() {
-        if (!idle()) return
+        if (!idle()) { keepCatchingUp(); return }
         // Sachwerte: missing gold prices (at most one request a day, none without gold items)
         if (inheritedHours > 0 || hasScheduled()) AppModel.refreshAssetPrices(false)
         const nowUnix = Math.floor(Date.now() / 1000)
@@ -138,7 +140,8 @@ QtObject {
     }
     /// The first candidate that needs no prompt, checked one after the other.
     function pick(candidates, i, generation, nowUnix) {
-        if (i >= candidates.length || generation !== AppModel.vaultGeneration) return
+        if (generation !== AppModel.vaultGeneration) return
+        if (i >= candidates.length) { catchingUp = false; return }
         const c = candidates[i]
         AppModel.coreAsync("connection_status", { connection_id: c.id }, st => {
             if (generation !== AppModel.vaultGeneration) return
@@ -159,9 +162,10 @@ QtObject {
         // A lock in the moment between answer and start is not noticed.
         AppModel.withFreshBankingPolicy(() => whenUnlocked(generation, () => {
             // switched off while a status check was pending: no fetch any more
-            if (generation !== AppModel.vaultGeneration || !idle()) return
+            if (generation !== AppModel.vaultGeneration) return
             const c = AppModel.connections.find(x => x.id === due.id)
-            if (!c || AppModel.bankingGate(c) !== null || schedule(c) <= 0) return
+            if (!idle() || !c || AppModel.bankingGate(c) !== null || schedule(c) <= 0) { keepCatchingUp(); return }
+            catchingUp = false
             AppModel.quietSyncConnectionID = c.id
             store.setValue(attemptKey(c.id), nowUnix)
             AppModel.startSync(c, "")
