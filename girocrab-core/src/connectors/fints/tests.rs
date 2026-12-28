@@ -446,12 +446,52 @@ async fn wrong_customer_id_or_pin_as_9210_is_sent_only_once() {
 }
 
 #[tokio::test]
+async fn wrong_customer_id_or_pin_as_9210_in_a_fallback_answer_ends_the_login() {
+    // one-step retry and another TAN function: nothing may follow the refusal
+    for first in [REJECT_9010, REJECT_9110] {
+        let (url, seen) = mock_bank(vec![first, REFUSED_9210, ACCEPT, ACCEPT]);
+        let state =
+            state_with_functions("913", &[("913", "chipTAN QR"), ("911", "chipTAN optisch")]);
+        let mut c = two_step_connector(&url, state);
+        assert_customer_id_or_pin_refused(c.open_dialog(&test_ctx()).await);
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), 2, "{first}");
+    }
+}
+
+#[tokio::test]
+async fn other_wordings_of_a_wrong_customer_id_or_pin_are_sent_only_once() {
+    for text in [
+        "Falsche KundenID",
+        "Kunden-ID ungültig",
+        "Inkorrekte Kunden-ID oder PIN",
+        "Kundenkennung nicht korrekt",
+        "PIN fehlerhaft",
+    ] {
+        let refused: &'static str = format!(
+            "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9800::Abgebrochen.'HIRMS:3:2:3+9210::{text}'"
+        )
+        .leak();
+        let (url, seen) = mock_bank(vec![refused, ACCEPT, ACCEPT]);
+        let mut state = state_with_functions("913", &[("913", "chipTAN QR")]);
+        state["tan_medium"] = "Mein Gerät".into();
+        let mut c = two_step_connector(&url, state);
+        assert!(c.open_dialog(&test_ctx()).await.is_err(), "{text}");
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "{text}");
+        assert_eq!(c.st.tan_medium, "Mein Gerät", "{text}");
+    }
+}
+
+#[tokio::test]
 async fn other_9210_answers_still_try_the_tan_medium_with_its_prefix() {
     for text in [
         "TAN-Medium unbekannt.",
         "Name des TAN-Medium erforderlich",
         "Kundensystem-ID ungültig",
         "PIN/TAN-Verfahren ungültig",
+        "PIN-TAN-Verfahren ungültig",
+        "PIN / TAN-Verfahren fehlerhaft",
         "Auftrag abgelehnt.",
     ] {
         let refused: &'static str = format!(

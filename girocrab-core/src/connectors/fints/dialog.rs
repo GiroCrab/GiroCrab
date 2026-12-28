@@ -128,15 +128,25 @@ fn access_locked(reply: &BankReply) -> bool {
 fn customer_id_or_pin_refused(reply: &BankReply) -> bool {
     reply.codes.iter().any(|c| {
         let text = c.2.to_lowercase();
-        let names_pin = !text.contains("pin/tan")
-            && text
-                .split(|ch: char| !ch.is_alphanumeric())
-                .any(|word| word == "pin");
-        c.0 == "9210"
-            && ["falsch", "ungültig", "ungueltig"]
-                .iter()
-                .any(|w| text.contains(w))
-            && (names_pin || text.contains("kunden-id"))
+        let words: Vec<&str> = text
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        // "PIN/TAN", "PIN-TAN" and "PIN / TAN" name the procedure, not the PIN
+        let names_pin = (0..words.len())
+            .any(|i| words[i] == "pin" && words.get(i + 1).is_none_or(|next| *next != "tan"));
+        // "Kunden-ID", "KundenID", "Kunden ID"; "Kundensystem-ID" contains neither
+        let joined = words.concat();
+        let names_customer_id = joined.contains("kundenid") || joined.contains("kundenkennung");
+        let wrong = [
+            "falsch",
+            "ungültig",
+            "ungueltig",
+            "inkorrekt",
+            "nicht korrekt",
+            "fehlerhaft",
+        ];
+        c.0 == "9210" && wrong.iter().any(|w| text.contains(w)) && (names_pin || names_customer_id)
     })
 }
 
