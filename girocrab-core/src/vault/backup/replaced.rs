@@ -24,7 +24,7 @@ pub struct RestorePreview {
     pub tags: u32,
     /// Stored documents and linked receipts.
     pub documents: u32,
-    /// Anything else, for example bank connections without accounts, transfer templates,
+    /// Anything else, for example bank connections without accounts, subscriptions, templates,
     /// own merchants or the user's own API credentials.
     pub other: bool,
     /// The state these figures belong to, for `restore_confirmed_backup`.
@@ -33,7 +33,7 @@ pub struct RestorePreview {
 
 /// Rows of the user's that need no account, with the condition for a live one. What hangs on
 /// an account or a booking goes with it and is not listed.
-const OTHER: [(&str, &str); 13] = [
+const OTHER: [(&str, &str); 14] = [
     ("account_groups", "builtin_role IS NULL"),
     ("asset_prices", "source = 'manual'"),
     ("bank_connections", "deleted_ms IS NULL"),
@@ -43,8 +43,14 @@ const OTHER: [(&str, &str); 13] = [
     ("merchant_switches", "enabled = 0"),
     ("recurring_series", "1"),
     ("security_classifications", "1"),
-    ("security_prices", "1"),
-    ("security_symbols", "1"),
+    ("security_prices", "price_micros > 0"), // `preview` looks at what a removal left
+    ("security_symbols", "symbol <> ''"),
+    // subscriptions entered by hand and contract details of the apps, unless emptied again
+    (
+        "settings",
+        "key IN ('subscriptions.v1', 'subscriptions.v2')
+            AND value NOT IN ('', '{}', '{\"entries\":{},\"manual\":[]}')",
+    ),
     ("transfer_templates", "1"),
     ("user_groups", "deleted_ms IS NULL"),
 ];
@@ -76,7 +82,9 @@ fn preview(conn: &Connection) -> CoreResult<RestorePreview> {
         )?)
     };
     let live = "deleted_ms IS NULL";
-    let starter = crate::demo::is_untouched_starter(conn)?;
+    // the import from another app may replace a changed financial role, a restore asks
+    let starter = crate::demo::is_untouched_starter(conn)?
+        && count("categories", "role_ms > 0 AND deleted_ms IS NULL")? == 0;
     let own = |table| if starter { Ok(0) } else { count(table, live) };
     let mut p = RestorePreview {
         accounts: count("accounts", live)?,
@@ -89,12 +97,13 @@ fn preview(conn: &Connection) -> CoreResult<RestorePreview> {
         ..Default::default()
     };
     for (table, live) in OTHER {
+        let found = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE {live})"),
+            [],
+            |r| r.get(0),
+        )?;
         p.other = p.other
-            || conn.query_row(
-                &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE {live})"),
-                [],
-                |r| r.get(0),
-            )?;
+            || found && (table != "security_prices" || crate::security_prices::any_stored(conn)?);
     }
     p.needs_confirmation = p.other
         || [
