@@ -548,6 +548,11 @@ pub struct FinTsConnector {
     /// challenge continues; the order is not sent again, a second order in the
     /// same dialog is rejected.
     vop_resume: Option<(Challenge, bool)>,
+    /// An answer during the name check left it possible that the bank has the order (what it said):
+    /// it must not be sent again.
+    vop_held: Option<String>,
+    /// The bank needs no HKVPA (3091).
+    vop_unneeded: bool,
     /// The last dialog init was rejected because the bank code does not
     /// belong to this login (9210, see [`blz_mismatch`]).
     blz_rejected: bool,
@@ -636,6 +641,8 @@ impl FinTsConnector {
             vop_with_tan: false,
             vop_pending: None,
             vop_resume: None,
+            vop_held: None,
+            vop_unneeded: false,
             blz_rejected: false,
         }
     }

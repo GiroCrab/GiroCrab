@@ -2018,7 +2018,9 @@ fn submit_reply_reads_the_order_segment_behind_the_name_check() {
         OrderReply::Unknown(_)
     ));
     // A success code for the name-check segment (3) says nothing about the order.
-    let r = reply(b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::ok.'HIRMS:4:2:4+9210::Abgelehnt.'");
+    let mut r =
+        reply(b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::ok.'HIRMS:4:2:4+9210::Abgelehnt.'");
+    r.sent = [(3, "HKVPP".to_string()), (4, "HKIPZ".to_string())].into();
     assert!(matches!(
         classify_submit_reply(&r, true, 4),
         OrderReply::InstantDeclined(_)

@@ -513,6 +513,241 @@ async fn confirming_the_name_never_sends_an_order_again_that_waits_for_its_appro
     }
 }
 
+/// What becomes of an order after its name check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum After {
+    /// sent again with HKVPA: the bank does not have it
+    SentAgain,
+    /// goes on with the challenge the bank already issued
+    Approval,
+    Executed,
+    Unclear,
+}
+
+/// Every way to send an order again after its name check, against everything the bank may have said of
+/// it before: it goes out a second time only if the bank can neither have taken it nor hold it for
+/// approval. What the first answer said counts although the bank is asked for the result again.
+#[tokio::test]
+async fn after_the_name_check_an_order_the_bank_may_have_is_never_sent_again() {
+    use After::*;
+    const HITAN: &str = "HITAN:8:7:5+4++ORDER+Bitte freigeben.'";
+    // HKVPP is segment 3, the order 4, HKTAN 5. Said of the order => (name does not match at once,
+    // result only after asking again) for a regular transfer, then what differs for an instant one
+    let cases: &[(&str, &str, After, After, Option<After>)] = &[
+        ("", "", SentAgain, SentAgain, None),
+        ("HIRMS:4:2:3+3945::Noetig.'", "", SentAgain, SentAgain, None),
+        // received: with the name still being checked that is no acceptance
+        ("HIRMS:4:2:4+0010::Erhalten.'", "", Unclear, SentAgain, None),
+        (
+            "HIRMS:4:2:4+0020::Ausgefuehrt.'",
+            "",
+            Executed,
+            Executed,
+            None,
+        ),
+        (
+            "HIRMS:4:2:4+0021::Ausgefuehrt.'",
+            "",
+            Executed,
+            Executed,
+            None,
+        ),
+        (
+            "HIRMS:4:2:5+0020::Ausgefuehrt.'",
+            "",
+            Executed,
+            Executed,
+            None,
+        ),
+        (
+            "HIRMS:4:2:4+3045::Weitergeleitet.'",
+            "",
+            SentAgain,
+            SentAgain,
+            Some(Executed),
+        ),
+        (
+            "HIRMS:4:2:5+3045::Weitergeleitet.'",
+            "",
+            SentAgain,
+            SentAgain,
+            Some(Executed),
+        ),
+        // of the whole message: may mean the name check
+        ("HIRMG:4:2+0020::Ausgefuehrt.'", "", Unclear, Unclear, None),
+        // executed, whatever else it wants
+        (
+            "HIRMS:4:2:4+0020::Ausgefuehrt.+3945::Noetig.'",
+            "",
+            Unclear,
+            Unclear,
+            None,
+        ),
+        (
+            "HIRMS:4:2:5+0020::Ausgefuehrt.+3955::App.'",
+            HITAN,
+            Approval,
+            Approval,
+            None,
+        ),
+        // held for approval
+        ("HIRMS:4:2:5+3955::App.'", HITAN, Approval, Approval, None),
+        ("HIRMS:4:2:5+3956::App.'", HITAN, Approval, Approval, None),
+        ("HIRMS:4:2:5+0030::TAN.'", HITAN, Approval, Approval, None),
+        ("HIRMS:4:2:5+0030::TAN.'", "", Unclear, Unclear, None),
+        (
+            "HIRMS:4:2:3+3091::Unnoetig.'HIRMS:5:2:5+3955::App.'",
+            HITAN,
+            Approval,
+            Approval,
+            None,
+        ),
+        // the bank wants the confirmation first, together with the order
+        (
+            "HIRMS:4:2:3+3945::Noetig.'HIRMS:5:2:5+3955::App.'",
+            HITAN,
+            SentAgain,
+            SentAgain,
+            None,
+        ),
+        // taken, or no telling
+        ("HIRMS:4:2:3+3091::Unnoetig.'", "", Unclear, Unclear, None),
+        ("HIRMS:4:2:4+0031::Storniert.'", "", Unclear, Unclear, None),
+        (
+            "HIRMS:4:2:4+3042::Keine Antwort.'",
+            "",
+            Unclear,
+            Unclear,
+            None,
+        ),
+        (
+            "HIRMS:4:2:5+3918::Weitere TAN.'",
+            "",
+            Unclear,
+            Unclear,
+            None,
+        ),
+        ("HIRMS:4:2:5+3957::Offen.'", "", Unclear, Unclear, None),
+    ];
+    let mut runs = tokio::task::JoinSet::new();
+    for &(said, challenge, at_once, later, instant_differs) in cases {
+        for instant in [false, true] {
+            for asked_again in [None, Some("RVNM"), Some("RCVC")] {
+                let expected = if asked_again.is_some() {
+                    later
+                } else {
+                    at_once
+                };
+                let expected = instant_differs.filter(|_| instant).unwrap_or(expected);
+                runs.spawn(async move {
+                    let got = name_checked(said, challenge, instant, asked_again).await;
+                    let case = format!("{said}{challenge} instant={instant} {asked_again:?}");
+                    (got != expected).then(|| format!("{case}: {got:?}, not {expected:?}"))
+                });
+            }
+        }
+    }
+    let wrong: Vec<_> = runs.join_all().await.into_iter().flatten().collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Sends an order whose name check says `said` + `challenge` of it, with RVNM at once or, asked for
+/// again, `asked_again`; the user confirms the name and approves the order.
+async fn name_checked(
+    said: &str,
+    challenge: &str,
+    instant: bool,
+    asked_again: Option<&str>,
+) -> After {
+    let result = |id: &str, code: &str| {
+        format!("HIVPP:7:1:3+@4@ABCD++{id}+++DE89370400440532013000::::{code}++1'")
+    };
+    let first = match asked_again {
+        Some(_) => result("@4@POLL", "PDNG"),
+        None => result("", "RVNM"),
+    };
+    let warning = "HIRMG:2:2+3060::Hinweise.'";
+    let mut answers = vec![message(&format!("{warning}{said}{first}{challenge}"))];
+    if let Some(code) = asked_again {
+        answers.push(message(&format!("{warning}{}", result("", code))));
+    }
+    // to the order sent again, or to its approval
+    answers.push(message(&format!(
+        "{warning}HIRMS:3:2:5+3955::App.'HITAN:4:7:5+4++AGAIN+Bitte freigeben.'"
+    )));
+    let (url, seen) = mock_bank(answers);
+    let mut c = name_checking(url, true);
+    c.order.as_mut().unwrap().instant = instant;
+    let mut phase = c.submit_order(&test_ctx(), "HKCCS").await.unwrap();
+    if matches!(phase, Phase::ConfirmPayee(_)) {
+        phase = c.confirm_payee(&test_ctx()).await.unwrap();
+    } else if asked_again != Some("RCVC") {
+        // a challenge would skip the warning about the name
+        assert!(matches!(phase, Phase::Ready), "{said}: {phase:?}");
+    }
+    let orders = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flatten()
+        .filter(|id| *id == "HKCCS")
+        .count();
+    match (&phase, &c.result) {
+        _ if orders > 1 => After::SentAgain,
+        (Phase::Ready, TransferResult::Unknown { .. }) => After::Unclear,
+        (Phase::Ready, _) => After::Executed,
+        _ => {
+            assert_eq!(c.task_reference.as_deref(), Some("ORDER"), "{said}");
+            After::Approval
+        }
+    }
+}
+
+/// The bank holds the order for its approval and then refuses to say more about the name: that does
+/// not make the order a refused one, which the user would send again.
+#[tokio::test]
+async fn a_refused_name_check_does_not_refuse_an_order_the_bank_holds() {
+    let pending = "HIVPP:7:1:3+@4@ABCD++@4@POLL+++DE89370400440532013000::::PDNG++1'";
+    let refused = "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Unbekannte Polling-ID.'";
+    for (said, held) in [
+        (
+            "HIRMS:4:2:5+3955::App.'HITAN:8:7:5+4++ORDER+Bitte freigeben.'",
+            true,
+        ),
+        ("", false),
+    ] {
+        let first = format!("HIRMG:2:2+3060::Hinweise.'{said}{pending}");
+        let (url, _) = mock_bank(vec![message(&first), message(refused)]);
+        let mut c = name_checking(url, true);
+        let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+        assert_eq!(
+            matches!(phase, Ok(Phase::Ready)) && is_unclear(&c),
+            held,
+            "{phase:?}"
+        );
+        assert_eq!(phase.is_err(), !held, "{phase:?}");
+    }
+}
+
+/// An instant payment handed over (3045) and refused at once: never offered as a regular transfer.
+#[test]
+fn an_instant_transfer_handed_over_and_refused_at_once_is_unclear() {
+    for seg in ["HIRMS:3:2:3", "HIRMS:3:2:4", "HIRMG:3:2"] {
+        let answer = format!("{seg}+3045::Weitergeleitet.'HIRMS:4:2:3+9210::Abgelehnt.'");
+        let mut bank = reply(answer.as_bytes());
+        bank.sent = [(3, "HKIPZ".to_string()), (4, "HKTAN".to_string())].into();
+        for got in [
+            classify_submit_reply(&bank, true, 3),
+            classify_approval_reply(&bank, true),
+        ] {
+            assert!(matches!(got, OrderReply::Unknown(_)), "{seg}: {got:?}");
+        }
+        // control: 3045 speaks only of instant payments
+        let got = classify_submit_reply(&bank, false, 3);
+        assert_eq!(got, OrderReply::Rejected, "{seg}");
+    }
+}
+
 /// "Executed" on the approval that went along with the order, next to a refusal: contradictory.
 #[test]
 fn an_order_executed_on_its_approval_and_refused_at_once_is_unclear() {

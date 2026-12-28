@@ -77,14 +77,40 @@ fn is_clear_rejection(code: &str) -> bool {
     matches!(code, "9210" | "9380" | "9390" | "9391")
 }
 
-fn is_executed(code: &str) -> bool {
-    matches!(code, "0020" | "0021")
+/// Codes that leave an order open, or say that it came to nothing: 0031 withdrawn; 3042 recipient's
+/// bank silent, money back; 3918 further TAN; 0030 and 3955-3957 approval wanted or open.
+const LEFT_OPEN: [&str; 7] = ["0030", "0031", "3042", "3918", "3955", "3956", "3957"];
+
+/// 0020 executed, 0021 changed and approved; 3045: the bank handed the instant payment over and wants
+/// its status asked for (#1121).
+fn is_executed(code: &str, instant: bool) -> bool {
+    matches!(code, "0020" | "0021") || (instant && code == "3045")
+}
+
+fn is_order(segment: &str) -> bool {
+    !["HNSHK", "HNSHA", "HKVPP", "HKVPA", "HKTAN"].contains(&segment)
 }
 
 /// The message `reply` answers carried an order, not only its name check or approval.
 fn sends_order(reply: &BankReply) -> bool {
-    let rest = ["HNSHK", "HNSHA", "HKVPP", "HKVPA", "HKTAN"];
-    reply.sent.values().any(|id| !rest.contains(&id.as_str()))
+    reply.sent.values().any(|id| is_order(id))
+}
+
+/// "Executed", said of the order or of the approval that went along with it.
+fn order_executed(reply: &BankReply, instant: bool) -> bool {
+    reply.codes.iter().any(|c| {
+        let sent = c.1.and_then(|n| reply.sent.get(&n));
+        is_executed(&c.0, instant) && sent.is_some_and(|id| is_order(id) || id == "HKTAN")
+    })
+}
+
+/// The bank may have the order, taken or waiting for its approval, so it must not get it again. Not if
+/// it wants the name confirmed first (3945): that goes out with the order, unless it is executed.
+/// 3091 says that the order needs no such confirmation.
+fn may_have_order(reply: &BankReply, instant: bool) -> bool {
+    let open = LEFT_OPEN.iter().any(|code| reply.has(code));
+    let taken = sends_order(reply) && (reply.has("3091") || says_executed(reply, instant));
+    order_executed(reply, instant) || (!reply.has("3945") && (open || taken))
 }
 
 /// A code about the whole message speaks for the order: not when a name check went along (it does
@@ -94,39 +120,29 @@ fn message_is_the_order(reply: &BankReply) -> bool {
     sent("HKTAN") && !sent("HKVPP")
 }
 
-/// "Executed", said of the whole message.
-fn message_executed(reply: &BankReply) -> bool {
-    message_is_the_order(reply)
-        && reply
-            .codes
-            .iter()
-            .any(|c| c.1.is_none() && is_executed(&c.0))
+/// "Executed", said of the whole message, whatever it carried.
+fn says_executed(reply: &BankReply, instant: bool) -> bool {
+    let mut codes = reply.codes.iter();
+    codes.any(|c| c.1.is_none() && is_executed(&c.0, instant))
 }
 
-/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, 0020
-/// executed, 0021 changed and approved. Other 0xxx codes do not speak of the order (0025 name check,
-/// 0100 dialog, 0900 TAN) or not of its acceptance (0030 approval wanted, 0031 withdrawn). 3045: the
-/// bank handed the instant payment over and wants its status asked for (#1121).
-/// A warning that the order is still open or came to nothing outweighs the confirmation: 3042
-/// recipient's bank silent, money back; 3918 further TAN; 3945 approval void; 3955-3957 approval open.
+/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, or
+/// executed ([`is_executed`]). Other 0xxx codes do not speak of the order (0025 name check, 0100
+/// dialog, 0900 TAN) or not of its acceptance. A warning that the order is still open or came to
+/// nothing outweighs the confirmation ([`LEFT_OPEN`], 3945 approval void).
 fn confirms_order(reply: &BankReply, instant: bool) -> bool {
     let confirmed = reply.codes.iter().any(|c| {
-        let confirms =
-            matches!(c.0.as_str(), "0010" | "0020" | "0021") || (instant && c.0 == "3045");
-        confirms
+        (c.0 == "0010" || is_executed(&c.0, instant))
             && match c.1.map(|n| reply.sent.get(&n).map(String::as_str)) {
                 None => message_is_the_order(reply),
                 // a segment GiroCrab did not send, the signature, the name check
                 Some(None | Some("HNSHK" | "HNSHA" | "HKVPP")) => false,
                 // HKVPA has the order executed, but next to the order only the order counts
-                Some(Some("HKVPA")) => is_executed(&c.0) && !sends_order(reply),
+                Some(Some("HKVPA")) => is_executed(&c.0, false) && !sends_order(reply),
                 Some(Some(_)) => true,
             }
     });
-    let open = [
-        "0030", "0031", "3042", "3918", "3945", "3955", "3956", "3957",
-    ];
-    confirmed && !open.iter().any(|code| reply.has(code))
+    confirmed && !reply.has("3945") && !LEFT_OPEN.iter().any(|code| reply.has(code))
 }
 
 /// An answer without an error: accepted only if the bank says so, else its state is unknown (#4057).
@@ -201,14 +217,9 @@ pub(super) fn classify_submit_reply_for(
         .codes
         .iter()
         .any(|c| c.0.starts_with('0') && c.1 == Some(order_seg));
-    // said of the approval that went along, "executed" means the order as well
-    let approval_executed = reply.codes.iter().any(|c| {
-        let sent = c.1.and_then(|n| reply.sent.get(&n));
-        is_executed(&c.0) && sent.is_some_and(|id| id == "HKTAN")
-    });
     if order_confirmed
-        || approval_executed
-        || message_executed(reply)
+        || order_executed(reply, instant)
+        || (message_is_the_order(reply) && says_executed(reply, instant))
         || reply.has(STATUS_INDIFFERENT)
     {
         return OrderReply::Unknown(reason_text(reply));
@@ -259,7 +270,7 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
     let executed = reply
         .codes
         .iter()
-        .any(|c| is_executed(&c.0) && !c.1.is_some_and(signature));
+        .any(|c| is_executed(&c.0, instant) && !c.1.is_some_and(signature));
     if executed || reply.has(STATUS_INDIFFERENT) {
         return OrderReply::Unknown(reason_text(reply));
     }
@@ -845,54 +856,61 @@ impl FinTsConnector {
             })
     }
 
-    /// The bank executed the order it got with the name check.
-    fn order_executed(&self, reply: &BankReply) -> bool {
-        let order = Some(self.order_seg_no);
-        reply
-            .codes
-            .iter()
-            .any(|c| is_executed(&c.0) && c.1 == order)
-    }
-
-    /// HKVPP + order, then the user's confirmation or the approval.
+    /// HKVPP + order, then the user's confirmation or the approval. The order goes out again, with
+    /// HKVPA, only if no answer so far leaves it possible that the bank has it ([`may_have_order`]).
     async fn submit_with_name_check(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        let instant = self.order.as_ref().is_some_and(|o| o.instant);
         let (reply, polled) = self.check_payee(ctx).await?;
+        let held = self.vop_held.take();
         // without an error the order is judged in `finish_submit`, once the name check is through
-        if !reply.errors().is_empty()
-            && let Some(early) = self.reject_or_stop(&reply)?
-        {
-            return Ok(early);
+        if !reply.errors().is_empty() {
+            if polled && held.is_some() {
+                // only the question about the name was refused, not the order
+                return Ok(self.unclear(reason_text(&reply)));
+            }
+            if let Some(early) = self.reject_or_stop(&reply)? {
+                return Ok(early);
+            }
         }
         // executed already: confirming the name would send the order a second time
-        let executed = !polled && self.order_executed(&reply);
-        if executed && !demands_sca(&reply) {
+        if !polled && order_executed(&reply, instant) && !demands_sca(&reply) {
             return self.finish_submit(&reply);
         }
         let Some(check) = self.evaluate_payee(&reply) else {
             // Match (or no result reported): on to the approval.
-            if polled && self.vop_id.is_some() {
-                // The last reply answered a bare HKVPP poll and carries no
-                // challenge: authorise with HKVPA + order + HKTAN now.
-                self.vop_with_tan = false;
-                let reply = self.send_order(ctx, Vop::Execute).await?;
-                return self.finish_submit(&reply);
+            if polled {
+                if let Some(phase) = self.resume_approval() {
+                    return Ok(phase);
+                }
+                if let Some(reason) = held {
+                    return Ok(self.unclear(reason));
+                }
+                if self.vop_id.is_some() {
+                    // The last reply answered a bare HKVPP poll and carries no
+                    // challenge: authorise with HKVPA + order + HKTAN now.
+                    self.vop_with_tan = false;
+                    let reply = self.send_order(ctx, Vop::Execute).await?;
+                    return self.finish_submit(&reply);
+                }
             }
             return self.finish_submit(&reply);
         };
-        self.keep_challenge_on_3091(&reply, polled)?;
-        // Executed, or held by the bank until it is approved: the user sees the name first, but only if
-        // confirming it goes on with the bank's challenge instead of sending the order again. Only a
-        // bank that wants the confirmation (3945) gets it together with the order.
-        let held = !polled && demands_sca(&reply) && !reply.has("3945");
-        if (executed || held) && self.vop_resume.is_none() {
-            let reason = unconfirmed_text(&reply);
-            self.result = TransferResult::Unknown { reason };
-            return Ok(Phase::Ready);
+        // The user sees the name first, but only if confirming it cannot send an order again that the
+        // bank may have. "Received" alone (0010) is no acceptance while the name was still checked.
+        let accepted = !polled && confirms_order(&reply, instant);
+        if self.vop_resume.is_none() && (accepted || held.is_some()) {
+            let reason = held.unwrap_or_else(|| unconfirmed_text(&reply));
+            return Ok(self.unclear(reason));
         }
         // Anything but a clean match: nothing more is sent until the user
         // confirms (`confirm_payee`); cancelling ends the dialog instead.
         self.vop_pending = Some(check.result);
         Ok(Phase::ConfirmPayee(check))
+    }
+
+    fn unclear(&mut self, reason: String) -> Phase {
+        self.result = TransferResult::Unknown { reason };
+        Phase::Ready
     }
 
     /// Sends HKCCM + HKTAN process 4. No name check for batches: the bank
@@ -951,6 +969,8 @@ impl FinTsConnector {
         self.vop_with_tan = false;
         self.vop_pending = None;
         self.vop_resume = None;
+        self.vop_held = None;
+        self.vop_unneeded = false;
     }
 
     /// Orders need a two-step TAN method; `sec()` is 999 (one-step) while none is known.
@@ -1067,9 +1087,12 @@ impl FinTsConnector {
     /// HKVPP + order; asks again (HKVPP only, with the polling ID) while the
     /// result is pending. Waits at most `VOP_POLL_WAIT_MAX` per round and
     /// `VOP_POLL_TOTAL_MAX` overall, so the session lock is never held long.
-    /// Returns the last reply and whether polling happened.
+    /// Returns the last reply and whether polling happened. What an earlier reply said of the order
+    /// stays in `vop_held` and `vop_resume`.
     async fn check_payee(&mut self, ctx: &ConnectContext) -> CoreResult<(BankReply, bool)> {
+        let instant = self.order.as_ref().is_some_and(|o| o.instant);
         let mut reply = self.send_order(ctx, Vop::Check).await?;
+        self.note_order_held(&reply, false)?;
         let mut polled = false;
         let mut waited = std::time::Duration::ZERO;
         for _ in 0..10 {
@@ -1078,7 +1101,7 @@ impl FinTsConnector {
             let polling = h.binary(3).map(|b| b.to_vec());
             if !reply.errors().is_empty()
                 // nothing left to check, and the next reply would hide it
-                || (!polled && self.order_executed(&reply))
+                || (!polled && order_executed(&reply, instant))
                 || !(code.is_empty() || code == "PDNG" || vop_pending(h))
                 || polling.is_none()
             {
@@ -1106,8 +1129,22 @@ impl FinTsConnector {
                     },
                 )
                 .await?;
+            self.note_order_held(&reply, true)?;
         }
         Ok((reply, polled))
+    }
+
+    /// Remembers that the bank may have the order, with its challenge if there is one. An answer with
+    /// an error ends the name check and is judged there.
+    fn note_order_held(&mut self, reply: &BankReply, polled: bool) -> CoreResult<()> {
+        if !reply.errors().is_empty() {
+            return Ok(());
+        }
+        let instant = self.order.as_ref().is_some_and(|o| o.instant);
+        if self.vop_held.is_none() && may_have_order(reply, instant) {
+            self.vop_held = Some(unconfirmed_text(reply));
+        }
+        self.keep_challenge_on_3091(reply, polled)
     }
 
     /// Reads HIVPP. `None` = go on to the approval (match, no HIVPP, or 3091
@@ -1162,8 +1199,8 @@ impl FinTsConnector {
         reply: &BankReply,
         polled: bool,
     ) -> CoreResult<()> {
-        let unneeded = reply.has("3091");
-        if polled || reply.has("3945") || !(unneeded || demands_sca(reply)) {
+        self.vop_unneeded |= reply.has("3091");
+        if polled || reply.has("3945") || !demands_sca(reply) {
             return Ok(());
         }
         self.vop_resume = match self.challenge_from(reply)? {
@@ -1171,8 +1208,18 @@ impl FinTsConnector {
             Some(Phase::Pending(c)) => Some((c, true)),
             _ => None,
         };
-        self.vop_with_tan = !unneeded && self.vop_resume.is_some() && self.vop_id.is_some();
         Ok(())
+    }
+
+    /// Goes on with the approval of an order the bank already holds: nothing is sent.
+    fn resume_approval(&mut self) -> Option<Phase> {
+        let (challenge, pending) = self.vop_resume.take()?;
+        self.vop_with_tan = !self.vop_unneeded && self.vop_id.is_some();
+        Some(if pending {
+            Phase::Pending(challenge)
+        } else {
+            Phase::Challenge(challenge)
+        })
     }
 
     /// A clear rejection: the bank did not execute the order, so the session
@@ -1239,12 +1286,8 @@ impl FinTsConnector {
             });
         }
         // The bank already issued the challenge for the order it holds: carry on with that, send nothing.
-        if let Some((challenge, pending)) = self.vop_resume.take() {
-            return Ok(if pending {
-                Phase::Pending(challenge)
-            } else {
-                Phase::Challenge(challenge)
-            });
+        if let Some(phase) = self.resume_approval() {
+            return Ok(phase);
         }
         let reply = self.send_order(ctx, Vop::Execute).await?;
         self.finish_submit(&reply)
