@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import urlencode
 
 import bank_community as bc
@@ -19,14 +20,31 @@ INVITE = '<!-- girocrab-bank-invite:v1 -->'
 BOT = 'github-actions[bot]'
 EXCLUDED_ASSOC = {'CONTRIBUTOR', 'COLLABORATOR', 'MEMBER', 'OWNER'}
 VOLUNTEER_PREFIX = '[Bank Community]'
+VOLUNTEER_LABEL = 'bank-community-application'
+VOLUNTEER_FIELDS = {'### Rolle / Role', '### Freiwillige Teilnahme / Voluntary participation'}
 
 
-def gh(*args):
-    return subprocess.check_output(['gh', *args], text=True, timeout=30)
+class LabelHistoryUnavailable(RuntimeError):
+    """Routing must be retried; outreach must remain suppressed."""
 
 
-def api(*args):
-    return json.loads(gh('api', *args))
+def volunteer_application(issue, *, allow_form=True):
+    if issue.get('pull_request'):
+        return False
+    if (issue.get('title', '').startswith(VOLUNTEER_PREFIX)
+            or any(label.get('name') == VOLUNTEER_LABEL for label in issue.get('labels', []))):
+        return True
+    # Retain detection if a title was edited or the form label was unavailable.
+    # This is only an outreach exclusion, never a proof of consent or membership.
+    return allow_form and VOLUNTEER_FIELDS <= set(bc.visible_root_lines(issue.get('body')))
+
+
+def gh(*args, timeout=30):
+    return subprocess.check_output(['gh', *args], text=True, timeout=timeout)
+
+
+def api(*args, timeout=30):
+    return json.loads(gh('api', *args, timeout=timeout))
 
 
 def pages(path):
@@ -67,6 +85,24 @@ def comment_payload(issue, original, community):
     return (original or 'Danke für deine Fehlermeldung! / Thanks for your issue! 🦀') + community + '\n\n' + MARKER
 
 
+def bounded_history_pages(path, budget):
+    """Every REST page shares one request and time limit."""
+    page = 1
+    while True:
+        remaining = budget['deadline'] - time.monotonic()
+        if budget['requests'] <= 0 or remaining <= 0:
+            raise TimeoutError('outreach history budget exhausted')
+        budget['requests'] -= 1
+        batch = api(path + ('&' if '?' in path else '?') + f'page={page}',
+                    timeout=min(30, remaining))
+        if not isinstance(batch, list) or len(batch) > 100:
+            raise ValueError('invalid history page')
+        yield from batch
+        if len(batch) < 100:
+            return
+        page += 1
+
+
 def outreach_history(repo, author, number, now):
     """Use REST (not the eventually consistent search index) and comment dates.
 
@@ -77,12 +113,13 @@ def outreach_history(repo, author, number, now):
     cutoff = now - dt.timedelta(days=30)
     query = urlencode({'creator': author, 'state': 'all', 'since': cutoff.strftime('%Y-%m-%dT%H:%M:%SZ'),
                        'per_page': 100})
-    prior = pages(f'repos/{repo}/issues?{query}')
+    budget = {'requests': 20, 'deadline': time.monotonic() + 45}
+    prior = bounded_history_pages(f'repos/{repo}/issues?{query}', budget)
     recent = False
     for issue in prior:
         if issue.get('pull_request') or issue['number'] == number:
             continue
-        for comment in pages(f'repos/{repo}/issues/{issue["number"]}/comments?per_page=100'):
+        for comment in bounded_history_pages(f'repos/{repo}/issues/{issue["number"]}/comments?per_page=100', budget):
             if not bot_marker([comment], INVITE):
                 continue
             created = dt.datetime.fromisoformat(comment['created_at'].replace('Z', '+00:00'))
@@ -92,15 +129,27 @@ def outreach_history(repo, author, number, now):
         if recent:
             break
     query = urlencode({'creator': author, 'state': 'open', 'per_page': 100})
-    pending = any(not issue.get('pull_request') and issue['title'].startswith(VOLUNTEER_PREFIX)
-                  for issue in pages(f'repos/{repo}/issues?{query}'))
+    pending = any(volunteer_application(issue)
+                  for issue in bounded_history_pages(f'repos/{repo}/issues?{query}', budget))
     return recent, pending
 
 
-def reconcile_route(number, route):
-    # Independent of the welcome marker: an idempotent label on every rerun.
-    if route is not None:
-        gh('issue', 'edit', str(number), '--add-label', 'bank-related')
+def reconcile_route(repo, issue, route):
+    """Retry missing labels, but respect a maintainer's explicit removal."""
+    if route is None:
+        return False
+    if any(label['name'] == 'bank-related' for label in issue.get('labels', [])):
+        return True
+    try:
+        events = pages(f'repos/{repo}/issues/{issue["number"]}/events?per_page=100')
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        # Without the label history, neither routing nor outreach is safe.
+        raise LabelHistoryUnavailable('label history unavailable') from exc
+    if any(event.get('event') == 'unlabeled' and (event.get('label') or {}).get('name') == 'bank-related'
+           for event in events):
+        return False
+    gh('issue', 'edit', str(issue['number']), '--add-label', 'bank-related')
+    return True
 
 
 def main():
@@ -110,7 +159,8 @@ def main():
     if (type(number) is not int or number < 1 or not bc.LOGIN.fullmatch(author)
             or issue['user'].get('type') == 'Bot' or issue.get('pull_request')):
         return
-    if issue.get('title', '').startswith(VOLUNTEER_PREFIX):
+    # Form-like text alone must never suppress the original bug-report welcome.
+    if volunteer_application(issue, allow_form=not issue.get('title', '').startswith('[BUG]')):
         return  # A volunteer application is not a request to implement an issue.
     repo = os.environ['GH_REPO']
     comments = pages(f'repos/{repo}/issues/{number}/comments?per_page=100')
@@ -124,12 +174,30 @@ def main():
     community = ''
     routing_failed = False
     # Disabled by default: a repository admin enables this after a test run.
-    if os.environ.get('BANK_COMMUNITY_ENABLED') == 'true' and issue.get('title', '').startswith('[BUG]'):
+    # Check the live title on reruns, not the immutable opened-event title.
+    if os.environ.get('BANK_COMMUNITY_ENABLED') == 'true':
         try:
             routes, data = bc.load()
-            route = bc.explicit_route(issue.get('body'), routes)
+            # The opened event may be stale after user edits or a delayed rerun.
             try:
-                reconcile_route(number, route)
+                current = api(f'repos/{repo}/issues/{number}')
+                if (not isinstance(current, dict) or current.get('state') not in ('open', 'closed')
+                        or not isinstance(current.get('title'), str)):
+                    raise ValueError('invalid issue response')
+            except (ValueError, OSError, subprocess.SubprocessError):
+                routing_failed = True
+                current = {}
+                print('Current issue unavailable; rerun to retry routing.', file=sys.stderr)
+            route = (bc.explicit_route(current.get('body'), routes)
+                     if current.get('state') == 'open' and current['title'].startswith('[BUG]')
+                     and not volunteer_application(current, allow_form=False) else None)
+            try:
+                if not reconcile_route(repo, current, route):
+                    route = None
+            except LabelHistoryUnavailable:
+                routing_failed = True
+                route = None
+                print('Label history unavailable; rerun to retry routing.', file=sys.stderr)
             except (OSError, subprocess.SubprocessError):
                 routing_failed = True
                 print('Project routing failed; rerun to retry the label.', file=sys.stderr)

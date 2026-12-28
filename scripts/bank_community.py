@@ -200,46 +200,117 @@ def render_site(export, page):
     return new
 
 
+INLINE_TOKEN = re.compile(r'`+|<!--')
+BACKTICKS = re.compile(r'`+')
+
+
+def strip_html_comments(line, in_comment, later_close=False):
+    """Strip HTML comments, but leave same-line inline code spans literal."""
+    visible = []
+    pos = 0
+    while pos < len(line):
+        if in_comment:
+            end = line.find('-->', pos)
+            if end == -1:
+                break
+            pos, in_comment = end + 3, False
+            continue
+        token = INLINE_TOKEN.search(line, pos)
+        if token is None:
+            visible.append(line[pos:])
+            break
+        visible.append(line[pos:token.start()])
+        if token[0] == '<!--':
+            # An unmatched inline opener is literal Markdown. A root-level
+            # comment block, however, can consume the rest of the document.
+            # If a later close exists, conservatively keep hiding the span.
+            if (''.join(visible).strip() and not later_close
+                    and line.find('-->', token.end()) == -1):
+                visible.append(token[0])
+                pos = token.end()
+                continue
+            pos, in_comment = token.end(), True
+            continue
+        # An escaped opening backtick is literal, not a code delimiter.
+        prefix = line[:token.start()]
+        if (len(prefix) - len(prefix.rstrip('\\'))) % 2:
+            pos = token.end()
+            visible.append(token[0])
+            continue
+        # A code span closes only on a backtick run of the same length.
+        # An unmatched run remains literal; it must not hide a real comment.
+        closing = next((m for m in BACKTICKS.finditer(line, token.end())
+                        if len(m[0]) == len(token[0])), None)
+        pos = closing.end() if closing else token.end()
+        visible.append(line[token.start():pos])
+    return ''.join(visible), in_comment
+
+
+def visible_root_lines(body):
+    """Yield visible root-level lines; None marks a list/fence boundary.
+
+    A deliberately narrow field reader, not a general Markdown renderer.
+    """
+    if not isinstance(body, str) or len(body) > 65536:
+        return
+    fence = None
+    in_comment, list_indents = False, []
+    lines = body.splitlines()
+    last_close = max((i for i, line in enumerate(lines) if '-->' in line), default=-1)
+    for i, line in enumerate(lines):
+        # CommonMark expands tabs to four-column tab stops, including lists.
+        line = line.expandtabs(4)
+        # Only top-level fields count. Track list indentation so fenced code
+        # inside a list is ignored without swallowing a following root field.
+        indent = len(line) - len(line.lstrip(' '))
+        if line.strip():
+            while list_indents and indent < list_indents[-1]:
+                if fence and fence[1] == list_indents[-1]:
+                    fence = None  # The containing list ended.
+                list_indents.pop()
+        base = list_indents[-1] if list_indents else 0
+        if fence:
+            marker, offset = fence
+            if re.fullmatch(r' {0,3}' + re.escape(marker[0]) + '{' + str(len(marker)) + r',}[ \t]*', line[offset:]):
+                fence = None
+            continue
+        if not in_comment:
+            # A list marker may introduce a nested fence on its own line.
+            bullet = re.match(r'^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) +', line[base:])
+            if bullet:
+                base += bullet.end()
+                list_indents.append(base)
+                yield None
+            if indent >= base + 4:
+                continue  # Indented code, not a visible field or HTML comment.
+            opener = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
+            if opener and (opener[1][0] == '~' or '`' not in opener[2]):
+                fence = (opener[1], base)
+                yield None
+                continue
+        if not in_comment and line.lstrip().startswith('>'):
+            yield None
+            continue
+        line, in_comment = strip_html_comments(line, in_comment, later_close=i < last_close)
+        if list_indents or len(line) - len(line.lstrip(' ')) >= 4:
+            continue
+        if line.lstrip().startswith('>'):
+            yield None
+            continue
+        yield line.strip()
+
+
 def explicit_route(body, routes):
-    """Read only an explicit visible Bank / Konnektor field (outside code fences).
+    """Read only an explicit visible Bank / Konnektor field.
+
     Never infer a user's bank from their diagnostic connector inventory, logs,
     title or previous issues. Ambiguous names must be clarified by triage.
     """
-    if not isinstance(body, str) or len(body) > 65536:
-        return None
     headings = {'bank / konnektor', 'bank / adapter', 'bank / connector'}
-    values, field, fence = [], False, None
-    in_comment = False
-    for line in body.splitlines():
-        # HTML comments inside code fences are literal examples, not HTML.
-        # Outside fences, remove complete comments and track multiline spans.
-        if fence is None and (in_comment or not re.match(r'^\s*(`{3,}|~{3,})', line)):
-            visible = ''
-            while line:
-                if in_comment:
-                    end = line.find('-->')
-                    if end == -1:
-                        break
-                    line, in_comment = line[end + 3:], False
-                else:
-                    start = line.find('<!--')
-                    if start == -1:
-                        visible += line
-                        break
-                    visible += line[:start]
-                    line, in_comment = line[start + 4:], True
-            line = visible
-        line = line.strip()
-        match = re.match(r'^(`{3,}|~{3,})', line)
-        if match:
-            marker = match[1]
-            if fence is None:
-                fence = marker
-            elif marker[0] == fence[0] and len(marker) >= len(fence):
-                fence = None
+    values, field = [], False
+    for line in visible_root_lines(body):
+        if line is None:
             field = False
-            continue
-        if fence:
             continue
         if line.startswith('### '):
             field = line[4:].strip().casefold() in headings
@@ -253,6 +324,10 @@ def explicit_route(body, routes):
     # Explicit routing ID (e.g. fints:12030000), or exact catalogue name plus adapter.
     if value in routes and not routes[value]['generic'] and ':' in value:
         return routes[value]
+    # PayPal has a dedicated connector and distinct PSD2 routes.
+    # Require the exact case-sensitive dedicated ID, not a bare display name.
+    if value.casefold() == 'paypal' and value != 'paypal':
+        return None
     if ' | ' in value:
         bank, adapter = value.split(' | ', 1)
         matches = [r for r in routes.values() if not r['generic'] and r['bank'].casefold() == bank.casefold() and r['adapter'] == adapter]

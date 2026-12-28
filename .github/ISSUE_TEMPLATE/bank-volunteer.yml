@@ -1,6 +1,7 @@
 name: Bankpatenschaft / Bank Community
 description: Freiwillig einen Adapter pflegen oder Bankfunktionen testen / Volunteer to maintain or test a bank connection
 title: "[Bank Community] "
+labels: ["bank-community-application"]
 body:
   - type: markdown
     attributes:
