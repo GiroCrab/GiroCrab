@@ -74,21 +74,27 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
-    /// The drawn text once it contains `expected` (views load off the main thread), else what is there at the end.
+    /// The drawn text without spaces, once it contains `expected` (views load off the main thread), else what is
+    /// there at the end.
     private func text(of view: NSView, until expected: String) async throws -> String {
         var text = ""
         for _ in 0..<20 {
             try await Task.sleep(for: .milliseconds(250))
-            text = try readable(view)
+            text = try readable(view).replacingOccurrences(of: "[^\\S\n]", with: "", options: .regularExpression)
             if text.contains(expected) { break }
         }
         return text
     }
 
-    private func assertDrawn(_ view: NSView, _ currency: String, not other: String,
+    /// An amount with its currency as the views write it, without spaces: an old amount under a new sign fails.
+    private func money(_ cents: Int64, _ currency: String) -> String {
+        Money.format(cents, currency: currency).replacingOccurrences(of: "\\s", with: "", options: .regularExpression)
+    }
+
+    private func assertDrawn(_ view: NSView, _ expected: String, not other: String,
                              file: StaticString = #filePath, line: UInt = #line) async throws {
-        let text = try await text(of: view, until: currency)
-        XCTAssertTrue(text.contains(currency), text, file: file, line: line)
+        let text = try await text(of: view, until: expected)
+        XCTAssertTrue(text.contains(expected), text, file: file, line: line)
         XCTAssertFalse(text.contains(other), text, file: file, line: line)
     }
 
@@ -96,10 +102,16 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         defaults.set(true, forKey: ViewLayout.cashflowCollapsedKey)
         model.sidebarSelection = .account(usd)
         let card = show(CashflowCard(), height: 80)
-        try await assertDrawn(card, "$", not: "€")
+        try await assertDrawn(card, money(376_55, "USD"), not: "€")
         // several accounts, also with the dollar one among them: EUR only
-        model.sidebarSelection = .accounts([usd, try XCTUnwrap(model.allAccounts.first { $0.currency == "EUR" }).id].sorted())
-        try await assertDrawn(card, "€", not: "$")
+        let eur = try XCTUnwrap(model.vault).createOfflineAccount(name: "Reisekasse Euro", kind: .cash, currency: "EUR", openingCents: 0)
+        model.offlineStore.accountIDs.insert(eur)
+        model.reloadAccounts()
+        try book(-10_01, "Bäcker", on: eur)
+        model.sidebarSelection = .accounts([usd, eur].sorted())
+        try await assertDrawn(card, money(10_01, "EUR"), not: "$")
+        model.sidebarSelection = .account(usd)
+        try await assertDrawn(card, money(376_55, "USD"), not: "€")
     }
 
     /// A test process gets no hover events, so the card is drawn directly.
@@ -156,16 +168,19 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.sidebarSelection = .category(category)
         model.categoryAccountFilter = [usd]
         model.reloadCategoryHistory()
-        try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), "$", not: "€")
+        try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), money(123_45, "USD"), not: "€")
     }
 
     func testTagSumsShowTheAccountCurrency() async throws {
         let vault = try XCTUnwrap(model.vault)
-        let tag = try vault.createTag(name: "Reise-Test", colorHex: "").id
+        model.reloadTags()
+        let tag = try XCTUnwrap(model.tags.first).id // the first row: the list scrolls
         model.sidebarSelection = .account(usd)
         model.reloadBookings()
         try vault.setBookingTags(bookingId: try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 }).id, tagIds: [tag])
-        try await assertDrawn(show(TagFilterPopover(), height: 700), "$", not: "€")
+        let popover = show(TagFilterPopover(), height: 700)
+        try await assertDrawn(popover, money(123_45, "USD"), not: "€") // the tagged row
+        try await assertDrawn(popover, money(500_00, "USD"), not: "€") // „Ohne Tag“
     }
 
     func testRecurringCardShowsTheBookingCurrency() async throws {
@@ -174,14 +189,14 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 })
         model.markRecurring(booking, .monthly)
         try await waitUntil { self.model.recurringSeries(for: booking) != nil }
-        try await assertDrawn(show(RecurringCard(booking: booking), height: 200), "$", not: "€")
+        try await assertDrawn(show(RecurringCard(booking: booking), height: 200), money(123_45, "USD"), not: "€")
     }
 
     func testSplitSheetShowsTheBookingCurrency() async throws {
         model.sidebarSelection = .account(usd)
         model.reloadBookings()
         let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 })
-        try await assertDrawn(show(SplitSheet(booking: booking), height: 320), "$", not: "€")
+        try await assertDrawn(show(SplitSheet(booking: booking), height: 320), money(123_45, "USD"), not: "€")
     }
 }
 #endif
