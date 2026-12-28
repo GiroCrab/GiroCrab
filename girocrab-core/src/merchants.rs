@@ -2141,7 +2141,9 @@ pub fn clean_purpose(raw: &str) -> String {
 /// Exposed for tests / tooling: resolve without a vault. Bypasses the cache,
 /// which only the last vault to close clears.
 pub fn resolve_merchant(counterparty: String, purpose: String) -> MerchantInfo {
-    MerchantResolver::resolve_uncached(&counterparty, &purpose)
+    let info = MerchantResolver::resolve_uncached(&counterparty, &purpose);
+    let joined = MerchantRules::builtin().joined(&counterparty, &info);
+    joined.unwrap_or(info)
 }
 
 #[cfg(test)]
@@ -2592,6 +2594,7 @@ mod tests {
                 let (shown, bundled) = MerchantRules::builtin().resolve_with_bundled(cp, purpose);
                 let row = cp.starts_with("PAYPAL") && !purpose.is_empty();
                 assert_eq!((&*shown.key, &*shown.name), ("apple", "Apple"), "{cp}");
+                assert_eq!(resolve_merchant(cp.into(), purpose.into()).key, "apple");
                 assert!(!shown.svg_path.is_empty(), "{cp}");
                 let key = if row { "apple" } else { before };
                 assert_eq!(&*bundled.key, key, "{cp} / {purpose}");
