@@ -153,6 +153,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 - **PR size & schema splitting:** Keep each PR to one focused concern (~15–20 files max). Oversized multi-feature PRs are
   automatically put on `hold` by the review gate. If a feature needs a schema migration, land the schema step + core model
   in a small standalone PR first so parallel PRs do not collide on `STEPS` numbers.
+- **Code that moves money** (transfers, standing orders, direct debits): follow the nine rules in `CONTRIBUTING.md` ›
+  "Code, der Geld bewegt" in new code and code you change anyway; do not refactor other code for them.
 - An edit must either reload synchronously or declare what it invalidates (`rulesStale`,
   `dashboardStale`, `categoryRefreshTask`). A cancelled background load must never be the only
   thing that would have refreshed a view.
@@ -299,7 +301,7 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 ## Third-party notices (dependencies)
 - **Rule:** whenever dependencies in `Cargo.toml` (any workspace crate), `Cargo.lock` or `GiroCrabApp/Package.swift` are added, removed or upgraded (and before every release), `THIRD_PARTY_NOTICES.md` MUST be updated in the same commit/PR (name, version, exact license, repository).
 - Linux: whenever `girocrab-core/Cargo.toml` dependencies or versions change, also sync `GiroCrabLinux/Cargo.lock` (`cargo update -w --manifest-path GiroCrabLinux/Cargo.toml`) and `GiroCrabLinux/packaging/flatpak/cargo-sources.json` (`GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh`) so Flatpak CI (`--locked --offline`) stays green.
-- Dependabot's nightly Cargo patch group gets that commit from `.github/workflows/dependabot-patch-automerge.yml` (`update-cargo-sources.sh` + `scripts/update-notice-versions.py`, which only follows patch versions) and is merged once the required checks pass.
+- Dependabot's Cargo PRs get both as one commit from `.github/workflows/dependabot-cargo.yml` (`update-cargo-sources.sh` + `scripts/update-notice-versions.py`), which then starts CI. Versions the script leaves (another license, several candidates) fail `update-notice-versions.py --check` in CI: correct them by hand. Merging is manual.
 - Swift packages in `GiroCrabApp/Package.swift` use `exact:` versions (no `Package.resolved` in the repo); upgrade one only on purpose, together with its notices row.
 - Check: `scripts/check-third-party-notices.sh` fails if a direct crate or Swift package is missing from the notices, or a Swift package is not pinned with `exact:` to the version in its row (also runs in CI). Run it before pushing and before `scripts/notarize.sh`.
 

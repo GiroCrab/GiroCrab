@@ -46,6 +46,12 @@ enum ViewLayout {
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
+    /// „Zusammensetzung“ folded or not: depot, Sachwerte account and the tabs of „Vermögen“.
+    static let depotCompositionKey = "depotAnalysisExpanded"
+    static let tangibleCompositionKey = "tangibleAnalysisExpanded"
+    static let wealthSecuritiesCompositionKey = "wealthSecuritiesCompositionExpanded"
+    static let wealthTangiblesCompositionKey = "wealthTangiblesCompositionExpanded"
+    static func wealthCompositionKey(_ scope: WealthScope) -> String { "wealth.\(scope)CompositionExpanded" }
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"
     static let legacyAmazonVisaUsedCreditKey = "amazonVisaUsedCredit"
@@ -148,7 +154,7 @@ enum ViewLayout {
         Set(raw.split(separator: ",").compactMap { Int64($0) })
     }
 
-    /// Einstellungen › Darstellung › Kategorie in Buchungen anzeigen: off hides the category chip
+    /// „Ansicht anpassen“ › „Kategorie in Buchungen“: off hides the category chip
     /// in every booking row; the booking's details still show the category.
     static let categoryChipsKey = "showCategoryChips"
 

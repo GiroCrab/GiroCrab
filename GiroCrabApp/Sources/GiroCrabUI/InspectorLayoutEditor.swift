@@ -16,15 +16,12 @@ struct InspectorSectionCard: View {
         case .receipt:
             #if os(macOS)
             if standardLayout {
-                // A fixed area keeps the cards below in place from booking to booking (#492). Long
-                // purposes and wrapped names scroll inside it; „Geprüft“ and the actions stay below
-                // that area, never scrolled away.
+                // A common minimum keeps the cards below in place from booking to booking (#492).
+                // A longer card grows and the sidebar scrolls as a whole (#4156). 330 pt holds an
+                // IBAN and a one-line purpose; with larger text 300 pt × the factor is above that.
                 VStack(spacing: 0) {
-                    ViewThatFits(in: .vertical) {
-                        ReceiptCard(booking: booking, includesControls: false).fixedSize(horizontal: false, vertical: true)
-                        ScrollView { ReceiptCard(booking: booking, includesControls: false) }.id(booking.id)
-                    }
-                    .frame(height: 300 * textScale, alignment: .top)
+                    ReceiptCard(booking: booking, includesControls: false)
+                        .frame(minHeight: max(330, 300 * textScale), alignment: .top)
                     ReceiptControls(booking: booking)
                 }
             } else {
@@ -59,33 +56,14 @@ struct InspectorSectionCard: View {
 }
 
 /// Bar at the top of the inspector (#448): „Anpassen“ switches to the edit mode, which shows
-/// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
+/// a hint, „Zurücksetzen“ once something changed, and „Fertig“. Only above the full inspector (`InspectorDetail`).
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
-    /// Same setting as Einstellungen › Allgemein › Detailgrad (Mac: „Ansicht anpassen“ › Infospalte ›
-    /// „Ausführliche Infospalte“).
-    @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void
 
     var controls: some View {
         HStack(spacing: 12) {
-            // switch without text: off = Einfach, on = Erweitert
-            #if os(macOS)
-            Toggle("Ausführliche Infospalte", isOn: InspectorDetail.isAdvanced($detail))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.mini)
-                .help("Ausführliche Infospalte")
-            #else
-            Toggle("Detailgrad", isOn: InspectorDetail.isAdvanced($detail))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.mini)
-                .help(Text("Detailgrad: Einfach / Erweitert"))
-                .accessibilityLabel(Text("Detailgrad"))
-                .accessibilityValue(Text(detail.title))
-            #endif
             if editing {
                 Text("Ziehen zum Verschieben")
                     .appFont(.caption)
@@ -99,19 +77,17 @@ struct InspectorLayoutBar: View {
                     .appFont(.caption)
                     .help(Text("Standard-Reihenfolge wiederherstellen und alle Bereiche einblenden"))
             }
-            if detail == .advanced {
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
-                } label: {
-                    if editing {
-                        Text("Fertig").appFont(.caption, weight: .semibold)
-                    } else {
-                        Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
-                    }
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
+            } label: {
+                if editing {
+                    Text("Fertig").appFont(.caption, weight: .semibold)
+                } else {
+                    Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
                 }
-                .buttonStyle(.borderless)
-                .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
             }
+            .buttonStyle(.borderless)
+            .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
         }
     }
 

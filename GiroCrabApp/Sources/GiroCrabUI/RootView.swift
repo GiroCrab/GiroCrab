@@ -571,6 +571,7 @@ struct MainSplitView: View {
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
     #else
+    @State private var returnsToAccounts = false
     @State private var showsAccounts = LaunchOptions.current.demoSheetName.map {
         $0 == "sidebar" || $0.hasPrefix("icon-color")
     } ?? false
@@ -632,6 +633,7 @@ struct MainSplitView: View {
             HStack(spacing: 0) {
                 bookingColumn
                     .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
+                    .environment(\.inspectorReplacesRowDetails, model.inspectorReplacesRowDetails(shown: showInspector))
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {
@@ -827,7 +829,15 @@ struct MainSplitView: View {
         .onChange(of: model.vaultRevision) { _, _ in lastDestination.removeAll() }
         // Settings and other sheets belong to the root: the sidebar sheet gives way to them.
         .onChange(of: model.showSettings) { _, shown in
-            if shown { showsAccounts = false }
+            guard shown else { return }
+            returnsToAccounts = showsAccounts && !usesSplitSidebar && model.settingsCustomizePath == [.sidebar]
+            showsAccounts = false
+        }
+        // „Seitenleiste anpassen“ leads back to the sidebar it was opened in, unless a sync closed the page.
+        .onChange(of: model.settingsCustomizePath) { _, path in
+            guard path == nil, returnsToAccounts else { return }
+            returnsToAccounts = false
+            showsAccounts = !usesSplitSidebar && model.syncRun == nil
         }
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
@@ -1255,8 +1265,17 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(iOS)
-        .capturableSheet(isPresented: $model.showSettings, onDismiss: { model.settingsDismissed() }) {
-            NavigationStack { SettingsView() }
+        .capturableSheet(isPresented: $model.showSettings, onDismiss: {
+            model.settingsCustomizePath = nil
+            model.settingsDismissed()
+        }) {
+            Group {
+                if let path = model.settingsCustomizePath {
+                    ViewCustomizeSheet(path: path)
+                } else {
+                    NavigationStack { SettingsView() }
+                }
+            }
                 .environment(model)
         }
         #endif

@@ -1962,12 +1962,12 @@ export component MainWindow inherits Window {
                     Text { text: "Umsätze exportieren … (#831)"; font-size: 13px; font-weight: 700; color: Theme.text; }
                     HorizontalLayout {
                         spacing: 8px;
-                        ComboBox { model: ["PDF", "CSV", "CAMT.053"]; current-index <=> root.export-format; }
+                        ComboBox { model: ["CSV", "CAMT.053"]; current-index <=> root.export-format; }
                         ComboBox { model: ["Dieser Monat", "Dieses Jahr", "Alles"]; current-index <=> root.export-range; }
-                        CheckBox { text: "IBAN"; checked <=> root.export-iban; enabled: root.export-format == 1; }
-                        CheckBox { text: "Tags"; checked <=> root.export-tags; enabled: root.export-format == 1; }
-                        CheckBox { text: "Wertstellung"; checked <=> root.export-value-date; enabled: root.export-format == 1; }
-                        CheckBox { text: "Bank"; checked <=> root.export-bank; enabled: root.export-format == 1; }
+                        CheckBox { text: "IBAN"; checked <=> root.export-iban; enabled: root.export-format == 0; }
+                        CheckBox { text: "Tags"; checked <=> root.export-tags; enabled: root.export-format == 0; }
+                        CheckBox { text: "Wertstellung"; checked <=> root.export-value-date; enabled: root.export-format == 0; }
+                        CheckBox { text: "Bank"; checked <=> root.export-bank; enabled: root.export-format == 0; }
                         GhostButton { text: "Exportieren …"; clicked => { root.export-statements(root.export-format, root.export-range, root.export-iban, root.export-tags, root.export-value-date, root.export-bank); } }
                     }
                 }

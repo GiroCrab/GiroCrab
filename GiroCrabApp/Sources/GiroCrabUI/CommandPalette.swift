@@ -44,7 +44,9 @@ struct CommandPaletteView: View {
         return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
             + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
                item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
-            + ViewOption.all.map { item($0.name, "\(window) › \($0.tab.title)", $0.tab) }
+            + ViewOption.all.compactMap { option in
+                option.name.map { item($0, "\(window) › \(option.tab.title)", option.tab) }
+            }
     }
 
     /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.

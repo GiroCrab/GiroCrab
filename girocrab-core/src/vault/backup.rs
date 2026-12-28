@@ -243,7 +243,7 @@ impl Vault {
     /// Replaces this vault's contents with the backup at `backup_path`
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
-    /// newer app is refused. Nothing changes if the backup cannot be read.
+    /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
     /// Does not check what it replaces: use `restore_confirmed_backup` where the
     /// vault may already hold data.
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
@@ -366,8 +366,9 @@ impl Vault {
         res
     }
 
-    /// Copies the backup into `staging` under the device key, then over the
-    /// open vault (SQLite backup API, same key on both sides).
+    /// Copies the backup into `staging` under the device key and brings it up to date there,
+    /// then copies it over the open vault (SQLite backup API, same key on both sides; a copy
+    /// that breaks off is rolled back).
     fn restore_via(
         &self,
         staging: &str,
@@ -375,7 +376,7 @@ impl Vault {
         password: &str,
         confirmed: Option<&str>,
     ) -> CoreResult<bool> {
-        let tmp = Connection::open(staging)?;
+        let mut tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
         // wrong password or no database: the attach or the first read fails
         tmp.execute(
@@ -442,6 +443,9 @@ impl Vault {
         }
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
         tmp.execute_batch("DETACH DATABASE bak")?;
+        // Everything that can fail happens before the vault is touched (#4049).
+        Self::migrate(&mut tmp)?;
+        Self::restored_life_wins(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
@@ -449,8 +453,6 @@ impl Vault {
         // the pages changed without moving the change count, also when the copy broke off
         self.data_replaced();
         copied?;
-        Self::migrate(&mut main)?;
-        Self::restored_life_wins(&main)?;
         Self::repair(&main);
         Ok(true)
     }
