@@ -27,5 +27,6 @@ check macos-latest off   pull_request OWNER
 check macos-latest free  pull_request CONTRIBUTOR
 check macmini-ci   free  workflow_dispatch ""
 check macos-latest free  workflow_dispatch "" 'github-actions[bot]'
+GITHUB_RUN_ATTEMPT=2 check macos-latest free merge_group ""
 [ $fail = 0 ] && echo "pick.sh: ok"
 exit $fail
