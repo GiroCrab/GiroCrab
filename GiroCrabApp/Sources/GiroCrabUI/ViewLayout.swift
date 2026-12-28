@@ -156,7 +156,7 @@ enum ViewLayout {
         Set(raw.split(separator: ",").compactMap { Int64($0) })
     }
 
-    /// Einstellungen › Darstellung › Kategorie in Buchungen anzeigen: off hides the category chip
+    /// „Ansicht anpassen“ › „Kategorie in Buchungen“: off hides the category chip
     /// in every booking row; the booking's details still show the category.
     static let categoryChipsKey = "showCategoryChips"
 

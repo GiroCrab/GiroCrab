@@ -5,7 +5,7 @@
 | Reiter | Einstellungen |
 | --- | --- |
 | Allgemein | Sprache, Buchungsverhalten, Auswertungen und Überweisungen. Auf dem Mac stehen hier auch Dock und Menüleiste, auf iPhone und iPad die Projektmitteilungen. |
-| Darstellung | Erscheinungsbild, Buchungs- und Seitenleistenlayout, Übersicht, Saldoverlauf, Logos und Privatmodus. |
+| Darstellung | Zugang zu [Ansicht anpassen](ANSICHTEN_UI.md), Erscheinungsbild, Saldoverlauf, Logos und Privatmodus. |
 | Banken | Bankzugänge, Zeitraum für den ersten Abruf und FinTS-Registrierung. |
 | Händler | Händlererkennung und die Regeln für eigene und eingebaute Händler. |
 | Sicherheit | Tresor, Sicherung und Synchronisierung. |
@@ -58,7 +58,7 @@ Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingege
 
 ### Seitenleiste auf iPhone und iPad
 
-Auf iPhone und iPad sitzt der Knopf **Seitenleiste anpassen** rechts in der Fußzeile. Das Menü enthält dieselben sechs Häkchen, die Kontenansicht und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. Beim Setzen der Häkchen bleibt es offen. Über **Ausgeblendete Seite öffnen** im selben Menü sind die Seiten erreichbar, deren Zeile fehlt, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
+Auf iPhone und iPad sitzt der Knopf **Seitenleiste anpassen** rechts in der Fußzeile. Er öffnet [Ansicht anpassen](ANSICHTEN_UI.md#iphone-und-ipad) › **Seitenleiste** mit denselben sechs Schaltern, der Kontenansicht, der Dichte und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. War die Seitenleiste als Blatt offen, steht sie nach „Fertig“ wieder da. Fehlt die Zeile einer Seite, bietet das Menü ⋯ der Seitenleiste **Ausgeblendete Seite öffnen** an, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
 
 ## Bankabruf und Dokumente
 

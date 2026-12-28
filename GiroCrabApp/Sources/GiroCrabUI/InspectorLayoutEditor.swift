@@ -59,27 +59,14 @@ struct InspectorSectionCard: View {
 }
 
 /// Bar at the top of the inspector (#448): „Anpassen“ switches to the edit mode, which shows
-/// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
+/// a hint, „Zurücksetzen“ once something changed, and „Fertig“. Only above the full inspector (`InspectorDetail`).
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
-    /// Same setting as Einstellungen › Allgemein › Detailgrad. The Mac changes it only in „Ansicht anpassen“ ›
-    /// Infospalte, so its bar holds „Anpassen“ and shows with the full inspector only.
-    @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void
 
     var controls: some View {
         HStack(spacing: 12) {
-            #if os(iOS)
-            // switch without text: off = Einfach, on = Erweitert
-            Toggle("Detailgrad", isOn: InspectorDetail.isAdvanced($detail))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.mini)
-                .help(Text("Detailgrad: Einfach / Erweitert"))
-                .accessibilityLabel(Text("Detailgrad"))
-                .accessibilityValue(Text(detail.title))
-            #endif
             if editing {
                 Text("Ziehen zum Verschieben")
                     .appFont(.caption)
@@ -93,19 +80,17 @@ struct InspectorLayoutBar: View {
                     .appFont(.caption)
                     .help(Text("Standard-Reihenfolge wiederherstellen und alle Bereiche einblenden"))
             }
-            if detail == .advanced {
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
-                } label: {
-                    if editing {
-                        Text("Fertig").appFont(.caption, weight: .semibold)
-                    } else {
-                        Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
-                    }
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
+            } label: {
+                if editing {
+                    Text("Fertig").appFont(.caption, weight: .semibold)
+                } else {
+                    Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
                 }
-                .buttonStyle(.borderless)
-                .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
             }
+            .buttonStyle(.borderless)
+            .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
         }
     }
 
