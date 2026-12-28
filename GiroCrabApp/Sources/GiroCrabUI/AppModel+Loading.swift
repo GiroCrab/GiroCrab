@@ -50,6 +50,9 @@ extension AppModel {
         reloadAccounts()
         reloadSecuritySymbols()
         refreshSidebarCounts()
+        // a merge can bring a collection submitted on another device: an open „Lastschriften“ page
+        // would offer those mandates again. Not by `mandatesVersion`: that resets a creditor ID being typed.
+        if sidebarSelection == .directDebits { Task { await reloadMandates() } }
         mirrorDocumentsIfEnabled()
         reloadRules()
         reloadTags()
