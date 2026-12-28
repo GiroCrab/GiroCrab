@@ -20,7 +20,7 @@ newest_run() {
 mac_jobs() {
   local status runs run
   for status in in_progress queued; do
-    runs=$(gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+    runs=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
       -f status="$status" -f per_page=100 --jq '.workflow_runs[].id') || return 1
     for run in $runs; do
       gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq ".jobs[]
@@ -40,11 +40,14 @@ stuck() {
 
 # Callers use `||`, so `set -e` is off in here: every step checks its result.
 restart() {
-  local run=$1 branch newest status=""
+  local run=$1 branch newest still status=""
   branch=$(run_field "$run" head_branch) || return 1
   # The re-run joins the concurrency group of ci.yml and would cancel a newer run of the branch.
   newest=$(newest_run "$branch") || return 1
   [ "$newest" = "$run" ] || return 0
+  # The Mac may have taken a job since the scan (other restarts take a while).
+  still=$(stuck) || return 1
+  grep -qx "$run" <<<"$still" || return 0
 
   echo "No Mac runner for run $run; running it again on GitHub."
   gh run cancel "$run" -R "$REPO" || return 1

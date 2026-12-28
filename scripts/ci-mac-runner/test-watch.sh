@@ -22,6 +22,7 @@ case "$*" in
       [ "${FAKE:-}" != young ] || age=60
       [ "${FAKE:-}" != hosted ] || label=macos-latest
       if [ "${FAKE:-}" = taken ] && [ "$(wc -l < "$LOG.polls")" -gt 1 ]; then status=in_progress; fi
+      if [ "${FAKE:-}" = latetake ] && [ "$(wc -l < "$LOG.polls")" -gt 2 ]; then status=in_progress; fi
       jobs=$(job 7 $status $age $label)
     elif [ "${FAKE:-}" = busy ]; then jobs=$(job 1 in_progress 900 macmini-ci)
     else jobs=""; fi
@@ -50,6 +51,7 @@ check ""             busy
 check ""             young
 check ""             hosted
 check ""             taken
+check ""             latetake
 check ""             newer
 check "cancel"       pushed
 check "cancel rerun" latepush
