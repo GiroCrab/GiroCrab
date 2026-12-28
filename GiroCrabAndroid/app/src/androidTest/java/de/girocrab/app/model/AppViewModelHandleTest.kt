@@ -92,7 +92,6 @@ class AppViewModelHandleTest {
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
-
         override fun checkpoint() {
             checkpoints++
             if ("checkpoint" in failOn) throw IllegalStateException("wal_checkpoint: database busy")
@@ -159,6 +158,18 @@ class AppViewModelHandleTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired("listCategoriesFilteredAmount")
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired("uncategorizedFilteredAmount")
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired("setCategoryBudget")
 

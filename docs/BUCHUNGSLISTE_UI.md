@@ -44,6 +44,8 @@ Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installatione
 
 ## Buchungszeile (`BookingRow`)
 
+Auf dem iPhone steht die Buchungszeile bei Bedienungshilfen-Schriftgrößen untereinander (#4082): der Name neben dem Signet über die ganze Breite, darunter Kategorie und Zweck, dann Zeichen und Betrag. Die Teile einer aufgeteilten Buchung setzen den Betrag unter die Kategorie (`ViewLayout.stacksBookingRow`).
+
 Die Kategorie der Buchung steht in der Zeile, solange **Kategorie in Buchungen** an ist (Mac: [Ansicht anpassen](ANSICHTEN_UI.md), iPhone und iPad: Einstellungen › Darstellung) und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
 
 | Element | Anzeige auf dem Mac |

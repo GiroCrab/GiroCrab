@@ -114,9 +114,10 @@ Schlüsselprüfung beantwortet.
 | Methode | Parameter | Ergebnis |
 |---|---|---|
 | `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, `allows_split_edits`, `allows_rule_edits`, letzter Abruf |
-| `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf |
+| `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf; `offline` ist `true` bei Offline-Konten, also Konten ohne Bankverbindung, auf denen die App eigene Buchungen annimmt: auch importierte Giro- und Sparkonten, nicht aber Depots, Sachwerte, Wallets und Darlehen, die nicht als Offline-Konto angelegt sind. Archivierte (`archived`) behalten das Kennzeichen, nehmen in der App aber keine Buchungen an |
 | `categories` | – | Kategorienbaum (`id`, `parent_id`, `name`, `path`, `depth`, `role`, `effective_role`) |
 | `tags` | – | Tags (`id`, `name`, `booking_count`: nur Buchungen geteilter Konten) |
+| `account_groups` | – | eigene Kontogruppen, soweit die geteilten Konten sie zeigen: `groups` und `ungrouped_account_ids` (siehe „Kontogruppen“) |
 | `transactions` | `account_ids`, `date_from`, `date_to`, `category_id`, `include_subcategories`, `uncategorized_only`, `direction` (`income`/`expense`/`all`), `search`, `cursor`, `limit` (1–500, Standard 100; größere Werte werden auf 500 begrenzt) | Buchungen, neueste zuerst, mit `next_cursor` |
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
@@ -246,6 +247,25 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   `changed_transactions` nennt, wie viele Buchungen sich geändert haben.
 - Ändern und Löschen von Regeln geht nur in der App.
 
+## Kontogruppen
+
+`account_groups` braucht keinen Schalter und liefert die eigenen Gruppen der Ansicht „Nach Gruppe“:
+
+- `groups` ist der Baum in der Reihenfolge der Seitenleiste, jede Gruppe direkt gefolgt von ihren
+  Untergruppen: `id` (bleibt für die Lebensdauer der Gruppe gleich), `parent_id` (`null` = oberste Ebene),
+  `name`, `depth`, `position` (Platz unter den aufgeführten Gruppen derselben Ebene, ab 0), `symbol`
+  (Name des Symbols, wie die App ihn speichert), `color` (`#RRGGBB` oder `null`) und `account_ids`: die
+  eigenen geteilten Konten der Gruppe (ohne die ihrer Untergruppen) in der Reihenfolge der Seitenleiste,
+  mit den `id` aus `accounts`.
+- `ungrouped_account_ids` nennt die geteilten Konten ohne Gruppe („Ohne Gruppe“).
+- Aufgeführt wird eine Gruppe, die selbst oder in einer Untergruppe ein geteiltes Konto enthält. Leere
+  Gruppen und Gruppen mit nur nicht geteilten Konten erscheinen nicht. Nicht geteilte Konten werden weder
+  genannt noch gezählt.
+- Gruppennamen werden wie Kontonamen behandelt: Ohne geteilte IBANs/Kontonummern werden lange Ziffernfolgen
+  darin unkenntlich gemacht.
+- Die festen Abschnitte der Ansicht „Nach Kontoart“ sind keine eigenen Gruppen und werden nicht geliefert;
+  `accounts` nennt die Art jedes Kontos in `kind`.
+
 ## MCP-Adapter (`girocrab-mcp`)
 
 Für KI-Assistenten und andere MCP-Clients gibt es einen kleinen Adapter, den der Client selbst startet
@@ -300,6 +320,7 @@ Den Schlüssel nie als Argument übergeben (die Befehlszeile ist für andere Pro
 | `set_tags` | `set_tags` | nur mit erlaubten Änderungen |
 | `set_splits` | `set_splits` | nur mit erlaubten Aufteilungsänderungen |
 | `list_rules` | `rules` | Ergebnis als `items` in `structuredContent` |
+| `list_account_groups` | `account_groups` | |
 | `create_rule` | `create_rule` | nur mit erlaubtem Anlegen von Regeln |
 
 Alle Tools außer `set_category`, `set_tags`, `set_splits` und `create_rule` sind als nur lesend markiert
