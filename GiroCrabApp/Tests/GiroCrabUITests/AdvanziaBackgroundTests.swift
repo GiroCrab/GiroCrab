@@ -22,6 +22,7 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     var rejectCollection = false
     var rejectCode = false
     var duringNextTick: (() async -> Void)?
+    var duringCollect: (() -> Void)?
     init(profile: AdvanziaProfile) { self.profile = profile }
     func tick(loginName: String) async {
         let action = duringNextTick
@@ -36,6 +37,7 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     func stop() { stopped = true }
     func collect() async throws -> AdvanziaCapture {
         collected += 1
+        duringCollect?()
         if rejectCollection { throw AdvanziaBrowserError(code: "AUTH") }
         return AdvanziaCapture(bodies: [#"{"transactions":[{"amount":-12.34,"currency":"EUR","transactionDate":"2026-11-17T00:00:00","status":"APPROVED","reference":"fictional-ref","uniqueReference":"fictional-ref","merchantName":"FICTIONAL SHOP"}]}"#], balance: #"{"balance":-12.34,"creditLimit":3500,"openToBuy":3012.76}"#)
     }
@@ -287,15 +289,33 @@ final class AdvanziaBackgroundTests: XCTestCase {
 
     func testNoOrderGoesOutDuringAnAdvanziaFetch() async throws {
         usePolicy()
-        checkEveryFormRefuses("asked for, the add-bank sheet still open")
-        let job = try await started()
-        checkEveryFormRefuses("signing in")
+        let job = try XCTUnwrap(flow)
+        var refused: Set<AdvanziaWorkflow.Phase> = []
+        func check() { checkEveryFormRefuses("\(job.phase)"); refused.insert(job.phase) }
+        check()  // the add-bank sheet is still open
+        fake.authentication = .credentials
+        _ = try await started()
+        check()
+        for _ in 0..<9 { await job.advance() }
+        check()
+        fake.authentication = .app
         await job.advance()
-        XCTAssertEqual(job.phase, .sms)
+        check()
+        fake.authentication = .sms
+        await job.advance()
+        check()
+        XCTAssertTrue(job.showPrompt, "the refused orders leave the code prompt open")
         job.showPrompt = false
-        checkEveryFormRefuses("waiting for the code behind a closed prompt")
+        check()
+        job.submitCode("123456")
+        for _ in 0..<100 where job.submittingCode { await Task.yield() }
+        check()
         job.target = 0; fake.ready = true
+        fake.duringCollect = { check() }
+        // the result is said while the statements are still being finished
+        withObservationTracking { _ = model.toast } onChange: { MainActor.assumeIsolated { check() } }
         await job.advance()
+        XCTAssertEqual(refused, Set(AdvanziaWorkflow.Phase.allCases).subtracting([.failed, .finished]))
         XCTAssertEqual(job.phase, .finished)
         XCTAssertTrue(orderGoesOut())
         XCTAssertNil(model.transferError)
@@ -318,11 +338,13 @@ final class AdvanziaBackgroundTests: XCTestCase {
         model.startOrder { sent = true }
         XCTAssertNotNil(model.waitingOrderStart)
         model.advanziaWorkflow = job  // whatever let it through
+        job.showPrompt = true
         held.release()
         for _ in 0..<1000 where model.waitingOrderStart != nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(sent)
         XCTAssertEqual(model.transferError, notSent)
         XCTAssertFalse(model.transferBusy)
+        XCTAssertTrue(job.showPrompt, "its code can still be entered")
     }
     /// It stays until the user closes it, so it must not keep orders out; and it stays failed while one runs.
     func testAFailedFetchLeavesOrdersAloneAndIsNotResumedDuringOne() async throws {
@@ -340,10 +362,14 @@ final class AdvanziaBackgroundTests: XCTestCase {
         job.resumeInBrowser()
         await job.advance()
         XCTAssertEqual(job.phase, .failed); XCTAssertFalse(job.showBrowser); XCTAssertEqual(fake.collected, 0)
-        XCTAssertEqual(job.error, AppModel.skippedByOrder)
+        job.restart()
+        XCTAssertTrue(model.advanziaWorkflow === job)
+        XCTAssertEqual(job.refusal, AppModel.skippedByOrder)
+        XCTAssertEqual(job.error, "Fiktiver Fehler", "the reason survives a refused retry")
         model.orderEnding = false
         job.resumeInBrowser()
-        XCTAssertNil(job.error)
+        XCTAssertNil(job.refusal)
+        XCTAssertEqual(job.error, "Fiktiver Fehler", "it may say what to do on the bank page")
         XCTAssertFalse(orderGoesOut(), "it runs again")
         await job.advance()
         XCTAssertEqual(job.phase, .finished); XCTAssertEqual(fake.collected, 1)

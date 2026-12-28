@@ -86,6 +86,9 @@ struct AdvanziaPrompt: View {
             if let error = flow.error {
                 Text(error).appFont(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
+            if let refusal = flow.refusal {
+                Text(refusal).appFont(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if flow.showBrowser, let browser = flow.browser {
                 AdvanziaWebHost(browser: browser).sensitive().macFrame(minWidth: 760, minHeight: 480)
                 Text("Zugangsdaten und Freigabeverfahren ändern Sie unter „Bankzugang bearbeiten“.")

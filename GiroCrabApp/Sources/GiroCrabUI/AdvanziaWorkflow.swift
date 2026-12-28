@@ -5,10 +5,12 @@ import GiroCrabCore
 @MainActor
 @Observable
 final class AdvanziaWorkflow {
-    enum Phase { case preparing, signingIn, credentials, sms, app, authorizing, importing, statements, failed, finished }
+    enum Phase: CaseIterable { case preparing, signingIn, credentials, sms, app, authorizing, importing, statements, failed, finished }
     private(set) var phase = Phase.preparing
     private(set) var session: (any AdvanziaSessionDriving)?
     private(set) var error: String?
+    /// Why the last try to go on was refused; beside `error`, whose reason or instruction still holds.
+    private(set) var refusal: String?
     private(set) var submittingCode = false
     var showPrompt = false
     var showBrowser = false
@@ -299,12 +301,12 @@ final class AdvanziaWorkflow {
     func resumeInBrowser() {
         guard active, phase != .failed || mayRun() else { return }
         showBrowser = true; showPrompt = true
-        if phase == .failed { phase = .signingIn; error = nil; automatic.retry(); stalledTicks = 0; submittedCode = false }
+        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; submittedCode = false }
     }
     /// Asked by whatever sets it going. During an order it stays as it is and says so in its prompt too, which covers the toast.
     private func mayRun() -> Bool {
-        guard let model, model.canRunAdvanzia(connection) else { error = AppModel.skippedByOrder; return false }
-        return true
+        refusal = model?.canRunAdvanzia(connection) == true ? nil : AppModel.skippedByOrder
+        return refusal == nil
     }
     func restart() {
         guard mayRun(), let model else { return }  // else this one stays, to try again later
