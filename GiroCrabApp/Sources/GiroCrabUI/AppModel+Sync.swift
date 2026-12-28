@@ -29,13 +29,15 @@ extension AppModel {
         }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
         // closed window meanwhile must not start it afterwards (#2055 review).
-        let generation = syncGeneration
-        let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? generation : nil
+        let generation = syncGeneration, inRun = syncRunActive
+        let runGeneration = inRun && syncRun?.contains(connection.id) == true ? generation : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
             // locked or another vault meanwhile: the ids may name another login or account there.
             // A run keeps its queue (dropWaitingSync), so it goes on; a lock ends it below.
             guard vaultRevision == currentVaultRevision || runGeneration != nil else { return }
+            // a run that began meanwhile fetches its logins whole and takes none from outside
+            if syncRunActive, !inRun { return }
             if let selectedAccountID {
                 guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
                       selected.connectionId == connection.id else { return }
@@ -60,8 +62,8 @@ extension AppModel {
                         syncNextInQueue()
                     }
                 } else {
-                    resetSyncBatch()
-                    showError(gate.title, gate.detail)
+                    if gate.all { syncQueue = [] }
+                    showSingleSyncError(gate.title, gate.detail)
                 }
                 return
             }
@@ -244,7 +246,7 @@ extension AppModel {
     private func refuseScopedSync() {
         clearSyncTargets()
         refreshSelectedAccountEligibility()
-        showError(String(localized: "Für dieses Konto ist kein Einzelabruf möglich."), "")
+        showSingleSyncError(String(localized: "Für dieses Konto ist kein Einzelabruf möglich."), "")
     }
 
     func requestSelectedAccountSync(expectedAccountID: Int64? = nil) {
@@ -582,18 +584,36 @@ extension AppModel {
     }
 
     /// A prompt before the bank dialog (PIN, setup, browser login) was
-    /// cancelled: in a batch go on with the next login, otherwise end it –
-    /// a stale queue would otherwise resume after a later single sync.
+    /// cancelled: in a batch go on with the next login, otherwise end it and
+    /// go on with a request that waited.
     private func skipPrompt(for connection: BankConnection?) {
         // A cancelled "Kontoauszüge abrufen" must never carry over to the next
         // sync – it would send that login's PIN for another bank's account.
         clearSyncTargets()
-        guard syncRunActive else { resetSyncBatch(); return }
+        guard syncRunActive else {
+            endSingleSync()
+            resumeAfterScheduledSync()
+            return
+        }
         if let id = connection?.id {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
         }
         syncNextInQueue()
+    }
+
+    /// Ends a fetch outside a run. A request that waited for it stays in the queue (`waitsForBankDialog`).
+    private func endSingleSync() {
+        let waiting = syncQueue
+        resetSyncBatch()
+        syncQueue = waiting
+    }
+
+    /// The alert of a fetch outside a run: a request that waited is next once it is closed, or after the retry.
+    private func showSingleSyncError(_ title: String, _ message: String, retry: (@MainActor () -> Void)? = nil) {
+        endSingleSync()
+        showError(title, message, retry: retry)
+        if !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
     }
 
     /// Ends a run at once, its window included (lock, off to Settings).
@@ -748,25 +768,25 @@ extension AppModel {
     /// asked for (`askedAt`, a `syncGeneration`). It is fetched after that one; a PIN typed
     /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
     /// last asked for: the browser window of a login outside the run does not go on with the queue.
-    /// A run that began since then takes no login from outside: twice in its queue, one would stop it.
     private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets, askedAt: Int? = nil) -> Bool {
-        let overtaken = (askedAt ?? syncGeneration) != syncGeneration
         guard let current = syncingConnectionID,
-              quietSyncConnectionID == current || activeSession == nil || overtaken else { return false }
+              quietSyncConnectionID == current || activeSession == nil || (askedAt ?? syncGeneration) != syncGeneration
+        else { return false }
         if !syncRunActive {
             syncQueue = [connection]
             queuedSyncTargets = targets
-        } else if !overtaken, let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
+        } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
                   !syncQueue.contains(where: { $0.id == connection.id }) {
             syncQueue.insert(connection, at: 0)
         }
         return true
     }
 
-    /// After a scheduled or failed fetch: a login asked for while it ran is next. Without one nothing
+    /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
+    /// is next, unless another one runs (its end goes on with the queue). Without one nothing
     /// is left to do; the end of a finished run was announced already.
     private func resumeAfterScheduledSync() {
-        if !syncQueue.isEmpty { syncNextInQueue() }
+        if syncingConnectionID == nil, !syncQueue.isEmpty { syncNextInQueue() }
     }
 
     /// "Abruf abgeschlossen: 4 abgerufen, 1 übersprungen, 0 fehlgeschlagen".
@@ -1323,9 +1343,8 @@ extension AppModel {
                 syncNextInQueue()
                 return
             }
-            resetSyncBatch()
-            showError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"),
-                      String(localized: "Diese Version enthält keine FinTS-Registrierung von GiroCrab. Tragen Sie Ihre eigene Registrierung ein."))
+            showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"),
+                                String(localized: "Diese Version enthält keine FinTS-Registrierung von GiroCrab. Tragen Sie Ihre eigene Registrierung ein."))
             errorAlternatives = [(String(localized: "Eigene Registrierung eintragen …"), { [weak self] in self?.enterOwnProductID() })]
             return
         }
@@ -1342,24 +1361,14 @@ extension AppModel {
             syncNextInQueue()
             return
         }
-        // a request that waited for this one: fetched once the error is closed, or after its retry
-        let waiting = syncQueue
-        resetSyncBatch()
-        syncQueue = waiting
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
-            showError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
+            showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
                 guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
                 self.requestSync(c)
             }
             errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
         } else {
-            showError(String(localized: "Abruf fehlgeschlagen"), describe(error))
-        }
-        if !waiting.isEmpty {
-            errorOnClose = { [weak self] in
-                // another one started meanwhile: its end goes on with the queue
-                if let self, self.syncingConnectionID == nil { self.resumeAfterScheduledSync() }
-            }
+            showSingleSyncError(String(localized: "Abruf fehlgeschlagen"), describe(error))
         }
     }
 }
