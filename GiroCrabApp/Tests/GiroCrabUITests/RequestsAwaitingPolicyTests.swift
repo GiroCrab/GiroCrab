@@ -314,6 +314,21 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
+    /// A backup is restored while the next login of a run waits for the policy: the run goes on.
+    func testARunGoesOnInAReplacedVault() async throws {
+        for c in [login!, postboxLogin!] { XCTAssertTrue(model.setSyncSchedule(c.id, 24)) }
+        XCTAssertTrue(model.setSyncAllIncludes(scheduled.id, false))
+        model.requestSyncAll()
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        let fetcher = try holdThePolicy()
+        end()
+        try await waitUntil("policy download") { fetcher.calls == 1 }
+        model.useVault(try XCTUnwrap(model.vault), demo: true)
+        model.demoActive = false
+        fetcher.release()
+        try await waitUntil("next login") { model.syncingConnectionID == postboxLogin.id }
+    }
+
     /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
     /// the running fetch was asked for: that one still reports its statements. On iOS the click
     /// closes the settings first.

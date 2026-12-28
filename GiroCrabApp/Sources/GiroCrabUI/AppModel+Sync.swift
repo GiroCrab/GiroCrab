@@ -33,8 +33,9 @@ extension AppModel {
         let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? generation : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
-            // locked or another vault meanwhile: the ids may name another login or account there
-            guard vaultRevision == currentVaultRevision else { return }
+            // locked or another vault meanwhile: the ids may name another login or account there.
+            // A run keeps its queue (dropWaitingSync), so it goes on; a lock ends it below.
+            guard vaultRevision == currentVaultRevision || runGeneration != nil else { return }
             if let selectedAccountID {
                 guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
                       selected.connectionId == connection.id else { return }
