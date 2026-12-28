@@ -14586,13 +14586,13 @@
         }
       }
     },
-    "Diagramm, Auswertungen, Budgets, Buchungsliste, Buchungsdetails und Seitenleiste" : {
+    "Diagramm, Auswertungen, Budgets, Kontokopf, Buchungsliste, Buchungsdetails und Seitenleiste" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chart, statistics, budgets, transaction list, transaction details and sidebar"
+            "value" : "Chart, statistics, budgets, account header, transaction list, transaction details and sidebar"
           }
         }
       }
@@ -28196,6 +28196,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Account Owner …"
+          }
+        }
+      }
+    },
+    "Kontokopf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Account header"
           }
         }
       }

@@ -1,6 +1,6 @@
 # Ansichten (macOS)
 
-Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang. Neue Installationen beginnen in „Einfach“, ebenso nach „App zurücksetzen“. Wer GiroCrab schon benutzt hat, auch nur mit Demo-Daten, bleibt nach dem Update in „Erweitert“ und behält alle Einstellungen. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
+Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang. Neue Installationen beginnen in „Einfach“, ebenso nach „App zurücksetzen“. Wer GiroCrab schon benutzt hat, auch nur mit Demo-Daten, behält nach dem Update die gewählte Ansicht und alle Einstellungen; wer noch keine gewählt hat, bleibt in „Erweitert“. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
 
 - Der Schalter in der Titelleiste (`ViewModeSwitch.swift`) steht über der Seitenleiste und nennt die aktive Ansicht. Ein Klick wechselt sofort, ohne Menü. Rechts daneben öffnet ein Knopf [Ansicht anpassen](#ansicht-anpassen). Beide bleiben bei ausgeblendeter Seiten- oder Symbolleiste stehen. Sie passen gerade in die schmalste Seitenleiste (240 pt mal Schriftgröße); breiter dürfen sie nicht werden.
 - Umschalten geht auch über **Darstellung** (⌥⌘E), ⌘K und den Schalter oben in **Ansicht anpassen**. Menü und Schalter wechseln nicht, solange ein Dialog an einem Fenster hängt.
@@ -46,7 +46,8 @@ Dort ist **Ansicht anpassen** eine Seite (`ViewCustomizePage.swift`) statt eines
 
 | Abschnitt | Werte |
 | --- | --- |
-| Über der Liste | Diagramm, Auswertungen, Budgets, Abrufzeit |
+| Über der Liste | Diagramm, Auswertungen, Budgets |
+| Kontokopf (eigene Seite) | Bankname, IBAN, Kontoinhaber, Abrufzeit, Kontonotiz |
 | In der Liste | Buchungsdichte, Kategorie in Buchungen, Saldo |
 | Einzelne Buchung | „Ausführliche Buchungsdetails“ (auf dem Mac „Ausführliche Infospalte“) |
 | Seitenleiste (eigene Seite) | Bereiche, „Konten anzeigen“, Dichte, „Archivierte Konten anzeigen“ |

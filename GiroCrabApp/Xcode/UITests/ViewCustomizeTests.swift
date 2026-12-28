@@ -98,6 +98,23 @@ final class ViewCustomizeTests: XCTestCase {
         XCTAssertTrue(app.switches["Diagramm"].firstMatch.waitForExistence(timeout: 5), "„Zurück“ führt nicht zu „Ansicht anpassen“")
     }
 
+    func testAccountHeaderPageChangesTheHeader() {
+        let app = launchApp(extraArguments: ["--select", "musterbank"])
+        let iban = app.staticTexts["DE89 3704 0044 0532 0130 00"].firstMatch
+        for shown in [false, true] {
+            openFromMenu(in: app)
+            app.buttons["Kontokopf"].firstMatch.tap()
+            XCTAssertTrue(app.navigationBars["Kontokopf"].waitForExistence(timeout: 5), "die Seite „Kontokopf“ öffnet sich nicht")
+            setSwitch("IBAN", to: shown, in: app)
+            attachNavigationScreenshot("customize-header-\(shown)")
+            app.navigationBars["Kontokopf"].buttons.firstMatch.tap()
+            app.navigationBars["Ansicht anpassen"].buttons["Fertig"].tap()
+            XCTAssertTrue(shown ? iban.waitForExistence(timeout: 5) : iban.waitForNonExistence(timeout: 5),
+                          "IBAN \(shown ? "fehlt" : "bleibt stehen")")
+            attachNavigationScreenshot("header-\(shown)")
+        }
+    }
+
     private func openFromMenu(in app: XCUIApplication, bar: XCUIElement? = nil, file: StaticString = #filePath, line: UInt = #line) {
         // ohne `bar`: die Leiste der Hauptspalte; „GiroCrab“ heißt die der Seitenleiste
         let main = app.navigationBars.matching(NSPredicate(format: "identifier != 'GiroCrab'"))

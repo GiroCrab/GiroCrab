@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A page behind a row of „Ansicht anpassen“.
 enum ViewCustomizeSubpage: Hashable {
-    case sidebar
+    case accountHeader, sidebar
 }
 
 /// „Ansicht anpassen“ on iPhone and iPad: one page for what the app shows, opened from ⋯ „Mehr“ and from
@@ -13,7 +13,6 @@ struct ViewCustomizePage: View {
     @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
     @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
     @AppStorage(BookingDensity.defaultsKey) private var density: BookingDensity = .standard
     @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
     @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
@@ -27,7 +26,7 @@ struct ViewCustomizePage: View {
                     Toggle("Auswertungen", isOn: $showStatistics)
                 }
                 Toggle("Budgets", isOn: $showBudgets)
-                Toggle("Abrufzeit", isOn: $showLastFetch)
+                NavigationLink("Kontokopf", value: ViewCustomizeSubpage.accountHeader)
             } header: { Text("Über der Liste").appSectionHeader() }
             Section {
                 SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
@@ -56,6 +55,7 @@ struct ViewCustomizePage: View {
         .modifier(CustomizePageBar())
         .navigationDestination(for: ViewCustomizeSubpage.self) { page in
             switch page {
+            case .accountHeader: AccountHeaderCustomizePage()
             case .sidebar: SidebarCustomizePage()
             }
         }
@@ -70,6 +70,32 @@ struct ViewCustomizeSheet: View {
     var body: some View {
         NavigationStack(path: $path) { ViewCustomizePage() }
             .environment(\.customizeDone) { model.showSettings = false }
+    }
+}
+
+/// The line below the name of an account (`BalanceHeaderView.accountIdentityLine`), like „Kontoinformationen“ on the Mac.
+private struct AccountHeaderCustomizePage: View {
+    @AppStorage(ViewLayout.headerBankNameKey) private var showBankName = true
+    @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showIBAN = true
+    @AppStorage(ViewLayout.headerAccountHolderKey) private var showHolder = true
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
+    @AppStorage(ViewLayout.headerAccountNoteKey) private var showNote = true
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Bankname", isOn: $showBankName)
+                Toggle("IBAN", isOn: $showIBAN)
+                SettingsInfoRow("Kontoinhaber", help: Text("Zeigt den in den Kontoeinstellungen hinterlegten Namen.")) {
+                    Toggle("Kontoinhaber", isOn: $showHolder)
+                }
+                Toggle("Abrufzeit", isOn: $showLastFetch)
+                Toggle("Kontonotiz", isOn: $showNote)
+            } header: { Text("Kontoinformationen").appSectionHeader() }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Kontokopf")
+        .modifier(CustomizePageBar())
     }
 }
 

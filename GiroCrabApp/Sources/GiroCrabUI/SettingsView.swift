@@ -159,7 +159,7 @@ struct AppearanceSettings: View {
                 NavigationLink { ViewCustomizePage() } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Ansicht anpassen")
-                        Text("Diagramm, Auswertungen, Budgets, Buchungsliste, Buchungsdetails und Seitenleiste")
+                        Text("Diagramm, Auswertungen, Budgets, Kontokopf, Buchungsliste, Buchungsdetails und Seitenleiste")
                             .appFont(.caption).foregroundStyle(.secondary)
                     }
                 }

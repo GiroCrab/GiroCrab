@@ -41,7 +41,7 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 
 ## Seitenleiste auf dem Mac
 
-Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste** (`SidebarParts.swift`): sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. Zu Beginn sind alle Häkchen an, die Konten selbst bleiben immer sichtbar.
+Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste** (`SidebarParts.swift`): sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. In „Erweitert“ sind zu Beginn alle Häkchen an, in „Einfach“ fehlen Zahlungen, Dokumente und die Knöpfe bei „Konten“. Die Konten selbst bleiben immer sichtbar.
 
 | Häkchen | Blendet aus |
 | --- | --- |
