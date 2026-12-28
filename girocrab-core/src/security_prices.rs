@@ -97,7 +97,7 @@ pub(crate) fn any_stored(conn: &Connection) -> CoreResult<bool> {
         .collect::<Result<_, _>>()?;
     let mut current = conn.prepare(&format!("SELECT EXISTS (SELECT 1 FROM {CURRENT})"))?;
     for key in keys {
-        if current.query_row(storage_keys(&key), |r| r.get(0))? {
+        if current.query_row(storage_keys(&lookup_key(&key)), |r| r.get(0))? {
             return Ok(true);
         }
     }

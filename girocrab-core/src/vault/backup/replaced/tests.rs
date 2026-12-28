@@ -36,7 +36,7 @@ fn backup() -> String {
     file
 }
 
-fn restore(v: &Vault, file: &str, state: &str) -> Result<(), CoreError> {
+fn restore(v: &Vault, file: &str, state: &str) -> Result<bool, CoreError> {
     v.restore_confirmed_backup(file.into(), PASSWORD.into(), state.into())
 }
 
@@ -55,7 +55,7 @@ fn a_new_vault_has_nothing_to_lose() {
     }
     // so it needs no confirmation either, whatever state is passed
     let v = fresh("fresh-restore");
-    restore(&v, &backup(), "").unwrap();
+    assert!(restore(&v, &backup(), "").unwrap());
     assert!(v.account_count().unwrap() > 0);
 }
 
@@ -71,7 +71,7 @@ fn own_access_data_without_a_bank_connection_needs_a_confirmation() {
         v.set_setting(key.into(), "test-value".into()).unwrap();
         let p = v.restore_preview().unwrap();
         assert!(p.needs_confirmation && p.other, "{key}");
-        assert!(restore(&v, &file, "").is_err(), "{key}: not confirmed");
+        assert!(!restore(&v, &file, "").unwrap(), "{key}: not confirmed");
         let kept = v.get_setting(key.into()).unwrap();
         assert_eq!(kept.as_deref(), Some("test-value"), "{key}");
     }
@@ -156,9 +156,9 @@ fn a_vault_without_accounts_is_replaced_only_after_a_confirmation() {
         };
         assert_eq!(p, want, "{what}");
 
-        assert!(restore(&v, &file, "").is_err(), "{what}: not confirmed");
+        assert!(!restore(&v, &file, "").unwrap(), "{what}: not confirmed");
         assert_eq!(v.restore_preview().unwrap(), want, "{what}: nothing lost");
-        restore(&v, &file, &p.state).unwrap();
+        assert!(restore(&v, &file, &p.state).unwrap());
         assert!(v.account_count().unwrap() > 0, "{what}: restored");
     }
 }
@@ -216,7 +216,7 @@ fn subscriptions_need_a_confirmation() {
         let v = fresh(key);
         v.set_setting(key.into(), value.into()).unwrap();
         assert!(v.restore_preview().unwrap().other, "{key}");
-        assert!(restore(&v, &file, "").is_err(), "{key}: not confirmed");
+        assert!(!restore(&v, &file, "").unwrap(), "{key}: not confirmed");
         assert_eq!(v.get_setting(key.into()).unwrap().as_deref(), Some(value));
     }
     let v = fresh("no-subscriptions");
@@ -245,6 +245,23 @@ fn removed_prices_and_symbols_need_no_confirmation() {
     assert!(!v.restore_preview().unwrap().needs_confirmation);
     run(&v, "UPDATE security_prices SET price_micros = 9");
     assert!(v.restore_preview().unwrap().other);
+
+    // a coin under its ISIN and its ticker: the newer state counts, whichever key has it
+    for (old, new) in [
+        ("XF000BTC0017", "crypto:BTC"),
+        ("crypto:BTC", "XF000BTC0017"),
+    ] {
+        run(
+            &v,
+            &format!(
+                "DELETE FROM security_prices;
+                 INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
+                 VALUES ('{old}', '2026-01-02', 9, 'EUR', 'csv', '2026-01-02', 5),
+                        ('{new}', '2026-01-02', 0, 'EUR', 'csv', '2026-01-02', 6)"
+            ),
+        );
+        assert!(!v.restore_preview().unwrap().needs_confirmation, "{old}");
+    }
 }
 
 #[test]
@@ -256,10 +273,7 @@ fn an_outdated_confirmation_replaces_nothing() {
     // a sync or the local API adds something while the question is open
     v.create_tag("Arbeit".into(), String::new()).unwrap();
 
-    assert!(matches!(
-        restore(&v, &file, &shown.state),
-        Err(CoreError::InvalidInput { .. })
-    ));
+    assert!(!restore(&v, &file, &shown.state).unwrap());
     let names: Vec<String> = v.list_tags().unwrap().into_iter().map(|t| t.name).collect();
     assert_eq!(names, ["Urlaub", "Arbeit"]);
     assert_eq!(v.account_count().unwrap(), 0);
@@ -267,9 +281,9 @@ fn an_outdated_confirmation_replaces_nothing() {
     // shown again and confirmed again
     let again = v.restore_preview().unwrap();
     assert_eq!(again.tags, 2);
-    restore(&v, &file, &again.state).unwrap();
+    assert!(restore(&v, &file, &again.state).unwrap());
     // and that confirmation is used up
-    assert!(restore(&v, &file, &again.state).is_err());
+    assert!(!restore(&v, &file, &again.state).unwrap());
 }
 
 #[test]
@@ -282,7 +296,7 @@ fn a_confirmation_does_not_outlive_the_open_vault() {
     let v = open();
     let shown = v.restore_preview().unwrap().state;
     drop(v);
-    assert!(restore(&open(), &backup(), &shown).is_err());
+    assert!(!restore(&open(), &backup(), &shown).unwrap());
 }
 
 #[test]
@@ -295,6 +309,10 @@ fn a_wrong_password_loses_nothing_after_a_confirmation() {
     // the vault is unchanged, so the confirmation still holds for the next try
     assert_eq!(v.restore_preview().unwrap().state, state);
     assert_eq!(v.list_tags().unwrap().len(), 1);
+    // also when the data has changed meanwhile, the password is what is wrong
+    v.create_tag("Arbeit".into(), String::new()).unwrap();
+    let res = v.restore_confirmed_backup(backup(), "falsches Passwort".into(), state);
+    assert!(matches!(res, Err(CoreError::InvalidInput { .. })));
 }
 
 /// A new table that stands on its own must be counted or named here as not the user's.
