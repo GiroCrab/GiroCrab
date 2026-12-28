@@ -970,6 +970,7 @@ impl FinTsConnector {
         self.vop_pending = None;
         self.vop_resume = None;
         self.vop_held = None;
+        self.vop_open = false;
         self.vop_unneeded = false;
     }
 
@@ -1135,16 +1136,31 @@ impl FinTsConnector {
     }
 
     /// Remembers that the bank may have the order, with its challenge if there is one. An answer with
-    /// an error ends the name check and is judged there.
+    /// an error ends the name check and is judged there. 3945 with the result voids an approval that
+    /// was open before: the order goes out again with HKVPA (FinTS VOP 1.02, E.8.1 no. 5).
+    /// "Received" alone (0010) is not binding, and the bank only keeps the order until the name is
+    /// confirmed (E.8.1.1.2), so it does not count here.
     fn note_order_held(&mut self, reply: &BankReply, polled: bool) -> CoreResult<()> {
         if !reply.errors().is_empty() {
             return Ok(());
         }
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
+        if polled && reply.has("3945") && self.vop_open {
+            (self.vop_held, self.vop_resume) = (None, None);
+            self.vop_unneeded = false;
+        }
         if self.vop_held.is_none() && may_have_order(reply, instant) {
             self.vop_held = Some(unconfirmed_text(reply));
+            self.vop_open = demands_sca(reply)
+                && !order_executed(reply, instant)
+                && !says_executed(reply, instant);
         }
-        self.keep_challenge_on_3091(reply, polled)
+        self.keep_challenge_on_3091(reply, polled)?;
+        if self.task_reference.is_none() {
+            // the bank did not say for which order: nothing to approve
+            self.vop_resume = None;
+        }
+        Ok(())
     }
 
     /// Reads HIVPP. `None` = go on to the approval (match, no HIVPP, or 3091
@@ -1261,7 +1277,8 @@ impl FinTsConnector {
         if let Some(early) = self.reject_or_stop(reply)? {
             return Ok(early);
         }
-        if let Some(p) = self.challenge_from(reply)? {
+        let challenge = self.challenge_from(reply)?;
+        if let Some(p) = challenge.filter(|_| self.task_reference.is_some()) {
             return Ok(p);
         }
         if demands_sca(reply) {

@@ -399,11 +399,10 @@ async fn an_order_without_its_own_reference_never_uses_the_one_of_the_login() {
     let (url, seen) = mock_bank(vec![message(ask), message(EXECUTED)]);
     let mut c = name_checking(url, false);
     c.task_reference = Some("LOGIN".into());
+    // no approval step that cannot go on: unclear at once
     let phase = c.submit_order(&test_ctx(), "HKCCS").await;
-    assert!(matches!(phase, Ok(Phase::Challenge(_))), "{phase:?}");
-    // an error once the order is out: the session reports it as unclear
-    let step = c.respond(&test_ctx(), ChallengeResponse::Poll).await;
-    assert!(step.is_err() && c.order_submitted(), "{step:?}");
+    assert!(matches!(phase, Ok(Phase::Ready)), "{phase:?}");
+    assert!(is_unclear(&c) && c.order_submitted());
     assert_eq!(seen.lock().unwrap().len(), 1, "nothing asked for LOGIN");
 }
 
@@ -536,7 +535,8 @@ async fn after_the_name_check_an_order_the_bank_may_have_is_never_sent_again() {
     let cases: &[(&str, &str, After, After, Option<After>)] = &[
         ("", "", SentAgain, SentAgain, None),
         ("HIRMS:4:2:3+3945::Noetig.'", "", SentAgain, SentAgain, None),
-        // received: with the name still being checked that is no acceptance
+        // received: not binding while the name is still checked, the confirmation goes out with the
+        // order (FinTS VOP 1.02, E.8.1 no. 4)
         ("HIRMS:4:2:4+0010::Erhalten.'", "", Unclear, SentAgain, None),
         (
             "HIRMS:4:2:4+0020::Ausgefuehrt.'",
@@ -595,6 +595,7 @@ async fn after_the_name_check_an_order_the_bank_may_have_is_never_sent_again() {
         ("HIRMS:4:2:5+3956::App.'", HITAN, Approval, Approval, None),
         ("HIRMS:4:2:5+0030::TAN.'", HITAN, Approval, Approval, None),
         ("HIRMS:4:2:5+0030::TAN.'", "", Unclear, Unclear, None),
+        ("HIRMS:4:2:5+3955::App.'", "", Unclear, Unclear, None),
         (
             "HIRMS:4:2:3+3091::Unnoetig.'HIRMS:5:2:5+3955::App.'",
             HITAN,
@@ -640,7 +641,7 @@ async fn after_the_name_check_an_order_the_bank_may_have_is_never_sent_again() {
                 };
                 let expected = instant_differs.filter(|_| instant).unwrap_or(expected);
                 runs.spawn(async move {
-                    let got = name_checked(said, challenge, instant, asked_again).await;
+                    let got = name_checked(said, challenge, instant, asked_again, "").await;
                     let case = format!("{said}{challenge} instant={instant} {asked_again:?}");
                     (got != expected).then(|| format!("{case}: {got:?}, not {expected:?}"))
                 });
@@ -651,13 +652,37 @@ async fn after_the_name_check_an_order_the_bank_may_have_is_never_sent_again() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// 3945 with the result voids an approval that was open before, so the order goes out again with the
+/// confirmation (FinTS VOP 1.02, E.8.1 no. 5). It does not undo that the bank may have executed it.
+#[tokio::test]
+async fn a_result_that_voids_the_open_approval_sends_the_order_again() {
+    use After::*;
+    const HITAN: &str = "HITAN:8:7:5+4++ORDER+Bitte freigeben.'";
+    let void = "HIRMS:3:2:3+3945::Freigabe kann nicht erteilt werden.'";
+    for (said, challenge, expected) in [
+        ("HIRMS:4:2:4+0010::Erhalten.'", "", SentAgain),
+        ("HIRMS:4:2:5+3955::App.'", HITAN, SentAgain),
+        ("HIRMS:4:2:5+0030::TAN.'", HITAN, SentAgain),
+        ("HIRMS:4:2:5+0030::TAN.'", "", SentAgain),
+        ("HIRMG:4:2+0020::Ausgefuehrt.'", "", Unclear),
+        ("HIRMS:4:2:4+3042::Keine Antwort.'", "", Unclear),
+        ("HIRMS:4:2:3+3091::Unnoetig.'", "", Unclear),
+    ] {
+        for result in ["RVNM", "RCVC"] {
+            let got = name_checked(said, challenge, false, Some(result), void).await;
+            assert_eq!(got, expected, "{said}{challenge} {result}");
+        }
+    }
+}
+
 /// Sends an order whose name check says `said` + `challenge` of it, with RVNM at once or, asked for
-/// again, `asked_again`; the user confirms the name and approves the order.
+/// again, `asked_again` and `later`; the user confirms the name and approves the order.
 async fn name_checked(
     said: &str,
     challenge: &str,
     instant: bool,
     asked_again: Option<&str>,
+    later: &str,
 ) -> After {
     let result = |id: &str, code: &str| {
         format!("HIVPP:7:1:3+@4@ABCD++{id}+++DE89370400440532013000::::{code}++1'")
@@ -669,7 +694,7 @@ async fn name_checked(
     let warning = "HIRMG:2:2+3060::Hinweise.'";
     let mut answers = vec![message(&format!("{warning}{said}{first}{challenge}"))];
     if let Some(code) = asked_again {
-        answers.push(message(&format!("{warning}{}", result("", code))));
+        answers.push(message(&format!("{warning}{later}{}", result("", code))));
     }
     // to the order sent again, or to its approval
     answers.push(message(&format!(

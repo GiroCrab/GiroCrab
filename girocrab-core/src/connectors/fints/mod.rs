@@ -551,6 +551,8 @@ pub struct FinTsConnector {
     /// An answer during the name check left it possible that the bank has the order (what it said):
     /// it must not be sent again.
     vop_held: Option<String>,
+    /// ... and only because its approval was open, which 3945 can still void.
+    vop_open: bool,
     /// The bank needs no HKVPA (3091).
     vop_unneeded: bool,
     /// The last dialog init was rejected because the bank code does not
@@ -642,6 +644,7 @@ impl FinTsConnector {
             vop_pending: None,
             vop_resume: None,
             vop_held: None,
+            vop_open: false,
             vop_unneeded: false,
             blz_rejected: false,
         }
