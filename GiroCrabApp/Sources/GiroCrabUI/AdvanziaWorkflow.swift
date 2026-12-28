@@ -10,7 +10,9 @@ final class AdvanziaWorkflow {
     private(set) var session: (any AdvanziaSessionDriving)?
     private(set) var error: String?
     /// Why the last try to go on was refused; beside `error`, whose reason or instruction still holds.
-    private(set) var refusal: String?
+    private var refused = false
+    /// Gone by itself once the order has ended.
+    var refusal: String? { refused ? model?.advanziaRefusal : nil }
     private(set) var submittingCode = false
     var showPrompt = false
     var showBrowser = false
@@ -305,8 +307,8 @@ final class AdvanziaWorkflow {
     }
     /// Asked by whatever sets it going. During an order it stays as it is and says so in its prompt too, which covers the toast.
     private func mayRun() -> Bool {
-        refusal = model?.canRunAdvanzia(connection) == true ? nil : AppModel.skippedByOrder
-        return refusal == nil
+        refused = model?.canRunAdvanzia(connection) != true
+        return !refused
     }
     func restart() {
         guard mayRun(), let model else { return }  // else this one stays, to try again later

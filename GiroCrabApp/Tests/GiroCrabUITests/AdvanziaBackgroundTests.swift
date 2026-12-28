@@ -367,8 +367,8 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(job.refusal, AppModel.skippedByOrder)
         XCTAssertEqual(job.error, "Fiktiver Fehler", "the reason survives a refused retry")
         model.orderEnding = false
+        XCTAssertNil(job.refusal, "not true any more")
         job.resumeInBrowser()
-        XCTAssertNil(job.refusal)
         XCTAssertEqual(job.error, "Fiktiver Fehler", "it may say what to do on the bank page")
         XCTAssertFalse(orderGoesOut(), "it runs again")
         await job.advance()
