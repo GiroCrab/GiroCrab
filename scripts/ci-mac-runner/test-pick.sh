@@ -15,8 +15,8 @@ esac
 GH
 chmod +x "$tmp/gh"
 fail=0
-check() { # expected, fake state, event, association
-  got=$(PATH="$tmp:$PATH" FAKE=$2 EVENT=$3 ASSOCIATION=$4 REPO=o/r "$here/pick.sh")
+check() { # expected, fake state, event, association, actor
+  got=$(PATH="$tmp:$PATH" FAKE=$2 EVENT=$3 ASSOCIATION=$4 GITHUB_ACTOR=${5:-someone} REPO=o/r "$here/pick.sh")
   [ "$got" = "$1" ] || { echo "FAIL $*: got $got"; fail=1; }
 }
 check macmini-ci   free  pull_request COLLABORATOR
@@ -25,5 +25,7 @@ check macos-latest busy  pull_request MEMBER
 check macos-latest error pull_request MEMBER
 check macos-latest off   pull_request OWNER
 check macos-latest free  pull_request CONTRIBUTOR
+check macmini-ci   free  workflow_dispatch ""
+check macos-latest free  workflow_dispatch "" 'github-actions[bot]'
 [ $fail = 0 ] && echo "pick.sh: ok"
 exit $fail

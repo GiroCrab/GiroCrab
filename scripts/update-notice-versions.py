@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Follows patch updates of the Cargo lock files in THIRD_PARTY_NOTICES.md.
+"""Follows updates of the Cargo lock files in THIRD_PARTY_NOTICES.md.
 
-A crate row whose version is no longer in the section's lock file gets the one newer version
-of the same release series (`1.2.x`, `0.10.x`) that the lock file holds. Anything else stays
-as it is and is listed for a human: a new minor or major version, several candidates, or a
-crate missing from the lock file. The Dependabot workflow
-(`.github/workflows/dependabot-patch-automerge.yml`) runs this on Cargo patch updates, so the
-notices keep their versions without a manual commit.
+A crate row whose version is no longer in the section's lock file gets the newer version the lock
+file holds instead: within a release series (`1.2.x`, `0.10.x`) directly, beyond it only if
+crates.io names the same license for both versions. Anything else stays as it is and is listed for
+a human: another license, several candidates, or a crate missing from the lock file. The
+Dependabot workflow (`.github/workflows/dependabot-cargo.yml`) runs this on Cargo updates.
 
-Usage: scripts/update-notice-versions.py [ROOT]   (default: the repository of this script)
+Usage: scripts/update-notice-versions.py [--check] [ROOT]   (default: the repository of this script)
+  --check  changes nothing and fails if a row names a version that is not in the lock file (CI)
 """
 
+import functools
+import http.client
+import json
 import re
 import sys
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 # `## ` section of THIRD_PARTY_NOTICES.md -> lock file whose versions its rows name
@@ -37,6 +43,23 @@ def lock_versions(path: Path) -> dict[str, set[str]]:
     return versions
 
 
+def section_lock(title: str) -> str | None:
+    return next((f for s, f in SECTION_LOCKS.items() if title.startswith(s)), None)
+
+
+def rows(notices: str) -> list[tuple[str, re.Match]]:
+    """Every crate row with its `## ` section; those under a `### ` heading name no lock file."""
+    found, title = [], None
+    for line in notices.splitlines():
+        if line.startswith("## "):
+            title = line[3:].strip()
+        elif line.startswith("### "):
+            title = None
+        elif title and (m := ROW.match(line)):
+            found.append((title, m))
+    return found
+
+
 def parse(version: str) -> tuple[int, int, int] | None:
     m = SEMVER.match(version)
     return (int(m[1]), int(m[2]), int(m[3])) if m else None
@@ -57,15 +80,51 @@ def patch_successor(old: str, available: set[str]) -> str | None:
     return newer[0] if len(newer) == 1 else None
 
 
-def update(notices: str, root: Path) -> tuple[str, list[str], list[str]]:
+def successor(old: str, available: set[str]) -> str | None:
+    """The only newer release in the lock file, of whatever series."""
+    old_v = parse(old)
+    newer = [v for v in available if old_v and (p := parse(v)) is not None and p > old_v]
+    return newer[0] if len(newer) == 1 else None
+
+
+@functools.cache
+def crates_io_license(name: str, version: str) -> str | None:
+    url = f"https://crates.io/api/v1/crates/{name}/{urllib.parse.quote(version, safe='')}"
+    request = urllib.request.Request(url, headers={"User-Agent": "update-notice-versions"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.load(response)["version"]["license"]
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as e:
+        print(f"license of {name} {version} unknown: {e}", file=sys.stderr)
+        return None
+
+
+def same_license(name: str, old: str, new: str, license_of: Callable[[str, str], str | None]) -> bool:
+    known = license_of(name, old)
+    return known is not None and known == license_of(name, new)
+
+
+def update(notices: str, root: Path,
+           license_of: Callable[[str, str], str | None] = crates_io_license) -> tuple[str, list[str], list[str]]:
     locks: dict[str, dict[str, set[str]]] = {}
     lock = None
     changed, unresolved = [], []
     out = []
+    # Versions that have a row of their own, also after a patch update, are no successor of another
+    # row (`rand` 0.9 and 0.10).
+    listed: dict[str | None, set[tuple[str, str]]] = {}
+    for title, row in rows(notices):
+        name, version = row["name"], row["version"]
+        taken = listed.setdefault(title, set())
+        taken.add((name, version))
+        if file := section_lock(title):
+            available = locks.setdefault(file, lock_versions(root / file)).get(name, set())
+            if version not in available and (new := patch_successor(version, available)):
+                taken.add((name, new))
     for line in notices.splitlines(keepends=True):
         if line.startswith("## "):
             title = line[3:].strip()
-            lock = next((f for s, f in SECTION_LOCKS.items() if title.startswith(s)), None)
+            lock = section_lock(title)
         elif line.startswith("### "):
             lock = None
         elif lock and (m := ROW.match(line)):
@@ -75,7 +134,12 @@ def update(notices: str, root: Path) -> tuple[str, list[str], list[str]]:
             available = locks[lock].get(name, set())
             if old not in available:
                 new = patch_successor(old, available)
+                if new is None:
+                    new = successor(old, {v for v in available if (name, v) not in listed[title]})
+                    if new and not same_license(name, old, new, license_of):
+                        new = None
                 if new:
+                    listed[title].add((name, new))
                     line = line[:m.start("version")] + new + line[m.end("version"):]
                     changed.append(f"{name} {old} -> {new} ({lock})")
                 else:
@@ -85,9 +149,29 @@ def update(notices: str, root: Path) -> tuple[str, list[str], list[str]]:
     return "".join(out), changed, unresolved
 
 
+def outdated(notices: str, root: Path) -> list[str]:
+    locks = {lock: lock_versions(root / lock) for lock in set(SECTION_LOCKS.values())}
+    return [f"{row['name']} {row['version']} ({lock}: "
+            f"{', '.join(sorted(locks[lock].get(row['name'], set()))) or 'missing'})"
+            for title, row in rows(notices)
+            if (lock := section_lock(title)) and row["version"] not in locks[lock].get(row["name"], set())]
+
+
 def main() -> int:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
+    args = sys.argv[1:]
+    check = "--check" in args
+    args = [a for a in args if a != "--check"]
+    root = Path(args[0]) if args else Path(__file__).resolve().parent.parent
     path = root / "THIRD_PARTY_NOTICES.md"
+    if check:
+        old = outdated(path.read_text(encoding="utf-8"), root)
+        if old:
+            print("THIRD_PARTY_NOTICES.md names versions that are not in the lock files. Run "
+                  "scripts/update-notice-versions.py; correct by hand what it leaves (check the license):",
+                  *old, sep="\n  - ", file=sys.stderr)
+            return 1
+        print("The crate versions in THIRD_PARTY_NOTICES.md match the lock files.")
+        return 0
     text, changed, unresolved = update(path.read_text(encoding="utf-8"), root)
     if changed:
         path.write_text(text, encoding="utf-8")
