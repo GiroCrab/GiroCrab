@@ -37,12 +37,22 @@ enum DABLogin {
       // Inspect its text even while the bank's full page is not visible.
       const hiddenWarning = () => riskNotice(document.body.textContent || document.body.innerText);
       const critical = hiddenWarning() || messages.some(el => invalid(el) || problem(el.innerText));
+      // Notice identity is not proof of unchanged, safe instructions.
+      const noticeIssue = (el, code) => {
+        if (!el.innerText?.trim() || el.contains(code)) return null;
+        if (el.matches('[role=dialog]') || el.querySelector('input,button,select,textarea,[role=button]'))
+          return "Q01b";
+        if (!/Secure\s*Plus|QR[ -]?Code|\bTAN\b|Cookie/i.test(el.innerText) ||
+            /\bFehler\b|gesperrt|Betrug|Warnung|Missbrauch|Phishing/i.test(el.innerText))
+          return "Q01c";
+        return null;
+      };
       if (previous) {
         if (!previous.validSubmission()) {
           globalThis.gcSecureLayoutInvalidated = true;
           return restore();
         }
-        if (!critical && messages.every(el => previous.messages.includes(el) || !el.innerText?.trim()) &&
+        if (!critical && previous.validNotices() &&
             previous.nodes.every(n => n.isConnected && shown(n))) return true;
         return restore();
       }
@@ -53,11 +63,8 @@ enum DABLogin {
       if (critical || problem(document.body.innerText)) return fail("Q01a");
       const notices = messages.filter(el => el.innerText?.trim() && !el.contains(codes[0]));
       for (const el of notices) {
-        if (el.matches('[role=dialog]') || el.querySelector('input,button,select,textarea,[role=button]'))
-          return fail("Q01b");
-        if (!/Secure\s*Plus|QR[ -]?Code|\bTAN\b|Cookie/i.test(el.innerText) ||
-            /\bFehler\b|gesperrt|Betrug|Warnung|Missbrauch|Phishing/i.test(el.innerText))
-          return fail("Q01c");
+        const issue = noticeIssue(el, codes[0]);
+        if (issue) return fail(issue);
       }
       const fields = Array.from(document.querySelectorAll("input")).filter(el =>
         shown(el) && !el.disabled && !el.readOnly && ["text","password","tel","number"].includes(el.type));
@@ -138,18 +145,26 @@ enum DABLogin {
         remove();
         delete globalThis.gcSecureLayout;
       };
+      const validNotices = () => {
+        const current = Array.from(document.querySelectorAll(warning)).filter(shown);
+        return !hiddenWarning() && current.every(el =>
+          !invalid(el) && !problem(el.innerText) && !noticeIssue(el, codes[0]) &&
+          (messages.includes(el) || !el.innerText?.trim()));
+      };
       const beforeSubmit = event => {
-        if (!validSubmission() || hiddenWarning() || (event.submitter && event.submitter !== button)) {
+        if (!validSubmission() || !validNotices() || (event.submitter && event.submitter !== button)) {
           event.preventDefault();
           event.stopImmediatePropagation();
           invalidate();
         }
       };
       const observer = new MutationObserver(changes => {
-        if (changes.some(change => change.type === "attributes")) {
+        // Form attributes are security-critical; other document changes
+        // require fresh validation, including notices outside the form.
+        if (changes.some(change => change.type === "attributes" &&
+            (change.target === form || form.contains(change.target)))) {
           invalidate();
-        } else if (changes.some(change => change.type === "characterData" || change.addedNodes.length ||
-            change.removedNodes.length)) {
+        } else if (changes.length) {
           remove();
           delete globalThis.gcSecureLayout;
         }
@@ -165,8 +180,10 @@ enum DABLogin {
       if (getComputedStyle(field).order !== "2" || !nodes.every(shown)) { remove(); return "Q05"; }
       form.addEventListener("submit", beforeSubmit, true);
       button.addEventListener("click", beforeSubmit, true);
+      observer.observe(document.body, {childList:true,subtree:true,characterData:true,attributes:true,
+        attributeFilter:["class","role","style","hidden","aria-hidden","aria-invalid"]});
       observer.observe(form, {childList:true,subtree:true,characterData:true,attributes:true});
-      globalThis.gcSecureLayout = {nodes,remove,messages,validSubmission};
+      globalThis.gcSecureLayout = {nodes,remove,validSubmission,validNotices};
       return true;
     })()
     """#
@@ -179,7 +196,7 @@ enum DABLogin {
           !/^\/Tradingcenter\//i.test(location.pathname) || window.top !== window) return "blocked";
       if (document.readyState !== "complete") return "loading";
       const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
-      if (document.querySelector("img#strongLogin_confirm_def_auth_securePlusCodeImage")) return "challenge";
+      if (Array.from(document.querySelectorAll("img#strongLogin_confirm_def_auth_securePlusCodeImage")).some(visible)) return "challenge";
       if (document.querySelector('a[href*="securityLogoff"]')) return "signedIn";
       if (document.querySelector('input[autocomplete=one-time-code]')) return "challenge";
       const clean = s => (s || "").replace(/\s+/g," ").trim();
@@ -385,7 +402,8 @@ enum DABTable {
           document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return {state:"wait",reason:"session"};
       // DAB can expose the logout link before the second factor is accepted.
       const challenge = /\bQR[\s-]*Code\b|\bTAN\b.{0,45}\b(eingeben|erzeugen|generieren|bestätigen)\b/i;
-      if (document.querySelector("img#strongLogin_confirm_def_auth_securePlusCodeImage"))
+      const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+      if (Array.from(document.querySelectorAll("img#strongLogin_confirm_def_auth_securePlusCodeImage")).some(visible))
         return {state:"wait",reason:"challenge"};
       if ((mode === "login" || mode === "open" || mode === "reopen") && (challenge.test(document.body?.innerText || "") ||
           Array.from(document.querySelectorAll('input:not([type=hidden])')).some(field =>
@@ -408,7 +426,6 @@ enum DABTable {
         return {state:"moving"};
       }
       const depot = product === "depot";
-      const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
       const selected = Array.from(document.querySelectorAll('a[id$=":selectedItem"]'))
         .filter(a=>visible(a) && (depot ? /secAccountNo:selectedItem$/i.test(a.id) :
           /(?:account|konto)/i.test(a.id) && !/secAccount/i.test(a.id)));
@@ -921,6 +938,20 @@ private struct DABBrowser: NSViewRepresentable {
     }
 }
 
+// Bound bank polling independently of the time the user needs for SecurePlus.
+struct DABBatchBudget {
+    struct Expired: Error {}
+    private let deadline: ContinuousClock.Instant
+
+    init(start: ContinuousClock.Instant = ContinuousClock().now, limit: Duration = .seconds(1200)) {
+        deadline = start.advanced(by: limit)
+    }
+
+    func check(now: ContinuousClock.Instant = ContinuousClock().now) throws {
+        if now >= deadline { throw Expired() }
+    }
+}
+
 // Keep a selected attempt independent of an unfinished multi-product run.
 struct DABAccountProgress {
     enum Result: Equatable, Sendable { case idle, incomplete, complete }
@@ -1337,13 +1368,14 @@ struct DABImportSheet: View {
         return result as? [String:Any] ?? ["state":"wait"]
     }
 
-    private func setPeriod(_ number: String, _ dates: [String]) async throws -> String? {
+    private func setPeriod(_ number: String, _ dates: [String], budget: DABBatchBudget) async throws -> String? {
         let web = session.web
         var mode = "set"
         var next = 0
         var stable = false
         for tick in 0..<38 {
             try await Task.sleep(for: .milliseconds(400))
+            try budget.check()
             guard !web.isLoading, DABTable.allowed(web.url) else { continue }
             guard session.permitted else { throw CancellationError() }
             let action = tick < next ? "poll" : mode
@@ -1373,13 +1405,14 @@ struct DABImportSheet: View {
         return String(localized: "Z04 30 Tage nicht bestätigt")
     }
 
-    private func reach(_ product: String, _ wanted: String = "", reopen: Bool = false) async throws -> [String:Any] {
+    private func reach(_ product: String, _ wanted: String = "", reopen: Bool = false, budget: DABBatchBudget) async throws -> [String:Any] {
         var mode = reopen ? "reopen" : (wanted.isEmpty ? "open" : "select")
         var previous = ""
         var repeats = 0
         var reason = "loading"
         for _ in 0..<45 {
             try await Task.sleep(for: .milliseconds(400))
+            try budget.check()
             let result: [String:Any]
             do {
                 result = try await step(product, mode, wanted)
@@ -1424,6 +1457,7 @@ struct DABImportSheet: View {
         batch = Task { @MainActor in
             var completed = false
             var needsManualConfirmation = false
+            var timedOut = false
             var done = 0
             var exclusions = 0
             var capturedRefs: [String] = []
@@ -1450,8 +1484,9 @@ struct DABImportSheet: View {
                     model.reloadAll()
                     model.checkPendingAccountSelection()
                     if inline && !details && model.webLoginConnection?.id == connection.id && !needsManualConfirmation {
-                        model.toast = allExcluded
-                            ? String(localized: "DAB: Alle Produkte bewusst übersprungen.")
+                        model.toast = timedOut
+                            ? "A10 · " + String(localized: "Zeitüberschreitung")
+                            : allExcluded ? String(localized: "DAB: Alle Produkte bewusst übersprungen.")
                             : completed ? String(localized: "DAB-Abruf abgeschlossen.")
                             : String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
                         finish()
@@ -1518,17 +1553,20 @@ struct DABImportSheet: View {
                 try checkSession(pin)
                 guard selection.dabIncarnation == incarnation else { return }
                 let knownProducts = DABTable.knownProducts(selection.choices)
+                let budget = DABBatchBudget()
                 awaitingBank = false
                 phase = .running
                 navigating = true
                 // Do not confirm newly entered or reserved credentials until
                 // the selected login's products have actually been verified.
                 for product in ["cash","depot"] {
+                    try budget.check()
                     let label = product == "cash" ? String(localized: "Konto") : String(localized: "Depot")
                     notice = label + String(localized: " · Auswahlliste wird geladen …")
                     let first: [String:Any]
-                    do { first = try await reach(product) }
+                    do { first = try await reach(product, budget: budget) }
                     catch is CancellationError { throw CancellationError() }
+                    catch is DABBatchBudget.Expired { throw DABBatchBudget.Expired() }
                     catch {
                         try checkSession(pin)
                         failures.append(label + " A07")
@@ -1543,6 +1581,7 @@ struct DABImportSheet: View {
                     var reopen = false
                     for (index, number) in order.enumerated() {
                         try checkSession(pin)
+                        try budget.check()
                         let item = label + " …" + String(number.suffix(4))
                         if let knownProducts, !DABTable.scopeAllows(knownProducts, product, number) {
                             failures.append(item + " N04")
@@ -1552,7 +1591,7 @@ struct DABImportSheet: View {
                         do {
                             // A failed switch or filter can leave stale rows or a different selection.
                             if reopen {
-                                let overview = try await reach(product, reopen: true)
+                                let overview = try await reach(product, reopen: true, budget: budget)
                                 try checkSession(pin)
                                 guard overview["state"] as? String == "ready",
                                       (overview["numbers"] as? [String])?.contains(number) == true else {
@@ -1561,7 +1600,7 @@ struct DABImportSheet: View {
                                 }
                             }
                             reopen = true
-                            let page = try await reach(product, number)
+                            let page = try await reach(product, number, budget: budget)
                             try checkSession(pin)
                             guard page["state"] as? String == "ready", page["current"] as? String == number else {
                                 failures.append(item + " " + batchCode(page))
@@ -1571,12 +1610,13 @@ struct DABImportSheet: View {
                             if product == "cash" {
                                 notice += String(localized: " · Letzte 30 Tage")
                                 guard dates.count == 3 else { failures.append(item + " Z04"); continue }
-                                if let issue = try await setPeriod(number, dates) {
+                                if let issue = try await setPeriod(number, dates, budget: budget) {
                                     failures.append(item + " " + issue)
                                     continue
                                 }
                             }
                             try checkSession(pin)
+                            try budget.check()
                             let captured = await capture(connection.id, incarnation, pin, product, number, dates, knownProducts: knownProducts)
                             // A successful write remains committed even if cancellation arrives
                             // while its checkpoint is running.
@@ -1591,6 +1631,7 @@ struct DABImportSheet: View {
                             }
                             try checkSession(pin)
                         } catch is CancellationError { throw CancellationError() }
+                        catch is DABBatchBudget.Expired { throw DABBatchBudget.Expired() }
                         catch {
                             try checkSession(pin)
                             failures.append(item + " A07")
@@ -1639,7 +1680,12 @@ struct DABImportSheet: View {
                 }
             } catch {
                 guard model.isCurrent(pin), session.permitted else { return }
-                notice = (Task.isCancelled ? String(localized: "Gestoppt") : String(localized: "A07 · Abruf unterbrochen")) + " · " + String(done) + String(localized: " erfolgreich")
+                if error is DABBatchBudget.Expired {
+                    timedOut = true
+                    notice = "A10 · " + String(localized: "Zeitüberschreitung") + " · " + String(done) + String(localized: " erfolgreich")
+                } else {
+                    notice = (Task.isCancelled ? String(localized: "Gestoppt") : String(localized: "A07 · Abruf unterbrochen")) + " · " + String(done) + String(localized: " erfolgreich")
+                }
             }
         }
     }

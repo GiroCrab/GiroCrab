@@ -44,3 +44,5 @@ den nächsten Schnellabruf gespeichert. Die TAN wird im Bankformular eingegeben,
   werden erst nach einem vollständig bestätigten Kontoabruf gespeichert. Neue Produkte
   können einzeln nach Bestätigung ihrer angezeigten Endziffern zugeordnet werden;
   bei der Ersteinrichtung ohne bekannte Konten bleibt der Sammelabruf möglich.
+- Nach bestätigter Anmeldung werden maximal 20 Minuten lang neue Produkte automatisch aufgerufen. Bereits gespeicherte Teilergebnisse bleiben
+  erhalten; ein Zeitlimit gilt nicht als vollständiger Abruf.

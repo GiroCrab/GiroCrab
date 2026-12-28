@@ -8,6 +8,16 @@ import JavaScriptCore
 
 // Synthetic fixtures only. No account, network access or WebKit session required.
 final class DABImportTests: XCTestCase {
+    func testBatchBudgetDoesNotDependOnWallClock() {
+        let start = ContinuousClock().now
+        let budget = DABBatchBudget(start: start, limit: .seconds(2))
+        XCTAssertNoThrow(try budget.check(now: start))
+        XCTAssertNoThrow(try budget.check(now: start.advanced(by: .milliseconds(1999))))
+        XCTAssertThrowsError(try budget.check(now: start.advanced(by: .seconds(2)))) { error in
+            XCTAssertTrue(error is DABBatchBudget.Expired)
+        }
+    }
+
     func testBatchRequiresKnownProductButSupportsInitialSetup() {
         let cash = DABTable.productRef("cash:000000001234")
         XCTAssertEqual(cash, DABTable.productRef("cash:USD:000000001234"))
@@ -311,11 +321,11 @@ final class DABImportTests: XCTestCase {
          querySelector:()=>({textContent:number}),getAttribute:key=>key==="href"?"#":"jsf.ajax.request",
          click(){clicks++;selected.textContent=number}
         })}))};
-        let fields=[];
+        let fields=[],qrImages=[];
         const old={isConnected:true};
         const table={getClientRects:()=>[1],rows:[{cells:[{innerText:"Saldo per 01.01.2026"}]}, {},old,{}]};
-        const document={readyState:"complete",querySelector:s=>s.includes("securityLogoff")&&auth,
-         querySelectorAll:s=>s.startsWith("input:")?fields:s==="a[href]"?[link]:s.includes("selectedItem")?[selected]:[table],
+        const document={readyState:"complete",querySelector:s=>s.startsWith("img#")?qrImages[0]:s.includes("securityLogoff")&&auth,
+         querySelectorAll:s=>s.startsWith("input:")?fields:s==="a[href]"?[link]:s.startsWith("img#")?qrImages:s.includes("selectedItem")?[selected]:[table],
          getElementById:s=>s===selected.id.replace("selectedItem","list")?list:null};
         """)
         func stage(_ change: String, _ expectedState: String) {
@@ -332,7 +342,9 @@ final class DABImportTests: XCTestCase {
         stage("mode='open'", "link")
         stage("link.search='';link.hash='#unexpected'", "link")
         stage("mode='login'", "wait")
-        stage("link.hash=''", "signedIn")
+        stage("link.hash='';qrImages=[{hidden:false,getClientRects:()=>[1]}]", "wait")
+        stage("qrImages[0].hidden=true", "signedIn")
+        stage("qrImages=[]", "signedIn")
         stage("mode='open';link.origin='https://invalid.example'", "link")
         XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 0)
         stage("link.origin=location.origin","moving")
@@ -461,8 +473,10 @@ final class DABImportTests: XCTestCase {
         const window=globalThis;window.top=window;
         const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/",href:"https://b2b.dab-bank.de/Tradingcenter/"};
         class URL {constructor(s){this.origin=s.split('/').slice(0,3).join('/');this.pathname=s.slice(this.origin.length)}}
-        let mutation, observesAttributes=false;
-        class MutationObserver {constructor(cb){mutation=cb} observe(_,opts){observesAttributes=opts.attributes} disconnect(){}}
+        let mutation, observesAttributes=false,observedBody=false;
+        class MutationObserver {constructor(cb){mutation=cb}
+          observe(target,opts){if(target===body && opts.characterData)observedBody=true;if(opts.attributes)observesAttributes=true}
+          disconnect(){}}
         const getComputedStyle=el=>({visibility:"visible",order:el.mark==="item1"?"2":"0"});
         const element=(parentElement=null)=>({parentElement,isConnected:true,getClientRects:()=>[1],
          listeners:{},addEventListener(k,f){this.listeners[k]=f},removeEventListener(k){delete this.listeners[k]},
@@ -505,6 +519,18 @@ final class DABImportTests: XCTestCase {
         checkNotice("note.innerText='Bitte die TAN eingeben';note.matches=()=>true","Q01b")
         checkLayout("note.matches=()=>false;body.innerText='Falls der QR-Code abgelaufen ist, aktualisieren Sie die Seite.'",true)
         XCTAssertTrue(layoutContext.evaluateScript("note.mark==='item3'")!.toBool())
+        // The same external notice node can change text without changing identity.
+        checkLayout("note.innerText='SecurePlus Fehler'",false)
+        checkNotice("","Q01c")
+        checkLayout("note.innerText='Bitte die TAN eingeben'",true)
+        XCTAssertTrue(layoutContext.evaluateScript("observedBody")!.toBool())
+        layoutContext.evaluateScript("note.innerText='SecurePlus Fehler';mutation([{type:'characterData',target:note}])")
+        XCTAssertTrue(layoutContext.evaluateScript("!note.mark && !body.mark")!.toBool())
+        checkNotice("","Q01c")
+        checkLayout("note.innerText='Bitte die TAN eingeben'",true)
+        layoutContext.evaluateScript("let noticePrevented=false;note.innerText='SecurePlus Fehler';form.listeners.submit({preventDefault(){noticePrevented=true},stopImmediatePropagation(){}})")
+        XCTAssertTrue(layoutContext.evaluateScript("noticePrevented && !note.mark && !body.mark")!.toBool())
+        checkLayout("delete globalThis.gcSecureLayoutInvalidated;note.innerText='Bitte die TAN eingeben'",true)
         checkLayout("note.innerText='Die Anmeldung ist fehlgeschlagen.'",false)
         checkNotice("warning=false;body.innerText='Ihre Sitzung ist abgelaufen.'","Q01a")
         checkNotice("body.innerText='Auftrag freigeben'","Q01a")
@@ -517,7 +543,7 @@ final class DABImportTests: XCTestCase {
         checkLayout("compact=true",true)
         XCTAssertTrue(layoutContext.evaluateScript("observesAttributes")!.toBool())
         // A post-validation mutation removes compact styling and latches full-page mode.
-        checkLayout("form.action=location.href+'changed';mutation([{type:'attributes'}])",false)
+        checkLayout("form.action=location.href+'changed';mutation([{type:'attributes',target:form}])",false)
         XCTAssertTrue(layoutContext.evaluateScript("!field.mark && !qr.mark && !body.mark")!.toBool())
         checkLayout("form.action=location.href",false)
         // Model a new document and a mutation before observer delivery.
@@ -536,13 +562,15 @@ final class DABImportTests: XCTestCase {
         class URL { constructor(s){this.origin=s.split('/').slice(0,3).join('/');this.pathname=s.slice(this.origin.length)} }
         const Event=function(){};
         let submit=false,access="test-number",identifier="test-id",sent=0,challenge=false,auth=false;
-        const getComputedStyle=()=>({visibility:"visible"});
+        const qr={hidden:false,getClientRects:()=>[1]};
+        const getComputedStyle=el=>({visibility:el.hidden?"hidden":"visible"});
         const form={isConnected:true,method:"post",action:location.href,innerText:"Kunden-Login Zugangsnummer Identifier"};
         const input=(type,id)=>({type,id,name:id,form,value:"",labels:[],getAttribute:()=>null,getClientRects:()=>[1],dispatchEvent:()=>{}});
         const fields=[input("text","access"),input("password","identifier")];
         const button={tagName:"A",innerText:"Login",getClientRects:()=>[1],getAttribute:k=>k==="href"?"#":null,hasAttribute:()=>false,click:()=>sent++};
         let controls=[button]; form.querySelectorAll=s=>s==="input"?fields:controls;
-        const document={readyState:"complete",body:{innerText:""},forms:[form],querySelector:s=>s.includes("securityLogoff")?auth:challenge};
+        const document={readyState:"complete",body:{innerText:""},forms:[form],querySelector:s=>s.includes("securityLogoff")?auth:challenge,
+          querySelectorAll:s=>s.startsWith("img#")&&challenge?[qr]:[]};
         """)
         func stage19(_ change:String,_ result:String) {
             js19.evaluateScript(change)
@@ -560,7 +588,9 @@ final class DABImportTests: XCTestCase {
         stage19("form.method='post';fields[0].value='already-entered'","manual")
         stage19("fields[0].value=''","sent")
         stage19("","pending")
-        stage19("auth=true","signedIn")
+        stage19("auth=true;challenge=true;qr.hidden=false","challenge")
+        stage19("qr.hidden=true","signedIn")
+        stage19("challenge=false","signedIn")
         XCTAssertTrue(js19.evaluateScript("sent")!.toInt32()==1)
         let resetLogin = "auth=false;globalThis.dabLoginSent=false;fields.forEach(f=>f.value='');"
         stage19(resetLogin+"button.innerText='Login »';button.disabled=true;fields[1].dispatchEvent=()=>button.disabled=false","sent")

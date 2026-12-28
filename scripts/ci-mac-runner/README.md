@@ -16,6 +16,7 @@ Code in der VM ausführen, auch mit eigenem `runs-on`. Den Mac deshalb in ein ei
    ablegen (`chmod 600`), `APP_ID=…` in `~/.config/ci-mac-runner/env`.
 4. Organisation › Actions › Runner groups › Default: dieses öffentliche Repository zulassen.
 5. `./run.sh prepare`, dann `./install-agent.sh` (Autostart bei der Anmeldung; `remove` entfernt ihn).
-6. Repository-Variable `MAC_RUNNER` auf `on` setzen. Jeder andere Wert schaltet die Verteilung ab.
+6. Die Verteilung ist aktiv. Abschalten: im Repository ein Label `mac-runner-aus` anlegen (löschen
+   schaltet wieder ein). Keine Repository-Variable: Läufe von Fork-PRs bekommen keine.
 
 Das Image monatlich neu bauen (`run.sh prepare`), damit die Runner-Version aktuell bleibt.
