@@ -135,7 +135,8 @@ pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<(
     Vault::add_portal_store_removal(db, &profile)
 }
 
-/// The profile of login `id`, deleted or not; empty when it has none.
+/// The profile of login `id`, deleted or not; empty when it has none. Another portal of the
+/// provider may have a key of its own (`advanzia:<portal>`).
 pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
     // only the name: another field the app cannot read must not hide it
     #[derive(Deserialize)]
@@ -144,7 +145,8 @@ pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
     }
     let raw: Option<SecretJson> = db
         .query_row(
-            "SELECT state_json FROM bank_connections WHERE id=?1 AND connector='advanzia'",
+            "SELECT state_json FROM bank_connections
+              WHERE id=?1 AND (connector='advanzia' OR connector LIKE 'advanzia:%')",
             [id],
             |r| r.get(0),
         )
@@ -160,7 +162,8 @@ pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
 pub(crate) fn profile_in_use(db: &Connection, profile: &str) -> CoreResult<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM bank_connections
-          WHERE connector='advanzia' AND deleted_ms IS NULL AND ?1 <> '' AND instr(state_json, ?1) > 0)",
+          WHERE (connector='advanzia' OR connector LIKE 'advanzia:%')
+            AND deleted_ms IS NULL AND ?1 <> '' AND instr(state_json, ?1) > 0)",
         [profile],
         |r| r.get(0),
     )?)

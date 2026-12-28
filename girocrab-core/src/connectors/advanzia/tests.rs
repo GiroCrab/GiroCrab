@@ -816,6 +816,22 @@ fn a_live_login_on_the_list_is_not_handed_to_the_clean_up() {
     assert_eq!(stores(), [profile, "of-another-login".into()]);
 }
 
+/// A login of another portal with a key of its own (`advanzia:<portal>`) is a login like any
+/// other: its new password stays, and what it kept goes once it is deleted.
+#[test]
+fn a_portal_with_its_own_key_keeps_and_cleans_its_profile() {
+    let (v, id, _dir) = setup();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let sql = "UPDATE bank_connections SET connector = 'advanzia:gebuhrenfrei' WHERE id = ?1";
+    v.db().unwrap().execute(sql, [id]).unwrap();
+
+    assert!(!v.advanzia_password_written(profile.clone()).unwrap());
+    assert!(v.portal_store_removals().unwrap().is_empty());
+    v.delete_bank_connection(id).unwrap();
+    let listed = v.portal_store_removals().unwrap();
+    assert!(listed.len() == 1 && listed[0].store_id == profile);
+}
+
 /// Entries of an app version without orders are kept, worked off and renewed like others, and
 /// a restore leaves the orders of this device alone.
 #[test]
