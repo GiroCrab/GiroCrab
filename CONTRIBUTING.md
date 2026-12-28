@@ -209,6 +209,21 @@ To avoid two people building the same thing (it has happened, e.g. account group
 - Before merging, the review and the incorporated findings must be verifiable for the current head. The review is an aid and does not replace an approval.
 - The same rule applies to AI agents and automation: no “ready for review”, no merge request, and no “done” report until the review status and the incorporated findings are verified for the current head.
 
+### Code, der Geld bewegt / Code that moves money
+
+Für Überweisungen, Daueraufträge und Lastschriften, in neuem und ohnehin geändertem Code
+([Diskussion #4169](https://github.com/GiroCrab/GiroCrab/discussions/4169)):
+
+1. **Ein Zustand** statt mehrerer Bools, die sich widersprechen können.
+2. **Was zusammengehört, macht eine Funktion**, zum Beispiel das Formular leeren und die Warnung setzen.
+3. **Ist der Ausgang eines Auftrags wichtig, ist er ein Pflichtparameter.**
+4. **Im Zweifel warnen, nie automatisch erneut senden.** Bewusst erneut einreichen bleibt möglich.
+5. **Gesendet wird genau das, was angezeigt wurde.**
+6. **Erfolg und Ablehnung nur bei ausdrücklicher Antwort der Bank.** Alles andere gilt als unklar.
+7. **„Unklar“ übersteht Abbruch, Neustart und Geräteabgleich.** Der Auftrag wird deshalb schon vor dem Senden vermerkt.
+8. **Die Regel gehört in den Core**, nicht in jede Oberfläche einzeln.
+9. **Typ oder Signatur erzwingen die Regel.** Nur wenn das nicht geht, sichert ein Test sie ab.
+
 ### Pull-Request-Checkliste: Security, Performance & Qualität / PR Checklist: Security, Performance & Quality
 
 Security and performance are **mandatory** for every PR, with or without AI help. The checklist is
