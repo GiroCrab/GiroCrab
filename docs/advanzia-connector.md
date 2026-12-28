@@ -202,8 +202,11 @@ den Umsatz- und Saldoimport verfügbar.
 Die inoffizielle API wurde in einer angemeldeten Edge-Sitzung geprüft.
 Dabei waren 23 Monatsabrechnungen verfügbar und beide Stichproben hatten die
 erwartete PDF-Signatur. Maximale Historie, langfristige Stabilität der
-Dateireferenz und vollständige PDF-Integrität sind offen. Bank-Live-Tests
-in WebKit und Qt WebEngine stehen aus.
+Dateireferenz und vollständige PDF-Integrität sind offen. Das
+Gebührenfrei-Portal wurde in der macOS-App mit einem echten Zugang geprüft:
+Anmeldung mit SMS-Code, Saldo, Umsätze, PDF-Abrechnungen und ein zweiter Abruf
+ohne doppelte Buchungen. Die Freigabe per App und Bank-Live-Tests in Qt WebEngine
+stehen aus.
 
 ## Tests ohne Bankverbindung
 
