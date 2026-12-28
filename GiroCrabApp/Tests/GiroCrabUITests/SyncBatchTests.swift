@@ -393,6 +393,23 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
     }
 
+    func testInlineDABCompletionDiscardsStalePortalCallback() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB")])
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.portalBatchConnectionID = dabID
+        model.afterWebLoginDismiss = { XCTFail("Inline DAB must never invoke an old sheet callback") }
+        model.failDABLogin(dab)
+        XCTAssertNil(model.afterWebLoginDismiss)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.portalBatchConnectionID)
+        XCTAssertEqual(model.syncRun?.failedCount, 1)
+    }
+
     func testDABFailureDoesNotAdvanceAnotherRunningLogin() throws {
         let other = try XCTUnwrap(batch.first)
         let vault = try XCTUnwrap(model.vault)

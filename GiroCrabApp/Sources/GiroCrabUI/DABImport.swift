@@ -209,7 +209,6 @@ enum DABLogin {
       if (!submit) return "ready";
       if (!(user.value === '' && secret.value === '')) return "manual";
       const originalAction = form.action;
-      globalThis.dabLoginSent = true;
       user.value = access;
       secret.value = identifier;
       for (const field of inputs) {
@@ -236,7 +235,19 @@ enum DABLogin {
       if (buttons.length !== 1 || !form.isConnected || form.method.toLowerCase() !== "post" ||
           form.action !== originalAction || user.form !== form || secret.form !== form ||
           user.value !== access || secret.value !== identifier ||
-          (form.target && form.target !== "_self")) return "click";
+          (form.target && form.target !== "_self")) {
+        // Do not leave an unsent credential pair or a retry latch behind.
+        for (const field of inputs) {
+          field.value = "";
+          field.dispatchEvent(new Event("input",{bubbles:true}));
+          field.dispatchEvent(new Event("change",{bubbles:true}));
+        }
+        // A bank-side input handler may have changed a field again.
+        for (const field of inputs) field.value = "";
+        delete globalThis.dabLoginSent;
+        return "click";
+      }
+      globalThis.dabLoginSent = true;
       buttons[0].click();
       return "sent";
     })()
@@ -244,6 +255,19 @@ enum DABLogin {
 }
 
 enum DABTable {
+    static func productRef(_ reference: String) -> String? {
+        let parts = reference.split(separator: ":")
+        guard let kind = parts.first, let number = parts.last,
+              String(number).range(of: #"^[0-9]{6,16}$"#, options: .regularExpression) != nil,
+              (kind == "depot" && parts.count == 2) ||
+              (kind == "cash" && (parts.count == 2 || parts.count == 3)) else { return nil }
+        return "\(kind):\(number)"
+    }
+
+    static func manualScopeAllows(_ known: Set<String>, _ product: String, _ number: String) -> Bool {
+        known.isEmpty || known.contains("\(product):\(number)")
+    }
+
     static func depotMessage(_ code: String, _ data: [String:Any]) -> String {
         let hints = [
             "D01": String(localized: "Bitte das DAB-Tradingcenter öffnen."),
@@ -919,6 +943,7 @@ struct DABImportSheet: View {
     @State private var notice = ""
     @State private var confirmManual = false
     @State private var manualSelectionOnly = false
+    @State private var manualSelectionRef: String?
 
     private enum Phase: Hashable { case checking, setup, signingIn, challenge, browser, running, result }
     @State private var phase: Phase = .checking
@@ -1092,8 +1117,8 @@ struct DABImportSheet: View {
                 guard !Task.isCancelled else { return }
                 if result as? String == "click" {
                     pendingAccess = nil
-                    phase = .challenge
-                    syncAll(manualLogin: true)
+                    phase = .browser
+                    keyHint = "L03" + String(localized: " · Automatische Anmeldung nicht bestätigt. Bitte DAB-Seite prüfen.")
                     return
                 }
                 if result as? String == "sent" {
@@ -1106,10 +1131,11 @@ struct DABImportSheet: View {
                 } else { attempted = false; break }
             }
             guard !Task.isCancelled else { return }
-            if attempted {
+            if attempted && !manualContinuation {
                 phase = .challenge
-                syncAll(manualLogin: manualContinuation)
+                syncAll()
             } else {
+                pendingAccess = nil
                 phase = .browser
                 keyHint = code + String(localized: " · Automatische Anmeldung nicht bestätigt. Bitte DAB-Seite prüfen.")
             }
@@ -1344,6 +1370,7 @@ struct DABImportSheet: View {
             : String(localized: "QR-Code mit SecurePlus scannen und TAN bei der DAB eingeben. Erst nach erfolgreicher Anmeldung unten bestätigen.")
         batch = Task { @MainActor in
             var completed = false
+            var needsManualConfirmation = false
             var done = 0
             var exclusions = 0
             var capturedRefs: [String] = []
@@ -1369,7 +1396,7 @@ struct DABImportSheet: View {
                 if current {
                     model.reloadAll()
                     model.checkPendingAccountSelection()
-                    if inline && !details && model.webLoginConnection?.id == connection.id {
+                    if inline && !details && model.webLoginConnection?.id == connection.id && !needsManualConfirmation {
                         model.toast = allExcluded
                             ? String(localized: "DAB: Alle Produkte bewusst übersprungen.")
                             : completed ? String(localized: "DAB-Abruf abgeschlossen.")
@@ -1425,6 +1452,20 @@ struct DABImportSheet: View {
                 }
                 guard loggedIn else { notice = String(localized: "A01 · Anmeldung nicht erkannt. Bitte nach SecurePlus erneut starten."); return }
                 try checkSession(pin)
+                if !manualLogin && pendingAccess == nil {
+                    needsManualConfirmation = true
+                    phase = .browser
+                    fullPage = true
+                    if inline { details = true }
+                    return
+                }
+                let manualKnown: Set<String>?
+                if manualLogin {
+                    let selection = try await pin.run { try $0.connectionAccountSelectionSnapshot(connectionId: id) }
+                    try checkSession(pin)
+                    guard selection.dabIncarnation == incarnation else { return }
+                    manualKnown = Set(selection.choices.filter { !$0.pending }.compactMap { DABTable.productRef($0.accountRef) })
+                } else { manualKnown = nil }
                 awaitingBank = false
                 phase = .running
                 navigating = true
@@ -1451,6 +1492,10 @@ struct DABImportSheet: View {
                     for (index, number) in order.enumerated() {
                         try checkSession(pin)
                         let item = label + " …" + String(number.suffix(4))
+                        if let manualKnown, !DABTable.manualScopeAllows(manualKnown, product, number) {
+                            failures.append(item + " N04")
+                            continue
+                        }
                         notice = item + " · " + String(index + 1) + String(localized: " von ") + String(order.count)
                         do {
                             // A failed switch or filter can leave stale rows or a different selection.
@@ -1480,7 +1525,7 @@ struct DABImportSheet: View {
                                 }
                             }
                             try checkSession(pin)
-                            let captured = await capture(connection.id, incarnation, pin, product, number, dates)
+                            let captured = await capture(connection.id, incarnation, pin, product, number, dates, manualKnown: manualKnown)
                             // A successful write remains committed even if cancellation arrives
                             // while its checkpoint is running.
                             switch captured {
@@ -1531,6 +1576,9 @@ struct DABImportSheet: View {
                 notice = String(done) + String(localized: " erfolgreich · ") + String(localized: "\(imported - before) neue Buchungen")
                 if emptyPeriods > 0 { notice += " · " + String(emptyPeriods) + String(localized: " ohne Umsätze im Zeitraum") }
                 if !failures.isEmpty { notice += String(localized: " · Bitte prüfen: ") + failures.joined(separator: ", ") }
+                if failures.contains(where: { $0.hasSuffix(" N04") }) {
+                    notice += "\n" + String(localized: "N04 · Neues Konto oder Depot bitte einzeln bestätigen.")
+                }
             } catch {
                 guard model.isCurrent(pin), session.permitted else { return }
                 notice = (Task.isCancelled ? String(localized: "Gestoppt") : String(localized: "A07 · Abruf unterbrochen")) + " · " + String(done) + String(localized: " erfolgreich")
@@ -1556,6 +1604,36 @@ struct DABImportSheet: View {
         }
     }
 
+    private func confirmVisibleProduct() {
+        let web = session.web
+        guard !saving, let pin = model.pinVault(), session.permitted,
+              DABTable.allowed(web.url), !web.isLoading else { return }
+        let source = web.url
+        manualSelectionOnly = true
+        manualSelectionRef = nil
+        saving = true
+        Task { @MainActor in
+            defer {
+                saving = false
+                if manualSelectionRef == nil, model.isCurrent(pin), session.permitted {
+                    notice = String(localized: "N01 · Kein eindeutiges Konto ausgewählt. Bitte Konto- oder Depotübersicht öffnen.")
+                }
+            }
+            do {
+                try checkSession(pin)
+                let value = try await web.callAsyncJavaScript("return " + DABTable.snapshotScript,
+                    arguments: [:], in:nil, contentWorld:.defaultClient)
+                try checkSession(pin)
+                guard web.url == source, !web.isLoading, let info = value as? [String:Any],
+                      let number = info["number"] as? String,
+                      (info["depot"] != nil) != (info["cash"] != nil),
+                      let ref = DABTable.productRef("\(info["depot"] != nil ? "depot" : "cash"):\(number)") else { return }
+                manualSelectionRef = ref
+                confirmManual = true
+            } catch { }
+        }
+    }
+
     private func syncVisible() {
         let web = session.web
         guard let c = connection, let incarnation, let pin = model.pinVault(), !saving,
@@ -1563,13 +1641,15 @@ struct DABImportSheet: View {
             notice = String(localized: "Bitte warten, bis die Bankseite geladen ist.")
             return
         }
+        guard let selected = manualSelectionRef else { return }
+        manualSelectionRef = nil
         let id = c.id
         allExcluded = false
         saving = true
         notice = String(localized: "Auswahl wird geprüft …")
         Task { @MainActor in
             defer { saving = false }
-            let result = await capture(id, incarnation, pin)
+            let result = await capture(id, incarnation, pin, manualSelection: selected)
             guard model.isCurrent(pin), session.permitted else { return }
             if case .stored = result { accountProgress.finishSelection(success: true) }
             else { accountProgress.finishSelection(success: false) }
@@ -1580,7 +1660,7 @@ struct DABImportSheet: View {
         case stored(String), excluded, incomplete
     }
 
-    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> DABCaptureOutcome {
+    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = [], manualKnown: Set<String>? = nil, manualSelection: String? = nil) async -> DABCaptureOutcome {
         let web = session.web
         let source = web.url
         do {
@@ -1614,6 +1694,15 @@ struct DABImportSheet: View {
                 payload = ["product":"cash","currency":currency,"number":number,"balance":end[1],"date":String(date),"opening":start[1],"rows":rows]
             } else {
                 notice = String(localized: "N02 · Bitte gebuchte Umsätze bis heute öffnen. Währung und Salden müssen zur Umsatzliste passen.")
+                return .incomplete
+            }
+            let capturedProduct = payload["product"] as? String ?? ""
+            if let manualSelection, manualSelection != "\(capturedProduct):\(number)" {
+                notice = String(localized: "A09 · Auswahl geändert.")
+                return .incomplete
+            }
+            if let manualKnown, !DABTable.manualScopeAllows(manualKnown, capturedProduct, number) {
+                notice = String(localized: "N04 · Neues Konto oder Depot bitte einzeln bestätigen.")
                 return .incomplete
             }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
@@ -1851,7 +1940,7 @@ struct DABImportSheet: View {
                     Button("Alle synchronisieren") { manualSelectionOnly = false; confirmManual = true }
                         .disabled(saving || session.reading)
                         .buttonStyle(.borderedProminent)
-                    Button("Auswahl synchronisieren") { manualSelectionOnly = true; confirmManual = true }
+                    Button("Auswahl synchronisieren") { confirmVisibleProduct() }
                         .disabled(saving || session.reading)
                 } else {
                 Button("Sichtbare Umsätze prüfen") {
@@ -1880,6 +1969,9 @@ struct DABImportSheet: View {
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
+            if manualSelectionOnly, let ref = manualSelectionRef {
+                Text("Ausgewähltes Konto/Depot · Endziffern \(redaction.masking(String(ref.suffix(4))))")
+            }
             if let suffix = rememberedAccessSuffix {
                 Text("Gespeicherte Zugangsnummer endet auf \(redaction.masking(suffix)). Bitte mit der Anmeldung bei der Bank vergleichen.")
             }

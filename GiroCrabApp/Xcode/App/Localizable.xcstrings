@@ -8706,6 +8706,17 @@
         }
       }
     },
+    "Ausgewähltes Konto/Depot · Endziffern %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selected account/securities account · Last digits %@"
+          }
+        }
+      }
+    },
     "Ausgänge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32139,6 +32150,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "N03 · Import not confirmed. Check account, dates and balances."
+          }
+        }
+      }
+    },
+    "N04 · Neues Konto oder Depot bitte einzeln bestätigen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "N04 · Please confirm the new account or securities account individually."
           }
         }
       }

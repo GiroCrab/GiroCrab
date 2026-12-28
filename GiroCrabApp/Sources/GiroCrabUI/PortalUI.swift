@@ -484,15 +484,10 @@ extension AppModel {
             Self.portalCleanupAgain = false
             let revision = vaultRevision
             let acknowledgePortal: Bool
-            #if os(macOS)
-            // Older experimental builds queued DAB Keychain UUIDs in the
-            // common list. Preserve those obligations once, separately from
-            // the WebKit acknowledgement; subsequent deletions are typed in core.
+            // The vault migration is platform independent. An iOS device
+            // must preserve legacy DAB obligations for subsequent Mac cleanup.
             do { try await requireVaultOffMain(migrateDABQueue); acknowledgePortal = true }
             catch { acknowledgePortal = false }
-            #else
-            acknowledgePortal = true
-            #endif
             // On migration failure still remove WebKit data, but keep the
             // legacy list until any DAB obligations can be classified safely.
             guard vaultRevision == revision else { return }
