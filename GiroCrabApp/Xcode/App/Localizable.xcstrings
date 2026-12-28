@@ -14657,6 +14657,17 @@
         }
       }
     },
+    "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The collection could not be cancelled. Please do not submit it again."
+          }
+        }
+      }
+    },
     "Der Import wird abgebrochen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16835,6 +16846,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The transfer could not be cancelled."
+          }
+        }
+      }
+    },
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
           }
         }
       }

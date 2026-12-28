@@ -78,6 +78,19 @@ struct TransferState {
     order: OrderKind,
     account_id: i64,
     stage: Stage,
+    /// Kind of the challenge the user was last asked, login included.
+    asked: Option<ChallengeKind>,
+}
+
+impl TransferState {
+    /// Why `cancel()` cannot tell what became of the order.
+    fn unclear_reason(&self) -> String {
+        match self.order {
+            OrderKind::Debit(_) => tr("Der Einzug kann bei der Bank schon freigegeben sein."),
+            _ => tr("Ob die Überweisung ausgeführt wurde, ist unklar."),
+        }
+        .into()
+    }
 }
 
 /// After the order was handed to the bank, only errors that prove it was
@@ -135,6 +148,7 @@ impl TransferSession {
                 order,
                 account_id,
                 stage: Stage::LoggingIn,
+                asked: None,
             }),
         }
     }
@@ -194,10 +208,15 @@ impl TransferSession {
                     return Err(e);
                 }
                 Ok(Phase::Challenge(c)) => {
+                    st.asked = Some(c.kind);
                     return Ok(TransferStep::NeedsChallenge { challenge: c });
                 }
-                Ok(Phase::Pending(c)) => return Ok(TransferStep::StillWaiting { challenge: c }),
+                Ok(Phase::Pending(c)) => {
+                    st.asked = Some(c.kind);
+                    return Ok(TransferStep::StillWaiting { challenge: c });
+                }
                 Ok(Phase::ConfirmPayee(check)) => {
+                    st.asked = None;
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
                 Ok(Phase::Ready) if st.stage == Stage::LoggingIn => {
@@ -364,25 +383,48 @@ impl TransferSession {
     /// out to have accepted counts as executed from then on: every later
     /// call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
-    /// only the account shows whether the order went through.
+    /// only the account shows whether the order went through. The same for a
+    /// direct debit that waits for its approval in the bank's app: the bank is
+    /// not asked again, since the question itself might complete the order.
     pub async fn cancel(&self) -> CancelOutcome {
         let mut st = self.state.lock().await;
         match st.stage {
             Stage::Cancelled => return CancelOutcome::Cancelled,
             Stage::Executed => {
+                let reason = match st.order {
+                    OrderKind::Debit(_) => tr("Die Bank hat den Einzug bereits angenommen."),
+                    _ => tr("Die Überweisung wurde bereits ausgeführt."),
+                };
                 return CancelOutcome::CancellationFailed {
-                    reason: tr("Die Überweisung wurde bereits ausgeführt.").into(),
+                    reason: reason.into(),
                 };
             }
             Stage::OutcomeUnknown if !st.connector.has_open_order() => {
                 return CancelOutcome::CancellationUnknown {
-                    reason: tr("Ob die Überweisung ausgeführt wurde, ist unklar.").into(),
+                    reason: st.unclear_reason(),
                 };
             }
             // A closed session only needs another round if the bank may still
             // hold an open order from an earlier, unconfirmed cancellation.
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
+        }
+        // The user may already have approved this collection in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing.
+        if matches!(st.order, OrderKind::Debit(_))
+            && st.stage == Stage::Submitted
+            && st.connector.order_submitted()
+            && st.asked == Some(ChallengeKind::DecoupledPush)
+        {
+            // stored before the dialog ends: that waits for the network
+            let reason = st.unclear_reason();
+            let TransferStep::OutcomeUnknown { reason, .. } = self.outcome_unknown(&mut st, reason)
+            else {
+                unreachable!("outcome_unknown says so")
+            };
+            let TransferState { connector, ctx, .. } = &mut *st;
+            connector.finish(ctx).await;
+            return CancelOutcome::CancellationUnknown { reason };
         }
         let TransferState { connector, ctx, .. } = &mut *st;
         let outcome = connector.cancel_transfer(ctx).await;
