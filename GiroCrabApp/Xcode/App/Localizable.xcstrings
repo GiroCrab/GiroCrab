@@ -329,6 +329,28 @@
         }
       }
     },
+    "%@ ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihr Mac-Passwort ein, dann ist die Funktion wieder verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is currently locked, for example after a restart. Enter your Mac password once to make it available again."
+          }
+        }
+      }
+    },
+    "%@ ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihren Gerätecode ein, dann ist die Funktion wieder verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is currently locked, for example after a restart. Enter your device passcode once to make it available again."
+          }
+        }
+      }
+    },
     "%@ kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
