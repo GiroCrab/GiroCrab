@@ -391,6 +391,15 @@ fn ensure_live(conn: &Connection, id: i64) -> CoreResult<()> {
     live.map(|_| ()).ok_or_else(|| not_found(id))
 }
 
+/// Marks a tag as deleted; the caller drops its links (`normalize_links`).
+fn delete_tag_in(conn: &Connection, id: i64) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE tags SET deleted_ms = ?2, updated_ms = ?2 WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    Ok(())
+}
+
 fn tag_row(conn: &Connection, id: i64) -> CoreResult<Tag> {
     conn.query_row(
         "SELECT g.id, g.name, g.color_hex, g.sort_order,
@@ -958,13 +967,35 @@ impl Vault {
         let db = self.db()?;
         ensure_live(&db, id)?;
         let tx = db.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE tags SET deleted_ms = ?2, updated_ms = ?2 WHERE id = ?1",
-            params![id, now_ms()],
-        )?;
+        delete_tag_in(&tx, id)?;
         normalize_links(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Deletes those of the tags `ids` that neither a live booking (or a part of one)
+    /// carries nor a rule adds, paused rules included. The check and the deletion are one
+    /// step, so a tag put to use since the list was shown stays (#4049). Returns the ids
+    /// still in use; tags that are gone already are skipped.
+    pub fn delete_unused_tags(&self, ids: Vec<i64>) -> Result<Vec<i64>, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let in_rules: HashSet<i64> = Self::load_rules(&tx)?
+            .into_iter()
+            .flat_map(|r| r.tag_ids)
+            .collect();
+        let mut kept = Vec::new();
+        for id in ids {
+            match tag_row(&tx, id) {
+                Ok(tag) if tag.booking_count > 0 || in_rules.contains(&id) => kept.push(id),
+                Ok(_) => delete_tag_in(&tx, id)?,
+                Err(CoreError::NotFound { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        normalize_links(&tx)?;
+        tx.commit()?;
+        Ok(kept)
     }
 
     /// Merges tag `source` into `target`: every booking of `source` carries
