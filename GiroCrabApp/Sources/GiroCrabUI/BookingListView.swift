@@ -3039,6 +3039,7 @@ private struct MacMainToolbar: View {
     @Environment(\.textScale) private var textScale
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     let layout: ToolbarLayout
+    @State private var searchFocus = ToolbarSearchFocus()
 
     private var entries: [ToolbarLayout.Entry] {
         let showsBookings = model.mainColumn == .bookings && model.presentation == .bookings
@@ -3076,6 +3077,7 @@ private struct MacMainToolbar: View {
                 .scrollIndicators(.hidden, axes: .horizontal)
             }
             .frame(height: max(38, 38 * textScale))
+            .environment(\.toolbarSearchFocus, searchFocus)
         }
     }
 

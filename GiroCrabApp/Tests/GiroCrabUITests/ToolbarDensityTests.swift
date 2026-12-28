@@ -34,6 +34,41 @@ final class ToolbarDensityTests: XCTestCase {
         XCTAssertEqual(host(VStack { items }, size: NSSize(width: 300, height: 300)).buttons, 6)
     }
 
+    /// Every density has a search field of its own: the focus and the cursor move along.
+    func testSearchKeepsFocusWhenTheDensityChanges() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.sidebarSelection = .allAccounts
+        model.searchText = "Miete"
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1800, height: 40), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let bar = MacWindowToolbar(columns: .constant(.all), geometry: MacToolbarGeometry())
+        let host = NSHostingView(rootView: bar.environment(model).defaultAppStorage(AppDefaults.store))
+        host.sizingOptions = []
+        window.contentView = host
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        }
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        func field() throws -> NSTextField {
+            try XCTUnwrap(all(host).compactMap { $0 as? NSTextField }.first { $0.isEditable && !$0.isHiddenOrHasHiddenAncestor })
+        }
+        settle()
+        let wide = try field()
+        XCTAssertTrue(window.makeFirstResponder(wide))
+        settle()
+
+        window.setContentSize(NSSize(width: 1100, height: 40))
+        settle()
+
+        XCTAssertEqual(all(host).filter { $0 is NSSegmentedControl && !$0.isHiddenOrHasHiddenAncestor }.count, 0)
+        let narrow = try field()
+        let editor = try XCTUnwrap(narrow.currentEditor(), "the field of the new density has no focus")
+        XCTAssertEqual(editor.selectedRange, NSRange(location: 5, length: 0), "typing must not replace the query")
+    }
+
     private func toolbar(width: CGFloat) -> (segmented: Int, buttons: Int, rightEdge: CGFloat) {
         host(MacWindowToolbar(columns: .constant(.all), geometry: MacToolbarGeometry()), size: NSSize(width: width, height: 40))
     }
