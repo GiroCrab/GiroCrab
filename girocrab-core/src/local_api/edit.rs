@@ -136,6 +136,9 @@ pub(super) struct SetSplitsParams {
     transaction_id: Option<i64>,
     #[serde(default)]
     parts: Option<Vec<SplitPartParam>>,
+    /// `split_state` of the booking as the client read it; omitted for a booking without parts.
+    #[serde(default)]
+    expected_split_state: Option<String>,
     /// Also replace a whole-booking category the user set by hand (`category_source == "manual"`).
     #[serde(default)]
     overwrite_manual: bool,
@@ -422,6 +425,15 @@ impl Vault {
                 format!("transaction {transaction_id} is not shared"),
             ));
         };
+        // The edit replaces every part, so a client that has not seen the current split would
+        // discard parts, notes, tags or links nobody asked it to (#4049).
+        let current = crate::planning::split_state::of(&db, transaction_id)?;
+        if p.expected_split_state.unwrap_or_default() != current {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                "the split is not the one this edit is based on; read the booking again and pass its split_state as expected_split_state",
+            ));
+        }
         if !was_split && !parts.is_empty() && category_source == "manual" && !p.overwrite_manual {
             return Err(ApiError::invalid(
                 "booking has a manually set category; pass overwrite_manual: true to replace it with a split",
@@ -518,8 +530,10 @@ impl Vault {
             .booking_by_id_visible(&db, transaction_id, &shared)?
             .ok_or_else(|| ApiError::new(ApiErrorCode::Internal, "internal error"))?;
         let flows = self.entry_flows(&db, std::slice::from_ref(&booking), Some(&shared))?;
+        let state =
+            crate::planning::split_state::load(&db, &[transaction_id])?.remove(&transaction_id);
         Ok((
-            api_transaction(scope, &booking, flows.get(&booking.id)),
+            api_transaction(scope, &booking, flows.get(&booking.id), state),
             changed,
         ))
     }

@@ -51,12 +51,18 @@ struct PaymentLogoIcon: View {
     let classification: AssetClassification?
     var size: CGFloat = 20
 
+    func localLogo(domain: String, symbol: String) -> InstitutionLogoIcon<AssetSymbolTile> {
+        InstitutionLogoIcon(domain: domain, size: size, localOnly: true) {
+            AssetSymbolTile(symbol: symbol, size: size * textScale)
+        }
+    }
+
     var body: some View {
         if model.positionLogos {
             let symbol = classification.map(PositionLogoIcon.symbol) ?? "chart.pie.fill"
             Group {
                 if let domain = PositionLogoDomain.domain(isin: isin, wkn: wkn, name: name) {
-                    InstitutionLogoIcon(domain: domain, size: size, localOnly: true) { AssetSymbolTile(symbol: symbol, size: size * textScale) }
+                    localLogo(domain: domain, symbol: symbol)
                 } else {
                     AssetSymbolTile(symbol: symbol, size: size * textScale)
                 }

@@ -451,3 +451,96 @@ impl Vault {
         Ok(targets.iter().filter_map(|t| history.suggest(t)).collect())
     }
 }
+
+/// How many split bookings, newest first, are searched for the categories used last.
+const RECENT_SPLITS: i64 = 500;
+
+/// Opening suggestions only. Saving a split never applies these automatically.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitCategorySuggestions {
+    pub first_category_id: Option<i64>,
+    /// At most five: those used at the same merchant first, then the others, each newest first.
+    pub recent_category_ids: Vec<i64>,
+}
+
+#[uniffi::export]
+impl Vault {
+    /// Prefer the booking's category, then rules, then the ordinary suggestion.
+    /// Existing parts (including deliberately empty ones) keep their categories.
+    pub fn split_category_suggestions(
+        &self,
+        booking_id: i64,
+    ) -> CoreResult<SplitCategorySuggestions> {
+        let db = self.db()?;
+        let booking = self
+            .bookings_by_ids(&db, &[booking_id])?
+            .pop()
+            .ok_or_else(|| CoreError::NotFound {
+                what: crate::i18n::trf("Buchung {0}", &[&booking_id]),
+            })?;
+        let existing = crate::planning::is_split(&db, booking_id)?;
+        let mut first = booking.category_id;
+        if !existing && first.is_none() && matches!(booking.category_source, CategorySource::None) {
+            first = Self::split_rule_category(&db, booking_id)?;
+        }
+        let merchants = self.merchant_rules(&db)?;
+        let key = merchant_key(&merchants.bundled(&booking.counterparty, &booking.purpose));
+        let mut same = Vec::new();
+        let mut other = Vec::new();
+        {
+            // The limit comes first: a split without categories counts too, and only these rows are sorted.
+            let mut query = db.prepare(
+                "WITH recent AS (
+                   SELECT t.id, t.booking_date, t.counterparty, t.purpose
+                     FROM transactions t JOIN accounts a ON a.id=t.account_id
+                    WHERE t.id IN (SELECT transaction_id FROM transaction_splits)
+                      AND t.id<>?1 AND t.deleted_ms IS NULL AND a.deleted_ms IS NULL
+                    ORDER BY t.booking_date DESC, t.id DESC LIMIT ?2)
+                 SELECT r.id, r.counterparty, r.purpose, c.id
+                   FROM recent r JOIN transaction_splits s ON s.transaction_id=r.id
+                   JOIN categories c ON c.id=s.category_id
+                  WHERE c.deleted_ms IS NULL
+                  ORDER BY r.booking_date DESC, r.id DESC, s.position",
+            )?;
+            let mut rows = query.query([booking_id, RECENT_SPLITS])?;
+            let mut last = None;
+            let mut matches = false;
+            while let Some(row) = rows.next()? {
+                let id = row.get::<_, i64>(0)?;
+                if last != Some(id) {
+                    last = Some(id);
+                    matches = key.is_some()
+                        && merchant_key(
+                            &merchants
+                                .bundled(&row.get::<_, String>(1)?, &row.get::<_, String>(2)?),
+                        ) == key;
+                }
+                let bucket = if matches { &mut same } else { &mut other };
+                let category = row.get::<_, i64>(3)?;
+                if !bucket.contains(&category) && bucket.len() < 5 {
+                    bucket.push(category);
+                }
+                if same.len() == 5 || (key.is_none() && other.len() == 5) {
+                    break;
+                }
+            }
+        }
+        drop(db);
+        for id in other {
+            if same.len() < 5 && !same.contains(&id) {
+                same.push(id);
+            }
+        }
+        if !existing && first.is_none() {
+            first = self
+                .suggest_categories(vec![booking_id])?
+                .first()
+                .map(|s| s.category_id);
+        }
+        Ok(SplitCategorySuggestions {
+            first_category_id: first,
+            recent_category_ids: same,
+        })
+    }
+}
