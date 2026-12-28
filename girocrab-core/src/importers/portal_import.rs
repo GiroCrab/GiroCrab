@@ -559,18 +559,20 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit, Option<i64>)
 
 /// Open Bank's booked balance with GiroCrab's sign. The portal sends an open
 /// amount as a negative or as a positive number (#3916), so only the amount is
-/// taken from it. The card is in credit if no credit is used, or if the listed
-/// authorizations turn the used credit into exactly that credit. Anything else,
-/// missing figures included, counts as owed: that never raises net worth.
+/// taken from it. Used credit minus the listed authorizations is the booked debt
+/// or, negative, the credit. If neither matches the amount (authorizations
+/// missing), the card is in credit only when no credit is used. Anything else,
+/// missing figures included, counts as owed rather than raising net worth.
 fn openbank_signed_balance(balance: i64, used: Option<i64>, pending: &[Parsed]) -> i64 {
     let amount = balance.saturating_abs();
     let held = pending
         .iter()
         .fold(0i64, |sum, p| sum.saturating_sub(p.cents));
-    match used {
-        Some(used) if used <= 0 || used.saturating_sub(held) == -amount => amount,
-        _ => -amount,
-    }
+    let in_credit = used.is_some_and(|used| {
+        let booked = used.saturating_sub(held);
+        booked == -amount || (used <= 0 && booked != amount)
+    });
+    if in_credit { amount } else { -amount }
 }
 
 /// Finds a card balance (owed amount, stored negative) in a JSON document.
@@ -5137,6 +5139,10 @@ mod tests {
             assert_eq!(balance(std::slice::from_ref(&outweighed)), Some(-1234));
             let other = visa_authorization("-19");
             assert_eq!(balance(&[outweighed, other]), Some(-1234));
+            // A debt with a larger refund pending: -7.66 used + 20 refund = 12.34.
+            let refunded = visa_position(sent, Some("-7.66"), Some("1007.66"));
+            let refund = visa_authorization("20");
+            assert_eq!(balance(&[refunded, refund]), Some(-1234));
             // Booked debt plus authorizations: 32.34 used - 20 pending = 12.34.
             let owed = visa_position(sent, Some("32.34"), Some("967.66"));
             assert_eq!(balance(&[owed, visa_authorization("-20")]), Some(-1234));
