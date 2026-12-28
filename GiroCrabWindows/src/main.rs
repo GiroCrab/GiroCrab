@@ -56,6 +56,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use girocrab_core::connectors::bank_directory::{BankAccessMode, BankSearchResult};
@@ -1296,6 +1297,14 @@ thread_local! {
     static PROMPT_SHOWN: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
 }
 
+/// The worker whose dialog is on screen. Set and read on the UI thread only.
+type OnScreen = Arc<Mutex<Option<ThreadId>>>;
+
+/// May worker `me` close the dialog? Not once another one has shown its own.
+fn may_close(on_screen: &OnScreen, me: ThreadId) -> bool {
+    on_screen.lock().unwrap().is_none_or(|owner| owner == me)
+}
+
 /// Bridges the sync worker thread to the Slint dialog. The worker blocks on `replies` until the
 /// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
@@ -1303,6 +1312,8 @@ struct DialogBridge {
     replies: Arc<Mutex<Receiver<Option<String>>>>,
     /// The payment order these dialogs belong to; `None` for syncs and imports.
     order: Option<order_guard::Locked>,
+    /// Shared by all bridges, for `hide`.
+    on_screen: OnScreen,
 }
 
 impl DialogBridge {
@@ -1311,6 +1322,7 @@ impl DialogBridge {
         Self {
             win: self.win.clone(),
             replies: self.replies.clone(),
+            on_screen: self.on_screen.clone(),
             order: Some(locked.clone()),
         }
     }
@@ -1383,7 +1395,9 @@ impl DialogBridge {
                 let _ = tx.send(());
             })
         });
+        let (on_screen, me) = (self.on_screen.clone(), std::thread::current().id());
         self.post(move |w| {
+            *on_screen.lock().unwrap() = Some(me);
             let img = image.as_deref().and_then(decode_image);
             w.set_tan_has_image(img.is_some());
             w.set_tan_image(img.unwrap_or_default());
@@ -1409,20 +1423,14 @@ impl DialogBridge {
         });
     }
 
-    /// Closes this caller's dialog. Another one that waits for an answer holds the queue: its
-    /// prompt has replaced ours and stays open. `false` = left alone.
-    fn hide(&self) -> bool {
-        // held while the close is queued: a later prompt's window then opens after it
-        let Ok(_queue) = self.replies.try_lock() else {
-            return false;
-        };
-        self.post(|w| {
-            w.set_tan_open(false);
-            w.set_tan_image(Default::default());
-            w.set_tan_has_image(false);
-            clear_tan_comparison(&w);
+    /// Closes this worker's dialog; one that another worker has shown since stays open.
+    fn hide(&self) {
+        let (on_screen, me) = (self.on_screen.clone(), std::thread::current().id());
+        self.post(move |w| {
+            if may_close(&on_screen, me) {
+                close_tan_dialog(&w);
+            }
         });
-        true
     }
 
     fn ask_import_password(&self) -> Option<Zeroizing<String>> {
@@ -1466,6 +1474,13 @@ impl DialogBridge {
         })
         .map(Zeroizing::new)
     }
+}
+
+fn close_tan_dialog(w: &MainWindow) {
+    w.set_tan_open(false);
+    w.set_tan_image(Default::default());
+    w.set_tan_has_image(false);
+    clear_tan_comparison(w);
 }
 
 fn clear_tan_comparison(w: &MainWindow) {
@@ -2936,6 +2951,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let bridge = Arc::new(DialogBridge {
         win: win.as_weak(),
         replies: Arc::new(Mutex::new(reply_rx)),
+        on_screen: Arc::default(),
         order: None,
     });
     // The payment order that is running, if any (#4048).
@@ -4421,6 +4437,7 @@ mod tests {
         let bridge = DialogBridge {
             win: Default::default(),
             replies: Arc::new(Mutex::new(rx)),
+            on_screen: Arc::default(),
             order: None,
         };
         (tx, bridge)
@@ -4509,24 +4526,17 @@ mod tests {
         (prompts, result)
     }
 
-    /// #4048: a worker that ends does not close the prompt another one waits at.
+    /// #4048: a worker that ends closes its own dialog, not one another worker has shown since.
     #[test]
-    fn hiding_leaves_another_prompt_open() {
-        use sync_flow::Ui;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let first = DialogBridge {
-            win: Default::default(),
-            replies: Arc::new(Mutex::new(rx)),
-            order: None,
-        };
-        let second = first.for_order(&order_guard::Locked::default());
-        assert!(second.hide());
-        let (shown, waiting) = on_thread(move || first.ask_secret("Testbank").is_none());
-        shown.recv_timeout(SOON).unwrap();
-        assert!(!second.hide());
-        tx.send(None).unwrap();
-        assert!(waiting.recv_timeout(SOON).unwrap());
-        assert!(second.hide());
+    fn hiding_leaves_another_workers_dialog_open() {
+        let on_screen = OnScreen::default();
+        let me = std::thread::current().id();
+        assert!(may_close(&on_screen, me));
+        *on_screen.lock().unwrap() = Some(me);
+        assert!(may_close(&on_screen, me));
+        let other = std::thread::spawn(|| std::thread::current().id());
+        *on_screen.lock().unwrap() = Some(other.join().unwrap());
+        assert!(!may_close(&on_screen, me));
     }
 
     /// #4048: the lock ends a prompt that already waits, even when its "cancel" was drained.
@@ -4537,6 +4547,7 @@ mod tests {
         let shared = DialogBridge {
             win: Default::default(),
             replies: Arc::new(Mutex::new(rx)),
+            on_screen: Arc::default(),
             order: None,
         };
         let mut orders = order_guard::Orders::default();
@@ -4560,6 +4571,7 @@ mod tests {
         let sync = DialogBridge {
             win: Default::default(),
             replies: Arc::new(Mutex::new(rx)),
+            on_screen: Arc::default(),
             order: None,
         };
         let payment = sync.for_order(&order_guard::Locked::default());
