@@ -84,8 +84,8 @@ fn next_stamp(marker: &Marker) -> i64 {
 }
 
 fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
-    add_unclear(db, mandate_id, due)?;
-    forget_sending(db, mandate_id)
+    add_unclear(db, mandate_id, due.clone())?;
+    forget_sending(db, mandate_id, &due)
 }
 
 fn add_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
@@ -113,10 +113,11 @@ pub(super) fn mark_imported(db: &Connection, mandate_id: i64, due: &str) -> Core
     add_unclear(db, mandate_id, due.into())
 }
 
-fn forget_sending(db: &Connection, mandate_id: i64) -> CoreResult<()> {
+/// Only the note for `due`: a collection with another due date may still be at the bank.
+fn forget_sending(db: &Connection, mandate_id: i64, due: &str) -> CoreResult<()> {
     db.execute(
-        "DELETE FROM main.settings WHERE key = 'mandate.sending.' || ?1",
-        [mandate_id],
+        "DELETE FROM main.settings WHERE key = 'mandate.sending.' || ?1 AND value = ?2",
+        params![mandate_id, due],
     )?;
     Ok(())
 }
@@ -216,7 +217,7 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
-            forget_sending(&tx, *id)?;
+            forget_sending(&tx, *id, &d.job.collection_date)?;
         }
         tx.commit()?;
         Ok(())
@@ -246,7 +247,7 @@ pub(crate) fn settle(
     let settles = |due: &String, entry: &(i64, bool)| {
         due == collected || known.is_some_and(|k| k.open.get(due) == Some(entry))
     };
-    forget_sending(db, mandate_id)?;
+    forget_sending(db, mandate_id, collected)?;
     let mut marker = read(db, mandate_id)?;
     let stamp = next_stamp(&marker);
     let mut changed = false;

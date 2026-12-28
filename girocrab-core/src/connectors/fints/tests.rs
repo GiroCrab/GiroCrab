@@ -6153,9 +6153,11 @@ async fn a_collection_learned_of_during_the_account_list_stops_the_order() {
             "collected" => b.mark_collected(vec![id], day(5)).unwrap(),
             _ => {}
         }
-        let (into, from) = (a.clone(), b.file_path());
+        // the mock bank's thread never ends and must not keep the vault open
+        let (into, from) = (std::sync::Arc::downgrade(&a), b.file_path());
         let (url, seen) = mock_bank_with(vec![ACCEPT, DEBIT_ACCOUNT, ACCEPT], move |x| {
             if x.id() == "HKSPA" {
+                let into = into.upgrade().unwrap();
                 into.merge_other_vault(from.clone(), vec![6u8; 32]).unwrap();
             }
             x.id().to_string()

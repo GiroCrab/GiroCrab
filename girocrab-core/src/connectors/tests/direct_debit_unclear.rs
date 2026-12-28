@@ -1006,6 +1006,20 @@ async fn an_import_does_not_forget_the_collection_that_is_at_the_bank() {
     assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(9)));
 }
 
+/// The app ends while a collection waits for its answer and a file with another due date was marked
+/// as collected by hand.
+#[tokio::test]
+async fn marking_a_file_does_not_forget_the_collection_that_is_at_the_bank() {
+    for (marked, left) in [(2, Some(day(9))), (9, None)] {
+        let (v, _dir) = vault();
+        let id = mandate(&v, "M-1").id;
+        v.set_setting(format!("mandate.sending.{id}"), day(9))
+            .unwrap();
+        v.mark_collected(vec![id], day(marked)).unwrap();
+        assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), left);
+    }
+}
+
 /// What the user reads; nothing was entered wrongly, so no "Ungültige Eingabe".
 const STATUS_CHANGED: &str =
     "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.";
