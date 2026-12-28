@@ -134,7 +134,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.sidebarSelection = .category(category)
         model.categoryAccountFilter = [usd]
         model.reloadCategoryHistory()
-        let chart = show(StreamHeaderCard(part: .diagram), height: 260)
+        let chart = show(diagram, height: 260)
         try await assertDrawn(chart, "$", not: "€")
         // all accounts: the sums are EUR only (the dollars stand below as „Zusätzlich“)
         try book(-80_00, "Reisebüro", on: try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id)
@@ -157,6 +157,9 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         XCTAssertEqual(model.categoryHistoryCurrency, "USD")
     }
 
+    /// With large text: a CI Mac draws the small legend too coarsely to be read.
+    private var diagram: some View { StreamHeaderCard(part: .diagram).environment(\.textScale, 2) }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "timed out")
@@ -168,7 +171,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.sidebarSelection = .category(category)
         model.categoryAccountFilter = [usd]
         model.reloadCategoryHistory()
-        try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), money(123_45, "USD"), not: "€")
+        try await assertDrawn(show(diagram, height: 260), money(123_45, "USD"), not: "€")
     }
 
     /// A pinned subcategory keeps its own account filter (#1469): its row in the sidebar counts euros, the slice under
@@ -192,9 +195,9 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.categoryAccountFilter = [usd]
         XCTAssertEqual(model.categories.first { $0.id == category }?.totalCents, -80_08, "the sidebar row keeps its own filter")
         XCTAssertEqual(model.categories.first { $0.id == main }?.totalCents, -143_47)
-        let pie = show(StreamHeaderCard(part: .diagram), height: 260)
-        try await assertDrawn(pie, money(20_02, "USD"), not: Money.plain(80_08))
-        try await assertDrawn(pie, money(123_45, "USD"), not: "€")
+        let drawn = show(diagram, height: 260)
+        try await assertDrawn(drawn, money(20_02, "USD"), not: Money.plain(80_08))
+        try await assertDrawn(drawn, money(123_45, "USD"), not: "€")
     }
 
     /// While a slow load runs and after a failed one, the slices of the view before must not stand under the new title.
@@ -212,7 +215,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         for failing in [false, true] {
             model.selectionPlaceholderDelay = .seconds(30)
             model.sidebarSelection = .category(category)
-            try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), money(80_08, "EUR"), not: "$") // control
+            try await assertDrawn(show(diagram, height: 260), money(80_08, "EUR"), not: "$") // control
             model.sidebarSelection = .allAccounts // the shares count all accounts now
             model.selectionPlaceholderDelay = failing ? .seconds(30) : .zero
             model.interactiveSidebarSelection = .category(category)
@@ -233,7 +236,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
     }
 
     private func assertEmptyPie(_ state: String, line: UInt = #line) throws {
-        let host = NSHostingView(rootView: StreamHeaderCard(part: .diagram).frame(width: 760, height: 260)
+        let host = NSHostingView(rootView: diagram.frame(width: 760, height: 260)
             .environment(model).defaultAppStorage(defaults))
         host.frame = NSRect(x: 0, y: 0, width: 760, height: 260)
         host.layoutSubtreeIfNeeded()
