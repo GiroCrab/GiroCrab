@@ -3636,6 +3636,32 @@ async fn a_full_fetch_says_from_when_on_the_bank_delivered_bookings() {
     }
 }
 
+/// The warning about the refused camt request says enough: MT940 answering without bookings
+/// must not add the hint about the period to it.
+#[tokio::test]
+async fn a_full_fetch_with_a_statement_warning_has_no_hint_about_the_period() {
+    const REFUSED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9010::Auftrag abgelehnt.'";
+    let (url, _) = mock_bank(vec![REFUSED, ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKCAZ", "HKKAZ"],
+    )];
+    let ctx = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(365)
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert_eq!(r.mt940_accounts, [IBAN_A], "MT940 answered");
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings[0].contains("HKCAZ"), "{:?}", r.warnings);
+    assert!(r.hints.is_empty(), "{:?}", r.hints);
+}
+
 #[test]
 fn the_period_hint_survives_the_log_scrubber_in_every_language() {
     // "TAN:" would be taken for a TAN value and blanked in the log row
