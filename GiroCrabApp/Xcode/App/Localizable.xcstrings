@@ -4438,13 +4438,13 @@
         }
       }
     },
-    "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
+    "Advanzia Bank (Kreditkarte, Gebührenfrei oder Tagesgeld)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Advanzia Bank (credit card or overnight savings)"
+            "value" : "Advanzia Bank (credit card, Gebührenfrei or overnight savings)"
           }
         }
       }
@@ -13827,6 +13827,17 @@
         }
       }
     },
+    "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The collection could not be cancelled. Please do not submit it again."
+          }
+        }
+      }
+    },
     "Der Import wird abgebrochen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15940,6 +15951,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The transfer could not be cancelled."
+          }
+        }
+      }
+    },
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
           }
         }
       }
@@ -28508,13 +28530,24 @@
         }
       }
     },
-    "Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+    "Kreditkarte (Gebührenfrei)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Credit cards use mein.advanzia.com, overnight savings accounts use mein.advanziakonto.com. After adding, sign-in runs in the background; only a required approval is shown."
+            "value" : "Credit card (Gebührenfrei)"
+          }
+        }
+      }
+    },
+    "Kreditkarten laufen über mein.advanzia.com oder mein.gebuhrenfrei.com, Tagesgeldkonten über mein.advanziakonto.com. Wählen Sie das Portal, bei dem Sie sich sonst anmelden. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit cards use mein.advanzia.com or mein.gebuhrenfrei.com, overnight savings accounts use mein.advanziakonto.com. Choose the portal where you usually sign in. After adding, sign-in runs in the background; only a required approval is shown."
           }
         }
       }
@@ -39396,6 +39429,17 @@
         }
       }
     },
+    "Status unklar, bitte bei der Bank prüfen (fällig am %@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status unclear, please check with the bank (due on %@)"
+          }
+        }
+      }
+    },
     "Status, Buchungsart, Betrag, Tags, Konten und Zeitraum gelten auch für die Summen in der Seitenleiste" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47063,6 +47107,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "sorted ascending"
+          }
+        }
+      }
+    },
+    "bereits eingereicht, fällig am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "already submitted, due on %@"
           }
         }
       }

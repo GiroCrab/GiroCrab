@@ -38,7 +38,7 @@ struct MandateDraft: Identifiable {
 
 /// One line of the collection sheet.
 struct CollectionLine: Identifiable {
-    let mandate: Mandate
+    var mandate: Mandate
     var included: Bool
     var amountText: String
     var purpose: String
