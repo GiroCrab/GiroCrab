@@ -448,6 +448,7 @@ final class SyncBatchTests: XCTestCase {
         model.quirionSession = session
         session.importing = true
         model.cancelAllSync()
+        model.skipCurrentSync()   // does not turn it into a skip of this login only
         XCTAssertNotNil(model.webLoginConnection, "ended while the bookings were being stored")
         model.webLoginImportedInSyncRun(quirion.id, imported: 7)
         session.importing = false

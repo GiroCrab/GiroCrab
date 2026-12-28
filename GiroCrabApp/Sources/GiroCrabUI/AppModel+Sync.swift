@@ -589,7 +589,11 @@ extension AppModel {
     func resetQuirionSession(_ connection: BankConnection) {
         if webLoginConnection?.id == connection.id, quirionSession?.endAfterImport() != true { webLoginConnection = nil }
         let store = portalStoreID(connection.id)
-        quirionSessionReset = Task { await forgetPortalSession(connection, storeID: store) }
+        let earlier = quirionSessionReset
+        quirionSessionReset = Task {
+            await earlier?.value
+            await forgetPortalSession(connection, storeID: store)
+        }
     }
 
     /// "Alle abbrechen": ends the running sync and closes whichever prompt of
@@ -597,7 +601,7 @@ extension AppModel {
     /// with every login not yet fetched as skipped.
     func cancelAllSync() {
         // bookings being stored count: ends right after
-        if quirionSession?.endAfterImport({ $0.cancelAllSync() }) == true { return }
+        if quirionSession?.endAfterImport(wholeRun: true) == true { return }
         advanziaWorkflow?.cancel()
         setupRequest = nil
         portalBatchConnectionID = nil  // closing the window below must not go on with the batch

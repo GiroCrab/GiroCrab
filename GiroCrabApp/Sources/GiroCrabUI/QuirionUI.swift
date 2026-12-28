@@ -178,8 +178,9 @@ final class QuirionSession {
     @ObservationIgnored private var imported = 0
     /// The vault is storing the bookings: ended now, the run would not count them.
     @ObservationIgnored var importing = false
-    /// What the user asked for meanwhile (skip, close, "Alle abbrechen"), done right after.
-    @ObservationIgnored private var afterImport: (@MainActor (AppModel) -> Void)?
+    /// What the user asked for meanwhile, done right after: skip or close, or "Alle abbrechen".
+    private enum End { case login, run }
+    @ObservationIgnored private var afterImport: End?
     /// Polls (one per second) without progress while hidden.
     @ObservationIgnored private var idlePolls = 0
 
@@ -206,16 +207,18 @@ final class QuirionSession {
     func show() { hidden = false }
 
     /// Skipped or cancelled while the bookings are being stored: ends right after. False otherwise.
-    func endAfterImport(_ end: @escaping @MainActor (AppModel) -> Void = { $0.cancelWebLogin() }) -> Bool {
-        afterImport = importing ? end : nil
-        return importing
+    func endAfterImport(wholeRun: Bool = false) -> Bool {
+        guard importing else { return false }
+        // a skip after "Alle abbrechen" does not let the run go on
+        if afterImport != .run { afterImport = wholeRun ? .run : .login }
+        return true
     }
 
     /// Does what `endAfterImport` put off, unless another login took over. False if nothing was.
     func endIfWanted() -> Bool {
         guard let end = afterImport else { return false }
         afterImport = nil
-        if let model, model.quirionSession === self { end(model) }
+        if let model, model.quirionSession === self { end == .run ? model.cancelAllSync() : model.cancelWebLogin() }
         return true
     }
 
