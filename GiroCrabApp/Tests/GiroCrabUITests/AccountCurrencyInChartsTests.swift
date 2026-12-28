@@ -133,6 +133,50 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         XCTAssertEqual(model.categoryHistoryCurrency, "EUR")
     }
 
+    /// The way of a click in the sidebar and of a sync, which load in the background.
+    func testCategorySumsLoadedInTheBackgroundKeepTheirCurrency() async throws {
+        model.sidebarSelection = .category(category)
+        model.categoryAccountFilter = [usd]
+        model.interactiveSidebarSelection = .uncategorized
+        try await waitUntil { !self.model.categoryHistory.contains { $0.cents == -123_45 } }
+        model.categoryHistoryCurrency = "?"
+        model.interactiveSidebarSelection = .category(category)
+        try await waitUntil { self.model.categoryHistory.contains { $0.cents == -123_45 } }
+        XCTAssertEqual(model.categoryHistoryCurrency, "USD")
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), "timed out")
+    }
+
+    func testCategoryPieFollowsTheAccountFilter() async throws {
+        defaults.set(BalanceChartStyle.pie.rawValue, forKey: BalanceChartStyle.defaultsKey)
+        defaults.set(PieValueMode.amount.rawValue, forKey: PieValueMode.headerPieKey)
+        model.sidebarSelection = .category(category)
+        model.categoryAccountFilter = [usd]
+        model.reloadCategoryHistory()
+        try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), "$", not: "€")
+    }
+
+    func testTagSumsShowTheAccountCurrency() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let tag = try vault.createTag(name: "Reise-Test", colorHex: "").id
+        model.sidebarSelection = .account(usd)
+        model.reloadBookings()
+        try vault.setBookingTags(bookingId: try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 }).id, tagIds: [tag])
+        try await assertDrawn(show(TagFilterPopover(), height: 700), "$", not: "€")
+    }
+
+    func testRecurringCardShowsTheBookingCurrency() async throws {
+        model.sidebarSelection = .account(usd)
+        model.reloadBookings()
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 })
+        model.markRecurring(booking, .monthly)
+        try await waitUntil { self.model.recurringSeries(for: booking) != nil }
+        try await assertDrawn(show(RecurringCard(booking: booking), height: 200), "$", not: "€")
+    }
+
     func testSplitSheetShowsTheBookingCurrency() async throws {
         model.sidebarSelection = .account(usd)
         model.reloadBookings()

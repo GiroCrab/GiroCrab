@@ -340,7 +340,8 @@ struct StreamHeaderCard: View {
                 if case .category(let id) = model.shownSelection {
                     HeaderPieChart(
                         slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categories), limit: HeaderPieSlices.limit),
-                        emptyText: "Keine Buchungen im Zeitraum"
+                        emptyText: "Keine Buchungen im Zeitraum",
+                        currency: model.categoryHistoryCurrency
                     ) { slice in
                         if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
                     }
