@@ -169,7 +169,9 @@ extension AppModel {
     /// Everything a category change (or another edit of a booking: checked, text, note) affects, loaded off the main thread:
     /// - the list page, published unless another list load started meanwhile
     ///   (`listGeneration`; that load already reads the new category),
-    /// - KPIs and category totals, published if the accounts / period are unchanged,
+    /// - KPIs, published unless another load brought newer ones meanwhile (`selectionFlowVersion`: a switch
+    ///   to another category) or the accounts / period changed (that load brings them),
+    /// - category totals, published if what they count is unchanged,
     /// - the account counters ("ohne Kategorie"), published always.
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
@@ -181,6 +183,7 @@ extension AppModel {
         dropPendingPage()
         guard let vault else { return }
         let generation = listGeneration
+        let flowVersion = selectionFlowVersion
         let filter = listFilter
         let held = heldReadRequest
         let (from, to) = periodRange
@@ -226,7 +229,8 @@ extension AppModel {
                     // same calculation context as the captured filter, not only
                     // the same accounts: the totals switch changes the KPIs
                     // without changing the account list (#337)
-                    if self.currentFilter.accountIds == filter.accountIds,
+                    if self.selectionFlowVersion == flowVersion,
+                       self.currentFilter.accountIds == filter.accountIds,
                        self.currentFilter.respectInTotal == filter.respectInTotal {
                         self.selectionFlow = (r.flow.consumptionCents, r.flow.investedCents, r.flow.incomeCents)
                     }
