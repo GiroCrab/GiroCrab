@@ -81,6 +81,8 @@ When introducing or changing a [recurring UI pattern](DESIGN.md#wiederkehrende-u
   --workflow <name>` (other open PRs red on the same job = main's fault). Report it in the PR instead of "fixing" it there.
   Logs of a run that is still going: `gh api repos/GiroCrab/GiroCrab/actions/jobs/<job id>/logs --allow-escape-sequences`
   (`gh run view --log-failed` waits for the whole run).
+- **Never push an empty commit to restart CI** (it runs everything again): comment `/rerun` (all failed jobs) or `/rerun <job>` on the PR
+  (`.github/workflows/pr-rerun.yml`; PR author and collaborators). It tests the same commit; for a fix on `main`, merge `main`.
 - Every `uniffi::Record` / `uniffi::Enum` in `girocrab-core` carries `#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]` right below its `#[derive(…)]` (front ends without UniFFI, e.g. Linux, exchange JSON). `scripts/lint-serde-feature.sh` checks it (CI) and `cargo check -q -p girocrab-core --features serde` must build; run both before pushing Rust changes.
 
 ## User-visible texts (no third-party brands)
