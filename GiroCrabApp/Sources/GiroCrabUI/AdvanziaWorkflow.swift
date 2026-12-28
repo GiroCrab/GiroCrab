@@ -29,6 +29,7 @@ final class AdvanziaWorkflow {
     private var submittedCode = false
     private var authorizationTicks = 0
     private var stalledTicks = 0
+    private var credentialTicks = 0
     private var previousAuthentication = AdvanziaAuthentication.loading
     var candidates: [Account] {
         let legacy = session?.profile.legacyAccountId
@@ -115,6 +116,7 @@ final class AdvanziaWorkflow {
         stalledTicks += 1
         if needsAccountChoice { showPrompt = true }
         let auth = session.authentication
+        if previousAuthentication == .rejected && auth != .rejected { error = nil }
         switch auth {
         case .sms:
             if submittedCode {
@@ -130,13 +132,18 @@ final class AdvanziaWorkflow {
             if previousAuthentication != .app { showPrompt = true }
         case .credentials:
             phase = .signingIn
-            // Give saved credentials time to submit; never resubmit them in a loop.
-            if stalledTicks >= 8 { phase = .credentials; showPrompt = true }
+            // Give saved credentials time to submit, counted from when the form appears
+            // (not while the page loads); never resubmit them in a loop.
+            if previousAuthentication != .credentials { credentialTicks = 0 }
+            credentialTicks += 1
+            if credentialTicks >= 8 { phase = .credentials; showPrompt = true }
         case .rejected:
             if submittedCode {
                 submittedCode = false
                 fail(String(localized: "Advanzia hat die Anmeldung oder den Code abgelehnt. Prüfen Sie die Bankseite; GiroCrab wiederholt die Eingabe nicht automatisch."))
             } else {
+                // Waits for the user, not for the bank: the timeout must not replace the reason.
+                stalledTicks = 0
                 phase = .credentials; showPrompt = true
                 error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
             }
@@ -176,7 +183,7 @@ final class AdvanziaWorkflow {
             do {
                 try await session.submitCredentials(loginName: connection.loginName, password: password)
                 guard active, !Task.isCancelled else { return }
-                stalledTicks = 0; phase = .signingIn
+                stalledTicks = 0; credentialTicks = 0; phase = .signingIn
             } catch {
                 guard active, !Task.isCancelled else { return }
                 self.error = String(localized: "Das Passwort konnte nicht sicher übermittelt werden. Sie können es erneut versuchen oder die Bankseite öffnen.")
@@ -293,7 +300,7 @@ final class AdvanziaWorkflow {
     func resumeInBrowser() {
         guard active else { return }
         showBrowser = true; showPrompt = true
-        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; submittedCode = false }
+        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; credentialTicks = 0; submittedCode = false }
     }
     func restart() {
         guard let model else { return }

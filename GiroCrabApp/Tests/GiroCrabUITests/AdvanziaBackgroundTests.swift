@@ -9,7 +9,7 @@ import SwiftUI
 @MainActor
 private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     let profile: AdvanziaProfile
-    var portal: PortalBrowser? { nil }
+    var portal: PortalBrowser?
     var accountID: String? = "00000000-0000-4000-8000-000000000001"
     var ready = false
     var error: String?
@@ -240,6 +240,60 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(fake.credentialsSubmitted, 1)
         XCTAssertEqual(job.phase, .signingIn); XCTAssertFalse(job.showBrowser)
     }
+    func testSlowPageDoesNotUseUpTheTimeOfTheSavedPassword() async throws {
+        fake.authentication = .loading
+        let job = try await started()
+        for _ in 0..<10 { await job.advance() }
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .signingIn); XCTAssertFalse(job.showPrompt)
+        for _ in 0..<8 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
+    }
+    func testRejectedLoginKeepsItsReasonUntilThePageMovesOn() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials, "Waiting for the user is not a timeout of the bank")
+        XCTAssertTrue(job.showPrompt); XCTAssertNotNil(job.error)
+        fake.authentication = .sms
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)
+    }
+    #if os(macOS)
+    /// The sheet and the hidden background share one web view: each must have it while it is the one shown.
+    func testOpenedBankPageIsInTheSheetAndReturnsToTheBackground() async throws {
+        _ = NSApplication.shared
+        let browser = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains([]),
+            captureTraffic: false, websiteDataStore: .nonPersistent())
+        defer { browser.teardown() }
+        fake.portal = browser; fake.authentication = .credentials
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Color.clear.frame(width: 1000, height: 700)
+            .modifier(AdvanziaBackgroundModifier()).environment(model!))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let job = try await started()
+        job.target = 0; job.showPrompt = true
+        func settles(_ condition: () -> Bool) async throws -> Bool {
+            for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+            try await Task.sleep(for: .milliseconds(200)) // a late update of the old host must not undo it
+            return condition()
+        }
+        let prompted = try await settles { window.attachedSheet != nil && browser.webView.window === window }
+        XCTAssertTrue(prompted)
+        for round in 1...2 {
+            job.resumeInBrowser()
+            let shown = try await settles { browser.webView.window != nil && browser.webView.window === window.attachedSheet }
+            XCTAssertTrue(shown, "Bank page missing in the sheet, round \(round)")
+            job.showBrowser = false
+            let hidden = try await settles { browser.webView.window === window }
+            XCTAssertTrue(hidden, "Bank page lost its background host, round \(round)")
+        }
+    }
+    #endif
     func testUnknownPageShowsNativeErrorAndNeverOpensTheBrowserAutomatically() async throws {
         fake.authentication = .unknown
         let job = try await started()
