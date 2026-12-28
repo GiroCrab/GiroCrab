@@ -340,7 +340,6 @@ QtObject {
             AppModel.reloadAll()
         } else {
             debitRun = Object.assign({}, run, { remaining: rest })
-            collectionFiles = rest  // what the form offers if the run stops here: never a file the bank already has
             startNextGroup()
         }
     }

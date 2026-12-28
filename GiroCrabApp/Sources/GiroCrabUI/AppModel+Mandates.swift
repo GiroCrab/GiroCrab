@@ -299,7 +299,7 @@ extension AppModel {
                 collectionFiles = files
                 mandateError = nil
             } catch {
-                guard build == collectionBuild else { return }
+                guard build == collectionBuild, items == collectionItems else { return }
                 collectionFiles = []
                 mandateError = describe(error)
             }
