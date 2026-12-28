@@ -25,7 +25,7 @@ Sheet {
     property bool ready: false
     /// What the stored split looked like when it was read; the core saves only while it still does.
     property string splitState: ""
-    /// Saving was refused because the stored split is another one by now (#4049, e.g. a sync).
+    /// Saving was refused because the stored split is another one by now (#4049, e.g. a connected program).
     property bool outdated: false
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
     /// first part shows the rest instead of what was stored (#1663), so the sheet says so.

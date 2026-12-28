@@ -2263,7 +2263,11 @@ fn set_transaction_splits(v: &Vault, a: &Value) -> R {
         })
         .collect::<Result<Vec<_>, String>>()?;
     v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            // the sheet shows it: a split changed meanwhile is no invalid input
+            girocrab_core::CoreError::InvalidInput { message } => message,
+            e => e.to_string(),
+        })?;
     ok(())
 }
 
@@ -4121,11 +4125,11 @@ mod tests {
         ] {
             let outdated = json!({ "transaction_id": b["id"], "splits": splits,
                                    "split_state": editor["split_state"] });
-            assert!(
-                dispatch_vault(&v, "set_transaction_splits", &outdated)
-                    .unwrap()
-                    .is_err()
-            );
+            let refused = dispatch_vault(&v, "set_transaction_splits", &outdated)
+                .unwrap()
+                .unwrap_err();
+            // shown in the sheet as it is, without "Ungültige Eingabe"
+            assert!(refused.starts_with("Die Aufteilung"), "{refused}");
         }
         assert_eq!(
             call("split_editor_data", json!({ "transaction_id": b["id"] })),
