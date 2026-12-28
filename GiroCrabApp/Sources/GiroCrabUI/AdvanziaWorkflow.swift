@@ -31,6 +31,7 @@ final class AdvanziaWorkflow {
     private var stalledTicks = 0
     private var credentialTicks = 0
     private var formAppeared = false
+    private var rejectionShown = false
     private var previousAuthentication = AdvanziaAuthentication.loading
     var candidates: [Account] {
         let legacy = session?.profile.legacyAccountId
@@ -117,7 +118,8 @@ final class AdvanziaWorkflow {
         stalledTicks += 1
         if needsAccountChoice { showPrompt = true }
         let auth = session.authentication
-        if previousAuthentication == .rejected && auth != .rejected { error = nil }
+        // `.unknown` can be a page that could not be read just now: that is no progress.
+        if rejectionShown && auth != .rejected && auth != .unknown { rejectionShown = false; error = nil }
         switch auth {
         case .sms:
             if submittedCode {
@@ -148,9 +150,10 @@ final class AdvanziaWorkflow {
             } else {
                 // Waits for the user, not for the bank: the timeout must not replace the reason.
                 stalledTicks = 0
-                phase = .credentials; showPrompt = true
+                phase = .credentials; showPrompt = true; rejectionShown = true
                 error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
             }
+        case .unknown where rejectionShown: break
         case .loading, .method, .unknown:
             phase = submittedCode ? .authorizing : .signingIn
         }
@@ -180,7 +183,7 @@ final class AdvanziaWorkflow {
     }
     func submitPassword(_ password: String) {
         guard active, phase == .credentials, !submittingCode, !password.isEmpty, let session else { return }
-        submittingCode = true; error = nil
+        submittingCode = true; error = nil; rejectionShown = false
         codeTask = Task { [weak self] in
             guard let self else { return }
             defer { submittingCode = false; codeTask = nil }
@@ -304,7 +307,7 @@ final class AdvanziaWorkflow {
     func resumeInBrowser() {
         guard active else { return }
         showBrowser = true; showPrompt = true
-        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; credentialTicks = 0; submittedCode = false }
+        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; credentialTicks = 0; formAppeared = false; submittedCode = false }
     }
     func restart() {
         guard let model else { return }

@@ -278,6 +278,32 @@ final class AdvanziaBackgroundTests: XCTestCase {
         await job.advance()
         XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)
     }
+    /// A page that could not be read for a moment is no progress.
+    func testRejectionStaysWhileThePageCannotBeRead() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        let reason = try XCTUnwrap(job.error)
+        fake.authentication = .unknown
+        await job.advance()
+        XCTAssertEqual(job.error, reason); XCTAssertEqual(job.phase, .credentials, "The password can still be entered")
+        fake.authentication = .sms
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)
+    }
+    func testRetryGivesTheFormItsTimeAgainAfterAVerySlowPage() async throws {
+        fake.authentication = .credentials
+        let job = try await started()
+        await job.advance()
+        fake.authentication = .loading
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.phase, .failed)
+        job.resumeInBrowser()
+        for _ in 0..<115 { await job.advance() }
+        fake.authentication = .credentials
+        for _ in 0..<10 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials, "The retry tolerates the same slow page as the first attempt")
+    }
     #if os(macOS)
     /// The sheet and the hidden background share one web view: each must have it while it is the one shown.
     func testOpenedBankPageIsInTheSheetAndReturnsToTheBackground() async throws {
