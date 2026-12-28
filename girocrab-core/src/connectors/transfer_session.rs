@@ -19,6 +19,8 @@ pub(crate) const UNCLEAR_STATUS: &str = "(Status unklar)";
 pub(crate) struct DebitSubmission {
     pub job: DebitJob,
     pub mandate_ids: Vec<i64>,
+    /// What was known of these mandates when the order was started.
+    pub known: std::collections::HashMap<i64, crate::mandates::CollectionStatus>,
 }
 
 /// What the session sends to the bank.
@@ -96,6 +98,14 @@ pub struct TransferSession {
     state: AsyncMutex<TransferState>,
 }
 
+/// `reason` plus the hint that the unclear collection could not be stored.
+fn not_remembered(reason: &str) -> String {
+    let hint = tr(
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht.",
+    );
+    format!("{}. {hint}", reason.trim_end_matches('.'))
+}
+
 #[uniffi::export]
 impl TransferSession {
     /// True while the session waits for the TAN of the order itself (it was sent), false during the
@@ -149,7 +159,7 @@ impl TransferSession {
     ) -> CoreResult<TransferStep> {
         loop {
             match phase {
-                Err(e) => {
+                Err(mut e) => {
                     // A dropped connection after the order reached the bank:
                     // it may have been executed, so never report "failed".
                     let unknown = st.stage == Stage::Submitted
@@ -160,6 +170,27 @@ impl TransferSession {
                         return Ok(self.outcome_unknown(st, e.to_string()));
                     }
                     st.stage = Stage::Closed;
+                    // still a refusal (the run keeps its files), but the mandates remember it, and a
+                    // cancel that waited for this answer must not say "cancelled"
+                    if let OrderKind::Debit(d) = &st.order
+                        && st.connector.refused_debit_may_be_open()
+                    {
+                        let recorded = self.vault.record_unclear_debit(d);
+                        st.stage = Stage::OutcomeUnknown;
+                        // the run offers the file again: say it before the user submits it twice
+                        if let CoreError::Bank { message, .. } = &mut e {
+                            let hint = tr(
+                                "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen.",
+                            );
+                            *message = format!("{}. {hint}", message.trim_end_matches('.'));
+                            if recorded.is_err() {
+                                *message = not_remembered(message);
+                            }
+                        }
+                        if let Err(e) = recorded {
+                            eprintln!("transfer: unclear direct debit, not recorded: {e}");
+                        }
+                    }
                     return Err(e);
                 }
                 Ok(Phase::Challenge(c)) => {
@@ -228,7 +259,13 @@ impl TransferSession {
                 o,
                 st.connector.new_order_id().as_deref(),
             ),
-            OrderKind::Debit(d) => self.vault.record_direct_debit(st.account_id, d),
+            // the mandates do not know of their collection: at least remember that there may be one
+            OrderKind::Debit(d) => self
+                .vault
+                .record_direct_debit(st.account_id, d)
+                .inspect_err(|_| {
+                    let _ = self.vault.record_unclear_debit(d);
+                }),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_transfer(st.account_id, batch, summary)
@@ -252,14 +289,16 @@ impl TransferSession {
 
     /// Stores a booking marked "Status unklar" so the possibly executed order
     /// stays visible (until the bank's booking arrives or 14 days pass).
-    fn outcome_unknown(&self, st: &mut TransferState, reason: String) -> TransferStep {
+    fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
         let recorded = match &st.order {
             // A standing order is no booking: nothing to show until the next
-            // fetch, where it appears (or does not). A collection is incoming
-            // money: no optimistic booking and no mandate update. Either way
-            // the user checks with the bank first.
-            OrderKind::Standing(_) | OrderKind::Debit(_) | OrderKind::Scheduled(_) => Ok(()),
+            // fetch, where it appears (or does not). The user checks with the
+            // bank first.
+            OrderKind::Standing(_) | OrderKind::Scheduled(_) => Ok(()),
+            // A collection is incoming money: no optimistic booking, and the
+            // mandates do not count as collected, only as unclear.
+            OrderKind::Debit(d) => self.vault.record_unclear_debit(d),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_pending(st.account_id, batch, summary, UNCLEAR_STATUS)
@@ -274,10 +313,13 @@ impl TransferSession {
                 },
             ),
         };
-        // Only the marker booking is lost (nothing else is recorded for an
-        // unclear order): the user checks the account either way.
+        // Only the marker is lost (nothing else is recorded for an unclear
+        // order): the user checks the account either way.
         if let Err(e) = recorded {
             eprintln!("transfer: outcome unknown, not recorded: {e}");
+            if matches!(st.order, OrderKind::Debit(_)) {
+                reason = not_remembered(&reason);
+            }
         }
         TransferStep::OutcomeUnknown {
             reason,

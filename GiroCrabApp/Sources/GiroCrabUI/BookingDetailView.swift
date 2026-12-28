@@ -99,6 +99,9 @@ struct InspectorView: View {
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
                 .onChange(of: detailValue) { _, _ in editingLayout = false }
+                #if os(macOS)
+                .onChange(of: model.inspectorLayoutRequest) { _, _ in editingLayout = detail == .advanced }
+                #endif
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }

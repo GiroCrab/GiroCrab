@@ -12,7 +12,7 @@ public enum WindowScreenshot {
 
     /// `--screenshot-window`: windows of their own and their scene ids. Sheets and popovers need
     /// none of this, they are captured with the window they belong to.
-    static let windowIDs = ["rules": RuleEditorWindow.id, "report": "bug-report"]
+    static let windowIDs = ["rules": RuleEditorWindow.id, "report": "bug-report", "customize": ViewCustomizeWindow.id]
 
     /// Whether the window with this identifier is the one to capture; `named` is `--screenshot-window`.
     static func isWanted(identifier: String?, width: CGFloat, named: String?, settings: Bool) -> Bool {

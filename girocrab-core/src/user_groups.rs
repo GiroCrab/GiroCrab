@@ -669,13 +669,18 @@ pub(crate) fn merge_attached(
              WHERE id = ?1 AND (?5 OR placement_ms < ?4)",
             params![id, uuid, order, placed, fresh],
         )? as u32;
-        // counted like the other fields: a merge that only renames reloads the app
+        // counted like the other fields: a merge that only renames reloads the app.
+        // Name, colour and symbol: two edits after the same stamp get the same one
+        // (`next_version_stamp`); then the larger value wins, so every device ends up alike.
         changed += tx.execute(
-            "UPDATE accounts SET name = ?2, name_ms = ?3 WHERE id = ?1 AND (?4 OR name_ms < ?3)",
+            "UPDATE accounts SET name = ?2, name_ms = ?3
+              WHERE id = ?1 AND (?4 OR name_ms < ?3 OR (name_ms = ?3 AND ?3 > 0 AND name < ?2))",
             params![id, name, named, fresh],
         )? as u32;
         changed += tx.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1 AND (?4 OR color_ms < ?3)",
+            "UPDATE accounts SET color_hex = ?2, color_ms = ?3
+              WHERE id = ?1 AND (?4 OR color_ms < ?3
+                    OR (color_ms = ?3 AND ?3 > 0 AND IFNULL(color_hex, '') < IFNULL(?2, '')))",
             params![id, color, colored, fresh],
         )? as u32;
         // the #998 mark "state unknown" (`archive_unknown`) is part of the archive state and
@@ -725,7 +730,8 @@ pub(crate) fn merge_attached(
         }
         // only a user's choice travels; the type's default stays local
         changed += tx.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1 AND symbol_ms < ?3",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3
+              WHERE id = ?1 AND (symbol_ms < ?3 OR (symbol_ms = ?3 AND ?3 > 0 AND sf_symbol < ?2))",
             params![id, symbol, symbol_ms],
         )? as u32;
         let note_rows = merge_note_from(
@@ -1073,15 +1079,15 @@ impl Vault {
     /// "Ohne Gruppe" entry (`is_ungrouped`, empty uuid). `balance_cents`
     /// includes the subgroups; `accounts` are the group's own.
     pub fn list_user_groups(&self) -> Result<Vec<UserGroup>, CoreError> {
-        let accounts = self.list_accounts()?;
+        // one guard for all reads: a group deleted in between would take its accounts out of the list
+        let db = self.db()?;
+        let accounts = Self::list_accounts_locked(&db)?;
         let order: HashMap<i64, i64> = {
-            let db = self.db()?;
             let mut stmt = db.prepare("SELECT id, user_sort_order FROM accounts")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         let groups: Vec<(String, String, String, i32, bool, Option<String>)> = {
-            let db = self.db()?;
             let mut stmt = db.prepare(
                 "SELECT uuid, name, sf_symbol, sort_order, include_in_total, color_hex FROM user_groups
                  WHERE deleted_ms IS NULL ORDER BY sort_order, name COLLATE NOCASE",
@@ -1192,10 +1198,8 @@ impl Vault {
             }));
             v
         };
-        let (parents, excluded) = {
-            let db = self.db()?;
-            (effective_parents(&db)?, excluded_from_total(&db)?)
-        };
+        let (parents, excluded) = (effective_parents(&db)?, excluded_from_total(&db)?);
+        drop(db);
         // children in list order (`groups` is sorted), then depth-first
         let mut children: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
         for (i, g) in groups.iter().enumerate() {
@@ -1553,12 +1557,8 @@ impl Vault {
     /// rule runs skip their bookings and they leave the overall total. The
     /// state syncs like the account's name (newest change wins).
     pub fn set_account_archived(&self, account_id: i64, archived: bool) -> Result<(), CoreError> {
-        if set_archived_inner(&*self.db()?, account_id, archived)? == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Konto {0}", &[&account_id]),
-            });
-        }
-        Ok(())
+        let db = self.db()?;
+        set_account_archived_checked(&db, account_id, archived)
     }
 
     /// Sets an account's SF Symbol (chosen by the user instead of the one
@@ -1569,8 +1569,8 @@ impl Vault {
             return Err(CoreError::invalid(tr("Kein Symbol angegeben")));
         }
         let n = self.db()?.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
-            params![account_id, symbol, now_ms()],
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
+            params![account_id, symbol],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1597,11 +1597,10 @@ impl Vault {
             });
         };
         db.execute(
-            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = ?3 WHERE id = ?1",
+            "UPDATE accounts SET sf_symbol = ?2, symbol_ms = next_version_stamp(symbol_ms) WHERE id = ?1",
             params![
                 account_id,
-                crate::models::AccountKind::from_str(&kind).sf_symbol(),
-                now_ms()
+                crate::models::AccountKind::from_str(&kind).sf_symbol()
             ],
         )?;
         Ok(())
@@ -1635,8 +1634,8 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let hex = valid_color(color_hex)?;
         let n = self.db()?.execute(
-            "UPDATE accounts SET color_hex = ?2, color_ms = ?3 WHERE id = ?1",
-            params![account_id, hex, now_ms()],
+            "UPDATE accounts SET color_hex = ?2, color_ms = next_version_stamp(color_ms) WHERE id = ?1",
+            params![account_id, hex],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1693,6 +1692,23 @@ fn renumber(tx: &Connection, ids: &[i64]) -> CoreResult<()> {
             "UPDATE accounts SET user_sort_order = ?2, placement_ms = ?3 WHERE id = ?1",
             params![id, i as i64, now],
         )?;
+    }
+    Ok(())
+}
+
+/// The user-facing archive check on an already held connection or transaction.
+pub(crate) fn set_account_archived_checked(
+    conn: &Connection,
+    account_id: i64,
+    archived: bool,
+) -> CoreResult<()> {
+    if !archived {
+        crate::connectors::dab::check_archived_restore(conn, account_id)?;
+    }
+    if set_archived_inner(conn, account_id, archived)? == 0 {
+        return Err(CoreError::NotFound {
+            what: trf("Konto {0}", &[&account_id]),
+        });
     }
     Ok(())
 }

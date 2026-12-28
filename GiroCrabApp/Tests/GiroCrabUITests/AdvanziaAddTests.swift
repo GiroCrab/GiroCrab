@@ -64,6 +64,13 @@ final class AdvanziaAddTests: XCTestCase {
         XCTAssertEqual(profile.portal, "tagesgeld")
         XCTAssertNil(model.advanziaWorkflow)
     }
+    func testGebuhrenfreiPortalIsStoredBeforeTheFirstFetch() async throws {
+        let state = draft(); state.portal = .gebuhrenfrei
+        let saved = await state.save(pin: pin, model: model)
+        let connection = try XCTUnwrap(saved)
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        XCTAssertEqual(profile.portalKind, .gebuhrenfrei)
+    }
     func testIncompleteInputDoesNotAddAConnection() async throws {
         let state = AdvanziaAddState(keychain: fake.client)
         state.login = "demo"

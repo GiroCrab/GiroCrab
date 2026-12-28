@@ -1,0 +1,87 @@
+#if os(macOS)
+import SwiftUI
+
+/// What a view starts with. Presets and screens ask for this, never for the view itself.
+enum ViewTemplate { case simple, advanced }
+
+/// The two saved views of the Mac app (docs/ANSICHTEN_UI.md). They differ only in what they show: selection,
+/// filters, colours and everything that changes lists or sums belong to both.
+enum ViewMode: String, CaseIterable, Identifiable {
+    case simple, advanced
+
+    static let shortcut = KeyboardShortcut("e", modifiers: [.command, .option])
+
+    var id: String { rawValue }
+
+    /// The only place with the name; sentences insert it.
+    var title: String {
+        switch self {
+        case .simple: String(localized: "Einfach")
+        case .advanced: String(localized: "Erweitert")
+        }
+    }
+
+    var menuTitle: String { String(localized: "Ansicht „\(title)“") }
+
+    var template: ViewTemplate {
+        switch self {
+        case .simple: .simple
+        case .advanced: .advanced
+        }
+    }
+}
+
+/// Keeps one set of values per view. The usual keys always hold the active view, so everything that reads them (also
+/// an older app version) needs to know nothing of this; switching swaps their values against the other set.
+struct ViewSets {
+    static let activeKey = "view.active"
+    static let setsKey = "view.sets"
+    /// Set while the values are swapped: a switch cut off by a crash is finished at the next launch.
+    static let pendingKey = "view.switchingTo"
+
+    var defaults: UserDefaults = AppDefaults.store
+
+    /// Without a stored choice the app looks as it always did.
+    var active: ViewMode { defaults.string(forKey: Self.activeKey).flatMap(ViewMode.init) ?? .advanced }
+
+    /// At launch, before anything reads the keys.
+    func finishInterruptedSwitch() {
+        if let pending = defaults.string(forKey: Self.pendingKey).flatMap(ViewMode.init) { load(pending) }
+    }
+
+    func switchTo(_ mode: ViewMode) {
+        guard mode != active else { return }
+        var sets = savedSets
+        sets[active.rawValue] = Dictionary(uniqueKeysWithValues: ViewOption.all.compactMap { option in
+            defaults.object(forKey: option.key).map { (option.key, $0) }
+        })
+        defaults.set(sets, forKey: Self.setsKey)
+        load(mode)
+    }
+
+    private var savedSets: [String: Any] { defaults.dictionary(forKey: Self.setsKey) ?? [:] }
+
+    private func load(_ mode: ViewMode) {
+        defaults.set(mode.rawValue, forKey: Self.pendingKey)
+        if let saved = savedSets[mode.rawValue] as? [String: Any] {
+            for option in ViewOption.all { option.store(saved[option.key], in: defaults) }
+        } else {
+            ViewOption.restore(to: mode.template, in: defaults)
+        }
+        defaults.set(mode.rawValue, forKey: Self.activeKey)
+        defaults.removeObject(forKey: Self.pendingKey)
+    }
+}
+
+/// Both views with a checkmark; ⌥⌘E belongs to the one it leads to.
+struct ViewModeMenuItems: View {
+    let model: AppModel
+
+    var body: some View {
+        ForEach(ViewMode.allCases) { mode in
+            Toggle(mode.menuTitle, isOn: Binding(get: { model.viewMode == mode }, set: { _ in model.chooseView(mode) }))
+                .keyboardShortcut(model.viewMode == mode ? nil : ViewMode.shortcut)
+        }
+    }
+}
+#endif

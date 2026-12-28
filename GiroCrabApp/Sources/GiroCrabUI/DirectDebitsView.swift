@@ -340,6 +340,13 @@ extension Mandate {
         lastCollected.flatMap { $0 >= today ? $0 : nil }
     }
 
+    /// Why "Einzug vorbereiten" does not tick this mandate by itself, else nil: the bank has a collection that
+    /// is not due yet, or may have one (`unclearDue`; the core drops it once settled or past).
+    var openCollectionHint: String? {
+        if let due = unclearDue, due >= DateText.iso(Date()) { return String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(due)))") }
+        return pendingDueDate().map { String(localized: "bereits eingereicht, fällig am \(DateText.medium($0))") }
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {

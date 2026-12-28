@@ -64,7 +64,7 @@ Migration (`HeaderBandOptions.migrate`, einmalig, wiederholbar ohne Wirkung): We
 
 ## Diagramm ein- und ausblenden
 
-„Diagramm“ in der Symbolleiste (`chart.xyaxis.line`) steuert die Anzeige in allen Ansichten (`ViewLayout.compactHeaderKey`). Auf dem Mac gibt es denselben Schalter auch unter Ansicht › „Diagramm anzeigen“. Ohne Diagramm ist der Schalter ausgegraut (`AppModel.hasDiagram`). Ein zuvor am Diagramm eingeklapptes Diagramm bleibt nach dem Update ausgeblendet.
+„Diagramm“ in der Symbolleiste (`chart.xyaxis.line`) steuert die Anzeige in allen Ansichten (`ViewLayout.compactHeaderKey`). In Ansichten ohne Diagramm, etwa „Geplant“, ist der Knopf ausgegraut (`AppModel.hasDiagram`). Auf dem Mac steht dieselbe Einstellung auch in [Ansicht anpassen](ANSICHTEN_UI.md). Dort bleibt sie immer schaltbar und gilt für alle Ansichten mit Diagramm. Ein zuvor am Diagramm eingeklapptes Diagramm bleibt nach dem Update ausgeblendet.
 
 Ändert der Zeitraum nur das Diagramm, verschwindet seine Auswahl mit ihm. Ändert er Hauptzahl, Liste oder Kennzahlen, bleibt sie sichtbar.
 

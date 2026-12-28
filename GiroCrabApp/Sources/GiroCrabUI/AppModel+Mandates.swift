@@ -35,11 +35,21 @@ extension AppModel {
         guard load > mandatesShown else { return true } // a newer load is already shown
         mandatesShown = load
         mandates = r.0
+        refreshCollectionLines()
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
         if let s = selectedMandateID, !mandates.contains(where: { $0.id == s }) { selectedMandateID = nil }
         return true
+    }
+
+    /// The open form shows what became of its mandates (a hint after an unclear outcome, the next sequence type);
+    /// ticks and entries stay.
+    private func refreshCollectionLines() {
+        let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
+        for i in collectionLines.indices {
+            if let m = current[collectionLines[i].id] { collectionLines[i].mandate = m }
+        }
     }
 
     /// Open returns of one mandate, newest first.
@@ -212,7 +222,7 @@ extension AppModel {
         let active = mandates.filter(\.active)
         guard !active.isEmpty, !orderEnding else { return }
         collectionLines = active.map {
-            CollectionLine(mandate: $0, included: $0.pendingDueDate() == nil,
+            CollectionLine(mandate: $0, included: $0.openCollectionHint == nil,
                            amountText: $0.defaultAmountCents > 0 ? Money.plain($0.defaultAmountCents) : "",
                            purpose: $0.defaultPurpose)
         }
@@ -246,7 +256,14 @@ extension AppModel {
         let ids = files.flatMap(\.mandateIds)
         let due = DateText.iso(dueDate)
         Task { @MainActor in
-            _ = try? await vaultOffMain { try $0.markCollected(mandateIds: ids, dueDate: due) }
+            do {
+                _ = try await vaultOffMain { try $0.markCollected(mandateIds: ids, dueDate: due) }
+                mandateError = nil
+            } catch {
+                // nothing was marked: the form stays open, else the mandates are ticked again next time
+                mandateError = describe(error)
+                return
+            }
             // after the final collection the mandate is done
             for file in files where file.sequence == "FNAL" {
                 for id in file.mandateIds { if let m = mandates.first(where: { $0.id == id }) { setMandateActive(m, false) } }
