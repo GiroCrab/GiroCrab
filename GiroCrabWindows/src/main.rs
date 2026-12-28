@@ -1290,6 +1290,12 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
 /// How often a waiting dialog looks at its order's lock.
 const REPLY_STEP: Duration = Duration::from_millis(50);
 
+#[cfg(test)]
+thread_local! {
+    /// Told when this thread shows a prompt, so a test need not guess how long that takes.
+    static PROMPT_SHOWN: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
+}
+
 /// Bridges the sync worker thread to the Slint dialog. The worker blocks on `replies` until the
 /// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
@@ -1371,6 +1377,12 @@ impl DialogBridge {
     }
 
     fn show(&self, mode: &'static str, title: String, message: String, image: Option<Vec<u8>>) {
+        #[cfg(test)]
+        PROMPT_SHOWN.with_borrow(|shown| {
+            shown.iter().for_each(|tx| {
+                let _ = tx.send(());
+            })
+        });
         self.post(move |w| {
             let img = image.as_deref().and_then(decode_image);
             w.set_tan_has_image(img.is_some());
@@ -4473,9 +4485,27 @@ mod tests {
         assert!(result.unwrap().starts_with("Überweisung gesendet"));
     }
 
+    /// Longest a test waits for another thread before it fails.
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// Runs `ask` on its own thread. The first channel reports each prompt it shows, the second
+    /// its result.
+    fn on_thread<T: Send + 'static>(
+        ask: impl FnOnce() -> T + Send + 'static,
+    ) -> (Receiver<()>, Receiver<T>) {
+        let (shown, prompts) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            PROMPT_SHOWN.set(Some(shown));
+            let _ = done.send(ask());
+        });
+        (prompts, result)
+    }
+
     /// #4048: the lock ends a prompt that already waits, even when its "cancel" was drained.
     #[test]
     fn a_locked_order_stops_waiting_for_an_answer() {
+        use sync_flow::Ui;
         let (tx, rx) = std::sync::mpsc::channel();
         let shared = DialogBridge {
             win: Default::default(),
@@ -4484,22 +4514,21 @@ mod tests {
         };
         let mut orders = order_guard::Orders::default();
         let bridge = shared.for_order(&orders.begin(true).unwrap());
-        let waiting = std::thread::spawn(move || bridge.prompt(|| {}));
-        std::thread::sleep(Duration::from_millis(20));
+        let (shown, waiting) = on_thread(move || bridge.ask_secret("Testbank").is_none());
+        shown.recv_timeout(SOON).unwrap();
         orders.lock();
-        assert_eq!(waiting.join().unwrap(), None);
+        assert!(waiting.recv_timeout(SOON).unwrap());
         // syncs have no order and keep waiting for their answer
-        assert_eq!(
-            shared
-                .prompt(|| tx.send(Some("123".into())).unwrap())
-                .as_deref(),
-            Some("123")
-        );
+        let (shown, answer) = on_thread(move || shared.ask_secret("Testbank"));
+        shown.recv_timeout(SOON).unwrap();
+        tx.send(Some("123".into())).unwrap();
+        assert_eq!(answer.recv_timeout(SOON).unwrap().unwrap().as_str(), "123");
     }
 
     /// #4048: a payment's prompt waits while another is open and never takes its answer.
     #[test]
     fn an_answer_goes_to_the_prompt_that_is_open() {
+        use sync_flow::Ui;
         let (tx, rx) = std::sync::mpsc::channel();
         let sync = DialogBridge {
             win: Default::default(),
@@ -4507,17 +4536,21 @@ mod tests {
             order: None,
         };
         let payment = sync.for_order(&order_guard::Locked::default());
-        let ask = |b: DialogBridge| std::thread::spawn(move || b.prompt(|| {}));
-        let wait = || std::thread::sleep(Duration::from_millis(200));
-        let first = ask(sync);
-        wait();
-        let second = ask(payment);
-        wait();
+        let pin = |b: DialogBridge| on_thread(move || b.ask_secret("Testbank"));
+        let (first_shown, first) = pin(sync);
+        first_shown.recv_timeout(SOON).unwrap();
+        let (second_shown, second) = pin(payment);
+        // no second prompt while the first is open
+        assert!(
+            second_shown
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        );
         tx.send(Some("111".into())).unwrap();
-        assert_eq!(first.join().unwrap().as_deref(), Some("111"));
-        wait();
+        assert_eq!(first.recv_timeout(SOON).unwrap().unwrap().as_str(), "111");
+        second_shown.recv_timeout(SOON).unwrap();
         tx.send(Some("222".into())).unwrap();
-        assert_eq!(second.join().unwrap().as_deref(), Some("222"));
+        assert_eq!(second.recv_timeout(SOON).unwrap().unwrap().as_str(), "222");
     }
 
     /// #4048: once locked, the order is not sent.
