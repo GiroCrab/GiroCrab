@@ -19,8 +19,11 @@ final class SidebarFocusTests: XCTestCase {
     private var model: AppModel!
     private var window: NSWindow!
     private var sidebar: NSTableView!
+    /// What the developer had copied, in every form (text, picture, files).
+    private var clipboard: [NSPasteboardItem]?
 
     override func setUp() async throws {
+        clipboard = Self.clipboardCopy()
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900),
                            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -34,11 +37,25 @@ final class SidebarFocusTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        if let clipboard {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(clipboard)
+        }
+        clipboard = nil
         window.orderOut(nil)
         window.contentView = nil
         window = nil
         sidebar = nil
         model = nil
+    }
+
+    /// Copies, because an item on the clipboard cannot be written again.
+    private static func clipboardCopy() -> [NSPasteboardItem] {
+        (NSPasteboard.general.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { item.data(forType: type).map { _ = copy.setData($0, forType: type) } }
+            return copy
+        }
     }
 
     private static func table(in view: NSView) -> NSTableView? {
@@ -238,8 +255,6 @@ final class SidebarFocusTests: XCTestCase {
 
     /// A list that comes back gets the focus on another hosting view than at the start (`BookingListCommands`).
     func test_list_takes_copy_and_select_all_also_after_it_comes_back() async throws {
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        defer { clipboard.map(copyToPasteboard) }
         window.makeFirstResponder(nil)
         for item in [SidebarItem.wealth, .documents, .planned] {
             model.selectFromSidebar(item)
@@ -261,15 +276,11 @@ final class SidebarFocusTests: XCTestCase {
     }
 
     func test_list_takes_copy_and_select_all_at_the_start() async throws {
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        defer { clipboard.map(copyToPasteboard) }
         try await assertListTakesCopyAndSelectAll("at the start")
     }
 
     /// Without a booking to copy, and from the sidebar, ⌘C leaves the clipboard as it is.
     func test_copy_without_a_booking_keeps_the_clipboard() async throws {
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        defer { clipboard.map(copyToPasteboard) }
         copyToPasteboard("before")
         model.selectedBookingID = nil
         model.focusListToken &+= 1
@@ -287,12 +298,8 @@ final class SidebarFocusTests: XCTestCase {
 
     /// What must not leave the app as a file does not leave it by ⌘C either (`exportAllowed`).
     func test_copy_is_blocked_in_privacy_mode() async throws {
-        let clipboard = NSPasteboard.general.string(forType: .string)
         let privacy = AppDefaults.store.object(forKey: PrivacyMode.enabledKey)
-        defer {
-            clipboard.map(copyToPasteboard)
-            AppDefaults.store.set(privacy, forKey: PrivacyMode.enabledKey)
-        }
+        defer { AppDefaults.store.set(privacy, forKey: PrivacyMode.enabledKey) }
         try await assertListTakesCopyAndSelectAll("before") // control
         let booking = try XCTUnwrap(model.visibleBookings.first)
         model.selectBooking(booking.id)
@@ -307,8 +314,6 @@ final class SidebarFocusTests: XCTestCase {
 
     /// The clicked booking of several, as in the inspector.
     func test_copy_with_two_selected_bookings_takes_the_last_clicked() async throws {
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        defer { clipboard.map(copyToPasteboard) }
         let rows = Array(model.visibleBookings.prefix(2))
         model.selectBooking(rows[0].id)
         model.selectBooking(rows[1].id, toggle: true)
@@ -321,8 +326,6 @@ final class SidebarFocusTests: XCTestCase {
 
     /// The search field of the sidebar and the note of the inspector keep both commands for their text.
     func test_text_fields_keep_copy_and_select_all() async throws {
-        let clipboard = NSPasteboard.general.string(forType: .string)
-        defer { clipboard.map(copyToPasteboard) }
         func all<V: NSView>(_: V.Type, in view: NSView) -> [V] {
             ((view as? V).map { [$0] } ?? []) + view.subviews.flatMap { all(V.self, in: $0) }
         }
