@@ -62,15 +62,25 @@ Regeln, keine echten Werte.
 
 ## Kartensaldo und Kreditrahmen
 
-Die aktuelle Kartenübersicht enthält `currentBalance` (gebuchter Saldo mit
-seinem Vorzeichen), `currentAmountAuthorized` (Verbraucht, einschließlich
+Die aktuelle Kartenübersicht enthält `currentBalance` (gebuchter Saldo),
+`currentAmountAuthorized` (Verbraucht, einschließlich
 Autorisierungen), `availableAmount` (Verfügbar) und `limit` (Kreditkartenlimit)
 im selben Objekt. Die Zuordnung wurde im Portal geprüft. Verbraucht entspricht
 dort Kreditkartenlimit minus Verfügbar. Der gebuchte Saldo enthält die noch
 nicht gebuchten Autorisierungen nicht.
 
 Der Portal-Import übernimmt den gebuchten Saldo aus dieser gemeinsamen Position,
-auch wenn er null ist. Kreditrahmen und verfügbare Beträge werden in den bereits
+auch wenn er null ist. Vom Portal stammt dabei nur der Betrag, nicht das
+Vorzeichen: Ein offener Betrag kann dort negativ oder positiv ankommen
+([#3916](https://github.com/GiroCrab/GiroCrab/issues/3916)). Guthaben (positiv)
+ist der Saldo nur, wenn kein Kreditrahmen verbraucht ist (Verbraucht und
+Kreditkartenlimit minus Verfügbar höchstens null; weichen beide ab, zählt der
+höhere Wert) oder wenn die Vormerkungen desselben Abrufs den verbrauchten Betrag
+genau als Guthaben erklären (Verbraucht minus Vormerkungen gleich minus Saldo).
+In allen anderen Fällen, auch bei fehlenden Werten, gilt er als offener Betrag
+und wird negativ gespeichert. Ein echtes Guthaben bei gleichzeitig höheren, aber
+nicht vollständig gelieferten Vormerkungen erscheint damit bis zu einem späteren
+Abruf als Schuld. Kreditrahmen und verfügbare Beträge werden in den bereits
 vorhandenen Feldern `credit_limit_cents` und `available_credit_cents` gespeichert.
 Die bestehende Kartenanzeige kann den von der Bank gemeldeten verfügbaren Betrag anzeigen.
 Historische Abrechnungen (`composeData`), lose Saldenfelder und andere

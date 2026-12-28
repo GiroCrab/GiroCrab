@@ -516,7 +516,9 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 /// in the portal. The used credit (currentAmountAuthorized) includes card
 /// authorizations; it is not the booked balance. Never take a position from
 /// the historical statement document or mix fields from different objects.
-fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
+/// The balance keeps the portal's sign until [`openbank_signed_balance`]; the
+/// third value is the used credit that decides it.
+fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit, Option<i64>)> {
     match v {
         Value::Object(o) => {
             if is_openbank_statement(o) {
@@ -540,7 +542,10 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
                     limit: amount("limit").filter(|c| *c >= 0),
                 };
                 if balance.is_some() || credit.available.is_some() || credit.limit.is_some() {
-                    return Some((balance, credit));
+                    // Both used figures should agree; if not, take the higher one.
+                    let spent = credit.limit.zip(credit.available).map(|(l, a)| l - a);
+                    let used = amount("currentamountauthorized").max(spent);
+                    return Some((balance, credit, used));
                 }
             }
             o.iter()
@@ -549,6 +554,22 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit)> {
         }
         Value::Array(a) => a.iter().find_map(openbank_position),
         _ => None,
+    }
+}
+
+/// Open Bank's booked balance with GiroCrab's sign. The portal sends an open
+/// amount as a negative or as a positive number (#3916), so only the amount is
+/// taken from it. The card is in credit if no credit is used, or if the listed
+/// authorizations turn the used credit into exactly that credit. Anything else,
+/// missing figures included, counts as owed: that never raises net worth.
+fn openbank_signed_balance(balance: i64, used: Option<i64>, pending: &[Parsed]) -> i64 {
+    let amount = balance.saturating_abs();
+    let held = pending
+        .iter()
+        .fold(0i64, |sum, p| sum.saturating_sub(p.cents));
+    match used {
+        Some(used) if used <= 0 || used.saturating_sub(held) == -amount => amount,
+        _ => -amount,
     }
 }
 
@@ -749,6 +770,7 @@ fn amex_period_empty(v: &Value) -> bool {
 pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut c = Capture::default();
     let mut cards = HashMap::new();
+    let mut openbank_used = None;
     // Edenred: the card list names the employer that top-ups come from.
     let employer = (kind == ConnectorKind::Edenred)
         .then(|| {
@@ -781,9 +803,10 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
         // Open Bank reloads the card overview while the portal is open: keep
         // the latest usable position, with its own credit metadata.
         if kind == ConnectorKind::AmazonVisa {
-            if let Some((Some(balance), credit)) = openbank_position(&v) {
+            if let Some((Some(balance), credit, used)) = openbank_position(&v) {
                 c.balance = Some(("currentbalance".into(), balance));
                 c.credit = credit;
+                openbank_used = used;
             }
         } else if kind == ConnectorKind::Edenred {
             if let Some(b) = find_balance(&v, kind) {
@@ -812,6 +835,12 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
         .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     c.pending
         .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
+    // Only now: the authorizations of all responses, each once.
+    if kind == ConnectorKind::AmazonVisa
+        && let Some((_, balance)) = &mut c.balance
+    {
+        *balance = openbank_signed_balance(*balance, openbank_used, &c.pending);
+    }
     c
 }
 
@@ -5014,6 +5043,115 @@ mod tests {
             fetch(vec![position.into(), zero.into(), old.into()]),
             (-99000, Some(0), Some(100000))
         );
+    }
+
+    /// Card overview with invented amounts; `None` = the portal sends null.
+    fn visa_position(balance: &str, used: Option<&str>, available: Option<&str>) -> String {
+        let (used, available) = (used.unwrap_or("null"), available.unwrap_or("null"));
+        format!(
+            r#"{{"cards":[{{"currentBalance":{balance},"currentAmountAuthorized":{used},"availableAmount":{available},"limit":1000}}]}}"#
+        )
+    }
+
+    fn visa_authorization(amount: &str) -> String {
+        format!(
+            r#"{{"elements":[{{"id":"H1","date":"2025-04-04","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":{amount}}}],"transactionStatusCode":"AUTHORIZED"}}]}}"#
+        )
+    }
+
+    // #3916: some portals send the open amount as a positive number.
+    #[test]
+    fn openbank_open_amount_is_a_debt_whatever_sign_the_portal_sends() {
+        let kind = ConnectorKind::AmazonVisa;
+        let dir = crate::test_support::TempDir::new("girocrab-openbank-sign");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Amazon Visa".into())
+            .unwrap();
+        let tx = r#"{"elements":[{"id":"T1","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-123.45}]}]}"#;
+        let fetch = || {
+            let position = visa_position("123.45", Some("123.45"), Some("876.55"));
+            v.clone()
+                .import_portal_capture(conn, vec![position, tx.into()], "[]".into())
+                .unwrap();
+            let accounts = v.list_accounts().unwrap();
+            assert_eq!(accounts.len(), 1);
+            accounts[0].clone()
+        };
+        let account = fetch();
+        assert_eq!(account.balance_cents, -12345);
+
+        // A vault that already holds the wrong sign, with a note of the user's.
+        {
+            let db = v.db().unwrap();
+            db.execute("UPDATE accounts SET balance_cents = 12345", [])
+                .unwrap();
+            db.execute("UPDATE transactions SET note = 'eigene Notiz'", [])
+                .unwrap();
+        }
+        assert_eq!(fetch().balance_cents, -12345);
+        let bookings: Vec<String> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT note FROM transactions WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(bookings, ["eigene Notiz"]);
+
+        let days = v.balance_history(vec![account.id], 2).unwrap();
+        assert_eq!(days.last().unwrap().balance_cents, -12345);
+        let wealth = v
+            .wealth_history(vec![], vec![], vec![], vec![account.id], 2)
+            .unwrap();
+        let today = wealth.last().unwrap();
+        assert_eq!(
+            (
+                today.card_credit_cents,
+                today.liabilities_cents,
+                today.net_cents
+            ),
+            (0, -12345, -12345)
+        );
+    }
+
+    #[test]
+    fn openbank_credit_needs_evidence() {
+        let balance = |bodies: &[String]| parse_json_bodies(bodies, ConnectorKind::AmazonVisa).1;
+        for sent in ["12.34", "-12.34"] {
+            // Nothing used: a real credit, whichever way it is sent.
+            let credit = visa_position(sent, Some("-12.34"), Some("1012.34"));
+            assert_eq!(balance(&[credit]), Some(1234));
+            // A credit with larger authorizations: 7.66 used - 20 pending = -12.34.
+            let outweighed = visa_position(sent, Some("7.66"), Some("992.34"));
+            let hold = visa_authorization("-20");
+            assert_eq!(balance(&[outweighed.clone(), hold.clone()]), Some(1234));
+            assert_eq!(balance(&[hold, outweighed.clone()]), Some(1234));
+            // Without the matching authorizations it stays unclear: owed.
+            assert_eq!(balance(std::slice::from_ref(&outweighed)), Some(-1234));
+            let other = visa_authorization("-19");
+            assert_eq!(balance(&[outweighed, other]), Some(-1234));
+            // Booked debt plus authorizations: 32.34 used - 20 pending = 12.34.
+            let owed = visa_position(sent, Some("32.34"), Some("967.66"));
+            assert_eq!(balance(&[owed, visa_authorization("-20")]), Some(-1234));
+            // One of the two used figures is missing: the other one decides.
+            let no_used = visa_position(sent, None, Some("1012.34"));
+            assert_eq!(balance(&[no_used]), Some(1234));
+            let no_available = visa_position(sent, Some("-12.34"), None);
+            assert_eq!(balance(&[no_available]), Some(1234));
+            // They disagree, or both are missing: owed.
+            let disagree = visa_position(sent, Some("-12.34"), Some("900"));
+            assert_eq!(balance(&[disagree]), Some(-1234));
+            assert_eq!(balance(&[visa_position(sent, None, None)]), Some(-1234));
+        }
+        let paid = visa_position("0", Some("20"), Some("980"));
+        assert_eq!(balance(&[paid]), Some(0));
     }
 
     #[test]
