@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::bpd::is_segment_code;
+use super::dialog::demands_sca;
 use super::syntax::{Segment, SegmentBuilder};
 use super::{BankReply, FinTsConnector, PreparedOrder, SepaAccount, Vop, sepa};
 use crate::connectors::{
@@ -44,8 +45,10 @@ const VOP_POLL_TOTAL_MAX: std::time::Duration = std::time::Duration::from_secs(2
 /// What a bank reply means for a transfer order.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum OrderReply {
-    /// No errors: accepted (a challenge may follow) or executed.
+    /// The bank confirmed that it took or executed the order.
     Accepted,
+    /// The bank wants a TAN or an approval in the app first.
+    AwaitingApproval,
     /// Clearly not executed; report the bank's error.
     Rejected,
     /// Instant order clearly not executed; the user may send it as a
@@ -60,6 +63,9 @@ pub(super) fn is_auth_error(code: &str) -> bool {
     code.starts_with("99") || matches!(code, "9075" | "9076" | "9078")
 }
 
+/// "Status indifferent": the bank does not know itself whether it processed the order.
+const STATUS_INDIFFERENT: &str = "9000";
+
 /// Message-level codes that say nothing about the order itself.
 fn is_generic_error(code: &str) -> bool {
     matches!(code, "9010" | "9050" | "9800")
@@ -69,6 +75,66 @@ fn is_generic_error(code: &str) -> bool {
 /// (invalid order, limit exceeded, account does not allow it / is blocked).
 fn is_clear_rejection(code: &str) -> bool {
     matches!(code, "9210" | "9380" | "9390" | "9391")
+}
+
+fn is_executed(code: &str) -> bool {
+    matches!(code, "0020" | "0021")
+}
+
+/// The message `reply` answers carried an order, not only its name check or approval.
+fn sends_order(reply: &BankReply) -> bool {
+    let rest = ["HNSHK", "HNSHA", "HKVPP", "HKVPA", "HKTAN"];
+    reply.sent.values().any(|id| !rest.contains(&id.as_str()))
+}
+
+/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, 0020
+/// executed, 0021 changed and approved. Other 0xxx codes do not speak of the order (0025 name check,
+/// 0100 dialog, 0900 TAN) or not of its acceptance (0030 approval wanted, 0031 withdrawn). 3045: the
+/// bank handed the instant payment over and wants its status asked for (#1121).
+/// A warning that the order is still open or came to nothing outweighs the confirmation: 3042
+/// recipient's bank silent, money back; 3918 further TAN; 3945 approval void; 3955-3957 approval open.
+fn confirms_order(reply: &BankReply, instant: bool) -> bool {
+    let sent = |id: &str| reply.sent.values().any(|s| s == id);
+    let confirmed = reply.codes.iter().any(|c| {
+        let confirms =
+            matches!(c.0.as_str(), "0010" | "0020" | "0021") || (instant && c.0 == "3045");
+        confirms
+            && match c.1.and_then(|n| reply.sent.get(&n)).map(String::as_str) {
+                Some("HKVPP") => false,
+                // HKVPA has the order executed, but next to the order only the order counts
+                Some("HKVPA") => is_executed(&c.0) && !sends_order(reply),
+                // about the message: next to a name check it does not say which part it means
+                _ if c.1.is_none() => sent("HKTAN") && !sent("HKVPP"),
+                _ => true,
+            }
+    });
+    let open = [
+        "0030", "0031", "3042", "3918", "3945", "3955", "3956", "3957",
+    ];
+    confirmed && !open.iter().any(|code| reply.has(code))
+}
+
+/// An answer without an error: accepted only if the bank says so, else its state is unknown (#4057).
+fn accepted_or_unknown(reply: &BankReply, instant: bool) -> OrderReply {
+    if confirms_order(reply, instant) {
+        OrderReply::Accepted
+    } else {
+        OrderReply::Unknown(unconfirmed_text(reply))
+    }
+}
+
+/// Why an answer without an error leaves the order unclear, with what the bank said.
+fn unconfirmed_text(reply: &BankReply) -> String {
+    let why = tr("Die Bank hat den Auftrag nicht eindeutig bestätigt.");
+    let said: Vec<_> = reply
+        .codes
+        .iter()
+        .map(|c| format!("{} {}", c.0, c.2))
+        .collect();
+    if said.is_empty() {
+        return why.into();
+    }
+    format!("{why} Bank: {}", said.join(" / "))
 }
 
 /// Bank errors in user-facing form ("9380 Der Betrag überschreitet …").
@@ -110,13 +176,17 @@ pub(super) fn classify_submit_reply_for(
 ) -> OrderReply {
     let errs = reply.errors();
     if errs.is_empty() {
-        return OrderReply::Accepted;
+        return if demands_sca(reply) {
+            OrderReply::AwaitingApproval
+        } else {
+            accepted_or_unknown(reply, instant)
+        };
     }
     let order_confirmed = reply
         .codes
         .iter()
         .any(|c| c.0.starts_with('0') && c.1 == Some(order_seg));
-    if order_confirmed {
+    if order_confirmed || reply.has(STATUS_INDIFFERENT) {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
@@ -153,7 +223,15 @@ pub(super) fn classify_submit_reply_for(
 pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> OrderReply {
     let errs = reply.errors();
     if errs.is_empty() {
-        return OrderReply::Accepted;
+        return accepted_or_unknown(reply, instant);
+    }
+    // executed and refused at once: contradictory, as in the reply to the order itself
+    let executed = reply.codes.iter().any(|c| {
+        let about = c.1.map(|n| reply.sent.get(&n).map(String::as_str));
+        is_executed(&c.0) && about.is_some_and(|id| id != Some("HKVPA"))
+    });
+    if executed || reply.has(STATUS_INDIFFERENT) {
+        return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
         return OrderReply::Rejected;
@@ -509,6 +587,7 @@ impl BankReply {
 /// Localised text for a bank return code (HIRMG/HIRMS) during a transfer.
 fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> String {
     let hint = match c.0.as_str() {
+        STATUS_INDIFFERENT => tr("Ob die Bank den Auftrag verarbeitet hat, ist unklar."),
         "9050" => tr("Die Nachricht enthält Fehler."),
         "9010" => tr("Die Bank hat die Nachricht nicht verarbeitet."),
         "9120" | "9130" | "9140" | "9160" => {
@@ -713,9 +792,14 @@ impl FinTsConnector {
 
     /// The bank refused the order message with 9076 on the order itself and says that the name
     /// check is missing ("Namensabgleich erforderlich", seen at the Berliner Sparkasse for
-    /// HKCSA and HKCDE, which it does not list in HIVPPS). Only when the bank offers the check.
+    /// HKCSA and HKCDE, which it does not list in HIVPPS). Only when the bank offers the check, and
+    /// never when the same reply leaves open whether it took the order: it would go out twice.
     fn wants_name_check(&self, reply: &BankReply) -> bool {
+        let instant = self.order.as_ref().is_some_and(|o| o.instant);
         !self.st.vop_format.is_empty()
+            && !demands_sca(reply)
+            && classify_submit_reply_for(reply, instant, false, self.order_seg_no)
+                == OrderReply::Rejected
             && reply.codes.iter().any(|(code, seg, text, params)| {
                 // a colon in the bank's text splits it into the text and "parameters"
                 let text = format!("{text} {}", params.join(" ")).to_lowercase();
@@ -734,8 +818,21 @@ impl FinTsConnector {
     /// HKVPP + order, then the user's confirmation or the approval.
     async fn submit_with_name_check(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         let (reply, polled) = self.check_payee(ctx).await?;
-        if let Some(early) = self.reject_or_stop(&reply)? {
+        // without an error the order is judged in `finish_submit`, once the name check is through
+        if !reply.errors().is_empty()
+            && let Some(early) = self.reject_or_stop(&reply)?
+        {
             return Ok(early);
+        }
+        // executed already: confirming the name would send the order a second time
+        let order_seg = Some(self.order_seg_no);
+        if !polled
+            && reply
+                .codes
+                .iter()
+                .any(|c| is_executed(&c.0) && c.1 == order_seg)
+        {
+            return self.finish_submit(&reply);
         }
         let Some(check) = self.evaluate_payee(&reply) else {
             // Match (or no result reported): on to the approval.
@@ -903,6 +1000,10 @@ impl FinTsConnector {
         ctx: &ConnectContext,
         vop: Vop,
     ) -> CoreResult<BankReply> {
+        if !matches!(vop, Vop::Poll { .. }) {
+            // an approval of the login or the account list must not count for the order
+            self.task_reference = None;
+        }
         let payload = self.order_payload(vop)?;
         let sec = self.sec();
         self.order_submitted = true;
@@ -1036,7 +1137,7 @@ impl FinTsConnector {
     }
 
     /// Classifies the reply to the order message. `Some(phase)` ends the
-    /// transfer (declined / unknown); `None` = accepted, go on. Rejections
+    /// transfer (declined / unknown); `None` = accepted or to be approved, go on. Rejections
     /// are returned as errors.
     pub(super) fn reject_or_stop(&mut self, reply: &BankReply) -> CoreResult<Option<Phase>> {
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
@@ -1045,7 +1146,7 @@ impl FinTsConnector {
             .as_ref()
             .is_some_and(|o| o.debit_layout.is_some());
         match classify_submit_reply_for(reply, instant, debit, self.order_seg_no) {
-            OrderReply::Accepted => Ok(None),
+            OrderReply::Accepted | OrderReply::AwaitingApproval => Ok(None),
             OrderReply::Rejected => {
                 self.rejected(reply)?;
                 unreachable!("Rejected implies errors")
@@ -1069,6 +1170,12 @@ impl FinTsConnector {
         }
         if let Some(p) = self.challenge_from(reply)? {
             return Ok(p);
+        }
+        if demands_sca(reply) {
+            // a TAN is wanted, but the bank did not say for which order: nothing to approve
+            let reason = unconfirmed_text(reply);
+            self.result = TransferResult::Unknown { reason };
+            return Ok(Phase::Ready);
         }
         self.note_new_order_id(reply);
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
@@ -1126,6 +1233,11 @@ impl FinTsConnector {
                 self.result = TransferResult::InstantDeclined { reason };
             }
             OrderReply::Unknown(reason) => {
+                self.result = TransferResult::Unknown { reason };
+            }
+            // wanted again instead of confirmed: never "executed"
+            OrderReply::AwaitingApproval => {
+                let reason = unconfirmed_text(&reply);
                 self.result = TransferResult::Unknown { reason };
             }
         }

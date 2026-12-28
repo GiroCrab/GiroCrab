@@ -1843,6 +1843,9 @@ mod tests;
 mod mailbox_tests;
 
 #[cfg(test)]
+mod order_status_tests;
+
+#[cfg(test)]
 mod sca_seen_tests {
     use super::*;
 

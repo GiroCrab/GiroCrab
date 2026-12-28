@@ -84,7 +84,7 @@ pub(super) fn test_ctx() -> ConnectContext {
 
 /// Mock FinTS endpoint: answers the n-th request with `replies[n]` (last one repeats)
 /// and records which segment ids each request contained.
-fn mock_bank(
+pub(super) fn mock_bank(
     replies: Vec<&'static str>,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
     mock_bank_with(replies, |x| x.id().to_string())
@@ -1756,7 +1756,7 @@ fn hiekp_period_comes_from_its_dates() {
     );
 }
 
-fn reply(raw: &[u8]) -> BankReply {
+pub(super) fn reply(raw: &[u8]) -> BankReply {
     let segments = syntax::parse_response(raw).unwrap();
     let mut codes = Vec::new();
     for s in &segments {
@@ -1988,9 +1988,9 @@ fn submit_reply_declines_instant_only_when_order_was_refused() {
     assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
     // Same reply for a regular order -> plain error.
     assert_eq!(classify_submit_reply(&r, false, 3), OrderReply::Rejected);
-    // Accepted, TAN required.
+    // TAN required: not accepted yet (what follows: `order_status_tests`).
     let r = reply(b"HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0030::Auftrag empfangen - TAN erforderlich.'");
-    assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Accepted);
+    assert_ne!(classify_submit_reply(&r, true, 3), OrderReply::Accepted);
     // Wrong PIN -> not executed, no instant decline either.
     let r = reply(b"HIRMG:2:2+9942::PIN falsch.'");
     assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
@@ -2116,7 +2116,7 @@ fn reads_instant_formats_and_negotiates_hkipz() {
     );
 }
 
-fn order_for(c: &mut FinTsConnector) {
+pub(super) fn order_for(c: &mut FinTsConnector) {
     c.order = Some(PreparedOrder {
         seg_id: "HKCCS",
         kti: String::new(),

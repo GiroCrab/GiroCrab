@@ -1,0 +1,469 @@
+//! What the bank's answer to a payment order makes of the order (#4057): whole sessions against the
+//! mock bank, from the vault's `begin_*` to what the vault stores. No answer but a confirmation may
+//! end as "executed", and an unclear one is never sent again.
+
+use super::tests::{mock_bank, order_for, reply, test_ctx};
+use super::{FinTsConnector, Phase, sepa};
+use crate::connectors::{
+    BankConnector, CancelOutcome, ChallengeKind, ChallengeResponse, TransferResult,
+    TransferSession, TransferStep,
+};
+use crate::error::CoreError;
+use crate::models::*;
+use crate::test_support::TempDir;
+use crate::vault::Vault;
+use std::sync::Arc;
+
+const NAME: &str = "Erika Beispiel";
+const IBAN: &str = "DE89370400440532013000";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Order {
+    Transfer,
+    Instant,
+    Batch,
+    Standing,
+    Debit,
+}
+use Order::*;
+const ALL: [Order; 5] = [Transfer, Instant, Batch, Standing, Debit];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Status {
+    Accepted,
+    /// The approval is still open.
+    Waiting,
+    Refused,
+    Unclear,
+}
+use Status::*;
+
+/// The order's answers that ask for a TAN and for an approval in the app.
+const ASK_TAN: &str = "HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:4+0030::Auftrag empfangen - Sicherheitsfreigabe erforderlich.'HITAN:4:6:4+4++TASK1+Bitte TAN eingeben.'";
+const ASK_APP: &str = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen.'HIRMS:3:2:4+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'";
+
+const ONLY_3060: &str = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen.'";
+const NO_CODES: &str = "";
+const EXECUTED: &str =
+    "HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'";
+const REFUSED: &str =
+    "HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
+/// "Status indifferent": the bank itself does not know whether it processed the order.
+const INDIFFERENT: &str =
+    "HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9000::Status indifferent.'";
+
+/// Confirmed and refused at once.
+const CONTRADICTORY: &str =
+    "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.+9210::Auftrag abgelehnt.'";
+
+fn message(segments: &str) -> &'static str {
+    format!("HNHBK:1:3+000000000000+300+DIALOG1+1'{segments}").leak()
+}
+
+fn begin(v: &Arc<Vault>, order: Order, account_id: i64) -> Arc<TransferSession> {
+    let v = v.clone();
+    let pin = "12345".to_string();
+    let day = crate::dates::today() + crate::dates::days(20);
+    let due = day.to_string();
+    match order {
+        Transfer | Instant => v.begin_transfer(
+            SepaTransferRequest {
+                account_id,
+                recipient_name: NAME.into(),
+                recipient_iban: IBAN.into(),
+                recipient_bic: None,
+                amount_cents: 1250,
+                purpose: "Rechnung".into(),
+                instant: order == Instant,
+                execution_date: None,
+            },
+            pin,
+            false,
+        ),
+        Batch => v.begin_batch_transfer(
+            BatchTransferRequest {
+                account_id,
+                payments: vec![BatchPaymentInput {
+                    name: NAME.into(),
+                    iban: IBAN.into(),
+                    bic: None,
+                    amount_cents: 1250,
+                    purpose: "Rechnung".into(),
+                }],
+                batch_booking: true,
+                execution_date: None,
+            },
+            pin,
+            false,
+        ),
+        Standing => v.begin_standing_order(
+            StandingOrderRequest {
+                account_id,
+                action: StandingOrderAction::Create,
+                order_row_id: None,
+                recipient_name: NAME.into(),
+                recipient_iban: IBAN.into(),
+                recipient_bic: None,
+                amount_cents: 1250,
+                purpose: "Miete".into(),
+                first_date: due,
+                last_date: None,
+                time_unit: "M".into(),
+                interval: 1,
+                exec_day: day.day() as u32,
+            },
+            pin,
+            false,
+        ),
+        Debit => {
+            let m = v.list_mandates(None).unwrap().remove(0);
+            v.begin_direct_debit(
+                crate::mandates::DirectDebitRequest {
+                    account_id,
+                    items: vec![crate::mandates::CollectionItem {
+                        mandate_id: m.id,
+                        amount_cents: 1250,
+                        purpose: String::new(),
+                        last_collection: false,
+                    }],
+                    collection_date: due,
+                    sequence: m.next_sequence,
+                    b2b_confirmed: false,
+                    batch_booking: true,
+                },
+                pin,
+                false,
+            )
+        }
+    }
+    .unwrap()
+}
+
+/// Sends `order` to a bank that gives `answers` to the order and its approval steps, approves every
+/// step, and says what became of the order. Checks what must hold whatever the bank answers.
+async fn status(order: Order, answers: &[&str]) -> Status {
+    let dir = TempDir::new("girocrab-order-status");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![6u8; 32]).unwrap();
+    v.seed_demo_data().unwrap();
+    let account_id = v.list_mandates(None).unwrap()[0].account_id;
+    let accounts = v.list_accounts().unwrap();
+    let iban = &accounts.iter().find(|a| a.id == account_id).unwrap().iban;
+    let mut replies = vec![
+        message("HIRMG:2:2+0010::ok'"),
+        message(&format!(
+            "HIRMG:2:2+0010::ok'HISPA:3:1:3+J:{iban}:COBADEFFXXX:0532013000::280:37040044'"
+        )),
+    ];
+    replies.extend(answers.iter().map(|a| message(a)));
+    // the end of the dialog
+    replies.push(message("HIRMG:2:2+0010::ok'"));
+    let (url, seen) = mock_bank(replies);
+    let state = serde_json::json!({
+        "system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "",
+        "versions": {"HKSPA": [1], "HKTAN": [6], "HKCCS": [1], "HKIPZ": [1], "HKCCM": [1], "HKCDE": [1], "HKDME": [1]},
+        "pain_formats": {"HKIPZ": [sepa::PAIN_DESCRIPTOR]},
+        "batch_params": {"max_count": 0, "sum_required": false, "single_booking_allowed": true},
+        "tan_required": {},
+    });
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET connector = 'fints:50010517', login_name = 'user', state_json = ?2
+             WHERE id = (SELECT connection_id FROM accounts WHERE id = ?1)",
+            rusqlite::params![account_id, state.to_string()],
+        )
+        .unwrap();
+    v.set_setting("fints.url.50010517".into(), url).unwrap();
+    v.set_setting("fints.product_id".into(), "TESTPRODUCT".into())
+        .unwrap();
+    let stored = || -> (i64, i64) {
+        let db = v.db().unwrap();
+        let one = |sql: &str| db.query_row(sql, [], |r| r.get(0)).unwrap();
+        (
+            one(
+                "SELECT (SELECT count(*) FROM transactions) + (SELECT count(*) FROM planned_transfers)
+                      + (SELECT count(*) FROM standing_orders)",
+            ),
+            one("SELECT count(*) FROM transactions WHERE booking_text LIKE '%(Status unklar)%'"),
+        )
+    };
+    let before = stored();
+
+    let session = begin(&v, order, account_id);
+    let mut step = session.start().await;
+    for _ in 1..answers.len() {
+        step = match step {
+            Ok(TransferStep::NeedsChallenge { challenge })
+                if challenge.kind == ChallengeKind::Code =>
+            {
+                session.submit_code("123456".into()).await
+            }
+            Ok(TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }) => {
+                session.poll().await
+            }
+            other => panic!("{order:?} {answers:?}: ended early: {other:?}"),
+        };
+    }
+    let after = stored();
+    let case = format!("{order:?} {answers:?}: {step:?}");
+    let status = match &step {
+        Ok(TransferStep::Finished { .. }) => Accepted,
+        Ok(TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }) => Waiting,
+        Ok(TransferStep::OutcomeUnknown { reason, .. }) => {
+            assert!(!reason.is_empty(), "{case}");
+            Unclear
+        }
+        Ok(TransferStep::InstantDeclined { .. }) | Err(CoreError::Bank { .. }) => Refused,
+        other => panic!("{other:?}"),
+    };
+    // an order is stored as such only once the bank confirmed it; an unclear one at most marked so
+    let new = (after.0 - before.0, after.1 - before.1);
+    match status {
+        Accepted => assert!(new.0 >= 1 && new.1 == 0, "{case}: {new:?}"),
+        Unclear if matches!(order, Standing | Debit) => assert_eq!(new, (0, 0), "{case}"),
+        Unclear => assert_eq!(new, (1, 1), "{case}"),
+        Waiting | Refused => assert_eq!(new, (0, 0), "{case}"),
+    }
+    if status == Unclear {
+        // the session is over: no further step reaches the bank, no cancel claims to have worked
+        assert!(matches!(
+            session.poll().await,
+            Err(CoreError::SessionClosed)
+        ));
+        assert!(matches!(
+            session.cancel().await,
+            CancelOutcome::CancellationUnknown { .. }
+        ));
+    }
+    let sent = seen.lock().unwrap();
+    let orders = |ids: &Vec<String>| {
+        ids.iter()
+            .any(|id| ["HKCCS", "HKIPZ", "HKCCM", "HKCDE", "HKDME"].contains(&id.as_str()))
+    };
+    assert_eq!(sent.iter().filter(|m| orders(m)).count(), 1, "{case}");
+    status
+}
+
+/// `answers` (the last of them under test) must give `want` for every kind of order.
+async fn check(before: &[&str], cases: &[(&str, Status)]) {
+    let mut wrong = Vec::new();
+    for (answer, want) in cases {
+        for order in ALL {
+            let got = status(order, &[before, &[*answer]].concat()).await;
+            if got != *want {
+                wrong.push(format!("{order:?}: {got:?}, not {want:?}: {answer}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn an_order_counts_as_accepted_only_if_the_bank_says_so() {
+    check(
+        &[],
+        &[
+            (EXECUTED, Accepted),
+            (
+                "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'HIRMS:4:2:4+3076::Keine starke Authentifizierung erforderlich.'",
+                Accepted,
+            ),
+            (REFUSED, Refused),
+            (ASK_TAN, Waiting),
+            (ASK_APP, Waiting),
+            (ONLY_3060, Unclear),
+            (NO_CODES, Unclear),
+            (INDIFFERENT, Unclear),
+            // a TAN is wanted, but nothing says for which order
+            (
+                "HIRMG:2:2+0010::ok'HIRMS:3:2:4+0030::Sicherheitsfreigabe erforderlich.'",
+                Unclear,
+            ),
+            // success codes that say nothing about the order, or that it was withdrawn
+            (
+                "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0900::TAN gueltig.+0025::Keine Namensabweichung.'",
+                Unclear,
+            ),
+            (
+                "HIRMG:2:2+0010::ok'HIRMS:3:2:3+0031::Auftragsstorno durchgefuehrt.'",
+                Unclear,
+            ),
+            (CONTRADICTORY, Unclear),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
+    check(
+        &[ASK_TAN],
+        &[
+            (EXECUTED, Accepted),
+            (REFUSED, Refused),
+            (
+                "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ungueltig.'",
+                Refused,
+            ),
+            (ONLY_3060, Unclear),
+            (NO_CODES, Unclear),
+            (INDIFFERENT, Unclear),
+            // asked for again instead of confirmed
+            (ASK_TAN, Unclear),
+            (ASK_APP, Unclear),
+            (
+                "HIRMG:2:2+0010::ok'HIRMS:3:2:3+0020::ok.+3918::Kompetenz nicht ausreichend, weitere TAN erforderlich.'",
+                Unclear,
+            ),
+            (
+                "HIRMG:2:2+9800::Dialog abgebrochen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'",
+                Unclear,
+            ),
+            (CONTRADICTORY, Unclear),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
+    let pending = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3956::Starke Kundenauthentifizierung noch ausstehend.'";
+    check(
+        &[ASK_APP, pending],
+        &[
+            (EXECUTED, Accepted),
+            (REFUSED, Refused),
+            // declined in the app
+            (
+                "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'",
+                Refused,
+            ),
+            (pending, Waiting),
+            (ONLY_3060, Waiting),
+            (NO_CODES, Waiting),
+            (INDIFFERENT, Unclear),
+            (CONTRADICTORY, Unclear),
+            // no HITAN
+            (
+                "HIRMG:2:2+0010::ok'HIRMS:3:2:3+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'",
+                Unclear,
+            ),
+        ],
+    )
+    .await;
+}
+
+/// Postbank after the approval of an instant transfer (#1121): no 0xxx, but the bank has taken the
+/// order and only its status is to be asked for. Any other order gets no such answer.
+#[tokio::test]
+async fn a_handed_over_instant_transfer_is_accepted() {
+    let handed_over = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen.'HIRMS:3:2:3+3045::SEPA-Instant Payment Statusabfrage HKIPS veranlassen.+3982::Status kann einige Minuten dauern.'";
+    for before in [&[ASK_APP][..], &[ASK_TAN], &[]] {
+        let answers = [before, &[handed_over]].concat();
+        assert_eq!(status(Instant, &answers).await, Accepted, "{before:?}");
+        assert_eq!(status(Transfer, &answers).await, Unclear, "{before:?}");
+    }
+}
+
+/// A connector whose order goes to `url`; the bank wants the name check for HKCCS if `listed`.
+fn name_checking(url: String, listed: bool) -> FinTsConnector {
+    let mut c = FinTsConnector::new("50010517");
+    c.url = url;
+    c.product_id = "TESTPRODUCT".into();
+    c.st.sec_func = "946".into();
+    c.st.vop_format = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.14".into();
+    if listed {
+        c.st.vop_orders = vec!["HKCCS".into()];
+    }
+    order_for(&mut c);
+    c
+}
+
+fn is_unclear(c: &FinTsConnector) -> bool {
+    matches!(c.result, TransferResult::Unknown { .. })
+}
+
+/// The login may have been approved in the same dialog: its reference must not be asked for the
+/// order, or the bank confirms the login and GiroCrab reads it as the order's confirmation.
+#[tokio::test]
+async fn an_order_without_its_own_reference_never_uses_the_one_of_the_login() {
+    let ask = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3955::Bitte in der App freigeben.'";
+    let (url, seen) = mock_bank(vec![message(ask), message(EXECUTED)]);
+    let mut c = name_checking(url, false);
+    c.task_reference = Some("LOGIN".into());
+    let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+    assert!(matches!(phase, Ok(Phase::Challenge(_))), "{phase:?}");
+    // an error once the order is out: the session reports it as unclear
+    let step = c.respond(&test_ctx(), ChallengeResponse::Poll).await;
+    assert!(step.is_err() && c.order_submitted(), "{step:?}");
+    assert_eq!(seen.lock().unwrap().len(), 1, "nothing asked for LOGIN");
+}
+
+/// The bank asks for the name check (9076), which normally sends the order again with it. Not when
+/// the same answer also says that it took the order, that it does not know, or that its approval is
+/// under way.
+#[tokio::test]
+async fn an_order_the_bank_may_have_taken_is_not_sent_again_for_the_name_check() {
+    let refused = "9076::Namensabgleich erforderlich.";
+    for (answer, sent) in [
+        (refused.to_string(), 2),
+        (format!("0020::Auftrag ausgefuehrt.+{refused}"), 1),
+        (format!("9000::Status indifferent.+{refused}"), 1),
+        (format!("3955::Bitte in der App freigeben.+{refused}"), 1),
+    ] {
+        let first = message(&format!("HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+{answer}'"));
+        // with the name check in front the order is segment 4
+        let second = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+0020::Auftrag ausgefuehrt.'";
+        let (url, seen) = mock_bank(vec![first, message(second)]);
+        let mut c = name_checking(url, false);
+        let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+        assert_eq!(seen.lock().unwrap().len(), sent, "{answer}: {phase:?}");
+        if sent == 2 {
+            assert!(matches!(phase, Ok(Phase::Ready)) && !is_unclear(&c));
+        }
+    }
+}
+
+/// Executed although the name could not be checked: asking the user to confirm the name would send
+/// the order a second time.
+#[tokio::test]
+async fn an_order_executed_with_the_name_check_needs_no_confirmation() {
+    let answer = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3091::VOP-Ausfuehrungsauftrag nicht benoetigt.'HIRMS:4:2:4+0020::Auftrag ausgefuehrt.'HIVPP:5:1:3+@4@ABCD+++++DE89370400440532013000::::RVNA'";
+    let (url, seen) = mock_bank(vec![message(answer)]);
+    let mut c = name_checking(url, true);
+    let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+    assert!(matches!(phase, Ok(Phase::Ready)), "{phase:?}");
+    assert!(!is_unclear(&c));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// What the bank says about the name check, or about a message with one, does not confirm the order.
+#[test]
+fn the_answer_to_the_name_check_does_not_confirm_the_order() {
+    let executed = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'";
+    let received = "HIRMG:2:2+0010::Nachricht entgegengenommen.'";
+    for (answer, sent, confirmed) in [
+        (executed, &["HKCCS", "HKTAN"][..], true),
+        (executed, &["HKVPP"], false),
+        (executed, &["HKVPP", "HKCCS", "HKTAN"], false),
+        (executed, &["HKVPA", "HKCCS", "HKTAN"], false),
+        // with the approval HKVPA is what has the order executed
+        (executed, &["HKVPA", "HKTAN"], true),
+        (received, &["HKCCS", "HKTAN"], true),
+        (received, &["HKTAN"], true),
+        (received, &["HKVPP"], false),
+        (received, &["HKVPP", "HKCCS", "HKTAN"], false),
+    ] {
+        let mut bank = reply(answer.as_bytes());
+        bank.sent = (3..).zip(sent.iter().map(|id| id.to_string())).collect();
+        let mut c = name_checking(String::new(), false);
+        assert!(matches!(c.finish_submit(&bank), Ok(Phase::Ready)));
+        assert_eq!(
+            is_unclear(&c),
+            !confirmed,
+            "{sent:?} {answer}: {:?}",
+            c.result
+        );
+    }
+}
