@@ -923,6 +923,8 @@ extension AppModel {
         activeSession = nil
         endFetchPrompt()
         syncingConnectionID = nil
+        clearSyncTargets()
+        if !syncRunActive { syncQueue = [] }  // asked for meanwhile: nothing would start it, or only much later
     }
 
     func handle(_ step: SyncStep, connection: BankConnection) {

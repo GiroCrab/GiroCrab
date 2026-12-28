@@ -468,6 +468,39 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// A login asked for while a dropped fetch still counted as running must not start by itself later.
+    func testAVaultSwapLeavesNoFetchWaiting() async throws {
+        let c = try login
+        try startStrictFetch(of: c)
+        try swapVault()
+        model.syncQueue = [c]
+        try await waitUntil("nothing runs") { model.syncingConnectionID == nil }
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertNil(model.syncAccountID)
+    }
+
+    /// The late start of a cancelled fetch must not end the one that runs now.
+    func testALateStartAfterAVaultSwapLeavesTheNewFetchAlone() async throws {
+        let c = try login
+        try startStrictFetch(of: c)
+        try await Task.sleep(for: .milliseconds(50))  // begun, or there is no late start
+        model.cancelSync()
+        try swapVault()
+        model.syncingConnectionID = c.id  // the new one
+        try await Task.sleep(for: .milliseconds(600))  // `beginStrictAccountSync` takes 200 ms
+        XCTAssertEqual(model.syncingConnectionID, c.id)
+    }
+
+    private func startStrictFetch(of c: BankConnection) throws {
+        model.syncAccountID = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived }).id
+        model.strictAccountSyncConnectionID = c.id
+        model.startSync(c, secret: "demo")
+    }
+
+    private func swapVault() throws {
+        model.useVault(BankVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle()), demo: true)
+    }
+
     // MARK: each prompt has its owner, even if both ran
 
     /// The prompt is gone without a button: the approval can still come in the bank's app, so the asking goes on.
