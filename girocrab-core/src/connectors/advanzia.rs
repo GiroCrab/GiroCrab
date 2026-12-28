@@ -26,6 +26,7 @@ pub(crate) use compatibility::is_hold as is_advanzia_hold;
 pub(crate) mod matches;
 mod parser;
 mod settings;
+pub(crate) use settings::rekey_gebuhrenfrei;
 mod statements;
 mod tagesgeld;
 use parser::{parse_captures, parse_card_amounts};
@@ -33,6 +34,8 @@ use parser::{parse_captures, parse_card_amounts};
 mod compatibility_tests;
 #[cfg(test)]
 mod matches_tests;
+#[cfg(test)]
+mod portal_tests;
 #[cfg(test)]
 mod tests;
 

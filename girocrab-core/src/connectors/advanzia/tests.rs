@@ -1229,3 +1229,83 @@ fn a_gebuhrenfrei_login_keeps_its_portal_without_stored_state() {
     assert_eq!(add().unwrap(), id);
     assert_eq!(v.advanzia_profile(id).unwrap().portal, "gebuhrenfrei");
 }
+
+/// Turns a login into what the first builds with this portal stored (#4147).
+fn store_under_the_plain_key(v: &Vault, id: i64) {
+    let changed = v
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET connector = 'advanzia',
+                    sync_key = replace(sync_key, 'advanzia:gebuhrenfrei|', 'advanzia|'),
+                    state_json = json_set(state_json, '$.portal', 'gebuhrenfrei') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+fn open_in(dir: &crate::test_support::TempDir) -> Arc<Vault> {
+    let path = dir.join("fake.girocrab").to_string_lossy().into();
+    Vault::open(path, vec![7; 32]).unwrap()
+}
+fn keys(v: &Vault) -> Vec<(String, String)> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare("SELECT connector, sync_key FROM bank_connections WHERE deleted_ms IS NULL")
+        .unwrap();
+    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn an_early_gebuhrenfrei_login_moves_to_its_own_key_on_open() {
+    let dir = crate::test_support::TempDir::new("advanzia-early");
+    let v = open_in(&dir);
+    let add = |v: &Vault, portal: &str| {
+        v.add_advanzia_connection("fictional-login".into(), portal.into())
+            .unwrap()
+    };
+    let id = add(&v, "gebuhrenfrei");
+    sync_gebuhrenfrei(&v, id).unwrap();
+    let before = v.advanzia_profile(id).unwrap();
+    store_under_the_plain_key(&v, id);
+    // Added again before the repair ran: one login is left, with its bookings.
+    assert_ne!(add(&v, "gebuhrenfrei"), id);
+    drop(v);
+
+    let v = open_in(&dir);
+    let key = "advanzia:gebuhrenfrei|fictional-login|";
+    assert_eq!(keys(&v), [("advanzia:gebuhrenfrei".into(), key.into())]);
+    let after = v.advanzia_profile(id).unwrap();
+    assert_eq!(after.profile_id, before.profile_id);
+    assert_eq!(after.bank_account_id, before.bank_account_id);
+    sync_gebuhrenfrei(&v, id).unwrap();
+    assert_eq!(rows(&v).len(), 1);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_ne!(add(&v, "card"), id);
+}
+
+#[test]
+fn a_peer_with_an_early_gebuhrenfrei_login_merges_into_the_same_login() {
+    let a_dir = crate::test_support::TempDir::new("advanzia-a");
+    let a = open_in(&a_dir);
+    let id = a
+        .add_advanzia_connection("fictional-login".into(), "gebuhrenfrei".into())
+        .unwrap();
+    sync_gebuhrenfrei(&a, id).unwrap();
+    let path = |dir: &crate::test_support::TempDir| {
+        dir.join("fake.girocrab").to_string_lossy().into_owned()
+    };
+    let b_dir = crate::test_support::TempDir::new("advanzia-b");
+    let b = open_in(&b_dir);
+    b.merge_other_vault(path(&a_dir), vec![7; 32]).unwrap();
+    let b_id = b.list_bank_connections().unwrap()[0].id;
+    store_under_the_plain_key(&b, b_id);
+
+    a.merge_other_vault(path(&b_dir), vec![7; 32]).unwrap();
+    assert_eq!(a.list_bank_connections().unwrap().len(), 1);
+    assert_eq!(a.list_accounts().unwrap().len(), 1);
+    assert_eq!(rows(&a).len(), 1);
+}

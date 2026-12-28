@@ -76,6 +76,20 @@ impl Vault {
     }
 }
 
+/// Gives Gebührenfrei logins stored under the plain Advanzia key (#4147, first builds with
+/// this portal) their own key. Accounts, session and origins stay with the login.
+pub(crate) fn rekey_gebuhrenfrei(db: &Connection) -> CoreResult<usize> {
+    Ok(db.execute(
+        "UPDATE bank_connections SET connector = ?1,
+                sync_key = CASE WHEN substr(sync_key, 1, 9) = 'advanzia|'
+                                THEN ?1 || substr(sync_key, 9) ELSE sync_key END
+          WHERE connector = 'advanzia' AND deleted_ms IS NULL
+            AND CASE WHEN json_valid(state_json)
+                     THEN json_extract(state_json, '$.portal') END = ?2",
+        params![ConnectorKind::ADVANZIA_GEBUHRENFREI, PORTAL_GEBUHRENFREI],
+    )?)
+}
+
 fn choose_portal(db: &Connection, connection_id: i64, portal: String) -> CoreResult<()> {
     let (_, mut state) = connection(db, connection_id)?;
     if portal_or_default(&state.portal) == portal {

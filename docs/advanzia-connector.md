@@ -26,7 +26,8 @@ Ein Gebührenfrei-Zugang hat im Tresor eine eigene Kennung
 (`advanzia:gebuhrenfrei`). Derselbe Benutzername bei beiden Kreditkartenportalen
 ergibt deshalb zwei Zugänge, auch nach dem Abgleich zwischen Geräten. App-Versionen
 ohne dieses Portal zeigen den Zugang nicht an und rufen ihn nicht ab; die bereits
-geladenen Konten und Umsätze bleiben dort sichtbar.
+geladenen Konten und Umsätze bleiben dort sichtbar. Zugänge aus
+den ersten Testständen ohne eigene Kennung werden beim Öffnen des Tresors umgestellt.
 
 ## Funktionsumfang
 
