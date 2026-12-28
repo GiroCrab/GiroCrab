@@ -1054,6 +1054,51 @@ fn the_preview_skips_a_payment_another_manual_loan_matches_as_well() {
     assert_eq!(preview.match_count, 0);
 }
 
+#[test]
+fn an_archived_loan_keeps_its_payments_until_saved_while_active() {
+    let (v, _d) = temp_vault();
+    let (_, rates, rewe) = seed(&v);
+    let mut s = setup("2026-07-01", 8_400_00, None, "Autobank");
+    let loan = v.create_manual_loan(s.clone()).unwrap();
+    v.set_booking_loan(rewe, Some(loan)).unwrap();
+    v.set_account_archived(loan, true).unwrap();
+    let count = || v.list_loan_links().unwrap().len();
+    // renamed, then with an expression that no longer matches the rates
+    s.name = "Alter Kredit".into();
+    for expr in ["Autobank", "Hausbank"] {
+        s.match_expr = expr.into();
+        let preview = v.preview_manual_loan(Some(loan), s.clone(), 10).unwrap();
+        assert_eq!(preview.match_count, 4);
+        assert_eq!(preview.status.remaining_cents, 7_450_00);
+        v.update_manual_loan(loan, s.clone()).unwrap();
+        assert_eq!(count(), 4);
+        assert_eq!(balance(&v, loan).0, -7_450_00);
+    }
+    v.set_loan_anchor(loan, "2026-08-15".into(), 8_000_00)
+        .unwrap();
+    assert_eq!(balance(&v, loan).0, -7_350_00);
+
+    // active again, the links stay until the next save
+    v.set_account_archived(loan, false).unwrap();
+    v.apply_rules(false).unwrap();
+    assert_eq!(count(), 4);
+    v.update_manual_loan(loan, s).unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(balance(&v, loan).0, -8_350_00);
+
+    // a bank or offline loan alike
+    let offline = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    v.set_loan_match_expr(offline, "Autobank".into()).unwrap();
+    v.set_account_archived(offline, true).unwrap();
+    v.set_loan_match_expr(offline, "Hausbank".into()).unwrap();
+    assert_eq!(count(), 1 + rates.len());
+    v.set_account_archived(offline, false).unwrap();
+    v.set_loan_match_expr(offline, "Hausbank".into()).unwrap();
+    assert_eq!(count(), 1);
+}
+
 /// #4049: a loan or refund link added to a part changes the state an open edit is based on.
 #[test]
 fn links_of_a_part_belong_to_the_state_of_its_split() {

@@ -576,6 +576,17 @@ fn link_by_rules(conn: &Connection, only: Option<&HashSet<i64>>) -> CoreResult<V
     Ok(linked)
 }
 
+/// Removes a loan's rule links before they are derived anew. An archived loan keeps them: the
+/// rules would not link them again.
+fn drop_rule_links(conn: &Connection, loan_id: i64) -> CoreResult<()> {
+    conn.execute(
+        "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'
+            AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND archived_unix IS NOT NULL)",
+        [loan_id],
+    )?;
+    Ok(())
+}
+
 /// A loan with a search expression: id, expression, currency, archived.
 type RuleLoan = (i64, SearchExpr, String, bool);
 
@@ -842,10 +853,7 @@ impl Vault {
             params![id, s.anchor_date, s.anchor_balance_cents, s.interest_rate_ppm, s.match_expr],
         )?;
         // the expression may have changed: re-derive this loan's rule links
-        conn.execute(
-            "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'",
-            [id],
-        )?;
+        drop_rule_links(conn, id)?;
         apply_loan_rules(conn)?;
         Ok(())
     }
@@ -935,7 +943,8 @@ impl Vault {
     }
 
     /// What `setup` would show, for the editor's live preview. With
-    /// `account_id`, that loan's hand-made links count too.
+    /// `account_id`, that loan's hand-made links count too. An archived loan keeps its links and
+    /// gets no new ones, whatever the expression says.
     pub fn preview_manual_loan(
         &self,
         account_id: Option<i64>,
@@ -944,17 +953,17 @@ impl Vault {
     ) -> Result<LoanPreview, CoreError> {
         let expr = compile_expr(&setup.match_expr)?;
         let db = self.db()?;
-        let loan_currency: String = match account_id {
-            Some(id) => db
-                .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
-                    r.get(0)
-                })
-                .optional()?
-                .unwrap_or_else(|| "EUR".into()),
-            None => "EUR".into(),
-        };
+        let stored: Option<(String, bool)> = db
+            .query_row(
+                "SELECT currency, archived_unix IS NOT NULL FROM accounts
+                  WHERE id = ?1 AND deleted_ms IS NULL",
+                [account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (loan_currency, archived) = stored.unwrap_or_else(|| ("EUR".into(), false));
         let mut ids = HashSet::new();
-        if let Some(expr) = &expr {
+        if let Some(expr) = expr.as_ref().filter(|_| !archived) {
             // the other loans' expressions, for the same check as saving (`link_by_rules`)
             let others: Vec<RuleLoan> = rule_loans(&db)?
                 .into_iter()
@@ -976,14 +985,18 @@ impl Vault {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         let mut taken = HashSet::new();
-        let mut manual = HashSet::new();
+        let mut linked = HashSet::new();
         let mut manual_parts: Vec<(i64, String)> = Vec::new();
         for (t, part_uuid, loan, src) in links {
             if part_uuid.is_empty() {
                 if Some(loan) == account_id {
                     match src.as_str() {
                         "manual" => {
-                            manual.insert(t);
+                            linked.insert(t);
+                        }
+                        // saving an archived loan keeps them (`drop_rule_links`)
+                        "rule" if archived => {
+                            linked.insert(t);
                         }
                         "excluded" => {
                             taken.insert(t);
@@ -998,7 +1011,7 @@ impl Vault {
             }
         }
         // Status from (date, amount) of every match; only the listed ones are enriched.
-        let wanted: Vec<i64> = manual
+        let wanted: Vec<i64> = linked
             .iter()
             .chain(ids.difference(&taken))
             .copied()
