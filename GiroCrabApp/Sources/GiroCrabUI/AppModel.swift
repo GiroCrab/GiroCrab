@@ -29,6 +29,7 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]

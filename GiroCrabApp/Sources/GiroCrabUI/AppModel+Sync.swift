@@ -69,7 +69,7 @@ extension AppModel {
                     syncAccountID = selectedAccountID
                     strictAccountSyncConnectionID = connection.id
                 }
-            } else {
+            } else if activeSession == nil {  // a running sync still needs its own for its result
                 syncTargets = targets  // startSync drops one that is not of exactly this login
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
@@ -771,6 +771,13 @@ extension AppModel {
     /// Forgets what the next sync was asked to fetch besides (or instead of)
     /// the login's bookings: statements, Postbox, one account.
     func clearSyncTargets() { syncTargets = SyncTargets() }
+
+    /// Another vault: the ids of a login asked for before may name another one there. A request that
+    /// waits for the policy sees it by `vaultRevision`.
+    func dropWaitingSync() {
+        clearSyncTargets()
+        if !syncRunActive { syncQueue = [] }
+    }
 
     private var syncTargets: SyncTargets {
         get {

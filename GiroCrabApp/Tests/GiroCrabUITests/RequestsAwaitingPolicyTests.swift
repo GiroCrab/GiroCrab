@@ -197,19 +197,60 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         }
     }
 
-    /// The vault was closed and opened again while a click waited: its account may be another one there.
-    func testNothingStartsInAVaultOpenedMeanwhile() async throws {
-        let vault = try XCTUnwrap(model.vault)
+    /// Another vault was shown while a click waited, for the policy or behind another fetch: its
+    /// account may be another one there. The click is gone, also back in its own vault.
+    func testAWaitingClickEndsWithItsVault() async throws {
+        let own = try XCTUnwrap(model.vault)
+        let other = try Vault.open(path: folder.appendingPathComponent("other.girocrab").path,
+                                   key: Data(repeating: 0x55, count: 32))
         for (name, click, _) in clicks {
             let fetcher = try holdThePolicy()
             click()
             try await waitUntil("policy download") { fetcher.calls == 1 }
-            model.releaseVaultState()
-            model.useVault(vault, demo: true)
+            model.useVault(other, demo: true)
+            model.useVault(own, demo: true)
             model.demoActive = false
+            XCTAssertNil(model.statementsAccountID, "the button is on again (\(name))")
             fetcher.release()
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertNil(model.syncingConnectionID, name)
+        }
+
+        try await whileThePolicyIsChecked([clicks[0].click, clicks[1].click])
+        XCTAssertEqual(model.syncQueue.count, 1)
+        model.useVault(other, demo: true)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+    }
+
+    /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
+    /// the running fetch was asked for: that one still reports its statements.
+    func testAPromptLeavesTheRunningFetchItsTarget() async throws {
+        XCTAssertTrue(model.setConnectionPin(scheduled.id, nil))
+        model.fetchStatements(for: account)
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        model.requestFullSync(scheduled)
+        XCTAssertEqual(model.pendingLogin?.connection.id, scheduled.id)
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id, statements: true))
+        model.cancelPendingLogin()
+    }
+
+    /// "Erneut versuchen" in the window of a finished run fetches the whole login, also after one of
+    /// its accounts had waited behind another fetch.
+    func testARetryInTheWindowFetchesTheWholeLogin() async throws {
+        try await whileThePolicyIsChecked([clicks[2].click, clicks[1].click])
+        end()
+        try await waitUntil("second fetch") { model.syncQueue.isEmpty && model.syncingConnectionID != nil }
+        end()
+        XCTAssertNil(model.syncingConnectionID)
+        var run = SyncRun(logins: [(login.id, ""), (postboxLogin.id, "")])
+        run.fail(login.id, message: "")
+        run.fail(postboxLogin.id, message: "")
+        model.syncRun = run
+        for c in [login!, postboxLogin!] { model.retryInSyncRun(c.id) }
+        for c in [login!, postboxLogin!] {
+            try await waitUntil("retry") { model.syncingConnectionID == c.id }
+            XCTAssertEqual(runningFetch, Fetch(login: c.id, account: nil))
+            end()
         }
     }
 

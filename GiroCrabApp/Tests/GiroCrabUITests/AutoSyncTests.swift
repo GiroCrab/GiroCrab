@@ -380,7 +380,7 @@ final class ConnectionAutoSyncTests: XCTestCase {
     func testEveryDueLoginGetsItsTurn() throws {
         // eight logins in an app that stays open: more than an hour of 15-minute ticks holds
         try assertEveryLoginGetsItsTurn(logins: 8, secondsBetweenTicks: 15 * 60, turns: 4)
-        // the schedule starts anew with every unlock, so a short session has a single tick
+        // a tick now and then: all that short sessions leave, as every unlock starts the schedule anew
         try assertEveryLoginGetsItsTurn(logins: 3, secondsBetweenTicks: 2 * 3600, turns: 4)
     }
 
