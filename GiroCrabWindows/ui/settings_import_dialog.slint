@@ -367,7 +367,7 @@ export component SettingsImportPanel inherits VerticalLayout {
             Button { text: "Datei wählen …"; enabled: root.can-start-import; clicked => { SettingsImportState.pick-amazon(); } }
             Button { text: "Importieren"; primary: true; enabled: root.can-start-import && SettingsImportState.amazon-ready && SettingsImportState.amazon-names.length > 0; clicked => { SettingsImportState.run-amazon(); } }
         }
-        Info { text: SettingsImportState.amazon-info; ink: root.muted; }
+        Info { text: root.privacy ? "Im Privatmodus ausgeblendet." : SettingsImportState.amazon-info; ink: root.muted; }
     }
 
     // ---- 1: export
