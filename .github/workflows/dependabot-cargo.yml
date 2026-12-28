@@ -42,6 +42,19 @@ jobs:
             scripts/update-notice-versions.py
             GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh
           sparse-checkout-cone-mode: false
+      # The runs started below use the workflows and scripts of the branch. One from before this
+      # workflow lacks the guards that came with it: scripts/ci-mac-runner/pick.sh (never our own
+      # Mac) and android.yml (no FinTS product ID). Stop before anything is committed or started.
+      - name: The branch has the guards for unreviewed dependencies
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth=1 origin "$HEAD_SHA"
+          if [ -z "$(git ls-tree "$HEAD_SHA" .github/workflows/dependabot-cargo.yml)" ]; then
+            echo "::error::This branch is older than dependabot-cargo.yml. Comment '@dependabot rebase' on the PR."
+            exit 1
+          fi
       - name: Derive both files from the lock files of the PR
         id: derive
         env:
@@ -50,7 +63,6 @@ jobs:
           set -euo pipefail
           sources=GiroCrabLinux/packaging/flatpak/cargo-sources.json
           notices=THIRD_PARTY_NOTICES.md
-          git fetch -q --no-tags --depth=1 origin "$HEAD_SHA"
           for f in Cargo.lock GiroCrabLinux/Cargo.lock GiroCrabWindows/Cargo.lock "$sources" "$notices"; do
             mkdir -p "$(dirname "$f")"
             git show "$HEAD_SHA:$f" > "$f"
