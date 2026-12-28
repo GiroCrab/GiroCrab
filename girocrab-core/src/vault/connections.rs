@@ -513,6 +513,9 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
+        if kind == ConnectorKind::Dab {
+            crate::connectors::dab::check_access_label(&tx, &login, Some(connection_id))?;
+        }
         let generic = crate::connectors::descriptor(kind).name;
         let name = if display_name.trim().is_empty() {
             generic.clone()

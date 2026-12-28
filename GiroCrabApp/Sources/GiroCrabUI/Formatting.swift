@@ -316,6 +316,8 @@ enum DateText {
     }
     private static let dayMonth = make(template: "dMMMM")
     private static let dayMonthYear = make(template: "dMMMMyyyy")
+    private static let shortDayMonth = make(template: "dMMM")
+    private static let shortDayMonthYear = make(template: "dMMMyyyy")
     private static let weekday = make(template: "EEEE")
     private static let medium = make(template: "ddMMyyyy")
     private static let full = make(template: "EEEEdMMMMyyyy")
@@ -379,13 +381,16 @@ enum DateText {
     static func long(_ s: String) -> String { date(s).map { full.string(from: $0) } ?? s }
 
     /// "Heute, 9. November" / "Gestern, 8. November" / "Montag, 2. November" (+ year if not this year).
-    static func dayHeader(_ s: String) -> String {
+    /// `short` abbreviates the month and drops the weekday (#3062): "Heute, 9. Nov." / "2. Nov.".
+    static func dayHeader(_ s: String, short: Bool = false) -> String {
         guard let d = date(s) else { return s }
         let cal = Calendar(identifier: .gregorian)
         let sameYear = cal.component(.year, from: d) == cal.component(.year, from: Date())
-        let dm = sameYear ? dayMonth.string(from: d) : dayMonthYear.string(from: d)
+        let dm = (sameYear ? (short ? shortDayMonth : dayMonth) : (short ? shortDayMonthYear : dayMonthYear))
+            .string(from: d)
         if cal.isDateInToday(d) { return String(localized: "Heute, \(dm)") }
         if cal.isDateInYesterday(d) { return String(localized: "Gestern, \(dm)") }
+        if short { return dm }
         let wd = weekday.string(from: d)
         return String(localized: "\(wd), \(dm)", comment: "Day header: weekday, day and month")
     }
@@ -644,6 +649,7 @@ extension ConnectorKind {
         case .advanzia: return "Advanzia Bank"
         case .edenred: return "Edenred"
         case .equatePlus: return "EquatePlus"
+        case .dab: return "DAB BNP Paribas"
         case .quirion: return "quirion"
         case .sharinbox: return "Sharinbox (Société Générale)"
         case .axaShareplan: return "AXA Mitarbeiter Shareplan"
@@ -696,6 +702,7 @@ extension ConnectorKind {
         case .advanzia: return "#243B77"
         case .edenred: return "#E5352D"
         case .equatePlus: return "#608B36"
+        case .dab: return "#007956"
         case .quirion: return "#D4005A"
         case .sharinbox: return "#E60028"
         case .axaShareplan: return "#00008F"
@@ -755,6 +762,7 @@ extension ConnectorKind {
         case .advanzia: return "AD"
         case .edenred: return "ER"
         case .equatePlus: return "EQ"
+        case .dab: return "D"
         case .quirion: return "Q"
         case .sharinbox: return "SG"
         case .axaShareplan: return "AX"

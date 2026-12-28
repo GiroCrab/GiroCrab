@@ -442,8 +442,14 @@ fn legal_form_at(text: &str, end: usize) -> bool {
 
 /// True when `needle` occurs in `text` at the start of a word. "Bausparkasse"
 /// must not match the needle "sparkasse"; "telekoms" still matches "telekom"
-/// (the right edge stays open for plurals and genitives).
+/// (the right edge stays open for plurals and genitives). A needle "=zurich" counts
+/// only when it is the whole text, "Zurich AG" included: a brand named like a place ("Hotel Zurich Tower"
+/// is not the insurer, #3704).
 fn needle_in(text: &str, needle: &str) -> bool {
+    if let Some(name) = needle.strip_prefix('=') {
+        let text = text.trim().trim_end_matches('.');
+        return text.strip_suffix(" ag").unwrap_or(text) == name;
+    }
     text.match_indices(needle).any(|(i, _)| {
         needle.starts_with(|c: char| !c.is_alphanumeric())
             || text[..i]
@@ -552,6 +558,17 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
         .map(|e| e.domain)
 }
 
+/// Short forms in which banks deliver ETF names (#3774), as in the Xetra instrument list. They
+/// count only at the start of a position's name and never for a booking text.
+const SECURITY_NAME_PREFIXES: &[(&str, &[&str])] = &[
+    ("ishares.com", &["ishsiii-", "ishsiv-", "ishsv-"]),
+    ("deutsche-am.com", &["x(ie)", "x(i)-"]),
+    ("amundi.com", &["ais-a", "mul amu", "mul-amu", "ame-m"]),
+    ("de.vanguard", &["vang.ftse"]),
+    ("franklintempleton.de", &["ft icav-"]),
+    ("ubs.com", &["ubs(i)etf-", "ubs(lux)", "ubsmsci"]),
+];
+
 /// Domain of the ETF or issuer a position is named after, matched like a booking text
 /// ("iShares Core MSCI World UCITS ETF (Acc)" finds the ETF row, "Xtrackers …" the issuer). A
 /// more exact ETF row stands before its issuer. `None` when the dictionary does not know it:
@@ -559,6 +576,14 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
 /// word, so a short issuer abbreviation would also hit longer words: only long, clear names
 /// belong in the issuer rows.
 pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
+    let lower = name.trim_start().to_lowercase();
+    // first: "AIS-… MSCI World USD" must not take the logo of an ETF row of another issuer
+    if let Some((domain, _)) = SECURITY_NAME_PREFIXES
+        .iter()
+        .find(|(_, prefixes)| prefixes.iter().any(|p| lower.starts_with(p)))
+    {
+        return Some(domain);
+    }
     let text = normalise(name);
     security_entries()
         .find(|e| e.needles.iter().any(|n| needle_in(&text, n)))
@@ -1182,6 +1207,12 @@ impl CustomEntry {
             })
             .max_by_key(|n| n.chars().count())
             .map(String::as_str)
+            // the listed words lack "=zurich": the copy replaces its original there too
+            .or_else(|| {
+                let whole = |n: &&&str| n.starts_with('=') && needle_in(text, n);
+                let name = self.base?.needles.iter().find(whole)?.strip_prefix('=')?;
+                (name.chars().count() >= min_len).then_some(name)
+            })
     }
 
     /// Length of [`matched_in`](Self::matched_in), the measure among own merchants.
@@ -2444,6 +2475,65 @@ mod tests {
         assert_eq!(key("Stadtsparkasse Muenchen"), "sparkasse");
         assert_eq!(key("Kreissparkasse Koeln"), "sparkasse");
         assert_eq!(key("Sparkasse Hannover"), "sparkasse");
+    }
+
+    /// (key, counterparty): spellings of insurers named after a place (#3704).
+    pub(super) const PLACE_NAMED_INSURERS: &[(&str, &str)] = &[
+        ("zurich", "Zurich"),
+        ("zurich", "ZURICH AG"),
+        ("zurich", "Zurich AG."),
+        ("zurich", "Zürich"),
+        ("zurich", "Zurich Versicherung AG"),
+        ("zurich", "ZURICH VERS.-AG"),
+        ("zurich", "Zurich Insurance Europe AG"),
+        ("zurich", "Zürich Beteiligungs-AG"),
+        ("zurich", "Zurich Deutscher Herold Lebensversicherung AG"),
+        ("zurich", "Zurich Gruppe Deutschland"),
+        ("nuernberger", "NUERNBERGER"),
+        ("nuernberger", "NÜRNBERGER Lebensversicherung AG"),
+        ("nuernberger", "Nuernberger Allgemeine Versicherungs-AG"),
+        ("nuernberger", "NUERNBERGER BEAMTEN LEBENSVERS."),
+        ("nuernberger", "Nürnberger Krankenversicherung AG"),
+        ("gothaer", "Gothaer"),
+        ("gothaer", "Gothaer Allgemeine Versicherung AG"),
+        ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
+        ("gothaer", "Gothaer Krankenversicherung AG"),
+        ("zurich", "Zurich Vers."),
+        ("zurich", "Zurich Life"),
+        ("nuernberger", "NUERNBERGER AG"),
+        ("gothaer", "Gothaer AG"),
+        ("wuerttembergische", "Württembergische"),
+        ("wuerttembergische", "Württembergische Versicherung AG"),
+        ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
+    ];
+
+    #[test]
+    fn a_place_name_alone_is_not_the_insurer() {
+        // #3704: the city in a hotel's name is not the insurer.
+        for (key, cp) in [
+            ("zurich", "BEISPIELHOTEL ZURICH TOWER"),
+            ("zurich", "ZURICH AIRPORT PARKING"),
+            ("nuernberger", "NUERNBERGER BRATWURSTSTUBE"),
+            ("nuernberger", "Nürnberger Christkindlesmarkt"),
+            ("gothaer", "GOTHAER HOF HOTEL"),
+            ("wuerttembergische", "Württembergische Weinstube"),
+            ("zurich", "ZURICH LIFESTYLE HOTEL"),
+            ("zurich", "ZURICH VERSAND SHOP"),
+            ("nuernberger", "NUERNBERGER LEBENSMITTEL"),
+            ("nuernberger", "Nürnberger Krankenhaus"),
+            ("nuernberger", "Nürnberger Allgemeine Zeitung"),
+            ("gothaer", "Gothaer Lebensart"),
+        ] {
+            let m = MerchantResolver::resolve(cp, "ZURICH 12,5 CHF, Kurs 0,930000");
+            assert_ne!(m.key, key, "{cp}");
+        }
+    }
+
+    #[test]
+    fn insurers_named_after_a_place_are_still_recognised() {
+        for (key, cp) in PLACE_NAMED_INSURERS {
+            assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, *key, "{cp}");
+        }
     }
 
     #[test]

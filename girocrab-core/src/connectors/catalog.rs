@@ -7,7 +7,11 @@ use super::*;
 
 /// The supported institutions with their public protocol facts.
 pub fn bank_catalog() -> Vec<BankDescriptor> {
-    ConnectorKind::all().into_iter().map(descriptor).collect()
+    ConnectorKind::all()
+        .into_iter()
+        .filter(|kind| *kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE)
+        .map(descriptor)
+        .collect()
 }
 
 pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
@@ -124,6 +128,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
             note: tr("Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & Postbox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet.").into(),
+        },
+        ConnectorKind::Dab => BankDescriptor {
+            kind,
+            name: "DAB BNP Paribas".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: "70120400".into(),
+            sf_symbol: "chart.pie".into(),
+            login_label: tr("Bezeichnung (nur Anzeige)").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert.").into(),
         },
         ConnectorKind::Quirion => BankDescriptor {
             kind,
@@ -1165,6 +1180,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "DAB BNP Paribas",
+        kind: Some(ConnectorKind::Dab),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "quirion",
         kind: Some(ConnectorKind::Quirion),
         interface: Interface::WebPortal,
@@ -1319,6 +1347,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::Edenred => Box::new(crate::importers::portal_import::PortalOnlyConnector),
         ConnectorKind::AirPlus => Box::new(airplus::WebOnlyConnector),
         ConnectorKind::Ibkr => Box::new(ibkr::IbkrConnector::new()),
+        ConnectorKind::Dab => Box::new(dab::WebOnlyConnector),
         ConnectorKind::Quirion => Box::new(quirion::WebOnlyConnector),
         ConnectorKind::Sharinbox => Box::new(sharinbox::WebOnlyConnector),
         ConnectorKind::AxaShareplan => Box::new(axashareplan::WebOnlyConnector),
@@ -1381,8 +1410,9 @@ mod matrix_tests {
                 "{}",
                 e.name
             );
-            assert!(
+            assert_eq!(
                 bank_catalog().iter().any(|d| d.kind == kind),
+                kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE,
                 "{}: no catalog entry",
                 e.name
             );
