@@ -114,6 +114,7 @@ fn tools_are_listed_with_object_schemas_and_only_four_write() {
             "set_tags",
             "set_splits",
             "list_rules",
+            "list_account_groups",
             "create_rule"
         ]
     );

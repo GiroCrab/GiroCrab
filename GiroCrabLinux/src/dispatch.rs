@@ -708,6 +708,7 @@ fn call(method: &str, a: &Value) -> R {
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
+        "depot_debug_enabled" => ok(girocrab_core::depot_debug::enabled()),
         // Sensitive.qml (#3760): how private a kind of data is
         "privacy_level" => ok(girocrab_core::privacy::privacy_level(arg(a, "data")?)),
         // --- Settings › Allgemein › Sprache (LanguagePreference.swift) ---
@@ -2225,9 +2226,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
 }
 
 fn split_editor_data(v: &Vault, a: &Value) -> R {
-    let (booking_cents, parts) = v
-        .split_editor_data(arg(a, "transaction_id")?)
+    let state = v
+        .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
+    let (booking_cents, parts) = (state.amount_cents, state.parts);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,
@@ -3850,6 +3852,8 @@ mod tests {
         let level = |data: &str| call_ok("privacy_level", json!({ "data": data }));
         assert_eq!(level("TagName"), json!("Personal"));
         assert_eq!(level("CategoryName"), json!("Label"));
+        assert_eq!(level("GroupName"), json!("Label"));
+        assert_eq!(level("SecurityName"), json!("Label"));
     }
 
     /// AppModel.loadOffMain: a batch answers in call order, stops at the first error and

@@ -723,7 +723,7 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
 
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
 /// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
-fn is_placeholder_ref(r: &str) -> bool {
+pub(super) fn is_placeholder_ref(r: &str) -> bool {
     r.trim().chars().all(|c| c == '0')
 }
 

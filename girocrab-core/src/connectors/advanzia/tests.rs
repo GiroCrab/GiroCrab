@@ -521,8 +521,14 @@ fn authentication_method_is_persisted_per_connection_and_survives_import() {
 }
 
 #[test]
-fn bank_picker_finds_the_supported_portal_without_claiming_all_mastercards() {
-    for query in ["Advanzia", "mein.advanzia.com"] {
+fn bank_picker_finds_every_supported_portal_without_claiming_free_accounts() {
+    for query in [
+        "Advanzia",
+        "mein.advanzia.com",
+        "Gebührenfrei",
+        "Gebuehrenfrei",
+        "mein.gebuhrenfrei.com",
+    ] {
         assert!(
             super::super::bank_directory::search(query, vec![], 10)
                 .iter()
@@ -530,7 +536,7 @@ fn bank_picker_finds_the_supported_portal_without_claiming_all_mastercards() {
         );
     }
     assert!(
-        !super::super::bank_directory::search("Gebuehrenfrei", vec![], 10)
+        !super::super::bank_directory::search("Gebührenfreies Girokonto", vec![], 10)
             .iter()
             .any(|bank| bank.connector == Some(ConnectorKind::Advanzia))
     );
@@ -1094,4 +1100,33 @@ fn advanzia_rules_do_not_mistake_a_manual_clear_and_a_deleted_posting_for_a_tran
     v.delete_bookings(vec![booking]).unwrap();
     apply_hold_rule(&v, category);
     assert_eq!(transaction_edits(&v, hold).0, Some(category));
+}
+
+#[test]
+fn the_gebuhrenfrei_portal_imports_a_card_and_stays_bound_to_it() {
+    let (v, id, _directory) = setup();
+    let before = v.advanzia_profile(id).unwrap();
+    assert_eq!(before.portal, "card");
+    v.set_advanzia_portal(id, "gebuhrenfrei".into()).unwrap();
+    let profile = v.advanzia_profile(id).unwrap();
+    assert_eq!(profile.portal, "gebuhrenfrei");
+    // The other portal's browser session is never reused.
+    assert_ne!(profile.profile_id, before.profile_id);
+    let summary = sync(
+        &v,
+        id,
+        vec![body("APPROVED", "invented", "-12.34", "TEST SHOP")],
+        r#"{"balance":-12.34,"creditLimit":5000,"openToBuy":4987.66}"#,
+    )
+    .unwrap();
+    assert_eq!(summary.transactions_imported, 1);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].kind, AccountKind::CreditCard);
+    assert_eq!(accounts[0].balance_cents, -1234);
+    assert!(v.advanzia_has_saved_card(id).unwrap());
+    for other in ["card", "tagesgeld"] {
+        assert!(v.set_advanzia_portal(id, other.into()).is_err());
+    }
+    assert_eq!(v.advanzia_profile(id).unwrap().portal, "gebuhrenfrei");
 }

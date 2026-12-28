@@ -116,15 +116,57 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(rows.map(\.isGroup), [true, true, false, false])
     }
 
-    func testInlinePickerTypeAheadMatchesCategoryNamesWithoutCaseOrDiacritics() throws {
+    func testInlinePickerSearchKeepsTheOrderAndPrefersNamesThatStartWithTheText() throws {
         let category = try XCTUnwrap(model.categories.first)
-        var food = category
-        food.name = "Lebensmittel"
-        let row = BookingCategoryPicker.Row(category: food, depth: 0, isGroup: false)
+        let names = ["Wohnen & Energie", "Miete", "Möbel", "Energie", "Ohrringe"]
+        let rows = names.enumerated().map { i, name in
+            var c = category
+            (c.id, c.name, c.path) = (Int64(i + 1), name, i == 0 ? name : "\(names[0]) › \(name)")
+            return BookingCategoryPicker.Row(category: c, depth: min(i, 1), isGroup: i == 0)
+        }
+        let none = BookingCategorySearch.uncategorized
+        let cases: [(String, [Int64], Int64?)] = [
+            ("oh", [none, 2, 3, 4, 5], 5), ("energie", [2, 3, 4, 5], 4), ("MOBEL", [3], 3), ("ohne", [none, 2, 3, 4, 5], none),
+            ("e", [none, 2, 3, 4, 5], 4), ("wohnen", [2, 3, 4, 5], 2), ("kat", [none], none), ("xyz", [], nil), (" ", [none, 1, 2, 3, 4, 5], nil),
+        ]
+        for (query, entries, best) in cases {
+            let search = BookingCategorySearch(query: query)
+            XCTAssertEqual(search.entries(rows, uncategorized: "Ohne Kategorie", hasSuggestion: false), entries, query)
+            XCTAssertEqual(search.best(rows, uncategorized: "Ohne Kategorie"), best, query)
+        }
+    }
 
-        XCTAssertEqual(BookingCategoryPicker.matchingCategoryID(for: "leb", rows: [row]), food.id)
-        XCTAssertEqual(BookingCategoryPicker.matchingCategoryID(for: "LEB", rows: [row]), food.id)
-        XCTAssertNil(BookingCategoryPicker.matchingCategoryID(for: "xyz", rows: [row]))
+    func testListPassesKeysOnOnlyWhileAnEditableTextHasTheCursor() {
+        let text = NSTextView()
+        XCTAssertTrue(BookingStreamView.isTypingText(in: text))
+        text.isEditable = false
+        XCTAssertFalse(BookingStreamView.isTypingText(in: text), "text selected in a row")
+    }
+
+    func testInlinePickerReturnTakesTheHighlightedOrBestHit() {
+        let none = BookingCategorySearch.uncategorized
+        var search = BookingCategorySearch()
+        XCTAssertNil(search.target(in: [none, 2, 3], best: nil), "Return in the untouched tree must not remove the category")
+        search.move(by: 1, in: [none, 2, 3, 4], best: nil, assigned: 3)
+        XCTAssertEqual(search.target(in: [none, 2, 3, 4, 5], best: nil), 4, "the arrows start at the assigned category")
+
+        search.query = "wohnen"
+        XCTAssertEqual(search.target(in: [2, 3, 4], best: 3), 3, "typing drops the old highlight")
+        search.move(by: 1, in: [2, 3, 4], best: 3, assigned: nil)
+        XCTAssertEqual(search.target(in: [2, 3, 4], best: 3), 4, "the arrows start at the best hit")
+        search.move(by: 1, in: [2, 3, 4], best: 3, assigned: nil)
+        XCTAssertEqual(search.target(in: [2, 3, 4], best: 3), 4, "the last hit is the end")
+        XCTAssertEqual(search.target(in: [2, 3], best: 3), 3, "highlighted category deleted meanwhile")
+        search.query = "xyz"
+        search.move(by: 1, in: [], best: nil, assigned: nil)
+        XCTAssertNil(search.target(in: [], best: nil))
+    }
+
+    func testInlinePickerEscapeClearsTheTextBeforeItCloses() {
+        var search = BookingCategorySearch(query: "strom")
+        XCTAssertFalse(search.escape())
+        XCTAssertEqual(search.query, "")
+        XCTAssertTrue(search.escape())
     }
     #endif
 
