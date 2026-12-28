@@ -211,7 +211,7 @@ To avoid two people building the same thing (it has happened, e.g. account group
 
 ### Code, der Geld bewegt / Code that moves money
 
-Für Überweisungen, Daueraufträge und Lastschriften, in neuem und ohnehin geändertem Code
+**DE** – Für Überweisungen, Daueraufträge und Lastschriften, in neuem und ohnehin geändertem Code
 ([Diskussion #4169](https://github.com/GiroCrab/GiroCrab/discussions/4169)):
 
 1. **Ein Zustand** statt mehrerer Bools, die sich widersprechen können.
@@ -223,6 +223,18 @@ Für Überweisungen, Daueraufträge und Lastschriften, in neuem und ohnehin geä
 7. **„Unklar“ übersteht Abbruch, Neustart und Geräteabgleich.** Der Auftrag wird deshalb schon vor dem Senden vermerkt.
 8. **Die Regel gehört in den Core**, nicht in jede Oberfläche einzeln.
 9. **Typ oder Signatur erzwingen die Regel.** Nur wenn das nicht geht, sichert ein Test sie ab.
+
+**EN** – For transfers, standing orders and direct debits, in new code and code you change anyway:
+
+1. **One state** instead of several booleans that can contradict each other.
+2. **One function does what belongs together**, for example clearing the form and setting the warning.
+3. **If the outcome of an order matters, it is a required parameter.**
+4. **When in doubt, warn; never resend automatically.** Submitting again on purpose stays possible.
+5. **What is sent is exactly what was shown.**
+6. **Success and rejection only on an explicit answer from the bank.** Everything else is unclear.
+7. **“Unclear” survives cancel, restart and device sync.** That is why the order is recorded before it is sent.
+8. **The rule belongs in the core**, not in each front end.
+9. **A type or signature enforces the rule.** Only where that is impossible does a test cover it.
 
 ### Pull-Request-Checkliste: Security, Performance & Qualität / PR Checklist: Security, Performance & Quality
 
