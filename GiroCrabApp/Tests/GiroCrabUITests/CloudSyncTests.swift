@@ -446,13 +446,20 @@ final class CloudSyncTests: XCTestCase {
     /// Turning the sync on looks for its folder in iCloud Drive and creates or moves it
     /// there: never in a test run, where that is the developer's own data (#4117).
     @MainActor
-    func test_enabling_sync_leaves_icloud_drive_alone() {
+    func test_enabling_sync_leaves_icloud_drive_alone() throws {
         let sync = CloudSyncManager.shared
         let wasEnabled = sync.isEnabled
-        let folder = sync.folderName
-        defer { sync.isEnabled = wasEnabled }
+        XCTAssertNil(sync.folderName, "with a known folder the sync looks for none")
+        // stands in for iCloud Drive, which a CI machine does not have
+        let drive = try tempDir()
+        sync.cloudDocsForTesting = drive
+        defer {
+            sync.isEnabled = wasEnabled
+            sync.cloudDocsForTesting = nil
+        }
         sync.isEnabled = true
-        XCTAssertEqual(sync.folderName, folder)
+        XCTAssertNil(sync.folderName)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: drive.path), [])
     }
     #endif
 
