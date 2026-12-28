@@ -54,38 +54,30 @@ extension EnvironmentValues {
 }
 
 extension Font.TextStyle {
-    /// Point size and weight of the macOS text styles (NSFont.preferredFont).
+    /// Point size and weight on the Mac: four steps of the native scale (22 / 15 / 13 / 11 pt)
+    /// in two weights, so that neighbouring texts don't differ by a single point.
     var macMetrics: (size: CGFloat, weight: Font.Weight) {
         switch self {
-        case .largeTitle: (26, .regular)
-        case .title: (22, .regular)
-        case .title2: (17, .regular)
-        case .title3: (15, .regular)
-        case .headline: (13, .bold)
-        case .subheadline: (11, .regular)
-        case .body: (13, .regular)
-        case .callout: (12, .regular)
-        case .footnote, .caption, .caption2: (10, .regular)
+        case .largeTitle, .title: (22, .semibold)
+        case .title2, .title3: (15, .semibold)
+        case .headline: (13, .semibold)
+        case .body, .callout: (13, .regular)
+        case .subheadline, .footnote, .caption, .caption2: (11, .regular)
         @unknown default: (13, .regular)
         }
     }
 
-    /// Whole points stay crisp: caption 10 → 12 → 13, body 13 → 15 → 17.
+    /// The two weights of the Mac app: anything heavier than medium is semibold.
+    static func macWeight(_ weight: Font.Weight) -> Font.Weight {
+        [.semibold, .bold, .heavy, .black].contains(weight) ? .semibold : .regular
+    }
+
+    /// Whole points stay crisp: caption 11 → 13 → 14, body 13 → 15 → 17.
     func macSize(scale: CGFloat) -> CGFloat { (macMetrics.size * scale).rounded() }
 
     #if os(macOS)
     func appKitFont(scale: CGFloat, weight: Font.Weight? = nil) -> NSFont {
-        let nativeWeight: NSFont.Weight = switch weight ?? macMetrics.weight {
-        case .ultraLight: .ultraLight
-        case .thin: .thin
-        case .light: .light
-        case .medium: .medium
-        case .semibold: .semibold
-        case .bold: .bold
-        case .heavy: .heavy
-        case .black: .black
-        default: .regular
-        }
+        let nativeWeight: NSFont.Weight = Self.macWeight(weight ?? macMetrics.weight) == .semibold ? .semibold : .regular
         return .systemFont(ofSize: macSize(scale: scale), weight: nativeWeight)
     }
     #endif
@@ -96,7 +88,7 @@ extension Font {
     static func app(_ style: TextStyle, scale: CGFloat = 1, weight: Weight? = nil,
                     design: Design? = nil, monospacedDigit: Bool = false) -> Font {
         #if os(macOS)
-        let font = Font.system(size: style.macSize(scale: scale), weight: weight ?? style.macMetrics.weight, design: design)
+        let font = Font.system(size: style.macSize(scale: scale), weight: TextStyle.macWeight(weight ?? style.macMetrics.weight), design: design)
         #else
         let font = Font.system(style, design: design, weight: weight)
         #endif

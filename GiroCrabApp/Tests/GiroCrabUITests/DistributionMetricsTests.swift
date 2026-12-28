@@ -104,11 +104,32 @@ final class DistributionMetricsTests: XCTestCase {
     }
 
     private func dividend(_ id: Int64, _ date: String, isin: String = "DE1", value: Int64, quantity: Double = 10,
-                          price: Int64 = 0, taxes: Int64 = 0, currency: String = "EUR") -> SecurityTransaction {
+                          price: Int64 = 0, taxes: Int64 = 0, currency: String = "EUR", netOnly: Bool = false) -> SecurityTransaction {
         SecurityTransaction(id: id, accountId: 1, externalId: "d\(id)", bookingDate: date, settlementDate: "", isin: isin,
                             wkn: "", name: "Aktie \(isin)", direction: .dividend, quantity: quantity, priceCents: price,
                             currency: currency, valueCents: value, feesCents: 0, taxesCents: taxes, accruedInterestCents: 0,
-                            fxRate: nil, bookingText: "", cashTransactionId: nil)
+                            fxRate: nil, bookingText: "", cashTransactionId: nil, netOnly: netOnly)
+    }
+
+    func testAnAmountKnownOnlyNetIsNotComparedWithAGrossOne() {
+        let list = [
+            dividend(1, "2024-05-07", value: 800, netOnly: true),
+            dividend(2, "2025-05-06", value: 880, netOnly: true),
+            dividend(3, "2026-05-06", value: 1_200, taxes: 200),
+        ]
+        XCTAssertEqual(DistributionPayment.month("2025-05", in: list)[0].changePercent ?? 0, 10, accuracy: 0.001)
+        XCTAssertNil(DistributionPayment.month("2026-05", in: list)[0].changePercent)
+    }
+
+    func testNetOnlyPaymentsAreFoundInTheTwelveMonthsOfTheYield() {
+        let list = [dividend(1, "2026-02-10", value: 800, netOnly: true), dividend(2, "2025-02-10", value: 900, taxes: 100)]
+        let today = DateText.date("2026-06-15")!
+        let (from, to) = DistributionRange.lastTwelveMonths(today: today)
+        XCTAssertTrue(DistributionData.hasNetOnly(list, from: from, to: to))
+        XCTAssertTrue(DistributionData.hasNetOnly(list, from: from, to: to, currency: "EUR"))
+        XCTAssertFalse(DistributionData.hasNetOnly(list, from: from, to: to, currency: "USD"), "not in the yield's currency")
+        let (first, last) = DistributionRange.bounds(year: 2025, today: today)
+        XCTAssertFalse(DistributionData.hasNetOnly(list, from: first, to: last), "the year shown has none")
     }
 
     func testPaymentsOfAMonthCompareTheAmountPerShareWithTheYearBefore() {
@@ -193,16 +214,15 @@ final class DistributionMetricsTests: XCTestCase {
 
     /// With amounts hidden the badge must not tell by its colour whether the figure rose or fell.
     @MainActor
-    func testTheRedactedGrowthBadgeLooksTheSameForARiseAndAFall() throws {
-        func pixels(_ percent: Double, _ redaction: ReportRedaction) throws -> Data {
+    func testTheRedactedGrowthBadgeHasNeitherTextNorColour() throws {
+        for percent in [10.0, -10] {
             let badge = DistributionGrowthBadge(percent: percent, toDate: false)
-                .environment(\.reportRedaction, redaction).frame(width: 260, height: 60).background(Color.white)
-            let renderer = ImageRenderer(content: badge)
-            renderer.scale = 1
-            return try XCTUnwrap(XCTUnwrap(renderer.cgImage).dataProvider?.data as Data?)
+            XCTAssertTrue(try DrawnContent(badge).contains(DistributionsView.signedPercent(percent)))
+            XCTAssertTrue(try drawsColor(badge))
+            let hidden = badge.environment(\.reportRedaction, .amounts)
+            XCTAssertTrue(try drawsColor(badge, .opaqueInk))
+            try assertMasked(hidden)
         }
-        XCTAssertEqual(try pixels(10, .amounts), try pixels(-10, .amounts))
-        XCTAssertNotEqual(try pixels(10, []), try pixels(-10, []))
     }
 
     func testOnlyTheDistributionsTileOpensTheDistributions() {

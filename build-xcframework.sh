@@ -64,7 +64,7 @@ STAMP="$ROOT/generated/.stamp"
 # Inputs of the static library and the generated bindings (Cargo.lock is
 # hashed separately: cargo may rewrite it during the build).
 FINGERPRINT_INPUTS=(girocrab-core/src girocrab-core/Cargo.toml girocrab-core/build.rs
-  uniffi-bindgen Cargo.toml build-xcframework.sh)
+  uniffi-bindgen Cargo.toml build-xcframework.sh .cargo/config.toml)
 
 # sha256 over "content-hash  path" of every input file in the working tree, so
 # uncommitted edits count too. Untracked files only if they are not ignored and

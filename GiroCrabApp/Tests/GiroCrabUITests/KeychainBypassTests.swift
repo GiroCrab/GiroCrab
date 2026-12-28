@@ -1,4 +1,3 @@
-// test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -47,6 +46,26 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertFalse(VaultKeyManager.biometricsPromptInBypass)
     }
 
+    // Release builds ignore `GIROCRAB_NO_KEYCHAIN`: `sync` would reach the real iCloud
+    // folder and remove the old `tresor.key` there, `setRequireBiometrics` would
+    // switch off the Touch ID prompt in the real keychain.
+    #if DEBUG
+    /// The automatic unlock waits for Touch ID only where `unlock()` asks for it (#3729).
+    func testUnlockAsksForBiometryUnlessTheBypassSkipsIt() {
+        XCTAssertTrue(VaultKeyManager.unlockAsksForBiometry)
+        #if os(macOS)
+        // without the bypass this preference has no effect
+        AppDefaults.store.set(false, forKey: VaultKeyManager.requireBiometricsDefaultsKey)
+        XCTAssertTrue(VaultKeyManager.unlockAsksForBiometry)
+        setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
+        XCTAssertFalse(VaultKeyManager.unlockAsksForBiometry)
+        AppDefaults.store.set(true, forKey: VaultKeyManager.requireBiometricsDefaultsKey)
+        XCTAssertTrue(VaultKeyManager.unlockAsksForBiometry)
+        #endif
+        setenv("GIROCRAB_DEMO_SEED", "1", 1)
+        XCTAssertFalse(VaultKeyManager.unlockAsksForBiometry)
+    }
+
     func testBypassNeverSyncsToICloud() async throws {
         setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
         let path = NSTemporaryDirectory() + "bypass-\(UUID().uuidString).girocrab"
@@ -64,6 +83,7 @@ final class KeychainBypassTests: XCTestCase {
         try await VaultKeyManager.shared.setRequireBiometrics(false)
         XCTAssertEqual(AppDefaults.store.object(forKey: VaultKeyManager.requireBiometricsDefaultsKey) as? Bool, false)
     }
+    #endif
 
     func testBypassUnlockReturnsThrowAwayKeyWithoutKeychain() async throws {
         // Demo seed: no Touch ID prompt, so this is testable headless.
@@ -74,12 +94,25 @@ final class KeychainBypassTests: XCTestCase {
     }
 
     #if os(macOS)
-    func testRequireBiometricsDefaultsToTrueAndFollowsPreference() {
+    func testRequireBiometricsFollowsThePreferenceOnlyInBypass() {
+        // with a stored key the choice comes from the keychain, read on unlock
         XCTAssertTrue(VaultKeyManager.shared.requireBiometrics)
         AppDefaults.store.set(false, forKey: VaultKeyManager.requireBiometricsDefaultsKey)
+        XCTAssertTrue(VaultKeyManager.shared.requireBiometrics)
+        setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
         XCTAssertFalse(VaultKeyManager.shared.requireBiometrics)
         AppDefaults.store.set(true, forKey: VaultKeyManager.requireBiometricsDefaultsKey)
         XCTAssertTrue(VaultKeyManager.shared.requireBiometrics)
+    }
+
+    func testBiometricsChoiceBelongsToTheKey() {
+        let key = Data(repeating: 7, count: 32)
+        let stored = VaultKeyManager.biometricsOffValue(for: key)
+        XCTAssertTrue(VaultKeyManager.isBiometricsOff(stored: stored, key: key))
+        XCTAssertFalse(VaultKeyManager.isBiometricsOff(stored: stored, key: Data(repeating: 8, count: 32)))
+        XCTAssertFalse(VaultKeyManager.isBiometricsOff(stored: Data([0]), key: key))
+        XCTAssertFalse(VaultKeyManager.isBiometricsOff(stored: Data(), key: key))
+        XCTAssertFalse(VaultKeyManager.isBiometricsOff(stored: nil, key: key))
     }
     #else
     func testRequireBiometricsIsAlwaysTrueOnIOS() {

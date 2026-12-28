@@ -8,6 +8,7 @@ struct CommandPaletteView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     #endif
     @State private var query = ""
     @State private var index = 0
@@ -29,6 +30,31 @@ struct CommandPaletteView: View {
         var runsAfterDismiss = false
         let action: () -> Void
     }
+
+    #if os(macOS)
+    /// „Ansicht anpassen“ and one entry per option of its directory (`ViewOption`).
+    static func customizeItems(_ model: AppModel, open: @escaping () -> Void) -> [Item] {
+        let window = String(localized: "Ansicht anpassen")
+        func item(_ title: String, _ subtitle: String, _ tab: ViewTab) -> Item {
+            Item(title: title, subtitle: subtitle, symbol: "slider.horizontal.3") {
+                model.viewTab = tab
+                open()
+            }
+        }
+        return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
+            + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
+               item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
+            + ViewOption.all.map { item($0.name, "\(window) › \($0.tab.title)", $0.tab) }
+    }
+
+    /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
+    static func uncategorizedItem(_ model: AppModel) -> Item {
+        Item(title: model.uncategorizedLabel, subtitle: String(localized: "Kategorien"), symbol: "questionmark.folder", hides: .labels) {
+            model.selectScope(.all) // the entry covers every booking, like the sidebar's row and its count
+            model.interactiveSidebarSelection = .uncategorized
+        }
+    }
+    #endif
 
     private var items: [Item] {
         var out: [Item] = []
@@ -89,11 +115,25 @@ struct CommandPaletteView: View {
         #else
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: action, symbol: "gearshape") { model.showSettings = true })
         #endif
+        #if os(macOS)
+        for mode in ViewMode.allCases where mode != model.viewMode {
+            out.append(Item(title: mode.menuTitle, subtitle: String(localized: "Ansicht") + " · ⌥⌘E", symbol: "switch.2") {
+                model.switchView(to: mode)
+            })
+        }
+        out += Self.customizeItems(model) { openWindow(id: ViewCustomizeWindow.id) }
+        #endif
         out.append(Item(title: String(localized: "Alle Konten"), subtitle: String(localized: "Konten"), symbol: "square.grid.2x2") { model.interactiveSidebarSelection = .allAccounts })
         out.append(Item(title: String(localized: "Neue Umsätze"), subtitle: String(localized: "Konten"), symbol: "tray.full") { model.interactiveSidebarSelection = .newBookings })
+        #if os(macOS)
+        out.append(Item(title: String(localized: "Vermögen"), subtitle: String(localized: "Konten"), symbol: "chart.pie") { model.interactiveSidebarSelection = .wealth })
+        #endif
         out.append(Item(title: String(localized: "Geplant"), subtitle: String(localized: "Konten"), symbol: "calendar.badge.clock") { model.interactiveSidebarSelection = .planned })
         out.append(Item(title: String(localized: "Lastschriften"), subtitle: String(localized: "Konten"), symbol: "arrow.down.left.arrow.up.right.square") { model.interactiveSidebarSelection = .directDebits })
         out.append(Item(title: String(localized: "Abos & Verträge"), subtitle: String(localized: "Konten"), symbol: "repeat.circle") { model.interactiveSidebarSelection = .subscriptions })
+        #if os(macOS)
+        out.append(Item(title: String(localized: "Belege & Postbox"), subtitle: String(localized: "Konten"), symbol: "doc.on.doc") { model.interactiveSidebarSelection = .documents })
+        #endif
         out.append(Item(title: String(localized: "Neue Kontogruppe"), subtitle: "\(action) · ⇧⌘N", symbol: "folder.badge.plus") { model.groupDialog = .create() })
         out.append(Item(title: String(localized: "Kontogruppen bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openGroupManager() })
         out.append(Item(title: String(localized: "Kategorien bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openCategoryManager() })
@@ -140,6 +180,9 @@ struct CommandPaletteView: View {
         for a in model.allAccounts {
             out.append(Item(title: a.name, subtitle: String(localized: "Konto · \(a.bankName)"), symbol: a.sfSymbol, hides: .personal) { model.interactiveSidebarSelection = .account(a.id) })
         }
+        #if os(macOS)
+        out.append(Self.uncategorizedItem(model))
+        #endif
         for c in model.categories {
             out.append(Item(title: c.name, subtitle: String(localized: "Kategorie · \(c.path)"), symbol: c.sfSymbol, hides: .labels, subtitleHides: .labels) { model.interactiveSidebarSelection = .category(c.id) })
         }

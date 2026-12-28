@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use rusqlite::params;
 
+use crate::merchants::tests::PLACE_NAMED_INSURERS;
 use crate::merchants::{FlowKind, MerchantRules};
 use crate::models::{Booking, BookingFilter};
 use crate::test_support::TempDir;
@@ -721,4 +722,28 @@ fn a_logo_domain_set_on_a_booking_of_an_own_merchant_sticks() {
         assert_eq!(m.domain_candidates, [format!("shop{id}.de")]);
         assert_eq!(m.domain_source, "override");
     }
+}
+
+#[test]
+fn a_copy_of_a_place_named_insurer_still_finds_it() {
+    // #3704: a copy matches whole words, but must find what its original finds.
+    let dir = TempDir::new("merchant-place-copy");
+    let v = open(&dir, "v.db");
+    for m in v.merchant_recognition().unwrap().builtin {
+        if PLACE_NAMED_INSURERS.iter().any(|(key, _)| *key == m.key) {
+            assert!(m.needles.iter().all(|n| !n.starts_with('=')));
+            v.save_custom_merchant(None, format!("Kopie {}", m.key), m.needles, Some(m.key))
+                .unwrap();
+        }
+    }
+    for (key, cp) in PLACE_NAMED_INSURERS {
+        let id = book(&v, cp, "", "", "2026-01-02", -100);
+        assert_eq!(
+            booking(&v, id).merchant.name,
+            format!("Kopie {key}"),
+            "{cp}"
+        );
+    }
+    let hotel = book(&v, "BEISPIELHOTEL ZURICH TOWER", "", "", "2026-01-03", -100);
+    assert_ne!(booking(&v, hotel).merchant.name, "Kopie zurich");
 }

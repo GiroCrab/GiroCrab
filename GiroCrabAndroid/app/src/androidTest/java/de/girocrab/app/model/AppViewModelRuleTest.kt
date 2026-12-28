@@ -87,7 +87,6 @@ class AppViewModelRuleTest {
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
-
         override fun checkpoint() = Unit
 
         // Bankzugänge führt der Kern; hier ist die Liste leer, damit das Öffnen keinen Fehler setzt.
@@ -146,6 +145,9 @@ class AppViewModelRuleTest {
         // #2401: die Empfängerliste kommt aus dem Kern; dieser Test handelt von Regeln.
         override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = notWired()
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // Not part of this test: the write path of #1430 has its own.
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
@@ -181,6 +183,18 @@ class AppViewModelRuleTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired()
 

@@ -236,7 +236,7 @@ fn pairs(
             legacy_pair_key(&bank_ext, &mm_ext),
         ];
         // Two bank rows have no fixed roles: which one is removed follows their
-        // splits, documents and loan links, which may change after "Kein Doppel".
+        // splits, documents and loan links, which may change after "Kein Duplikat".
         if kind == DuplicateKind::Bank {
             keys.push(pair_key(pair.account_id, &mm_ext, &bank_ext));
         }
@@ -365,6 +365,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     )?;
     // tags of both: the kept booking gets the union (a split one on every part, #2773)
     crate::tags::copy_tags(&tx, bank_id, imported_id)?;
+    crate::tags::parts_follow_booking(&tx, imported_id)?;
     // Tags nobody has touched on either side stay open to rule tags
     // (`tag_by_rules` only tags `tags_ms = 0`): their stamp follows the rules.
     let rule_tags = bank.tags_ms == 0 && mm.tags_ms == 0;
@@ -440,7 +441,7 @@ impl Vault {
         )
     }
 
-    /// "Kein Doppel": the pair is no longer offered.
+    /// "Kein Duplikat": the pair is no longer offered.
     pub fn dismiss_possible_duplicate(
         &self,
         bank_booking_id: i64,

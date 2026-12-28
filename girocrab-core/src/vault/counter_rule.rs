@@ -1,12 +1,15 @@
 //! What a counter-booking rule (`MatchKind::CounterBooking`, #3510) matches: transfers between
 //! own accounts. A booking needs its counterparty's own IBAN, or a single counter booking on
 //! another own account plus transfer wording, an own IBAN or a neutral category on either side.
+//! Several bookings of the same amount between the same two accounts are paired by date, as long as
+//! none is left over: which belongs to which does not matter then.
 //! The payment-service and card pairs of `transfer_pairs.rs` count with their own conditions.
 //!
 //! The rules before it are asked for both sides first, so the order in which bookings are read
 //! does not matter. If the other side has a non-neutral category, nothing is assigned, and an
 //! earlier assignment of the rule is given back (ADR 0003); so it is when a later booking makes
-//! the counter booking ambiguous or turns out to be the purchase it funds.
+//! the counter booking ambiguous. A top-up of a payment service is a transfer even if it funds a
+//! purchase of the same amount: the payment to the shop is the spending, and only that.
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +51,7 @@ enum Side {
 
 struct Leg {
     row: RuleRow,
+    date: String,
     side: Side,
     /// The category is this rule's own from an earlier run.
     own_earlier: bool,
@@ -65,6 +69,8 @@ struct Pairs {
     of: HashMap<i64, HashSet<i64>>,
     /// Pairs (smaller id first) that need no further evidence.
     proven: HashSet<(i64, i64)>,
+    /// Both ways, what `pair_up` paired.
+    paired: HashMap<i64, i64>,
 }
 
 impl Pairs {
@@ -111,13 +117,46 @@ impl Pairs {
             .filter(|o| legs[o].side != Side::Other)
     }
 
-    /// The counter booking when both sides have no other choice.
-    fn partner(&self, id: i64, legs: &HashMap<i64, Leg>) -> Option<i64> {
-        let single = |id| {
-            let mut it = self.eligible(id, legs);
-            it.next().filter(|_| it.next().is_none())
+    /// Pairs every debit with the earliest counter booking still free.
+    fn pair_up(&mut self, legs: &HashMap<i64, Leg>) {
+        let order = |id: &i64| (&legs[id].date, *id);
+        let mut debits: Vec<i64> = self.of.keys().copied().collect();
+        debits.retain(|id| {
+            legs.get(id)
+                .is_some_and(|l| l.side != Side::Other && l.row.amount_cents < 0)
+        });
+        debits.sort_by_key(order);
+        for debit in debits {
+            let free = |o: &i64| !self.paired.contains_key(o);
+            let credit = self.eligible(debit, legs).filter(free).min_by_key(order);
+            if let Some(credit) = credit {
+                self.paired.insert(debit, credit);
+                self.paired.insert(credit, debit);
+            }
+        }
+    }
+
+    /// The counter booking of `id`. None if it could be another one that is not equivalent: a
+    /// booking near either side is left over, may belong to a third account, or lacks evidence.
+    fn partner(
+        &self,
+        id: i64,
+        legs: &HashMap<i64, Leg>,
+        evident: impl Fn(i64, i64) -> bool,
+    ) -> Option<i64> {
+        let settled = |id: i64| {
+            let mut accounts = self.eligible(id, legs).map(|o| legs[&o].row.account_id);
+            let first = accounts.next();
+            self.paired.contains_key(&id) && accounts.all(|a| Some(a) == first)
         };
-        single(id).filter(|&o| single(o) == Some(id))
+        let clear = |id: i64| {
+            settled(id)
+                && self
+                    .eligible(id, legs)
+                    .all(|o| settled(o) && evident(id, o))
+        };
+        let other = *self.paired.get(&id)?;
+        (clear(id) && clear(other)).then_some(other)
     }
 }
 
@@ -186,25 +225,18 @@ fn counter_hits(
         return Ok((hits, released));
     }
     let own_ibans = Vault::own_ibans(conn)?;
-    let in_scope = scope_bookings(conn, rule.rule.id, scope)?;
+    let in_scope = scope_bookings(conn, rule.rule.id, scope, set.released())?;
     let ids: HashSet<i64> = in_scope.keys().copied().collect();
 
     let mut counter = Pairs::default();
-    // both legs of a purchase the bank funds: no transfer, but an earlier run may have seen one
-    let mut funding = HashSet::new();
-    for (a, b, funds_purchase) in Vault::counter_candidates(conn, &ids)? {
-        if funds_purchase {
-            funding.extend([a, b]);
-        } else {
-            counter.add(a, b, false);
-        }
+    for (a, b) in Vault::counter_candidates(conn, &ids)? {
+        counter.add(a, b, false);
     }
     let services = Pairs::with(Vault::service_candidates(conn, true)?);
     let cards = Pairs::with(Vault::card_candidates(conn, true)?);
     let mut kinds = [counter, services, cards];
 
     let mut needed: HashSet<i64> = kinds.iter().flat_map(|p| p.of.keys().copied()).collect();
-    needed.extend(&funding);
     needed.extend(
         in_scope
             .iter()
@@ -225,11 +257,11 @@ fn counter_hits(
         .map(|r| r.rule.id)
         .collect();
     let mut legs = HashMap::new();
-    for (row, split, archived) in load_rows(conn, &needed)? {
+    for (row, split, archived, date) in load_rows(conn, &needed)? {
         let own_earlier = scope.only_uncategorised && row.rule_id == Some(rule.rule.id);
         let category = match row.category_id {
             Some(c) if own_earlier || !ids.contains(&row.id) => Some(c),
-            // no rule runs on an archived account
+            // open, or just given back by a rule before; no rule runs on an archived account
             _ if archived => None,
             _ => earlier(&row),
         };
@@ -246,12 +278,14 @@ fn counter_hits(
                 && row.rule_id.is_some_and(|id| from_here.contains(&id)),
             counterparty_iban: normalize_iban(&row.counterparty_iban),
             account_iban: normalize_iban(&row.account_iban),
+            date,
             row,
         };
         legs.insert(leg.row.id, leg);
     }
     for pairs in &mut kinds {
         pairs.keep_consistent(&legs, &own_ibans);
+        pairs.pair_up(&legs);
     }
 
     for id in ids {
@@ -268,7 +302,7 @@ fn counter_hits(
             // without any candidate (its account was removed) the assignment stays
             let now = if blocked {
                 None
-            } else if has_candidates || funding.contains(&id) {
+            } else if has_candidates {
                 transfer_category(rule, leg, &kinds, &legs, &own_ibans)
             } else {
                 Some(category)
@@ -312,14 +346,21 @@ fn transfer_category(
     };
     // evidence counts for the general pairs only: the others have conditions of their own
     let [counter, services, cards] = kinds;
-    let partner = [(counter, true), (services, false), (cards, false)]
-        .into_iter()
-        .find_map(|(pairs, general)| {
-            let other = pairs.partner(id, legs)?;
-            let proven = pairs.proven.contains(&(id.min(other), id.max(other)));
-            (proven || general && (evident(leg) || evident(&legs[&other]))).then_some(&legs[&other])
-        });
-    match partner {
+    let choice = |id: i64| {
+        let mut found = [(counter, true), (services, false), (cards, false)]
+            .into_iter()
+            .filter_map(|(pairs, general)| {
+                pairs.partner(id, legs, |a, b| {
+                    pairs.proven.contains(&(a.min(b), a.max(b)))
+                        || general && (evident(&legs[&a]) || evident(&legs[&b]))
+                })
+            });
+        let first = found.next()?;
+        // two searches with different answers are as ambiguous as two answers in one
+        found.all(|other| other == first).then_some(first)
+    };
+    let partner = choice(id).filter(|&other| choice(other) == Some(id));
+    match partner.map(|other| &legs[&other]) {
         Some(Leg {
             side: Side::Neutral(category),
             derived: false,
@@ -332,16 +373,23 @@ fn transfer_category(
     }
 }
 
-/// The bookings the run may categorise and those the rule did, with their counterparty IBAN.
+/// The bookings the run may categorise, those the rule did and those `released` in this run,
+/// with their counterparty IBAN.
 fn scope_bookings(
     conn: &Connection,
     rule_id: i64,
     scope: RuleScope,
+    released: &HashSet<i64>,
 ) -> CoreResult<HashMap<i64, String>> {
     let source = if scope.only_uncategorised {
-        "(t.category_source = 'none' OR (t.category_source = 'rule' AND t.rule_id = ?1))"
+        let released: Vec<i64> = released.iter().copied().collect();
+        format!(
+            "(t.category_source = 'none' OR (t.category_source = 'rule' AND t.rule_id = ?1)
+              OR t.id IN ({}))",
+            super::sql_int_list(&released)
+        )
     } else {
-        "(t.category_source != 'manual' AND ?1 = ?1)"
+        "(t.category_source != 'manual' AND ?1 = ?1)".to_string()
     };
     let mut rows: HashMap<i64, String> = conn
         .prepare(&format!(
@@ -359,17 +407,20 @@ fn scope_bookings(
     Ok(rows)
 }
 
-/// The bookings with these ids: whether each is split, and on an archived account.
-fn load_rows(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<Vec<(RuleRow, bool, bool)>> {
+/// The bookings with these ids: whether each is split, and on an archived account; its date.
+fn load_rows(
+    conn: &Connection,
+    ids: &HashSet<i64>,
+) -> CoreResult<Vec<(RuleRow, bool, bool, String)>> {
     let rows = conn
         .prepare(&format!(
-            "SELECT {}, {}, a.archived_unix IS NOT NULL FROM transactions t JOIN accounts a ON a.id = t.account_id
+            "SELECT {}, {}, a.archived_unix IS NOT NULL, t.booking_date FROM transactions t JOIN accounts a ON a.id = t.account_id
              WHERE t.id IN (SELECT value FROM json_each(?1))",
             RuleRow::COLUMNS,
             crate::planning::entry_sql::is_split("t")
         ))?
         .query_map([serde_json::to_string(ids)?], |r| {
-            Ok((RuleRow::read(r)?, r.get(12)?, r.get(13)?))
+            Ok((RuleRow::read(r)?, r.get(12)?, r.get(13)?, r.get(14)?))
         })?
         .collect::<Result<_, _>>()?;
     Ok(rows)

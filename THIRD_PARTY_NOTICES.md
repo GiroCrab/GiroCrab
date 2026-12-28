@@ -47,7 +47,7 @@ It uses the same `tokio` as the core and `windows-sys` for named pipe access con
 | **`simpleicons-rs`** | `16.41.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
 | **`thiserror`** | `2.0.21` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
 | **`tokio`** | `1.54.2` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
-| **`windows-sys`** | `0.61.2` | `MIT OR Apache-2.0` | [https://github.com/microsoft/windows-rs](https://github.com/microsoft/windows-rs) |
+| **`windows-sys`** | `0.101.0` | `MIT OR Apache-2.0` | [https://github.com/microsoft/windows-rs](https://github.com/microsoft/windows-rs) |
 | **`tokio-tungstenite`** | `0.30.0` | `MIT` | [https://github.com/snapview/tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
 | **`uniffi`** | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
 | **`url`** | `2.5.9` | `MIT OR Apache-2.0` | [https://github.com/servo/rust-url](https://github.com/servo/rust-url) |
@@ -119,7 +119,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | **SQLCipher 4.21.0 / SQLite 3.54.1** (via `rusqlite` feature `bundled-sqlcipher-vendored-openssl`, crate `sqlcipher-src`) | BSD-style (Zetetic LLC), SQLite public domain | Encrypted vault storage |
 | **OpenSSL** (crate `openssl-src`) | Apache-2.0 | Crypto backend for SQLCipher |
 | **Simple Icons** (via `simpleicons-rs`) | CC0-1.0 (icon data); brand logos remain trademarks of their owners | Merchant/bank icons |
-| **GraphQL query texts in `girocrab-core/src/connectors/scalable.rs`** (4 of 10 identical up to whitespace, the others adapted) | Apache-2.0 | Taken from `ScalableCapital/scalable-cli` v1.3.0 ([https://github.com/ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli); LICENSE there: "Copyright 2025 OpenAI"). Used for the Scalable Capital connector; changed and extended by GiroCrab. |
+| **GraphQL query texts in `girocrab-core/src/connectors/scalable.rs`** (4 of 12 identical up to whitespace, the others adapted) | Apache-2.0 | Taken from `ScalableCapital/scalable-cli` v1.3.0, the Wealth queries from v1.4.0 ([https://github.com/ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli); LICENSE there: "Copyright 2025 OpenAI"). Used for the Scalable Capital connector; changed and extended by GiroCrab. |
 | **Wikidata** (`girocrab-core/data/securities.tsv`) | CC0-1.0 | Website domain per ISIN for depot position logos; copied into the table once, the app never contacts Wikidata |
 | **ESMA Registers** (FIRDS reference data, FITRS transparency results; `girocrab-core/data/securities.tsv`) | Reproduction authorised with the source acknowledged ([legal notice](https://registers.esma.europa.eu/publication/legalNoticePage)) | Only the selection of ISINs is taken (shares with a German venue, by trading activity), stated in the file header as selected and transformed; copied into the table once, the app never contacts ESMA |
 | **Bundesbank Bankleitzahlendatei** (`tools/gen-bic-directory`) | Public data of Deutsche Bundesbank | BLZ → BIC and bank name table |
@@ -444,8 +444,10 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `weedle2` | `5.0.0` | `MIT` | [Repo](https://github.com/mozilla/uniffi-rs) (Sharad Chand <sharad.d.chand@gmail.com>, Jan-Erik Rediger <j) |
 | `winapi-util` | `0.1.11` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/winapi-util) (Andrew Gallant <jamslam@gmail.com>) |
 | `windows-link` | `0.2.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
+| `windows-link` | `0.101.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
 | `windows-sys` | `0.52.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |
 | `windows-sys` | `0.61.2` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
+| `windows-sys` | `0.101.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
 | `windows-targets` | `0.52.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |
 | `windows_aarch64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |
 | `windows_aarch64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |

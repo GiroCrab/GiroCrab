@@ -79,7 +79,7 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            MainToolbarCommands(model: model, openWindow: openWindow)
+            MainToolbarCommands(model: model)
             ViewCommands(model: model)
         }
         #endif
@@ -95,8 +95,8 @@ public struct GiroCrabScenes: Scene {
         .windowResizability(.contentMinSize)
         .commandsRemoved()
 
-        Window("Kopfleiste anpassen", id: BookingHeaderCustomizeWindow.id) {
-            BookingHeaderCustomizeWindow()
+        Window("Ansicht anpassen", id: ViewCustomizeWindow.id) {
+            ViewCustomizeWindow()
                 .environment(model)
                 .appTextSize(textSize.effective)
                 .preferredColorScheme(appearance.colorScheme)
@@ -223,6 +223,12 @@ public struct GiroCrabRootView: View {
                         guard model.showRuleEditor else { return }
                         openWindow(id: RuleEditorWindow.id)
                     }
+                    // screenshots: `--demo-sheet customize:<tab>`
+                    .task(id: model.options.demoSheet) {
+                        guard let tab = model.options.demoCustomizeTab else { return }
+                        model.viewTab = tab
+                        openWindow(id: ViewCustomizeWindow.id)
+                    }
                     // screenshots: --demo-sheet report[:<sheet>] captures the open
                     // view or demo sheet, as "Problem melden" would; once, also
                     // after a lock/unlock brings this view back
@@ -337,6 +343,29 @@ struct LockView: View {
     /// The unlock has been waiting for a while: most likely a Touch ID or
     /// Keychain prompt the user hasn't noticed (behind the window, other screen).
     @State private var waitingLong = false
+    /// The automatic unlock waits until Touch ID / Face ID is usable again (#3729).
+    @State private var biometryLockedOut = false
+
+    private var lockoutHint: LocalizedStringKey {
+        let name = VaultKeyManager.shared.biometryName
+        #if os(iOS)
+        return "\(name) ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihren Gerätecode ein, dann ist die Funktion wieder verfügbar."
+        #else
+        return "\(name) ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihr Mac-Passwort ein, dann ist die Funktion wieder verfügbar."
+        #endif
+    }
+
+    /// Below the unlock button, which keeps working (it asks for the password meanwhile).
+    @ViewBuilder private var lockoutNote: some View {
+        if biometryLockedOut && model.vaultState == .locked {
+            Text(lockoutHint)
+                .appFont(.callout)
+                .foregroundStyle(brand ? Color.white.opacity(0.7) : Theme.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private var waitingHint: LocalizedStringKey {
         #if os(iOS)
@@ -420,6 +449,7 @@ struct LockView: View {
                         .frame(maxWidth: 460)
                 }
                 brandUnlockControl
+                lockoutNote
                 if model.lockPreview && !AppModel.vaultMayHoldRealData && model.vaultState != .unlocking {
                     Button("Zurück zur Demo") { model.endLockPreview() }
                         .buttonStyle(.borderless)
@@ -444,7 +474,12 @@ struct LockView: View {
             KeyPasteSheet().environment(model)
         }
         .task {
-            if model.vaultState == .locked && error == nil && !model.demoDismissedLock { model.unlock() }
+            guard model.vaultState == .locked && error == nil && !model.demoDismissedLock else { return }
+            await AutoUnlock.system.run(
+                stillLocked: { model.vaultState == .locked && !model.demoDismissedLock },
+                onWaiting: { biometryLockedOut = $0 },
+                unlock: { model.unlock() }
+            )
         }
         .task(id: model.vaultState == .unlocking) {
             waitingLong = false
@@ -476,6 +511,7 @@ struct LockView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(model.vaultState == .unlocking)
+            lockoutNote
             if model.vaultState == .unlocking {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -514,6 +550,8 @@ struct LockView: View {
 
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
+    @State private var cancelNoticeShown = false
+    @Environment(\.reportRedaction) private var redaction
     @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
@@ -558,7 +596,7 @@ struct MainSplitView: View {
             .toolbar(removing: .sidebarToggle)
             #endif
             // wider with larger text (#343): balances must not be cut off
-            .macColumnWidth(min: sidebarMinimumWidth, ideal: 260 * textScale, max: 480 * textScale)
+            .macColumnWidth(min: sidebarMinimumWidth, ideal: 280 * textScale, max: 480 * textScale)
     }
 
     private var bookingColumn: some View {
@@ -749,7 +787,7 @@ struct MainSplitView: View {
             set: { showsAccounts = $0 }
         )) { accountsSheet }
         .capturableSheet(isPresented: Binding(
-            get: { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection },
+            get: { bookingSheetShown },
             // Only a dismissal by the user ends it: when the window gets wide
             // enough the sheet gives way to the column and returns with the
             // same booking once the window is narrow again.
@@ -770,6 +808,7 @@ struct MainSplitView: View {
             // The presentation can retain the dark launch appearance while
             // the booking list has already switched to its effective scheme.
             .preferredColorScheme(colorScheme)
+            .modifier(SplitCategoryQuestion())
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -822,6 +861,7 @@ struct MainSplitView: View {
         model.interactiveSidebarSelection = previous.flatMap {
             model.exists(ViewLocation(item: $0)) ? $0 : nil
         } ?? area.initialDestination
+        model.pickDistributionsAgain()
     }
 
     @ViewBuilder
@@ -858,6 +898,7 @@ struct MainSplitView: View {
             // In a tab, the detail pane shares the content, leaving the full top bar for navigation.
             if !usesSplitSidebar { mobileInspectorColumn }
         }
+        .environment(\.toolbarActionSlots, toolbarActionSlots)
         .toolbar {
             if !usesSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -881,6 +922,13 @@ struct MainSplitView: View {
                 ToolbarItem(placement: .primaryAction) { inspectorToggle }
             }
         }
+    }
+
+    /// On an upright iPad the tabs share the bar with the buttons. Below 1000 pt not all of them fit beside the tabs,
+    /// and the system would move „Mehr“ into a second ⋯ menu.
+    private var toolbarActionSlots: Int {
+        guard isPad, !usesSplitSidebar, span.full < 1000 else { return 2 }
+        return inspectorFits || span.full < 800 ? 0 : 1
     }
 
     /// Konten, Kategorien, Zahlungsansichten and Belege: the sidebar as a sheet over every tab.
@@ -964,6 +1012,9 @@ struct MainSplitView: View {
             Label(showInspector ? "Informationen ausblenden" : "Informationen einblenden", systemImage: "sidebar.trailing")
         }
     }
+
+    /// The detail is open as a sheet (iPhone, narrow iPad window).
+    private var bookingSheetShown: Bool { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection }
 
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
@@ -1053,9 +1104,6 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(macOS)
-        .capturableSheet(isPresented: Bindable(ToolbarLayoutStore.shared).isCustomizing) {
-            ToolbarCustomizeSheet()
-        }
         // the draft is stored once the sheet is really gone, not when another
         // sheet opens on top of it
         .capturableSheet(isPresented: $model.showTagManager, onDismiss: { model.applyTagDraft() }) {
@@ -1128,10 +1176,11 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet {
+            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
+                && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
+                    Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -1218,29 +1267,27 @@ struct MainSplitView: View {
                 Text(String(format: String(localized: "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@"), u.endToEndId, u.reason))
             }
         }
-        // a split booking gets no category of its own (#1662)
-        // `presenting`: the alert clears the binding before the button runs, the request comes along
-        .alert("Aufteilung entfernen?", isPresented: Binding(get: { model.splitCategoryRequest != nil }, set: { if !$0 { model.splitCategoryRequest = nil } }),
-               presenting: model.splitCategoryRequest) { request in
-            Button("Aufteilung entfernen", role: .destructive) { model.confirmSplitCategory(request) }
-            Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
-        } message: { r in
-            let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
-            if r.hasPartLoanLinks {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt."), r.splitCount, r.bookings.count, name))
-            } else {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
-            }
+        #if os(iOS)
+        .modifier(SplitCategoryQuestion(active: !bookingSheetShown))
+        #else
+        .modifier(SplitCategoryQuestion())
+        #endif
+        // iOS drops an alert asked for while another one closes or right after unlocking: asked for a little later.
+        // Only its buttons clear the notice, so one that still goes missing is told by the next approval (`startOrder`).
+        .task(id: model.transferCancelNotice?.id) {
+            cancelNoticeShown = false
+            guard model.transferCancelNotice != nil else { return }
+            // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
+            cancelNoticeShown = !Task.isCancelled
         }
-        .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
-            Button("Status erneut prüfen") { model.recheckTransferCancel() }
+        .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {
+            if model.transferCancelNotice?.session != nil {
+                Button("Status erneut prüfen") { model.recheckTransferCancel() }
+            }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
         } message: {
-            Text(model.transferCancelNotice?.message ?? "")
+            Text(model.transferCancelNotice.map { $0.text(reference: $0.reference.map { redaction.masking($0) }) } ?? "")
         }
         // while the sync window is open, its own copy of the alert shows instead
         .modifier(ModelErrorAlert(enabled: model.syncRun == nil))
@@ -1407,6 +1454,9 @@ struct ToolbarSearchField: View {
     let showsLiteralSearch: Bool
     let searchLiterally: () -> Void
     @FocusState private var focused: Bool
+    /// `ViewThatFits` keeps a field that does not fit alive without showing it: it must not
+    /// claim ⌘F, or the search over the list never opens.
+    @State private var onScreen = false
     @Environment(\.textScale) private var textScale
 
     var body: some View {
@@ -1414,6 +1464,7 @@ struct ToolbarSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.tertiary)
                 .accessibilityHidden(true)
+                .allowsHitTesting(false) // clicks go to the backdrop
             TextField("Suchen (Händler, Tag, IBAN) …", text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
@@ -1445,9 +1496,14 @@ struct ToolbarSearchField: View {
         .appFont(.callout)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .frame(width: 208 * textScale)
+        // narrower where the toolbar is full; the toolbar shows a button below the minimum
+        .frame(minWidth: 130 * textScale, idealWidth: 208 * textScale, maxWidth: 208 * textScale)
+        .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
+            guard onScreen else { return }
             ToolbarSearch.fieldHandled = true
             focused = true
         }
@@ -1455,13 +1511,16 @@ struct ToolbarSearchField: View {
 }
 
 /// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
-/// shows the same field as an overlay at the top of the list and focuses it.
+/// shows the same field as an overlay at the top of the list and focuses it. It also shows while a search is active
+/// and the whole toolbar is hidden.
 struct ToolbarSearchFallback: ViewModifier {
     @Binding var text: String
     let showsLiteralSearch: Bool
     let searchLiterally: () -> Void
     @State private var shown = false
     @State private var host = SearchHostView()
+
+    private var toolbarShown: Bool { ToolbarLayoutStore.shared.layout.toolbarShown }
 
     func body(content: Content) -> some View {
         content
@@ -1485,6 +1544,9 @@ struct ToolbarSearchFallback: ViewModifier {
                     .padding(8)
                 }
             }
+            // nothing filters unseen, also while the whole toolbar is hidden
+            .onChange(of: !toolbarShown && !text.isEmpty, initial: true) { _, unseen in if unseen { shown = true } }
+            .onChange(of: toolbarShown) { _, visible in if visible { shown = false } }
             .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { request in
                 guard ToolbarSearch.isRequest(request, from: host.view?.window) else { return }
                 shown = true
@@ -1511,6 +1573,29 @@ private struct SearchHostReader: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Behind the content of `ToolbarSearchField`: a click beside its text line focuses the field and does not drag the
+/// window, as in a system search field. Marks the area whose double-clicks `ToolbarAccessoryController` keeps.
+struct SearchFieldBackdrop: NSViewRepresentable {
+    let focus: () -> Void
+
+    final class Backdrop: NSView {
+        var focus: () -> Void = {}
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { focus() }
+    }
+
+    func makeNSView(context: Context) -> Backdrop { Backdrop() }
+    func updateNSView(_ view: Backdrop, context: Context) { view.focus = focus }
+
+    /// Whether `event` is over the visible part of a search field somewhere below `root`.
+    @MainActor
+    static func contains(_ event: NSEvent, in root: NSView) -> Bool {
+        if root is NSClipView, !root.bounds.contains(root.convert(event.locationInWindow, from: nil)) { return false }
+        if root is Backdrop { return root.bounds.contains(root.convert(event.locationInWindow, from: nil)) }
+        return root.subviews.contains { contains(event, in: $0) }
+    }
 }
 
 /// The search field's surface when hosted in the toolbar row or the fallback overlay.

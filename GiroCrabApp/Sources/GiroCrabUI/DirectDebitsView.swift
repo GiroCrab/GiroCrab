@@ -68,8 +68,14 @@ struct DirectDebitsView: View {
                                                         saved: model.creditorID)
             creditorLoaded = true
         }
+        // a sync can bring another ID: an untouched field follows, a typed text stays
+        .onChange(of: model.creditorID) { old, new in
+            creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: old, saved: new)
+        }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) { CollectionSheet() }
+        .capturableSheet(isPresented: $model.showCollectionSheet) {
+            CollectionSheet().interactiveDismissDisabled(model.transferBusy)
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
             if case .success(let url) = result { model.importMandateFile(url) }
         }
@@ -118,7 +124,7 @@ struct DirectDebitsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ViewLayout.controlInset)
     }
 
     private var emptyMandates: some View {
@@ -263,7 +269,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty)
+            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
@@ -280,7 +286,7 @@ struct DirectDebitsView: View {
                             .id(m.id)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, ViewLayout.listInset)
                 .padding(.bottom, 18)
             }
             .focusable()
@@ -309,7 +315,7 @@ struct DirectDebitsView: View {
                 Text("Mandate").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
                 Spacer()
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ViewLayout.listHeadingPadding)
             .padding(.vertical, 10)
             Rectangle().fill(Theme.border).frame(height: 1)
         }
@@ -328,6 +334,19 @@ extension MandateScheme {
 }
 
 extension Mandate {
+    /// Due date of a collection already submitted that is due today or later, else nil. Collecting again
+    /// before it has passed would most likely charge the debtor twice.
+    func pendingDueDate(today: String = DateText.iso(Date())) -> String? {
+        lastCollected.flatMap { $0 >= today ? $0 : nil }
+    }
+
+    /// Why "Einzug vorbereiten" does not tick this mandate by itself, else nil: the bank has a collection that
+    /// is not due yet, or may have one (`unclearDue`; the core drops it once settled or past).
+    var openCollectionHint: String? {
+        if let due = unclearDue, due >= DateText.iso(Date()) { return String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(due)))") }
+        return pendingDueDate().map { String(localized: "bereits eingereicht, fällig am \(DateText.medium($0))") }
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {
@@ -368,7 +387,7 @@ private struct MandateRow: View {
                     row.icon("doc.text")
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(m.debtorName).appFont(.body, weight: .medium).lineLimit(1).sensitive()
+                    Text(m.debtorName).appFont(.body, weight: ViewLayout.rowTitleWeight).lineLimit(1).sensitive()
                     Text("\(m.reference) · \(m.scheme.title) · \(m.typeText)")
                         .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(1).sensitive()
                         .help(m.typeHelp)
@@ -384,14 +403,14 @@ private struct MandateRow: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     if m.defaultAmountCents > 0 {
                         Text(Money.format(m.defaultAmountCents))
-                            .appFont(.body, weight: .medium, monospacedDigit: true).fixedSize().sensitive(.amounts)
+                            .appFont(.body, weight: ViewLayout.rowTitleWeight, monospacedDigit: true).fixedSize().sensitive(.amounts)
                     }
                     Text(m.lastCollected.map { String(localized: "zuletzt \(DateText.medium($0))") } ?? String(localized: "noch nie eingezogen"))
                         .appFont(.caption).foregroundStyle(RowText.secondary)
                 }
             }
             .frame(minHeight: 44, alignment: .top)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ViewLayout.listRowPadding)
             .padding(.vertical, 5)
             .modifier(row)
             .contentShape(Rectangle())

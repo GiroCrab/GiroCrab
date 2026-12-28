@@ -11,6 +11,11 @@ struct StandingOrderSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
     @State private var reviewing = false
+    /// Recipient and purpose as typed, with their line breaks; the draft stays one line.
+    @State private var typedName = ""
+    @State private var typedPurpose = ""
+    /// Return then adds a line instead of pressing the default button.
+    @FocusState private var purposeFocused: Bool
     /// The recipient list under the name field and the own account chosen for an Umbuchung (#1475),
     /// both shared with the transfer form (`RecipientEntry.swift`).
     @State private var suggestions = RecipientSuggestions()
@@ -150,6 +155,7 @@ struct StandingOrderSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             buttons.padding(14)
         }
@@ -204,7 +210,8 @@ struct StandingOrderSheet: View {
                 } else {
                     // LabeledContent keeps the field names on iOS, where a TextField in a Form shows only its prompt
                     LabeledContent("Empfänger") {
-                        RecipientNameField(name: $model.standingDraft.name, suggestions: suggestions, pick: pick)
+                        RecipientNameField(name: $model.standingDraft.name, typed: $typedName,
+                                           suggestions: suggestions, pick: pick)
                     }
                     LabeledContent("IBAN") {
                         HStack(spacing: 8) {
@@ -247,9 +254,9 @@ struct StandingOrderSheet: View {
                     }
                 }
                 LabeledContent("Verwendungszweck") {
-                    TextField("Verwendungszweck", text: $model.standingDraft.purpose, prompt: Text("optional"), axis: .vertical)
-                        .transferField()
-                        .lineLimit(1...3)
+                    LinesEditor(label: "Verwendungszweck", prompt: "optional", lines: 4,
+                                text: $model.standingDraft.purpose, typed: $typedPurpose, maxLines: 4, maxLength: 140)
+                        .focused($purposeFocused)
                         .sensitive()
                 }
             }
@@ -285,9 +292,6 @@ struct StandingOrderSheet: View {
         .formStyle(.grouped)
         // The list floats over the form below the name field, so a row cannot clip it.
         .recipientSuggestionList(suggestions, pick: pick)
-        .onChange(of: draft.purpose) { _, new in
-            if new.count > 140 { model.standingDraft.purpose = String(new.prefix(140)) }
-        }
         .onChange(of: draft.accountID) {
             model.refreshStandingLimits()
             // the sending account is no target: keep a valid one, or fall back to a transfer
@@ -333,6 +337,7 @@ struct StandingOrderSheet: View {
             .card()
             if !pinStored {
                 SecureField("Banking-PIN", text: Bindable(model).standingDraft.pin, prompt: Text("wird nicht gespeichert"))
+                    .disabled(model.transferBusy)
                     .frame(maxWidth: 360 * textScale)
             }
             if !isDelete {
@@ -366,7 +371,7 @@ struct StandingOrderSheet: View {
 
     @ViewBuilder private var backButton: some View {
         if (reviewing || isDelete) && !isDelete {
-            Button("Zurück") { reviewing = false; model.transferError = nil }
+            Button("Zurück") { model.cancelOrderStart(); reviewing = false; model.transferError = nil }
         }
     }
 
@@ -375,10 +380,10 @@ struct StandingOrderSheet: View {
             if isDelete {
                 // HIG: a destructive action is never the default button (Return does nothing here)
                 Button("Dauerauftrag löschen", role: .destructive) { model.startStandingOrder() }
-                    .buttonStyle(.borderedProminent).tint(.red)
+                    .buttonStyle(.borderedProminent).tint(.red).disabled(model.transferBusy)
             } else {
                 Button("Jetzt mit TAN freigeben") { model.startStandingOrder() }
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(model.transferBusy)
             }
         } else {
             Button("Weiter") {
@@ -387,7 +392,8 @@ struct StandingOrderSheet: View {
                 model.standingDraft.iban = TransferSheetView.groupedIBAN(draft.iban)  // grouped even if the field never lost the focus
                 reviewing = true
             }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!draft.isValid)
+                .keyboardShortcut(purposeFocused || suggestions.focused ? nil : .defaultAction)
+                .buttonStyle(.borderedProminent).disabled(!draft.isValid)
         }
     }
 

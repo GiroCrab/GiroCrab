@@ -239,7 +239,6 @@ class AppViewModelSyncRetryTest {
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun = run
 
-
         override fun checkpoint() = Unit
         override fun close() = Unit
 
@@ -254,6 +253,10 @@ class AppViewModelSyncRetryTest {
 
         // #2401: kein Empfänger in diesem Test - ein Wurf landete als Fehlermeldung im Zustand.
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
+
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+            notWired("setMerchantDomain")
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
 
         // #1430: this file is about the handle's lifetime, not about writing; the write calls are
         // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
@@ -295,6 +298,18 @@ class AppViewModelSyncRetryTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired("listCategoriesFilteredAmount")
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired("uncategorizedFilteredAmount")
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired("setCategoryBudget")
 

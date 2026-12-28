@@ -1,17 +1,17 @@
 #if os(macOS)
 import SwiftUI
 
-/// Ansicht › Symbolleiste anpassen …, see docs/SYMBOLLEISTE_UI.md.
-struct ToolbarCustomizeSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.textScale) private var textScale
+/// „Ansicht anpassen“ › Symbolleiste, see docs/SYMBOLLEISTE_UI.md.
+struct ToolbarCustomizeTab: View {
     @Bindable private var store = ToolbarLayoutStore.shared
+    /// The header shows „Eingänge / Ausgänge“, so the toolbar leaves it out.
+    private var directionInHeader: Bool { BookingHeaderLayoutStore.shared.layout.isShown(.direction) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Symbolleiste anpassen")
-                .appFont(.headline)
-                .padding(16)
+            Toggle("Symbolleiste anzeigen", isOn: $store.layout.toolbarShown)
+                .padding([.horizontal, .top], 16)
+                .padding(.bottom, 8)
             List {
                 ForEach($store.layout.entries) { $entry in
                     HStack {
@@ -19,6 +19,10 @@ struct ToolbarCustomizeSheet: View {
                             Toggle(isOn: $entry.shown) {
                                 ToolbarItemLabel(item: item)
                                     .foregroundStyle(entry.shown ? Theme.text : Theme.secondary)
+                            }
+                            .disabled(item == .direction && directionInHeader)
+                            if item == .direction && directionInHeader {
+                                Text("In der Kopfleiste").appFont(.caption).foregroundStyle(Theme.secondary)
                             }
                         } else if let space = entry.space {
                             Label {
@@ -45,9 +49,7 @@ struct ToolbarCustomizeSheet: View {
                 }
                 .onMove { from, to in store.layout.entries.move(fromOffsets: from, toOffset: to) }
             }
-            .appFont(.body)
             .listStyle(.inset)
-            .toggleStyle(.checkbox)
             HStack {
                 Menu {
                     Button("Fester Zwischenraum") { add(.fixed) }
@@ -59,17 +61,7 @@ struct ToolbarCustomizeSheet: View {
                 Spacer()
             }
             .padding(16)
-            Divider()
-            HStack {
-                Button("Standard wiederherstellen") { store.arrange(.standard) }
-                    .disabled(store.layout.hasStandardArrangement)
-                Spacer()
-                Button("Fertig") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(16)
         }
-        .frame(width: 440 * textScale, height: min(680, 555 * textScale))
     }
 
     private func add(_ space: ToolbarLayout.Space) {
@@ -101,7 +93,8 @@ private struct ToolbarItemLabel: View {
         switch item {
         case .navigation: ToolbarRowLabel(title: "Navigation", systemImage: "arrow.left.and.right")
         case .header: ToolbarRowLabel(title: "Diagramm", systemImage: "chart.xyaxis.line")
-        case .scope: ToolbarRowLabel(title: "Ansichtsfilter", systemImage: "line.3.horizontal.decrease")
+        case .scope: ToolbarRowLabel(title: "Ansichtsfilter (Buchungen)", systemImage: "line.3.horizontal.decrease")
+        case .viewTabs: ToolbarRowLabel(title: "Umschalter in Depot, Vermögen, Belege", systemImage: "rectangle.split.3x1")
         case .direction: ToolbarRowLabel(title: "Buchungsart-Filter", systemImage: "arrow.up.arrow.down")
         case .search: ToolbarRowLabel(title: "Suche", systemImage: "magnifyingglass")
         case .transfer: ToolbarRowLabel(title: "Überweisen", systemImage: "paperplane")
@@ -134,20 +127,19 @@ private struct ToolbarRowLabel: View {
 /// customization SwiftUI gets wrong (#2049).
 struct MainToolbarCommands: Commands {
     let model: AppModel
-    let openWindow: OpenWindowAction
 
     var body: some Commands {
         CommandGroup(replacing: .toolbar) {
             let store = ToolbarLayoutStore.shared
+            ViewModeMenuItems(model: model)
+                .disabled(!model.isUnlocked)
+            CustomizeViewButton(model: model)
+            Divider()
             // Stored independently of the order of the toolbar entries.
             Button(store.layout.toolbarShown ? "Symbolleiste ausblenden" : "Symbolleiste einblenden") {
                 store.layout.toolbarShown.toggle()
             }
             .keyboardShortcut("t", modifiers: [.command, .option])
-            Button("Symbolleiste anpassen …") { store.isCustomizing = true }
-                .disabled(!model.isUnlocked)
-            Button("Kopfleiste anpassen …") { openWindow(id: BookingHeaderCustomizeWindow.id) }
-                .disabled(!model.isUnlocked)
         }
     }
 }

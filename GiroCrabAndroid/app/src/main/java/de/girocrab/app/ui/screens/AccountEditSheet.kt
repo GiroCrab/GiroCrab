@@ -71,6 +71,13 @@ internal fun formatAccountEditError(message: String, privacyMode: Boolean): Stri
     if (privacyMode) "Aktion nicht möglich. Details sind im Privatsphäre-Modus ausgeblendet."
     else message
 
+/** Im Privatsphäre-Modus stehen nur Punkte da: kein Lesen, kein Kopieren, kein Editieren. */
+internal fun accountEditDisplay(raw: String, privacyMode: Boolean): String =
+    if (privacyMode) "••••••" else raw
+
+internal fun accountEditReadOnly(privacyMode: Boolean, editable: Boolean = true): Boolean =
+    privacyMode || !editable
+
 private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
 
 /**
@@ -167,32 +174,36 @@ fun AccountEditSheet(
             // Der echte Entwurf bleibt im State, damit ein unveränderter Speichern nichts schreibt.
             val hiddenHint: @Composable () -> Unit = { Text("Zum Bearbeiten den Datenschutzmodus ausschalten.") }
             OutlinedTextField(
-                value = if (privacyMode) "••••••" else name,
+                value = accountEditDisplay(name, privacyMode),
                 onValueChange = { if (!privacyMode) { name = it; markEdited(AccountEditField.Name) } },
                 label = { Text("Name") },
                 singleLine = true,
-                readOnly = privacyMode,
+                readOnly = accountEditReadOnly(privacyMode),
                 supportingText = if (privacyMode) hiddenHint else null,
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = if (privacyMode) "••••••" else owner,
+                value = accountEditDisplay(owner, privacyMode),
                 onValueChange = { if (!privacyMode) { owner = it; markEdited(AccountEditField.Owner) } },
                 label = { Text("Kontoinhaber") },
                 singleLine = true,
-                readOnly = privacyMode,
+                readOnly = accountEditReadOnly(privacyMode),
                 supportingText = if (privacyMode) hiddenHint else null,
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = iban,
-                onValueChange = { iban = it; markEdited(AccountEditField.Iban) },
+                value = accountEditDisplay(iban, privacyMode),
+                onValueChange = { if (!privacyMode) { iban = it; markEdited(AccountEditField.Iban) } },
                 label = { Text("IBAN") },
                 singleLine = true,
-                readOnly = !account.ibanEditable,
-                supportingText = if (!account.ibanEditable) { { Text("Die IBAN kommt von der Bank.") } } else null,
+                readOnly = accountEditReadOnly(privacyMode, account.ibanEditable),
+                supportingText = when {
+                    privacyMode -> hiddenHint
+                    !account.ibanEditable -> { { Text("Die IBAN kommt von der Bank.") } }
+                    else -> null
+                },
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -204,16 +215,21 @@ fun AccountEditSheet(
                 )
             }
             OutlinedTextField(
-                value = note,
-                onValueChange = { note = it; markEdited(AccountEditField.Note) },
+                value = accountEditDisplay(note, privacyMode),
+                onValueChange = { if (!privacyMode) { note = it; markEdited(AccountEditField.Note) } },
                 label = { Text("Notiz") },
-                supportingText = { Text("Erscheint unter dem Kontonamen.") },
+                supportingText = when {
+                    privacyMode -> hiddenHint
+                    else -> { { Text("Erscheint unter dem Kontonamen.") } }
+                },
                 maxLines = 3,
+                readOnly = accountEditReadOnly(privacyMode),
+                visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (showOpening) {
                 OutlinedTextField(
-                    value = if (privacyMode) "••••••" else opening,
+                    value = accountEditDisplay(opening, privacyMode),
                     onValueChange = { if (!privacyMode) { opening = it; markEdited(AccountEditField.OpeningBalance) } },
                     label = { Text("Startsaldo") },
                     supportingText = {
@@ -224,7 +240,7 @@ fun AccountEditSheet(
                     },
                     isError = !privacyMode && opening.isNotBlank() && openingCents == null,
                     singleLine = true,
-                    readOnly = privacyMode,
+                    readOnly = accountEditReadOnly(privacyMode),
                     visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -232,7 +248,7 @@ fun AccountEditSheet(
             if (canCorrect) {
                 Text("Saldo korrigieren", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
-                    value = if (privacyMode) "••••••" else correctionTarget,
+                    value = accountEditDisplay(correctionTarget, privacyMode),
                     onValueChange = { if (!privacyMode) correctionTarget = it },
                     label = { Text("Neuer Saldo") },
                     supportingText = {

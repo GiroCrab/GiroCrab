@@ -92,6 +92,9 @@ class AppViewModelMerchantHistoryTest {
             customDates: List<String>,
         ) = notWired()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = notWired()
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired()
@@ -132,6 +135,18 @@ class AppViewModelMerchantHistoryTest {
             tagIds: List<Long>,
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
 
         override fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory {
             historyCalls += merchantKey to accountId

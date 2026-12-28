@@ -38,8 +38,14 @@ sheet	transfer	TransferSheetView.swift	--demo-sheet transfer	macos,ios,ipados	-	
 sheet	new-category	NewCategoryDialog.swift	--demo-sheet category	macos,ios,ipados	-	2	Neue Unterkategorie	window
 sheet	category-manager	CategoryManager.swift	--demo-settings categories	macos,ios,ipados	-	2	Kategorien bearbeiten	window
 sheet	add-bank	AddBankAssistant.swift	--demo-sheet add-bank	macos,ios,ipados	-	2	Bank hinzufügen	window
+sheet	rule-editor	RuleEditorView.swift	--demo-sheet rule-edit --screenshot-window rules --window-width 920 --window-height 660	macos	-	2	Regeln	window
+sheet	bug-report	BugReportUI.swift	--demo-sheet report --screenshot-window report --window-width 760 --window-height 860	macos	-	2	Problem melden	window
 helper	command-palette	CommandPalette.swift	--demo-sheet palette	macos,ios,ipados	-	3	Befehlspalette	window
 helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos,ipados	-	3	Symbol & Farbe wählen	window
 helper	price-history	PriceHistorySheet.swift	--select welt-depot --demo-sheet position-history	macos,ios,ipados	-	3	Kursverlauf einer Position	window
+helper	price-import	PriceImportSheet.swift	--select einzeltitel --demo-sheet price-import	macos,ios,ipados	-	3	Kurse importieren	window
+helper	stored-prices	StoredPricesSheet.swift	--select welt-depot --demo-sheet stored-prices	macos,ios,ipados	-	3	Gespeicherte Kurse	window
+helper	loaded-stored-prices	StoredPricesSheet.swift	--select Krypto-Depot --demo-sheet stored-prices	macos,ios,ipados	-	3	Gespeicherte Kurse einer Kryptowährung	window
+helper	loaded-prices	PriceHistorySheet.swift	--select Krypto-Depot --demo-sheet loaded-prices	macos,ios,ipados	-	3	Kursverlauf einer Kryptowährung, Kurse nachgeladen	window
 state	pending-booking	BookingListView.swift	--view alle --pick pending	macos,ios,ipados	-	2	Vorgemerkte Buchung	window
 state	split-booking	BookingListView.swift	--view alle --pick split	macos,ios,ipados	-	2	Aufgeteilte Buchung	window

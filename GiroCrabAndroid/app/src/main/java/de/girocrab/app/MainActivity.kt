@@ -10,9 +10,12 @@ import androidx.compose.foundation.background
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
+import java.util.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
@@ -44,6 +47,7 @@ import de.girocrab.app.ui.screens.FileImportSheet
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
+import de.girocrab.app.ui.screens.OfflineAccountSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
@@ -99,6 +103,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,7 +118,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.girocrab.app.model.Account
+import de.girocrab.app.model.AnnouncementCenter
 import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.LanguageChoice
+import de.girocrab.app.model.OfflineAccountDraftScope
+import de.girocrab.app.model.OfflineAccountVaultIdentity
+import de.girocrab.app.ui.screens.OfflineAccountKindOption
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.manualBookingSessionKey
@@ -130,6 +140,8 @@ import de.girocrab.app.security.VaultKeyStore
 import de.girocrab.app.security.VaultImporter
 import de.girocrab.app.security.VaultUnlocker
 import de.girocrab.app.ui.screens.BiometricLockScreen
+import de.girocrab.app.ui.screens.AnnouncementsBanner
+import de.girocrab.app.ui.screens.MergeVaultDialogs
 import de.girocrab.app.ui.screens.DemoBanner
 import de.girocrab.app.ui.screens.EmptyVaultCard
 import de.girocrab.app.ui.theme.GiroCrabTheme
@@ -152,8 +164,33 @@ class MainActivity : FragmentActivity() {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                AppViewModel(hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir)) as T
+                AppViewModel(
+                    hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
+                    initialLanguage = storedLanguage(applicationContext),
+                    announcementCenter = AnnouncementCenter(applicationContext),
+                    vaultInstanceId = { OfflineAccountVaultIdentity.current(applicationContext) },
+                ) as T
         }
+    }
+
+    /**
+     * Die Sprachwahl liegt in den App-Einstellungen (wie iOS `AppleLanguages` im eigenen
+     * Defaults-Bereich) und wird beim Aufbau der Activity auf die Ressourcen angewandt.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val choice = storedLanguage(newBase)
+        if (choice == LanguageChoice.SYSTEM) {
+            // API 33+: switching back to System recreates the activity without resetting the
+            // process-wide default set by an earlier explicit choice; clear it here.
+            Locale.setDefault(newBase.resources.configuration.locales[0])
+            super.attachBaseContext(newBase)
+            return
+        }
+        val locale = Locale.forLanguageTag(choice)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -188,6 +225,9 @@ class MainActivity : FragmentActivity() {
                                 ),
                             )
                         }
+                    },
+                    onMergeVault = {
+                        if (vm.prepareMerge()) launchMergePicker { mergeLauncher.launch(arrayOf("*/*")) }
                     },
                     onExportVault = { vault ->
                         vm.prepareVaultExport(vault)?.let { name ->
@@ -239,6 +279,10 @@ class MainActivity : FragmentActivity() {
         vm.stageFileImport(uri, applicationContext)
     }
 
+    private val mergeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageMergeDocument(uri, applicationContext)
+    }
+
     private val collectionExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
         // The file lives in the ViewModel: a recreated activity still resolves what was exported.
         vm.finishCollectionExport(uri, applicationContext, vm.takePendingCollectionExport())
@@ -277,9 +321,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun launchMergePicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.mergePickerUnavailable()
+        }
+    }
+
     private fun applyLanguage(code: String) {
+        val choice = LanguageChoice.normalize(code)
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LANGUAGE_KEY, choice).apply()
         if (Build.VERSION.SDK_INT >= 33) {
-            getSystemService(LocaleManager::class.java)?.applicationLocales = LocaleList.forLanguageTags(code)
+            val locales = if (choice == LanguageChoice.SYSTEM) LocaleList.getEmptyLocaleList()
+            else LocaleList.forLanguageTags(choice)
+            getSystemService(LocaleManager::class.java)?.applicationLocales = locales
+        } else {
+            // attachBaseContext applies the stored choice on the next instance.
+            if (choice != LanguageChoice.SYSTEM) {
+                Locale.setDefault(Locale.forLanguageTag(choice))
+            } else {
+                // resources.configuration still carries the previous attachBaseContext override;
+                // the system resources reflect the device locale that "System" means here.
+                Locale.setDefault(Resources.getSystem().configuration.locales[0])
+            }
+            recreate()
         }
     }
 
@@ -291,6 +357,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Beim Start und bei jeder Rückkehr: die Systemsprache kann sich geändert haben oder
+        // ein Gültigkeitszeitraum abgelaufen sein; materialisierte Texte neu auflösen.
+        vm.refreshAnnouncements()
         // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
         // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
         vm.appCameToForeground(SystemClock.elapsedRealtime())
@@ -303,6 +372,25 @@ class MainActivity : FragmentActivity() {
         // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
         if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
+
+    private companion object {
+        const val PREFS = "girocrab_preferences"
+        const val LANGUAGE_KEY = "language"
+
+        fun storedLanguage(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.contains(LANGUAGE_KEY)) {
+                return LanguageChoice.normalize(prefs.getString(LANGUAGE_KEY, LanguageChoice.SYSTEM))
+            }
+            // Before the SharedPreferences key existed, API 33+ stored the choice only in the
+            // framework LocaleManager; migrate it so a previous explicit language is not lost.
+            val frameworkLanguage = if (Build.VERSION.SDK_INT >= 33) {
+                val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+                if (locales != null && !locales.isEmpty) locales[0]?.language else null
+            } else null
+            return LanguageChoice.normalize(frameworkLanguage)
+        }
+    }
 }
 
 @Composable
@@ -313,6 +401,7 @@ fun GiroCrabRoot(
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
     onImportFile: () -> Unit = {},
+    onMergeVault: () -> Unit = {},
     onExportVault: (ManagedVault) -> Unit = {},
     onExportCollectionFile: (DebitFile) -> Unit = {},
     backupBusy: Boolean = false,
@@ -324,20 +413,34 @@ fun GiroCrabRoot(
     val appContext = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { vm.attachCacheDir(appContext.cacheDir) }
     val fileImport by vm.fileImport.collectAsStateWithLifecycle()
+    val merge by vm.merge.collectAsStateWithLifecycle()
     val vaultManagement by vm.vaults.collectAsStateWithLifecycle()
+    val offlineAccountCreation by vm.offlineAccountCreation.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
-    // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
-    // Der aktuelle Snapshot statt der beim Klick gelesenen Buchung: eine Textkorrektur kann den
-    // `merchantKey` ändern, ohne dass `analyticsEpoch` steigt. Der Effekt lädt dann mit dem neuen
-    // Schlüssel neu, statt die Historie bis zum nächsten Öffnen vermissen zu lassen (#3670 review).
-    val currentDetail = detail?.let { captured ->
-        state.data.bookings.firstOrNull { it.id == captured.id } ?: captured
+    // Die gewählte Buchung kann sich durch einen Kern-Write (Domain, Kategorie …) ändern: lies
+    // den aktuellen Stand aus dem Snapshot, statt am alten Objekt zu kleben.
+    val openBooking = detail?.let { selected ->
+        state.data.bookings.firstOrNull { it.id == selected.id } ?: selected
     }
-    // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
-    // synchronisierte Buchung lädt die Historie damit neu, statt bis zum nächsten Öffnen alt zu bleiben.
-    LaunchedEffect(currentDetail?.id, currentDetail?.merchantKey, state.vaultState, state.analyticsEpoch) {
-        val booking = currentDetail
-        if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
+    // 4.8a/b: Händler-Historie und Logo der offenen Buchung kommen aus dem Kern; beim Schließen
+    // beide leeren. `analyticsEpoch` und `merchantSettingsRevision` steigen nach Schreibzugriffen,
+    // damit eine geänderte Domain sofort neu gelesen und geladen wird.
+    LaunchedEffect(
+        openBooking?.id,
+        openBooking?.merchantKey,
+        openBooking?.merchantDomain,
+        state.vaultState,
+        state.analyticsEpoch,
+        state.merchantSettingsRevision,
+    ) {
+        val booking = openBooking
+        if (booking == null) {
+            vm.clearMerchantHistory()
+            vm.clearMerchantLogo()
+        } else {
+            vm.loadMerchantHistory(booking)
+            vm.loadMerchantLogo(booking.merchantDomain)
+        }
     }
     // 4.5: die Serienliste steht nicht im Snapshot. Sie muss auch beim Öffnen der Buchungsdetails
     // da sein, damit die Karte den Ist-Turnus zeigt und nicht „nicht erkannt".
@@ -349,6 +452,28 @@ fun GiroCrabRoot(
     var showGroups by remember { mutableStateOf(false) }
     // 4.5b: der offene Editor für eine manuelle Buchung (neu oder bearbeiten); null = zu.
     var manualBooking by remember { mutableStateOf<ManualBookingRequest?>(null) }
+    var showNewOfflineAccount by rememberSaveable { mutableStateOf(false) }
+    // The sheet's draft is kept in the holder while the lock hides it. Closing it on purpose
+    // (cancel or create) must drop that draft; only the temporary lock keeps it.
+    var discardOfflineAccountDraft by remember { mutableStateOf(false) }
+    // Saveable vault identity of the draft in the holder. Unlike the unsaved vaultSession, it is
+    // the same for the same vault after process death and different for a replacement vault:
+    // rotation and same-vault restore keep the visible draft, a different vault cannot read it.
+    var offlineDraftVaultKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Saved with the draft: the fingerprint of an accepted submission whose result may have been
+    // committed by a previous process that died before the completion observer could run, plus
+    // the offline account ids present when the submission started so an older identical account
+    // cannot be mistaken for this creation.
+    var pendingOfflineSubmission by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOfflineBaselineIds by rememberSaveable(
+        stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet<Long>()) }
+    // Live-submission ownership lives in the ViewModel so Activity recreation cannot lose it,
+    // while process death resets it and lets the restored marker be reconciled against the vault.
+    val offlineAccountSubmitting by vm.offlineAccountSubmitting.collectAsStateWithLifecycle()
+    // True when a restored submission cannot be confirmed in the loaded vault snapshot: block
+    // editing and "Anlegen" until the user dismisses the sheet.
+    var offlineSubmissionUncertain by remember { mutableStateOf(false) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -357,6 +482,7 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    val offlineAccountStateHolder = rememberSaveableStateHolder()
     val fileImportStateHolder = rememberSaveableStateHolder()
     // Session-Zähler und -Schlüssel überleben die Activity-Neuerstellung: sonst könnte nach
     // Recreation dieselbe Nummer vergeben und der alte Entwurf aus dem SaveableStateHolder
@@ -425,6 +551,81 @@ fun GiroCrabRoot(
     LaunchedEffect(state.vaultState, state.analyticsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
+    // A vault adoption must not inherit another vault's sheet visibility or draft. On process death
+    // the ViewModel starts at session 0 with no vault key, so the restored holder stays untouched
+    // until unlock: the same vault keeps its draft, a replacement vault drops the old key.
+    LaunchedEffect(state.vaultSession, state.currentVaultKey) {
+        val dropped = OfflineAccountDraftScope.keysToDropOnAdoption(
+            state.vaultSession, state.currentVaultKey, offlineDraftVaultKey,
+        )
+        if (dropped.isNotEmpty()) {
+            dropped.forEach(offlineAccountStateHolder::removeState)
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = false
+            pendingOfflineSubmission = null
+            pendingOfflineBaselineIds = emptySet()
+            offlineSubmissionUncertain = false
+            vm.cancelOfflineAccountCreation()
+        }
+        if (state.vaultSession > 0) offlineDraftVaultKey = state.currentVaultKey
+    }
+    // Creation completion lives in the ViewModel: after Activity recreation the current
+    // composition observes it and closes its restored sheet / drops its saved draft.
+    LaunchedEffect(offlineAccountCreation?.token) {
+        val creation = offlineAccountCreation ?: return@LaunchedEffect
+        if (creation.success && showNewOfflineAccount) {
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = true
+        }
+        pendingOfflineSubmission = null
+        pendingOfflineBaselineIds = emptySet()
+        offlineSubmissionUncertain = false
+        vm.consumeOfflineAccountCreation(creation.token)
+    }
+    // A process death between the core commit and the completion callback leaves a pending
+    // marker with the restored sheet. Reconcile it against the loaded vault only when no live
+    // ViewModel operation owns the marker: if an account created by this submission is already
+    // there, close the sheet and drop the draft; otherwise block a second "Anlegen".
+    LaunchedEffect(
+        pendingOfflineSubmission, pendingOfflineBaselineIds, offlineAccountSubmitting,
+        showNewOfflineAccount,
+        state.loading, state.vaultState, state.currentVaultKey, state.data.accounts,
+    ) {
+        val marker = pendingOfflineSubmission
+        if (marker == null || offlineAccountSubmitting || !showNewOfflineAccount ||
+            state.loading || state.vaultState != VaultState.Own || state.currentVaultKey == null
+        ) return@LaunchedEffect
+        val baseline = pendingOfflineBaselineIds
+        val candidates = state.data.accounts.filter { it.connectionId == null }.mapNotNull { acc ->
+            acc.id.toLongOrNull()?.let { id ->
+                OfflineAccountDraftScope.PendingAccount(
+                    id = id,
+                    name = acc.name,
+                    coreKind = OfflineAccountKindOption.entries
+                        .firstOrNull { it.appKind == acc.kind }?.coreKind.orEmpty(),
+                    currency = acc.currency,
+                    balanceCents = acc.balanceCents,
+                )
+            }
+        }
+        if (OfflineAccountDraftScope.committedSubmissionExists(candidates, marker, baseline)) {
+            pendingOfflineSubmission = null
+            pendingOfflineBaselineIds = emptySet()
+            offlineSubmissionUncertain = false
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = true
+        } else {
+            offlineSubmissionUncertain = true
+        }
+    }
+    // Runs after the provider has left the composition and saved its state, so the removal
+    // cannot be overwritten by that disposal.
+    SideEffect {
+        if (discardOfflineAccountDraft) {
+            offlineAccountStateHolder.removeState(OfflineAccountDraftScope.key(state.currentVaultKey))
+            discardOfflineAccountDraft = false
+        }
+    }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
     val context = LocalContext.current
@@ -461,6 +662,9 @@ fun GiroCrabRoot(
                 opener = NativeVaultOpener(),
                 prompt = AndroidCipherPrompt(activity),
                 filesDir = activity.filesDir,
+                // Executed before storeWrapped: no window in which a committed replacement vault
+                // still shares the previous vault's draft identity after a process death.
+                onBeforeCommit = { OfflineAccountVaultIdentity.rotateOnReplacement(context.applicationContext) },
             )
         }
     }
@@ -580,17 +784,26 @@ fun GiroCrabRoot(
     // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
     // then appears right after the unlock. While the account editor is open, its own error
     // text stays visible inside the sheet instead of disappearing behind the modal (#3670 review).
-    LaunchedEffect(state.error, locked, editingAccount) {
-        if (locked || editingAccount != null) return@LaunchedEffect
+    // Likewise the offline account sheet shows creation errors in-sheet instead of a snackbar.
+    LaunchedEffect(state.error, locked, editingAccount, showNewOfflineAccount) {
+        if (locked || editingAccount != null || showNewOfflineAccount) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
-    LaunchedEffect(state.notice, locked) {
+    LaunchedEffect(state.notice, state.noticeDomain, state.privacyMode, locked) {
         if (locked) return@LaunchedEffect
-        val message = state.notice ?: return@LaunchedEffect
+        val notice = state.notice ?: return@LaunchedEffect
+        // Der Datenschutzmodus kann sich noch ändern, während der Hinweis queued oder sichtbar
+        // ist: deshalb erst beim Anzeigen verdecken, nicht nur beim Speichern (CodeRabbit #3741).
+        val domain = state.noticeDomain
+        val message = if (state.privacyMode && !domain.isNullOrEmpty()) {
+            notice.replace(domain, "••••••")
+        } else {
+            notice
+        }
         snackbarHostState.showSnackbar(message, withDismissAction = true)
         vm.clearNotice()
     }
@@ -696,7 +909,13 @@ fun GiroCrabRoot(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                     else -> when (tab) {
-                        MainTab.Bookings -> BookingStreamScreen(
+                        MainTab.Bookings -> Column(Modifier.fillMaxSize()) {
+                          AnnouncementsBanner(
+                            announcements = state.announcements,
+                            dismissedIds = state.dismissedAnnouncementIds,
+                            onDismiss = vm::dismissAnnouncement,
+                          )
+                          BookingStreamScreen(
                             state = state,
                             bookings = visible,
                             onSearch = vm::setSearch,
@@ -713,6 +932,7 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
+                            onSetCategory = vm::setCategoryForBookings,
                             onClearScope = vm::selectAll,
                             onBackToAccounts = {
                                 var hist = tabHistory
@@ -727,7 +947,9 @@ fun GiroCrabRoot(
                                 tab = dest ?: MainTab.Accounts
                                 tabHistory = hist
                             },
-                        )
+                            modifier = Modifier.weight(1f),
+                          )
+                        }
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
                           // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
@@ -766,6 +988,10 @@ fun GiroCrabRoot(
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
                             onNewManualBooking = { accountId -> openManualBooking(ManualBookingRequest(accountId)) },
+                            onNewOfflineAccount = {
+                                offlineDraftVaultKey = state.currentVaultKey
+                                showNewOfflineAccount = true
+                            },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -828,6 +1054,7 @@ fun GiroCrabRoot(
                             onUpsertAsset = vm::upsertAsset,
                             onDeleteAsset = vm::deleteAsset,
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
+                            onDepotHistoryDays = vm::setDepotHistoryDays,
                           )
                         }
                         MainTab.More -> if (showDocuments) {
@@ -859,6 +1086,9 @@ fun GiroCrabRoot(
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             onImportFile = onImportFile,
+                            onMergeVault = onMergeVault,
+                            onToggleAnnouncements = vm::setAnnouncementsEnabled,
+                            onDismissAnnouncement = vm::dismissAnnouncement,
                             onStartQuietSync = vm::startQuietSyncAll,
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
@@ -928,10 +1158,7 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let { shown ->
-            // Der Sheet-Eingang ist ein Schnappschuss; nach einer Korrektur liest der Kern neu.
-            // Anzeige und Entwürfe folgen deshalb dem aktuellen Stand aus state.data.
-            val current = state.data.bookings.firstOrNull { it.id == shown.id } ?: shown
+        openBooking?.let { current ->
             BookingDetailSheet(
                 current, state, vm,
                 onDismiss = { detail = null },
@@ -965,7 +1192,72 @@ fun GiroCrabRoot(
                 }
             }
         }
+        if (showNewOfflineAccount && state.vaultState == VaultState.Own &&
+            state.currentVaultKey != null && offlineDraftVaultKey == state.currentVaultKey
+        ) {
+            val sheetKey = OfflineAccountDraftScope.key(state.currentVaultKey)
+            offlineAccountStateHolder.SaveableStateProvider(sheetKey) {
+                OfflineAccountSheet(
+                    masked = state.privacyMode,
+                    saving = state.saving || offlineAccountSubmitting || offlineSubmissionUncertain,
+                    error = if (offlineSubmissionUncertain) {
+                        "Die letzte Anlage konnte nach einem Neustart nicht bestätigt werden. " +
+                            "Bitte prüfen, ob das Konto bereits existiert, und das Formular schließen."
+                    } else state.error,
+                    onClearError = {
+                        if (offlineSubmissionUncertain) {
+                            vm.cancelOfflineAccountCreation()
+                            pendingOfflineSubmission = null
+                            pendingOfflineBaselineIds = emptySet()
+                            offlineSubmissionUncertain = false
+                            showNewOfflineAccount = false
+                            discardOfflineAccountDraft = true
+                        } else vm.clearError()
+                    },
+                    onCreate = { submission ->
+                        val submitToken = vm.beginOfflineAccountCreation() ?: return@OfflineAccountSheet
+                        pendingOfflineBaselineIds = state.offlineAccountIds +
+                            state.data.accounts.filter { it.connectionId == null }
+                                .mapNotNull { it.id.toLongOrNull() }
+                        pendingOfflineSubmission = OfflineAccountDraftScope.PendingSubmission(
+                            name = submission.name,
+                            coreKind = submission.kind.coreKind,
+                            currency = submission.currency,
+                            openingCents = submission.openingCents,
+                            note = submission.note,
+                            loanOriginalCents = submission.loanOriginalCents,
+                        ).marker()
+                        vm.createOfflineAccount(
+                            name = submission.name,
+                            coreKind = submission.kind.coreKind,
+                            currency = submission.currency,
+                            openingCents = submission.openingCents,
+                            note = submission.note,
+                            loanOriginalCents = submission.loanOriginalCents,
+                            onResult = { success ->
+                                vm.finishOfflineAccountCreation(submitToken, success)
+                            },
+                        )
+                    },
+                    onDismiss = {
+                        vm.cancelOfflineAccountCreation()
+                        pendingOfflineSubmission = null
+                        pendingOfflineBaselineIds = emptySet()
+                        offlineSubmissionUncertain = false
+                        showNewOfflineAccount = false
+                        discardOfflineAccountDraft = true
+                    },
+                )
+            }
+        }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        MergeVaultDialogs(
+            state = merge,
+            privacyMode = state.privacyMode,
+            onConfirm = vm::confirmMerge,
+            onSubmitKey = vm::submitMergeKey,
+            onCancel = vm::cancelMerge,
+        )
         if (fileImport.open) {
             fileImportStateHolder.SaveableStateProvider("file-import") {
                 FileImportSheet(
@@ -1172,6 +1464,12 @@ fun GiroCrabRoot(
                                 } else {
                                     describeImport(result)
                                 }
+                            } catch (e: Throwable) {
+                                // An adoption error must never escape the main-thread handler with
+                                // an unadopted imported handle still open.
+                                if (result is ImportResult.Imported) runCatching { result.vault.close() }
+                                unlockMessage = "Sicherung eingespielt, Tresor konnte nicht übernommen werden " +
+                                    "(${e.javaClass.simpleName}: ${e.message})."
                             } finally {
                                 demoEscape = result is ImportResult.Imported
                                 file.delete()
@@ -1451,7 +1749,7 @@ private fun isFreshVaultDevice(context: Context): Boolean {
 private fun adoptOwnSnapshot(vm: AppViewModel, vault: OwnVault, failure: String): String? = try {
     vm.adoptOwnVault(vault.snapshot(), vault)
     null
-} catch (e: Exception) {
+} catch (e: Throwable) {
     runCatching { vault.close() }
     "$failure (${e.javaClass.simpleName}: ${e.message})."
 }

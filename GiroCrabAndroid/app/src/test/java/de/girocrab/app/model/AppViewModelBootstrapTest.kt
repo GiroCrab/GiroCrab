@@ -67,4 +67,10 @@ class AppViewModelBootstrapTest {
         assertTrue(vm.state.value.vaultMayHoldRealData)
         assertFalse(vm.state.value.loading)
     }
+
+    @Test
+    fun storedLanguageChoiceIsAdoptedOnStart() {
+        assertEquals("en", AppViewModel(hasLocalVault = true, initialLanguage = "en").state.value.language)
+        assertEquals("system", AppViewModel(hasLocalVault = true, initialLanguage = "garbage").state.value.language)
+    }
 }

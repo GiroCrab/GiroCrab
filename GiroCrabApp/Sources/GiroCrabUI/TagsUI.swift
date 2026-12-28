@@ -2,8 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 // Booking tags (#228): free labels across categories ("für wen?", "welcher Urlaub?").
-// Tag names often name people ("Sohn", "Frau"), so they are hidden like other
-// personal data in bug report screenshots (`.sensitive()`, not `.labels`).
+// Tag names often name people ("Sohn", "Frau"): mark them `.sensitive(.tagNames)`.
 
 /// Left-to-right rows that wrap, for tag chips.
 struct TagFlow: Layout {
@@ -11,10 +10,13 @@ struct TagFlow: Layout {
     /// Wraps at this width even when the container offers more (or nothing, as a
     /// popover does); the flow is only as wide as its longest row.
     var maxLineWidth: CGFloat = .infinity
+    /// Rows are never broken narrower than this: a split view measures its column at
+    /// width 0 during animations, which would stack every item (#1131).
+    var minLineWidth: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = min(proposal.width ?? .infinity, maxLineWidth)
-        let rows = arrange(width: maxWidth, subviews)
+        let rows = arrange(width: max(maxWidth, minLineWidth), subviews)
         let width = rows.map { $0.width }.max() ?? 0
         let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(rows.count - 1, 0))
         return CGSize(width: min(width, maxWidth), height: height)
@@ -22,12 +24,13 @@ struct TagFlow: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
-        let width = min(bounds.width, maxLineWidth)
+        let width = max(min(bounds.width, maxLineWidth), minLineWidth)
         for row in arrange(width: width, subviews) {
             var x = bounds.minX
             for i in row.items {
                 let size = Self.size(of: subviews[i], maxWidth: width)
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                // centred in its row: icon buttons and separators are lower than pills
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
             y += row.height + spacing
@@ -123,7 +126,7 @@ struct TagChip: View {
                     }
                 }
             // long names: a second line, then „…“ (the inspector keeps its width)
-            Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive()
+            Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive(.tagNames)
         }
         .foregroundStyle(partial ? Theme.secondary : Theme.text)
         .contentShape(Rectangle())
@@ -376,7 +379,7 @@ struct PartTags: View {
             HStack(spacing: 6) {
                 Group {
                     if part.categoryId != nil {
-                        Text(part.categoryName).sensitive(.labels)
+                        Text(part.categoryName).sensitive(.categoryNames)
                     } else {
                         Text(model.uncategorizedLabel)
                     }
@@ -514,7 +517,7 @@ struct BookingTagMarkers: View {
                         Text(t.name).appFont(.caption2).lineLimit(1).truncationMode(.tail)
                             .frame(maxWidth: 110 * textScale, alignment: .leading)
                     }
-                    .help(redaction.contains(.personal) ? "" : t.name)
+                    .help(redaction.contains(.tagNames) ? "" : t.name)
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(Capsule().fill(Theme.secondary.opacity(0.12)))
                 }
@@ -524,7 +527,7 @@ struct BookingTagMarkers: View {
             }
             .foregroundStyle(Theme.secondary)
             .fixedSize()
-            .sensitive()
+            .sensitive(.tagNames)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Tags: \(tags.map(\.name).joined(separator: ", "))"))
         }

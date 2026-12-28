@@ -15,6 +15,7 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
@@ -23,6 +24,10 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.time.LocalDate
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
@@ -34,6 +39,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -85,8 +91,10 @@ import uniffi.girocrab_core.SyncStep as CoreSyncStep
 import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
 import uniffi.girocrab_core.MerchantHistory as CoreMerchantHistory
 import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
+import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
+import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -172,6 +180,17 @@ data class CoreFileImportResult(
     val balanceCents: Long,
 )
 
+/** Was ein Zusammenführen eines anderen Tresors ergänzt oder aktualisiert hat (`MergeStats`). */
+data class CoreMergeStats(
+    val accountsAdded: Int = 0,
+    val categoriesAdded: Int = 0,
+    val rulesAdded: Int = 0,
+    val bookingsAdded: Int = 0,
+    val bookingsUpdated: Int = 0,
+    val groupsUpdated: Int = 0,
+    val documentsUpdated: Int = 0,
+    val changes: Long = 0,
+)
 /**
  * A named vault in the app-private vault directory, as `vault_manager` reports it.
  * Paths are plain strings: the core maps its `PathBuf` to a `VaultInfo.path` before crossing FFI.
@@ -222,6 +241,20 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /**
+     * Merges another device's sync snapshot that uses this vault's own key
+     * (`Vault::merge_peer_snapshot`). Returns what was added or updated.
+     */
+    fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
+        throw UnsupportedOperationException("mergePeerSnapshot läuft hier nicht über den Kern")
+
+    /**
+     * Merges another vault file that may use a different key (`Vault::merge_other_vault`).
+     * [key] is the other vault's raw 32-byte master key.
+     */
+    fun mergeOtherVault(otherPath: String, key: ByteArray): CoreMergeStats =
+        throw UnsupportedOperationException("mergeOtherVault läuft hier nicht über den Kern")
 
     /** Trockenlauf für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
     fun previewFileImport(
@@ -299,6 +332,32 @@ interface OwnVault : AutoCloseable {
      * die Kern-Konto-Id (`i64`).
      */
     fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
+
+    /**
+     * #3927: echter Wertverlauf der Depots (`Vault::depot_value_history_aggregate`).
+     * [accountIds] leer = alle im Gesamtstand gezählten Depots; [days] = 0 für die ganze Historie.
+     * Der Kern liefert die Tage fertig inklusive Abdeckungswechsel; kein Fake-Verlauf.
+     */
+    fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
+        throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
+
+    /**
+     * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
+     * (`Vault::set_merchant_domain`). Gibt die gespeicherte, normalisierte Domain zurück oder
+     * `null`, wenn die Zuordnung entfernt wurde. Der echte Handle wirft, wenn der Kern nicht
+     * antworten kann; ein Fake ohne Kern wirft ebenfalls, statt einen Erfolg vorzutäuschen.
+     */
+    fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+        throw UnsupportedOperationException("setMerchantDomain läuft hier nicht über den Kern")
+
+    /**
+     * 4.8b: Zwischengespeichertes oder online geladenes Favicon einer Domain (`Vault::fetch_logo`,
+     * Tier 2). `null` bedeutet: Online-Logos sind aus, es gibt keins oder ein früherer Fehlschlag
+     * ist noch frisch — kein Fehler. Der echte Handle wirft nur, wenn der Kern selbst nicht lesen
+     * kann; eine leere Domain beantwortet der Kern ebenfalls mit `null`.
+     */
+    suspend fun fetchLogo(domain: String): ByteArray? = null
+
 
     // ---- Dokumente lesen (Block 4.1a) ----
     //
@@ -378,9 +437,8 @@ interface OwnVault : AutoCloseable {
         "autoMatchDocumentForAccount läuft hier nicht über den Kern",
     )
 
-    fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
+    fun setMerchantRecognitionEnabled(enabled: Boolean): Unit =
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
-    }
 
     fun setBuiltinMerchantEnabled(key: String, enabled: Boolean): Unit {
         throw UnsupportedOperationException("setBuiltinMerchantEnabled läuft hier nicht über den Kern")
@@ -463,9 +521,20 @@ interface OwnVault : AutoCloseable {
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
      * and the entry point for manual accounts later. [kind] is one of `CHECKING`, `SAVINGS`,
-     * `CREDIT_CARD`, `PAYMENT_SERVICE`, `BROKERAGE`, `CASH`, `LOAN`.
+     * `TIME_DEPOSIT`, `CREDIT_CARD`, `PAYMENT_SERVICE`, `CASH`.
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
+
+    /**
+     * Creates an offline loan (`Vault::create_offline_loan`); both amounts are positive magnitudes
+     * (`originalCents > 0`, `remainingCents >= 0`).
+     */
+    fun createOfflineLoan(
+        name: String,
+        currency: String,
+        originalCents: Long,
+        remainingCents: Long,
+    ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -872,6 +941,24 @@ interface OwnVault : AutoCloseable {
         untaggedOnly: Boolean,
     ): List<CoreCategory>
 
+    /**
+     * Signed sum of entries without a category (`uncategorized_filtered_amount`), with the same
+     * filters as [listCategoriesFilteredAmount] including the independent tag filter. Unlike
+     * [listCategoriesFilteredAmount], which never emits a NULL-category row, this aggregate
+     * exposes the „Ohne Kategorie“ amount directly (including uncategorized split parts).
+     */
+    fun uncategorizedFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): Long
+
     /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
     fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
 
@@ -1114,6 +1201,27 @@ class NativeVaultOpener {
             callWith("restoreBackup", backupPath, password)
         }
 
+        override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
+            mergeStats(callWith("mergePeerSnapshot", otherPath))
+
+        override fun mergeOtherVault(otherPath: String, key: ByteArray): CoreMergeStats =
+            mergeStats(callWith("mergeOtherVault", otherPath, key))
+
+        private fun mergeStats(raw: Any?): CoreMergeStats {
+            val record = raw as? CoreMergeStatsRecord
+                ?: throw IllegalStateException("merge did not return stats")
+            return CoreMergeStats(
+                accountsAdded = record.accountsAdded.toInt(),
+                categoriesAdded = record.categoriesAdded.toInt(),
+                rulesAdded = record.rulesAdded.toInt(),
+                bookingsAdded = record.bookingsAdded.toInt(),
+                bookingsUpdated = record.bookingsUpdated.toInt(),
+                groupsUpdated = record.groupsUpdated.toInt(),
+                documentsUpdated = record.documentsUpdated.toInt(),
+                changes = record.changes.toLong(),
+            )
+        }
+
         override fun setSetting(key: String, value: String) {
             callWith("setSetting", key, value)
         }
@@ -1134,6 +1242,17 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineAccount", name, value, currency, openingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
+        }
+
+        override fun createOfflineLoan(
+            name: String,
+            currency: String,
+            originalCents: Long,
+            remainingCents: Long,
+        ): Long {
+            val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createOfflineLoan did not return an id")
         }
 
         override fun renameAccount(accountId: Long, name: String) {
@@ -1201,14 +1320,22 @@ class NativeVaultOpener {
             val accounts = callNoArgs("listAccounts") as? List<CoreAccount>
                 ?: throw IllegalStateException("listAccounts did not return a list")
             // Every page, not just the first: the analytics screen sums whatever arrived, so a
-            // truncated page made its totals too small without saying so (#1429, 3.3).
-            val coverage = BookingsPaging.readAll<CoreBooking> { offset, limit ->
+            // truncated page made its totals too small without saying so (#1429, 3.3). Keyset
+            // cursors keep each query bounded and remove the old page cap.
+            val coverage = BookingsPaging.readAll<CoreBooking> { cursor ->
                 val page = callWith(
                     "listTransactions",
-                    VaultSnapshotMapper.firstPageFilter(offset, limit.toUInt()),
+                    VaultSnapshotMapper.pageFilter(
+                        cursor?.let { CoreCursor(it.bookingDate, it.id) },
+                        BookingsPaging.PAGE_SIZE.toUInt(),
+                    ),
                 ) as? CorePage
                     ?: throw IllegalStateException("listTransactions did not return a page")
-                BookingsPaging.Page(page.transactions, page.totalCount.toInt())
+                BookingsPaging.Page(
+                    page.transactions,
+                    page.totalCount.toInt(),
+                    page.nextCursor?.let { BookingsPaging.Cursor(it.bookingDate, it.id) },
+                )
             }
             // The core wants both bounds explicitly; `null` means "no limit", not "today".
             val noDate: String? = null
@@ -1488,6 +1615,30 @@ class NativeVaultOpener {
                 untaggedOnly,
             ) as? List<CoreCategory>
                 ?: throw IllegalStateException("listCategoriesFilteredAmount did not return a list")
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = callWith(
+            "uncategorizedFilteredAmount",
+            dateFrom,
+            dateTo,
+            accountIds,
+            checked,
+            direction,
+            amountMinCents,
+            amountMaxCents,
+            tagIds,
+            untaggedOnly,
+        ) as? Long
+            ?: throw IllegalStateException("uncategorizedFilteredAmount did not return a Long")
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) {
             callWith("setCategoryBudget", categoryId, budgetCents)
@@ -1808,6 +1959,32 @@ class NativeVaultOpener {
             return MerchantHistory(all = tally(raw.all), account = tally(raw.account))
         }
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+            callWith("setMerchantDomain", merchantKey, domain) as? String
+
+        @Suppress("UNCHECKED_CAST")
+        override fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> {
+            // Der Kern rechnet `days.max(1)`: 0 würde nur heute liefern. "Max" ist deshalb eine
+            // bewusst begrenzte, aber für echte Tresore vollständige Spanne (100 Jahre); kein
+            // beliebig großes Tagesfenster, das eine endlose Tagesreihe allocate könnte.
+            val boundedDays = if (days <= 0) 36_500 else days
+            val raw = callWith("depotValueHistoryAggregate", accountIds, boundedDays) as? List<CoreDepotValuePoint>
+                ?: throw IllegalStateException("depotValueHistoryAggregate lieferte keine Historie")
+            return raw.map {
+                DepotValuePoint(
+                    date = it.date,
+                    valueCents = it.valueCents,
+                    // `covered_depots` / `total_depots` sind im Kern `u32` → JVM `UInt`.
+                    coveredDepots = it.coveredDepots.toInt(),
+                    totalDepots = it.totalDepots.toInt(),
+                    coverageChanged = it.coverageChanged,
+                )
+            }
+        }
+
+        override suspend fun fetchLogo(domain: String): ByteArray? =
+            callSuspendWith("fetchLogo", domain) as? ByteArray
+
         override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
             val coreFilter = CoreDocumentFilter(
                 accountId = filter.accountId,
@@ -2026,6 +2203,8 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             // The request is a generated record, so it is built typed instead of assembled by
             // reflection: a wrong order of `i64`/`Option` arguments would otherwise only show up as a
             // `IllegalArgumentException` from `Method.invoke` at the worst possible moment.
@@ -2086,6 +2265,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreRequest = CoreStandingOrderRequest(
                 accountId = request.accountId,
                 action = when (request.action) {
@@ -2115,6 +2295,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val payments = request.payments.map {
                 CoreBatchPaymentInput(
                     name = it.name,
@@ -2173,6 +2354,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreItems = request.items.map {
                 CoreCollectionItem(
                     mandateId = it.mandateId,
@@ -2208,18 +2390,24 @@ class NativeVaultOpener {
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginQuietSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginQuietSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginAccountSync", accountId, secret, demo)
                 ?: throw IllegalStateException("beginAccountSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
@@ -2241,6 +2429,33 @@ class NativeVaultOpener {
                 )
             return invoke(method, vault, *args)
         }
+
+        /**
+         * Resolves a `suspend` binding by reflection: the generated Kotlin method takes a
+         * [Continuation] as its last JVM argument and returns either the value or
+         * [COROUTINE_SUSPENDED]. The binding resumes the same continuation from its callback; a
+         * later failure arrives as an exception there and propagates to the caller.
+         *
+         * A [kotlinx.coroutines.CancellableContinuation] is passed down so cancelling the caller
+         * (e.g. when the view-model scope is cleared) cancels the generated future instead of
+         * leaving it running against the captured vault handle until the core answers (#936).
+         */
+        private suspend fun callSuspendWith(name: String, vararg args: Any?): Any? =
+            suspendCancellableCoroutine<Any?> { cont ->
+                val candidates = vault.javaClass.methods.filter {
+                    it.parameterCount == args.size + 1 &&
+                        (it.name == name || it.name.startsWith("$name-"))
+                }
+                val method = candidates.firstOrNull { it.name == name } ?: candidates.firstOrNull()
+                    ?: throw IllegalStateException(
+                        "generated binding has no suspend '$name' with ${args.size} arguments",
+                    )
+                val callArgs: Array<Any?> = Array(args.size + 1) { i ->
+                    if (i < args.size) args[i] else cont
+                }
+                val result = invoke(method, vault, *callArgs)
+                if (result !== COROUTINE_SUSPENDED) cont.resume(result)
+            }
     }
 
     /**

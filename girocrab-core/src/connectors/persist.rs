@@ -1212,6 +1212,8 @@ pub(crate) use switch_repair::{
     merge_coded_duplicates, merge_switched_duplicates, restore_separate_bookings,
 };
 mod reused_refs;
+mod reversal_refs;
+pub(crate) use reversal_refs::{REVERSAL_IN, REVERSAL_OUT};
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
@@ -1268,13 +1270,14 @@ impl Stored {
 /// A booking the bank delivers again: fills bank fields an older version did
 /// not store yet (codes, SEPA references, product ids, an empty counterparty) and heals corrupted text
 /// (U+FFFD / mojibake) with the freshly decoded one. Writes only when a column
-/// changes, since most bookings of every fetch are already stored.
+/// changes, since most bookings of every fetch are already stored. True when the
+/// counterparty, purpose or booking text changed: the texts rules read.
 fn refresh_existing(
     tx: &rusqlite::Connection,
     s: &Stored,
     t: &RemoteTransaction,
     tr_transfer_reference: bool,
-) -> CoreResult<()> {
+) -> CoreResult<bool> {
     // A group is filled only while all of it is empty, so a row never mixes
     // codes or references of two deliveries.
     fn fill<'a, const N: usize>(stored: [&str; N], fresh: [&'a String; N]) -> [Option<&'a str>; N] {
@@ -1331,7 +1334,7 @@ fn refresh_existing(
         text,
     ];
     if set == [None; 9] {
-        return Ok(());
+        return Ok(false);
     }
     let [
         counterparty,
@@ -1364,7 +1367,7 @@ fn refresh_existing(
         items,
         text
     ])?;
-    Ok(())
+    Ok(counterparty.is_some() || purpose.is_some() || text.is_some())
 }
 
 /// Persists accounts, bookings and documents of one fetch (shared by bank
@@ -1393,9 +1396,11 @@ fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
 }
 
 use crate::importers::moneymoney_import::{
-    TwinOutcome, adopt_import_or_original, merge_synced_twin_or_original,
+    TwinOutcome, adopt_import_or_original, adopt_planned, merge_planned,
+    merge_synced_twin_or_original,
+    twin_plan::{Fetched, plan_twins},
 };
-use crate::sync_log::{SyncLogOutcome, SyncLogSource};
+use crate::sync_log::{KEEP_MS, MAX_BYTES, SyncLogOutcome, SyncLogSource};
 
 /// An import into a connection whose outcome will be in the Abrufprotokoll. Only
 /// [`Vault::logged_import`] makes one, and an import that stores through it cannot
@@ -1438,6 +1443,28 @@ impl Vault {
         connection_id: i64,
         import: impl FnOnce(&ImportRun<'_>) -> CoreResult<SyncSummary>,
     ) -> CoreResult<SyncSummary> {
+        self.logged_import_with_outcome(connection_id, import, |s| {
+            if s.warnings.is_empty() {
+                (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
+            } else {
+                (
+                    SyncLogOutcome::Partial,
+                    s.warnings.join(" / "),
+                    s.transactions_imported,
+                )
+            }
+        })
+        .0
+    }
+
+    /// Like `logged_import`, but lets a staged import choose its success outcome
+    /// and retain the exact log row for later finalisation.
+    pub(crate) fn logged_import_with_outcome<T>(
+        &self,
+        connection_id: i64,
+        import: impl FnOnce(&ImportRun<'_>) -> CoreResult<T>,
+        success: impl FnOnce(&T) -> (SyncLogOutcome, String, u32),
+    ) -> (CoreResult<T>, Option<i64>) {
         let run = ImportRun {
             vault: self,
             connection_id,
@@ -1445,30 +1472,30 @@ impl Vault {
         };
         let result = import(&run);
         let (outcome, message, imported) = match &result {
-            Ok(s) if s.warnings.is_empty() => {
-                (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
-            }
-            Ok(s) => (
-                SyncLogOutcome::Partial,
-                s.warnings.join(" / "),
-                s.transactions_imported,
-            ),
+            Ok(s) => success(s),
             // a step after storing failed: the bookings are in the vault all the same
             Err(e) => match run.stored.get() {
                 Some(imported) => (SyncLogOutcome::Partial, e.to_string(), imported),
                 None => (SyncLogOutcome::Error, e.to_string(), 0),
             },
         };
-        let _ = self.log_sync(
-            Some(connection_id),
-            SyncLogSource::Manual,
-            outcome,
-            message,
-            imported,
-        );
+        let log_id = self
+            .log_sync_at(
+                (
+                    Some(connection_id),
+                    SyncLogSource::Manual,
+                    outcome,
+                    &message,
+                    imported,
+                ),
+                crate::dates::now_ms(),
+                KEEP_MS,
+                MAX_BYTES,
+            )
+            .ok();
         // Fold the import into the main file; best effort, it is committed.
         let _ = self.checkpoint();
-        result
+        (result, log_id)
     }
 }
 
@@ -1487,8 +1514,53 @@ pub(crate) fn store_fetch_with_portal_context(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
+    data: FetchResult,
+    unkeyed_capture: bool,
+) -> CoreResult<SyncSummary> {
+    store_fetch_inner(vault, kind, connection_id, data, unkeyed_capture, None)
+}
+
+/// DAB browser captures are bound to the login incarnation established before
+/// the bank session started. Check it under the same vault lock as the write.
+pub(crate) fn store_dab_fetch(
+    vault: &Vault,
+    connection_id: i64,
+    incarnation: i64,
+    data: FetchResult,
+) -> CoreResult<SyncSummary> {
+    let _capture = vault
+        .dab_capture_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    store_dab_fetch_locked(vault, connection_id, incarnation, data)
+}
+
+/// Caller holds `dab_capture_lock`, including throughout approval replay.
+pub(super) fn store_dab_fetch_locked(
+    vault: &Vault,
+    connection_id: i64,
+    incarnation: i64,
+    data: FetchResult,
+) -> CoreResult<SyncSummary> {
+    // The banking policy may have changed while waiting for the capture lock.
+    crate::banking_gate::check_connector("dab")?;
+    store_fetch_inner(
+        vault,
+        ConnectorKind::Dab,
+        connection_id,
+        data,
+        false,
+        Some(incarnation),
+    )
+}
+
+fn store_fetch_inner(
+    vault: &Vault,
+    kind: ConnectorKind,
+    connection_id: i64,
     mut data: FetchResult,
     unkeyed_capture: bool,
+    dab_incarnation: Option<i64>,
 ) -> CoreResult<SyncSummary> {
     {
         let db = vault.db()?;
@@ -1496,6 +1568,10 @@ pub(crate) fn store_fetch_with_portal_context(
         let documents_enabled = documents_fetch_on(&db, connection_id)?;
         if !documents_enabled {
             data.documents.clear();
+            // what is not stored is not done either: the PostBox stays due
+            data.postbox_fetched = false;
+            data.postbox_partial = false;
+            data.postbox_failed.clear();
         }
         if let Some(rules) =
             super::document_matching::rules_for_connection(&db, connection_id, kind)?
@@ -1503,6 +1579,13 @@ pub(crate) fn store_fetch_with_portal_context(
             super::document_matching::warm_open_pdf_cache(&db, connection_id, &rules)?;
         }
         let tx = db.unchecked_transaction()?;
+        // Simulated demo syncs have no browser incarnation; real captures must keep theirs.
+        if kind == ConnectorKind::Dab && !data.simulated {
+            let incarnation = dab_incarnation.ok_or_else(super::dab::invalid)?;
+            if !super::dab::live_incarnation(&tx, connection_id, incarnation)? {
+                return Err(super::dab::invalid());
+            }
+        }
         let active = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL)",
             [connection_id],
@@ -1541,8 +1624,13 @@ pub(crate) fn store_fetch_with_portal_context(
         super::account_selection::drop_accountless_entry(&tx, kind, connection_id, &data)?;
         let (blocked_refs, pending_refs) =
             super::account_selection::prepare(&tx, kind, connection_id, &data)?;
-        let deferred = (!pending_refs.is_empty())
-            .then(|| super::account_selection::deferred(&data, &pending_refs));
+        let deferred = (!pending_refs.is_empty()
+            && (dab_incarnation.is_none()
+                || data
+                    .accounts
+                    .iter()
+                    .any(|a| pending_refs.contains(&a.external_ref))))
+        .then(|| super::account_selection::deferred(&data, &pending_refs));
         let mut data = data;
         // safety net for every connector: repair UTF-8/Latin-1 mojibake
         for a in &mut data.accounts {
@@ -1579,6 +1667,14 @@ pub(crate) fn store_fetch_with_portal_context(
         }
         // after the account renames: the lookup goes by the new ref (#2343)
         reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
+        if matches!(
+            kind,
+            ConnectorKind::EnableBanking
+                | ConnectorKind::AmericanExpress
+                | ConnectorKind::AmazonVisa
+        ) {
+            reversal_refs::separate_reversals(&tx, connection_id, &mut data.transactions)?;
+        }
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
                 continue;
@@ -1620,12 +1716,16 @@ pub(crate) fn store_fetch_with_portal_context(
             .map(|a| a.account_number.as_str())
             .collect();
         for acc in &data.accounts {
-            let fetched_scalable: Vec<&str> = data
+            let mut fetched_scalable: Vec<&str> = data
                 .accounts
                 .iter()
                 .filter(|other| other.kind == acc.kind)
                 .map(|other| other.external_ref.as_str())
                 .collect();
+            if data.depots_incomplete && acc.kind == AccountKind::Brokerage {
+                // stands for the depots that could not be listed
+                fetched_scalable.push("");
+            }
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
@@ -1643,6 +1743,9 @@ pub(crate) fn store_fetch_with_portal_context(
             let mut ambiguous = false;
             let existing = match stored {
                 Some(id) => Some(id),
+                None if kind == ConnectorKind::Dab => {
+                    super::dab::adopt_exact(&tx, connection_id, &bank_name, acc, None)?
+                }
                 None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
                     connection_id,
@@ -1665,7 +1768,7 @@ pub(crate) fn store_fetch_with_portal_context(
             // (e.g. comdirect Depot / Tagesgeld): link them to this connection.
             let existing = match existing {
                 Some(id) => Some(id),
-                None if ambiguous => None,
+                None if ambiguous || kind == ConnectorKind::Dab => None,
                 None => adopt_unlinked(&tx, connection_id, &bank_name, acc, fetched_depots.len())?,
             };
             // A deleted duplicate of an imported account (created before the
@@ -1682,11 +1785,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 {
                     let replacement =
                         if acc.external_ref.starts_with("sc:") && acc.iban.trim().is_empty() {
-                            let count = data
-                                .accounts
-                                .iter()
-                                .filter(|other| other.kind == acc.kind)
-                                .count();
                             crate::importers::moneymoney_db::adopt_deleted_scalable(
                                 &tx,
                                 connection_id,
@@ -1694,7 +1792,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                 &acc.external_ref,
                                 &acc.currency,
                                 acc.kind,
-                                count,
+                                fetched_scalable.len(),
                             )?
                         } else {
                             adopt_past_deleted_twin(&tx, connection_id, id, acc)?
@@ -1723,7 +1821,17 @@ pub(crate) fn store_fetch_with_portal_context(
                         [id],
                         |r| r.get(0),
                     )?;
-                    existing = if unkeyed_capture
+                    existing = if kind == ConnectorKind::Dab && stored == Some(id) {
+                        // The canonical reference is now free. A uniquely matching
+                        // offline import takes its place without reviving the deleted row.
+                        super::dab::adopt_exact(
+                            &tx,
+                            connection_id,
+                            &bank_name,
+                            acc,
+                            Some(retired_after),
+                        )?
+                    } else if unkeyed_capture
                         && stored == Some(id)
                         && acc.kind == AccountKind::CreditCard
                         && acc.iban.is_empty()
@@ -1754,6 +1862,17 @@ pub(crate) fn store_fetch_with_portal_context(
                 if archived {
                     archived_ids.insert(acc.external_ref.clone(), id);
                     continue;
+                }
+                // Compare the actual matched account under the same transaction as the write.
+                // A legacy future-dated balance is invalid; a verified capture can repair it.
+                if kind == ConnectorKind::Dab
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND balance_date>?2 AND balance_date<=?3)",
+                        params![id, acc.balance_date, crate::dates::today_iso()],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Err(super::dab::invalid());
                 }
             }
             let is_new = existing.is_none();
@@ -1807,7 +1926,7 @@ pub(crate) fn store_fetch_with_portal_context(
                         }
                         if keep {
                             tx.execute(
-                                "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                                "UPDATE accounts SET currency = ?1 WHERE id = ?2 AND ?1 <> ''",
                                 params![acc.currency, id],
                             )?;
                         } else {
@@ -1892,7 +2011,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     tx.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind,
                                               balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
                                 crate::dates::now_ms().max(retired_after), include_in_total],
@@ -2176,8 +2295,14 @@ pub(crate) fn store_fetch_with_portal_context(
         // every booking this fetch inserted or adopted from an import (settles planned
         // payments, #1881)
         let mut inserted_ids = HashSet::new();
+        // Stored bookings that are as good as new to the rules (#2957): this fetch brings them
+        // back, gives them another text (the recipient of a comdirect direct debit comes later)
+        // or puts them in the place of a duplicate.
+        let mut renewed_ids = HashSet::new();
         // FinTS holds this fetch stored for the first time (#3056)
         let mut new_holds: Vec<NewHold> = Vec::new();
+        // One time for all of them, however long storing takes: `booking_of_hold` compares it.
+        let fetched_unix = crate::dates::now_ms() / 1000;
         let mut changed_document_ids = HashSet::new();
         let mut imported = 0u32;
         let mut skipped_archived = 0u32;
@@ -2185,8 +2310,8 @@ pub(crate) fn store_fetch_with_portal_context(
             let mut ins = tx.prepare(
                 "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
                          counterparty, counterparty_iban, purpose, booking_text, purpose_code, gvc,
-                         end_to_end_id, mandate_id, creditor_id, item_refs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                         end_to_end_id, mandate_id, creditor_id, item_refs, imported_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?;
             // (account, id) pairs this fetch delivers: a stored row under such an
             // id stays with its own booking. Per account, as content ids do not
@@ -2211,6 +2336,36 @@ pub(crate) fn store_fetch_with_portal_context(
                     .filter_map(|(i, t)| Some((i, *account_ids.get(&t.account_ref)?, t))),
                 &fetched,
                 &mt940_accounts,
+            )?;
+            // Equal amounts that compete for imported rows are matched together (#2884).
+            let transfer_reference = |t: &RemoteTransaction| {
+                kind == ConnectorKind::TradeRepublic
+                    && t.account_ref == "tr:cash"
+                    && super::trade_republic::is_transfer_status(&t.booking_text)
+                    && !t.purpose.is_empty()
+                    && t.purpose != t.booking_text
+                    && crate::text::is_clean(&t.purpose)
+            };
+            let planned_twins = plan_twins(
+                &tx,
+                data.transactions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, booking)| {
+                        let id = &booking.external_id;
+                        let renamed = switched.get(&index);
+                        // holds, and a booking whose camt row stays, take no imported row
+                        let out = id.starts_with("pending-")
+                            || super::advanzia::is_advanzia_hold(id)
+                            || renamed.is_some_and(|(_, old)| old.starts_with(CAMT_ID_PREFIX));
+                        (!out).then_some(Fetched {
+                            index,
+                            account: *account_ids.get(&booking.account_ref)?,
+                            booking,
+                            renamed: renamed.map(|(row, _)| *row),
+                            keeps_edited_text: transfer_reference(booking),
+                        })
+                    }),
             )?;
             let observed_ms = crate::dates::now_ms();
             for (i, t) in data.transactions.iter().enumerate() {
@@ -2245,6 +2400,10 @@ pub(crate) fn store_fetch_with_portal_context(
                 let advanzia_hold = kind == ConnectorKind::Advanzia
                     && is_advanzia_hold
                     && !data.holds_incomplete.contains(&t.account_ref);
+                let plan = match planned_twins.get(&i) {
+                    Some(p) if p.holds(&tx)? => Some(p),
+                    _ => None,
+                };
                 match stored {
                     // Known: an untouched duplicate of an imported row gives way to
                     // it, anything else is refreshed.
@@ -2265,14 +2424,18 @@ pub(crate) fn store_fetch_with_portal_context(
                         {
                             continue;
                         }
-                        let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
-                            && t.account_ref == "tr:cash"
-                            && super::trade_republic::is_transfer_status(&t.booking_text)
-                            && !t.purpose.is_empty()
-                            && t.purpose != t.booking_text
-                            && crate::text::is_clean(&t.purpose);
+                        if stored.deleted {
+                            renewed_ids.insert(stored.id);
+                        }
+                        let tr_transfer_reference = transfer_reference(t);
                         let mut merged = false;
-                        if !(hold || (tr_transfer_reference && stored.text_ms != 0)) {
+                        let plan = plan.filter(|p| p.stored == Some(stored.id));
+                        let may_merge = !(hold || (tr_transfer_reference && stored.text_ms != 0));
+                        if let Some(plan) = plan {
+                            if may_merge && let Some(import) = plan.import {
+                                merged = merge_planned(&tx, stored.id, import)?;
+                            }
+                        } else if may_merge {
                             for date in match_days(t) {
                                 match merge_synced_twin_or_original(
                                     &tx,
@@ -2293,16 +2456,29 @@ pub(crate) fn store_fetch_with_portal_context(
                             }
                         }
                         if !merged {
-                            refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
+                            if refresh_existing(&tx, &stored, t, tr_transfer_reference)? {
+                                renewed_ids.insert(stored.id);
+                            }
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
+                            // the duplicate took its rule result with it
+                            if let Some(kept) = Stored::read(&tx, *acc_id, &t.external_id)? {
+                                renewed_ids.insert(kept.id);
+                            }
                         }
                     }
                     // New: adopt the row imported from MoneyMoney (keeps category +
                     // note), else insert it.
                     None => {
                         let mut adopted = false;
-                        if !hold {
+                        let plan = plan.filter(|p| p.stored.is_none());
+                        // holds are never planned
+                        if let Some(plan) = plan {
+                            if let Some(import) = plan.import {
+                                adopt_planned(&tx, import, t)?;
+                                adopted = true;
+                            }
+                        } else if !hold {
                             for date in match_days(t) {
                                 match adopt_import_or_original(
                                     &tx,
@@ -2346,7 +2522,8 @@ pub(crate) fn store_fetch_with_portal_context(
                                 t.end_to_end_id,
                                 t.mandate_id,
                                 t.creditor_id,
-                                t.item_refs
+                                t.item_refs,
+                                fetched_unix
                             ])?;
                             let new_id = tx.last_insert_rowid();
                             if advanzia_hold {
@@ -2390,11 +2567,16 @@ pub(crate) fn store_fetch_with_portal_context(
                 if t.booking_text
                     .starts_with(&format!("{CARD_BOOKING_TEXT}{CARD_SEPARATOR}"))
                 {
-                    tx.execute(
-                        "UPDATE transactions SET booking_text = ?1
-                          WHERE account_id = ?2 AND external_id = ?3 AND booking_text = ?4",
-                        params![t.booking_text, acc_id, t.external_id, CARD_BOOKING_TEXT],
-                    )?;
+                    let named: Option<i64> = tx
+                        .query_row(
+                            "UPDATE transactions SET booking_text = ?1
+                              WHERE account_id = ?2 AND external_id = ?3 AND booking_text = ?4
+                              RETURNING id",
+                            params![t.booking_text, acc_id, t.external_id, CARD_BOOKING_TEXT],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    renewed_ids.extend(named);
                 }
             }
         }
@@ -2404,7 +2586,9 @@ pub(crate) fn store_fetch_with_portal_context(
             ConnectorKind::FordMoney | ConnectorKind::OpelDirektbank
         ) {
             for id in account_ids.values() {
-                crate::importers::moneymoney_import::merge_synced_tax_twins(&tx, *id)?;
+                renewed_ids.extend(crate::importers::moneymoney_import::merge_synced_tax_twins(
+                    &tx, *id,
+                )?);
             }
         }
         // Securities transactions (#314): beside the cash bookings, then matched to them.
@@ -2430,6 +2614,26 @@ pub(crate) fn store_fetch_with_portal_context(
                     .filter(|o| &o.account_ref == r)
                     .collect();
                 confirmed_orders.extend(crate::planned::reconcile_scheduled(&tx, id, &orders)?);
+            }
+        }
+        // Scheduled transfers of a list the bank did not deliver completely (#3660): only the
+        // orders read are updated, nothing is settled.
+        let mut partial: Vec<&String> = data
+            .scheduled_transfers
+            .iter()
+            .map(|o| &o.account_ref)
+            .filter(|r| !data.scheduled_transfers_fetched.contains(r))
+            .collect();
+        partial.sort();
+        partial.dedup();
+        for r in partial {
+            if let Some(id) = resolve(r) {
+                let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
+                    .scheduled_transfers
+                    .iter()
+                    .filter(|o| &o.account_ref == r)
+                    .collect();
+                confirmed_orders.extend(crate::planned::update_scheduled(&tx, id, &orders)?);
             }
         }
         for st in &data.security_transactions {
@@ -2539,12 +2743,13 @@ pub(crate) fn store_fetch_with_portal_context(
                     })?;
                     rows.collect::<Result<_, _>>()?
                 };
+                if kind == ConnectorKind::Advanzia && !inserted_ids.is_empty() {
+                    super::advanzia::matches::take_over_open(&tx, &stale, &inserted_ids)?;
+                }
                 let mut vanished = Vec::new();
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
                         if kind == ConnectorKind::Advanzia {
-                            // hidden, not gone: it comes back with its entries, so
-                            // they are not copied to a booking as well
                             super::advanzia::withdraw_hold(&tx, row_id, observed_ms)?;
                         } else {
                             crate::sync_merge::soft_delete_booking(&tx, row_id)?;
@@ -2552,7 +2757,9 @@ pub(crate) fn store_fetch_with_portal_context(
                         }
                     }
                 }
-                take_over_hold_entries(&tx, &vanished, &inserted_ids, &like)?;
+                // other banks' hold ids are built from the content, not from a reference
+                let reference_prefix = (kind == ConnectorKind::EnableBanking).then_some(prefix);
+                take_over_hold_entries(&tx, &vanished, &inserted_ids, reference_prefix, &like)?;
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -2638,6 +2845,7 @@ pub(crate) fn store_fetch_with_portal_context(
         }
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
+        let mut same_file = 0u32;
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2710,8 +2918,13 @@ pub(crate) fn store_fetch_with_portal_context(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
+            let stored_already = match acc_id {
+                Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
+                None => false,
+            };
+            same_file += u32::from(stored_already);
             // without bytes (download failed) only a stored copy gets its account
-            let added = if d.bytes.is_empty() {
+            let added = if d.bytes.is_empty() || stored_already {
                 Ok(None)
             } else {
                 crate::documents::insert_delivered_doc(
@@ -2738,7 +2951,8 @@ pub(crate) fn store_fetch_with_portal_context(
                 (Ok(Some(_)), _)
                     if d.source_url.starts_with("comdirect:postbox:")
                         || d.source_url
-                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX) =>
+                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
+                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -2760,8 +2974,28 @@ pub(crate) fn store_fetch_with_portal_context(
                 _ => {}
             }
         }
-        let postbox_documents = data.postbox_fetched.then_some(postbox_added);
-        if data.postbox_fetched {
+        if data
+            .documents
+            .iter()
+            .any(|d| d.source_url.starts_with(fints::mailbox::SOURCE_PREFIX))
+        {
+            crate::depot_debug::log(&format!(
+                "mailbox: stored={documents_stored} of {} same_file={same_file}",
+                data.documents.len()
+            ));
+        }
+        // listed, even when single documents did not come (those are in the warnings)
+        let postbox_listed =
+            data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
+        let postbox_documents = postbox_listed.then_some(postbox_added);
+        if postbox_listed
+            && Vault::postbox_done(
+                &tx,
+                connection_id,
+                &data.postbox_failed,
+                data.postbox_partial,
+            )?
+        {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2820,6 +3054,8 @@ pub(crate) fn store_fetch_with_portal_context(
                 observed_ms,
             )?;
         }
+        // after the positions of this fetch are on record: they tell which depot was paid
+        super::derive_activities(&tx, connection_id, kind)?;
         // Repeated deliveries alone cannot re-create a link that the user removed.
         if let Some(rules) = match_rules
             && (!changed_document_ids.is_empty() || !new_booking_ids.is_empty())
@@ -2838,9 +3074,13 @@ pub(crate) fn store_fetch_with_portal_context(
         if kind == ConnectorKind::TradeRepublic
             && let Some(&cash_id) = account_ids.get("tr:cash")
         {
-            imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+            let credits = super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+            imported += credits.len() as u32;
+            inserted_ids.extend(credits);
         }
-        let categorized = Vault::apply_rules_inner(&tx, true)?;
+        // any other stored booking keeps its category, or none (#2957)
+        inserted_ids.extend(renewed_ids);
+        let categorized = Vault::apply_rules_to_new(&tx, &inserted_ids)?;
         if let Some(state) = &mut data.state {
             fints::drop_tan_medium_emptied_meanwhile(
                 &tx,
@@ -2886,12 +3126,45 @@ pub(crate) fn store_fetch_with_portal_context(
             }
         }
         tx.commit()?;
-        if let Some(data) = deferred {
+        if let Some(incarnation) = dab_incarnation {
+            let mut cache = vault
+                .pending_account_fetches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entries = cache.entry(connection_id).or_default();
+            // A capture supersedes that product, never other pending products or a recreated login.
+            entries.retain_mut(|entry| {
+                if entry.incarnation != Some(incarnation) {
+                    return false;
+                }
+                entry
+                    .data
+                    .retain_accounts(|r| !data.accounts.iter().any(|a| a.external_ref == r));
+                !entry.data.accounts.is_empty()
+            });
+            if let Some(data) = deferred {
+                entries.push(super::account_selection::DeferredAccountFetch {
+                    kind,
+                    incarnation: Some(incarnation),
+                    data,
+                });
+            }
+            if entries.is_empty() {
+                cache.remove(&connection_id);
+            }
+        } else if let Some(data) = deferred {
             vault
                 .pending_account_fetches
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(connection_id, (kind, data));
+                .insert(
+                    connection_id,
+                    vec![super::account_selection::DeferredAccountFetch {
+                        kind,
+                        incarnation: None,
+                        data,
+                    }],
+                );
         } else if kind == ConnectorKind::EquatePlus {
             // A fresh snapshot supersedes any previously deferred program selection.
             vault
@@ -3046,6 +3319,16 @@ pub(crate) fn postbox_last_key(connection_id: i64) -> String {
     format!("comdirect.postbox.last.{connection_id}")
 }
 
+/// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
+fn postbox_failed_key(connection_id: i64) -> String {
+    format!("comdirect.postbox.failed.{connection_id}")
+}
+
+/// So many fetches wait for a PostBox document that does not download. After that the
+/// PostBox counts as fetched without it: otherwise it stayed due forever, and every
+/// fetch asked for another approval.
+pub(super) const POSTBOX_TRIES: u32 = 3;
+
 /// Days between two PostBox fetches during regular syncs: each needs its own
 /// approval in the photoTAN app.
 const POSTBOX_DAYS: i64 = 7;
@@ -3154,7 +3437,8 @@ impl Vault {
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
     /// comdirect FinTS login (#838). Needs the API's client id and secret.
     /// For a Consorsbank FinTS login it switches the Online-Archiv (#1024),
-    /// which logs in with the login's own account number and PIN.
+    /// which logs in with the login's own account number and PIN, and for an ING
+    /// FinTS login the Post-Box of the online banking (#1465, access number and PIN).
     pub fn set_comdirect_postbox(
         &self,
         connection_id: i64,
@@ -3163,8 +3447,12 @@ impl Vault {
         let db = self.db()?;
         if !enabled {
             db.execute(
-                "DELETE FROM settings WHERE key IN (?1, ?2)",
-                params![postbox_key(connection_id), postbox_last_key(connection_id)],
+                "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+                params![
+                    postbox_key(connection_id),
+                    postbox_last_key(connection_id),
+                    postbox_failed_key(connection_id)
+                ],
             )?;
             return Ok(());
         }
@@ -3178,7 +3466,7 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) {
+        if is_consorsbank_fints(&key) || is_ing_fints(&key) {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -3211,8 +3499,8 @@ impl Vault {
     }
 
     /// Syncs a comdirect FinTS login and fetches its PostBox now, whenever it
-    /// was fetched last (#838). Same session / TAN flow as `begin_sync`, with
-    /// the PostBox approval first.
+    /// was fetched last (#838). Same session / TAN flow as `begin_sync`; the
+    /// PostBox approval comes during the fetch, once FinTS is done (#3718).
     pub fn fetch_comdirect_postbox(
         self: Arc<Self>,
         connection_id: i64,
@@ -3573,10 +3861,20 @@ impl Vault {
             for key in [
                 format!("fints.tan_medium.{connection_id}"),
                 fints::tan_function_key(connection_id),
+                fints::customer_id_key(connection_id),
             ] {
                 if let Some(v) = Vault::setting_inner(&db, &key)?
                     && !v.trim().is_empty()
                 {
+                    if key == fints::customer_id_key(connection_id) {
+                        let mut used = self
+                            .used_customer_ids
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if !used.iter().any(|(c, id)| *c == connection_id && **id == v) {
+                            used.push((connection_id, zeroize::Zeroizing::new(v.clone())));
+                        }
+                    }
                     settings.insert(key, SecretString::new(v));
                 }
             }
@@ -3706,9 +4004,16 @@ impl Vault {
         }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
-                connector = Box::new(super::comdirect_postbox::FintsWithPostbox::new(
-                    connector, since,
-                ));
+                let known = self.comdirect_known_documents()?;
+                let stored_bytes = self.comdirect_unassigned_bytes()?;
+                connector = Box::new(
+                    super::comdirect_postbox::FintsWithPostbox::with_comdirect_known(
+                        connector,
+                        since,
+                        known,
+                        stored_bytes,
+                    ),
+                );
             }
         } else if !demo
             && is_consorsbank_fints(&key_str)
@@ -3718,6 +4023,16 @@ impl Vault {
             connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
                 connector,
                 Box::new(super::consorsbank_archive::ConsorsbankArchive::new(known)),
+                since,
+            ));
+        } else if !demo
+            && is_ing_fints(&key_str)
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let known = self.ing_known_documents()?;
+            connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
+                connector,
+                Box::new(super::ing_postbox::IngPostbox::new(known)),
                 since,
             ));
         }
@@ -3782,6 +4097,11 @@ fn is_consorsbank_fints(key: &str) -> bool {
     ConnectorKind::fints_blz(key) == Some("76030080")
 }
 
+/// Is `key` an ING login via FinTS (Post-Box of the online banking, #1465)?
+fn is_ing_fints(key: &str) -> bool {
+    ConnectorKind::fints_blz(key) == Some(super::ing_postbox::ING_BLZ)
+}
+
 impl Vault {
     /// Stable ids (`_id<n>` of the bank's file name) of the Consorsbank
     /// archive documents already stored for this login: fetched before, or
@@ -3837,6 +4157,105 @@ impl Vault {
         Ok(out)
     }
 
+    /// Counts another try for each document in `failed` and tells whether the PostBox is
+    /// done, i.e. no document is worth waiting for: a copy is stored already, or it
+    /// failed [`POSTBOX_TRIES`] times. A `partial` listing is never done, and the tries of
+    /// documents it may have left out are kept.
+    fn postbox_done(
+        db: &rusqlite::Connection,
+        connection_id: i64,
+        failed: &[String],
+        partial: bool,
+    ) -> CoreResult<bool> {
+        let key = postbox_failed_key(connection_id);
+        let before: HashMap<String, u32> = Vault::setting_inner(db, &key)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut tries: HashMap<&str, u32> = HashMap::new();
+        let left_out = before.keys().filter(|url| partial && !failed.contains(url));
+        for url in failed.iter().chain(left_out) {
+            let stored: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
+                [url],
+                |r| r.get(0),
+            )?;
+            if !stored {
+                let now = u32::from(failed.contains(url));
+                tries.insert(
+                    url,
+                    before.get(url).copied().unwrap_or(0).saturating_add(now),
+                );
+            }
+        }
+        if tries.is_empty() {
+            db.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+            return Ok(!partial);
+        }
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, serde_json::json!(tries).to_string()],
+        )?;
+        Ok(!partial && tries.values().all(|n| *n >= POSTBOX_TRIES))
+    }
+
+    /// Keys of the ING Post-Box documents already stored (from `source_url`,
+    /// #1465). They are not downloaded again, which would mark them read.
+    /// A joint account's document is the same in every owner's login, so the
+    /// keys of all logins count.
+    pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::ing_postbox::SOURCE_PREFIX;
+        // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
+    }
+
+    /// `source_url` of the comdirect PostBox documents already stored.
+    /// A failed download that keeps the time window open must not download them
+    /// again; their stubs still let a stored copy receive its account.
+    pub(crate) fn comdirect_known_documents(
+        &self,
+    ) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Stored PDF bytes of comdirect PostBox documents without an account or
+    /// booking: used to identify their account without downloading them again.
+    pub(crate) fn comdirect_unassigned_bytes(&self) -> CoreResult<HashMap<String, Vec<u8>>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url, pdf_bytes FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
+                AND account_id IS NULL AND booking_id IS NULL",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
     pub(crate) fn consorsbank_known_documents(
         &self,
         connection_id: i64,
@@ -3878,6 +4297,13 @@ pub(crate) fn postbox_window(
     }
 }
 
+/// The apps' recipient and purpose fields take line breaks, SEPA texts are one line:
+/// breaks become spaces.
+pub(super) fn one_line_text(text: &str) -> String {
+    let joined = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    joined.trim().to_string()
+}
+
 #[uniffi::export]
 impl Vault {
     /// Prepares a SEPA transfer from a FinTS account. `secret` = PIN (empty =
@@ -3908,10 +4334,12 @@ impl Vault {
         {
             return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
         }
-        if request.recipient_name.trim().is_empty() {
+        let name = one_line_text(&request.recipient_name);
+        if name.is_empty() {
             return Err(CoreError::invalid(tr("Der Empfängername fehlt.")));
         }
-        if request.purpose.chars().count() > 140 {
+        let purpose = one_line_text(&request.purpose);
+        if purpose.chars().count() > 140 {
             return Err(CoreError::invalid(tr(
                 "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
             )));
@@ -3951,14 +4379,14 @@ impl Vault {
         let job = TransferJob {
             source_iban: iban,
             source_owner: owner,
-            recipient_name: request.recipient_name.trim().to_string(),
+            recipient_name: name,
             recipient_iban: normalize_iban(&request.recipient_iban),
             recipient_bic: request
                 .recipient_bic
                 .filter(|b| !b.trim().is_empty())
                 .map(|b| normalize_iban(&b)),
             amount_cents: request.amount_cents,
-            purpose: request.purpose.trim().to_string(),
+            purpose,
             instant: request.instant,
             execution_date: exec_date,
             end_to_end_id: new_end_to_end_id(),
@@ -3989,7 +4417,7 @@ impl Vault {
         let mut payments = Vec::with_capacity(request.payments.len());
         for (i, p) in request.payments.iter().enumerate() {
             let payment = sepa::BatchPayment {
-                name: p.name.trim().to_string(),
+                name: one_line_text(&p.name),
                 iban: normalize_iban(&p.iban),
                 bic: p
                     .bic
@@ -3998,7 +4426,7 @@ impl Vault {
                     .filter(|b| !b.is_empty())
                     .map(normalize_iban),
                 amount_cents: p.amount_cents,
-                purpose: p.purpose.trim().to_string(),
+                purpose: one_line_text(&p.purpose),
                 end_to_end_id: new_end_to_end_id(),
             };
             sepa::validate_batch_payment(i + 1, &payment)?;
@@ -4107,13 +4535,13 @@ impl Vault {
         }
         let order = match request.action {
             Action::Create | Action::Change => {
-                let name = request.recipient_name.trim().to_string();
+                let name = one_line_text(&request.recipient_name);
                 if name.is_empty() || name.chars().count() > 70 {
                     return Err(CoreError::invalid(tr(
                         "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
                     )));
                 }
-                let purpose = request.purpose.trim().to_string();
+                let purpose = one_line_text(&request.purpose);
                 if purpose.chars().count() > 140 {
                     return Err(CoreError::invalid(tr(
                         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
@@ -4284,7 +4712,7 @@ impl Vault {
             )));
         }
         // the id of an order read from the bank is made up here, not the bank's
-        let end_to_end_id = if stored_e2e.starts_with("bank-") {
+        let end_to_end_id = if crate::planned::is_made_up(&stored_e2e) {
             String::new()
         } else {
             stored_e2e
@@ -4337,13 +4765,13 @@ impl Vault {
                 {
                     return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
                 }
-                let name = request.recipient_name.trim().to_string();
+                let name = one_line_text(&request.recipient_name);
                 if name.is_empty() || name.chars().count() > 70 {
                     return Err(CoreError::invalid(tr(
                         "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
                     )));
                 }
-                let purpose = request.purpose.trim().to_string();
+                let purpose = one_line_text(&request.purpose);
                 if purpose.chars().count() > 140 {
                     return Err(CoreError::invalid(tr(
                         "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
@@ -4429,6 +4857,7 @@ impl Vault {
         demo: bool,
     ) -> Result<Arc<TransferSession>, CoreError> {
         use crate::connectors::fints::pain008::DebitScheme;
+        let known = self.collection_status(request.items.iter().map(|i| i.mandate_id))?;
         let plan =
             self.plan_collection(request.account_id, &request.items, &request.collection_date)?;
         // the items are one file's mandates: exactly one group, with the sequence
@@ -4480,6 +4909,7 @@ impl Vault {
             OrderKind::Debit(DebitSubmission {
                 job,
                 mandate_ids: ids,
+                known,
             }),
             request.account_id,
         )))
@@ -4660,15 +5090,24 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
     Ok(())
 }
 
-/// A bank links a card hold and its booking by no reference. So the category and note
-/// the user set on a hold that `vanished` from one account go to the booking this fetch
-/// stored in its place (#3232), but only when there is no doubt which: one vanished hold
-/// of that amount, and one new booking of it from the hold's day to a week later. What
-/// the booking already has of the user's stays.
+/// SQL: booking `b` can be hold `h` of account `a` as far as day and currency (an empty one is
+/// the account's) tell. From a week before the hold to 31 days after it: card schemes keep a
+/// reservation open for about a month, and the stored day of a hold stays that of the first fetch.
+const MAY_BE_HOLD: &str = "b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
+    AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))";
+
+/// The category and note the user set on a hold that `vanished` from one account go to the
+/// booking in its place (#3232), but only when there is no doubt which: the booking with
+/// the hold's bank reference, whatever its amount (#4045), unless that differs and another
+/// new booking that may be the hold's (`MAY_BE_HOLD`) has the hold's amount. Most banks link the
+/// two by no reference; then one vanished hold of that amount, and one new booking of it from the
+/// hold's day to a week later. What the booking already has of the user's stays.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
     inserted: &HashSet<i64>,
+    // prefix of hold ids that end in the bank's reference
+    reference_prefix: Option<&str>,
     // LIKE pattern of the connector's open holds: never the booking
     open_like: &str,
 ) -> CoreResult<()> {
@@ -4691,8 +5130,45 @@ fn take_over_hold_entries(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // First what the reference settles, also for holds without entries. In the guess by amount
+    // below such a booking never takes the entries of another hold, but it and its hold still
+    // count: the bank does name references, so what is left over may be another payment.
+    // `false`: day or currency do not fit. Then the hold is left to the guess too.
+    let mut linked: HashMap<i64, (i64, bool)> = HashMap::new();
+    if let Some(prefix) = reference_prefix {
+        for &hold in vanished {
+            if let Some(booking) = booking_of_hold(tx, hold, inserted, prefix)? {
+                linked.insert(hold, booking);
+            }
+        }
+    }
     for (hold, account, amount, date, has_entries) in &holds {
-        if !has_entries || holds.iter().filter(|h| h.2 == *amount).count() != 1 {
+        if !has_entries {
+            continue;
+        }
+        if let Some(&(booking, true)) = linked.get(hold) {
+            // Another amount, while a new booking that no reference explains has the hold's:
+            // either may be the hold's, as banks reuse references.
+            let cents: i64 = read.query_row([booking], |r| r.get(1))?;
+            let doubt = cents != amount.0
+                && tx
+                    .prepare_cached(&format!(
+                        "SELECT b.id FROM transactions h
+                           JOIN transactions b ON b.account_id = h.account_id AND b.amount_cents = h.amount_cents
+                           JOIN accounts a ON a.id = h.account_id
+                          WHERE h.id = ?1 AND b.external_id NOT LIKE 'pending-%'
+                            AND {MAY_BE_HOLD}"
+                    ))?
+                    .query_map([hold], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?
+                    .iter()
+                    .any(|id| inserted.contains(id) && !linked.values().any(|b| *b == (*id, true)));
+            if !doubt {
+                copy_hold_entries(tx, *hold, booking)?;
+            }
+            continue;
+        }
+        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
             continue;
         }
         let booked: Vec<i64> = tx
@@ -4709,26 +5185,85 @@ fn take_over_hold_entries(
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
-        // SET expressions see the old values of the booking
-        const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
-        tx.execute(
-            &format!(
-                "UPDATE transactions SET
-                    note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
-                    note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
-                    category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
-                    category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
-                    rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
-                    category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
-                   FROM (SELECT note, note_ms, category_id, category_ms, category_source
-                           FROM transactions WHERE id = ?2) AS h
-                  WHERE transactions.id = ?1"
-            ),
-            params![booking, hold],
-        )?;
-        // an adopted import may be split: no category of its own next to the parts (#1662)
-        crate::planning::enforce_split_rules_for(tx, booking)?;
+        if linked.values().any(|b| b.0 == booking) {
+            continue;
+        }
+        copy_hold_entries(tx, *hold, booking)?;
     }
+    Ok(())
+}
+
+/// The booking with the bank reference of a hold, in the same direction, and whether it
+/// `MAY_BE_HOLD`. A booking stored before the hold is another payment (banks reuse
+/// references), unless this fetch gave it the id; so is one stored in the same fetch with
+/// another amount. The row id does not tell the order: a vault merge gives out new ones.
+/// `None` when the id holds no reference of the bank or several holds or bookings share it.
+fn booking_of_hold(
+    tx: &rusqlite::Connection,
+    hold: i64,
+    inserted: &HashSet<i64>,
+    prefix: &str,
+) -> CoreResult<Option<(i64, bool)>> {
+    let id: String = tx
+        .prepare_cached("SELECT external_id FROM transactions WHERE id = ?1")?
+        .query_row([hold], |r| r.get(0))?;
+    let Some(reference) = id.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    if is_content_id(reference, CONTENT_ID_PREFIX)
+        || reference.contains('\u{1f}')
+        || super::enable_banking::is_placeholder_ref(reference)
+    {
+        return Ok(None);
+    }
+    // further bookings of one reference have ids `<reference>` + U+001F + …, see
+    // `separate_reversals`
+    Ok(tx
+        .prepare_cached(&format!(
+            "SELECT b.id, b.imported_unix < h.imported_unix + (b.amount_cents <> h.amount_cents), {MAY_BE_HOLD}
+               FROM transactions h JOIN transactions b
+                 ON b.account_id = h.account_id AND b.external_id = ?2
+               JOIN accounts a ON a.id = h.account_id
+              WHERE h.id = ?1 AND b.deleted_ms IS NULL
+                AND (b.amount_cents < 0) = (h.amount_cents < 0)
+                AND NOT EXISTS (SELECT 1 FROM transactions o
+                     WHERE o.account_id = h.account_id
+                       AND (o.amount_cents < 0) = (h.amount_cents < 0)
+                       AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
+                         OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
+        ))?
+        .query_row(params![hold, reference, id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?
+        .filter(|(booking, before, _): &(i64, bool, bool)| !before || inserted.contains(booking))
+        .map(|(booking, _, fits)| (booking, fits)))
+}
+
+fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
+    // SET expressions see the old values of the booking
+    // A category or note the user cleared on the booking stays cleared. Rules only count `category_ms`
+    // up by one; a time in it is the user's (or a rule applied or deleted by hand).
+    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
+        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
+    const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
+    tx.execute(
+        &format!(
+            "UPDATE transactions SET
+                note = CASE WHEN {TAKE_NOTE} THEN h.note ELSE transactions.note END,
+                note_ms = CASE WHEN {TAKE_NOTE} THEN h.note_ms ELSE transactions.note_ms END,
+                category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
+                category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
+                rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
+                category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
+               FROM (SELECT note, note_ms, category_id, category_ms, category_source
+                       FROM transactions WHERE id = ?2) AS h
+              WHERE transactions.id = ?1"
+        ),
+        params![booking, hold],
+    )?;
+    // an adopted import may be split: no category of its own next to the parts (#1662)
+    crate::planning::enforce_split_rules_for(tx, booking)?;
     Ok(())
 }
 
@@ -4873,6 +5408,7 @@ impl Vault {
                    AND (last_collected IS NULL OR last_collected < ?2)",
                 params![id, job.collection_date],
             )?;
+            crate::mandates::settle_unclear(&tx, *id, &d.job.collection_date, d.known.get(id))?;
             if job.sequence == SequenceType::Final {
                 // the switch-off is an edit: the stamp lets a vault merge carry it over
                 tx.execute(
@@ -5222,4 +5758,36 @@ pub(super) fn single_account_ref(
         )));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod simulated_dab_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn simulated_dab_fetch_needs_no_browser_incarnation() {
+        let dir = TempDir::new("simulated-dab");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+        let conn = 7;
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO bank_connections(id, connector, display_name, login_name)
+                 VALUES (7, 'dab', 'DAB', 'Demo')",
+                [],
+            )
+            .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Dab,
+            conn,
+            FetchResult {
+                simulated: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(store_fetch(&v, ConnectorKind::Dab, conn, FetchResult::default()).is_err());
+    }
 }

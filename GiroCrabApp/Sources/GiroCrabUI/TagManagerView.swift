@@ -416,7 +416,7 @@ private struct TagManagerRow: View {
             Text(tag.name)
                 .appFont(.body)
                 .lineLimit(2)
-                .sensitive()
+                .sensitive(.tagNames)
             Spacer(minLength: 8)
             TagRuleCount(tag: tag)
             TagBookingCount(tag: tag)

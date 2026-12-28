@@ -741,6 +741,7 @@ fn map_fints_capabilities(bpd: &FinTsBpdView) -> Vec<Capability> {
         caps.push(Capability::StandingOrders);
     }
     let has_docs = has("HKEKP")
+        || (has("HKPOF") && has("HKKAA"))
         || supported_implemented_version(bpd, "HKEKA").is_some_and(|v| hkeka_offers_pdf(bpd, v));
     if has_docs {
         caps.push(Capability::Documents);
@@ -930,6 +931,9 @@ fn collect_connection_personal_terms(
     add_term(&mut terms, display_name);
     if let Some(tan_medium) = get_setting(db, &format!("fints.tan_medium.{connection_id}"))? {
         add_term(&mut terms, &tan_medium);
+    }
+    if let Some(id) = get_setting(db, &format!("fints.customer_id.{connection_id}"))? {
+        add_term(&mut terms, &id);
     }
     let mut stmt = db.prepare(
         "SELECT iban, account_number, external_ref, owner, name

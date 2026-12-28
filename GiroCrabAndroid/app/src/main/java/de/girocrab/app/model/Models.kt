@@ -365,6 +365,13 @@ data class Booking(
     val merchantKey: String = "",
     /** Domain des Händlers (`merchant.domain`), leer wenn unbekannt. */
     val merchantDomain: String = "",
+    /**
+     * 4.8b: Quelle der Domain (`merchant.domainSource`): `dictionary`, `company`, `override`,
+     * `person` oder leer. Die Domain-Zeile unterscheidet damit „manuell“ von erkannten Quellen.
+     */
+    val merchantDomainSource: String = "",
+    /** 4.8b: Der Kern hält die Gegenseite für eine Privatperson (`merchant.isPerson`). */
+    val merchantIsPerson: Boolean = false,
     /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
     val paymentMethod: String = "",
     val reference: String? = null,
@@ -782,6 +789,16 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
+data class DepotValuePoint(
+    val date: String,
+    val valueCents: Long,
+    val coveredDepots: Int,
+    val totalDepots: Int,
+    /** The line breaks here: different depots stand behind the two neighbouring sums. */
+    val coverageChanged: Boolean = false,
+)
+
 data class Holding(
     val id: String,
     val accountId: String,
@@ -893,6 +910,8 @@ data class Announcement(
     val body: String,
     val date: LocalDate,
     val url: String? = null,
+    val summary: String = "",
+    val important: Boolean = false,
 )
 
 /** What the booking list / dashboard is scoped to (sidebar selection). */
@@ -974,7 +993,6 @@ data class VaultSnapshot(
     val holdings: List<Holding> = emptyList(),
     val loans: List<ManualLoan> = emptyList(),
     val assets: List<TangibleAsset> = emptyList(),
-    val announcements: List<Announcement> = emptyList(),
 )
 
 /**

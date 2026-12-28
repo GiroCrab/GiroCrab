@@ -48,6 +48,18 @@ extension AppModel {
     var depotPeriodRange: (String?, String?) { period == .sinceSalary ? (nil, nil) : periodRange }
     var depotPeriodTitle: String { period == .sinceSalary ? Period.all.title : periodTitle }
 
+    /// Opens the depot of `t` on its activities and shows the row there (`DepotDetailView.showRevealed`).
+    func revealActivity(_ t: SecurityTransaction) {
+        guard depotKind(of: t.accountId) == .securities else { return }
+        // one visit: not the depot on its previous tab first
+        isNavigatingHistory = true
+        if sidebarSelection != .account(t.accountId) { interactiveSidebarSelection = .account(t.accountId) }
+        depotTab = .activities
+        isNavigatingHistory = false
+        noteNavigation()
+        arrival = viewLocation.map { ViewArrival(view: $0, activity: RowReveal(id: t.id)) }
+    }
+
     /// The selection's list, chart and sums are those of the current selection (no load pending).
     var selectionSettled: Bool {
         _ = selectionLoadStamp // observed: the task is not, and a fast load never changes `isLoadingSelection`

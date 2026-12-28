@@ -2,6 +2,9 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.ui.screens.depotHistoryCurrency
+import de.girocrab.app.ui.screens.depotHistoryWindow
+import de.girocrab.app.ui.screens.finalCoverageSegment
 import de.girocrab.app.ui.screens.wealthBreakdown
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
@@ -338,5 +341,51 @@ class WealthBreakdownTest {
         runBlocking { vm.demoLoad?.join() }
         assertEquals("the adopted snapshot stays", 100_000L, vm.netWorthCents("EUR"))
         assertEquals(VaultState.Own, vm.state.value.vaultState)
+    }
+
+    /** #3927: the real core history is windowed by the range chips without losing coverage breaks. */
+    @Test
+    fun depotHistoryWindowKeepsOnlyTheSelectedRangeAndCoverageBreaks() {
+        val today = LocalDate.of(2026, 12, 26)
+        val points = listOf(
+            DepotValuePoint("2025-01-01", 100_000, 1, 1),
+            DepotValuePoint("2026-11-01", 200_000, 1, 2),
+            DepotValuePoint("2026-12-20", 250_000, 2, 2, coverageChanged = true),
+            DepotValuePoint("2026-12-26", 260_000, 2, 2),
+        )
+        val month = depotHistoryWindow(points, 30, today)
+        assertEquals(listOf("2026-12-20", "2026-12-26"), month.map { it.date })
+        assertEquals(true, month.first().coverageChanged)
+        assertEquals(points, depotHistoryWindow(points, 0, today))
+        assertEquals(emptyList<DepotValuePoint>(), depotHistoryWindow(emptyList(), 30, today))
+    }
+
+    /** A coverage jump is not performance: only the final segment feeds the change KPI. */
+    @Test
+    fun finalCoverageSegmentExcludesEarlierCoverageRegimes() {
+        val points = listOf(
+            DepotValuePoint("2026-12-01", 100_000, 1, 1),
+            DepotValuePoint("2026-12-02", 200_000, 1, 2),
+            DepotValuePoint("2026-12-03", 260_000, 2, 2, coverageChanged = true),
+            DepotValuePoint("2026-12-04", 265_000, 2, 2),
+        )
+        val segment = finalCoverageSegment(points)
+        assertEquals(listOf("2026-12-03", "2026-12-04"), segment.map { it.date })
+        assertEquals(5_000L, segment.last().valueCents - segment.first().valueCents)
+        assertEquals(emptyList<DepotValuePoint>(), finalCoverageSegment(emptyList()))
+    }
+
+    /** A group with one USD depot must label the core history USD, not EUR. */
+    @Test
+    fun depotHistoryCurrencyFollowsTheSingleScopedAccount() {
+        val eur = Account(id = "1", groupId = "g1", bankName = "Bank", name = "EUR Depot",
+            iban = null, kind = AccountKind.Depot, balanceCents = 0L, currency = "EUR")
+        val usd = Account(id = "2", groupId = "g2", bankName = "Bank", name = "USD Depot",
+            iban = null, kind = AccountKind.Depot, balanceCents = 0L, currency = "USD")
+        val d = VaultSnapshot(accounts = listOf(eur, usd))
+        assertEquals("USD", depotHistoryCurrency(d, Scope.OneAccount("2")))
+        assertEquals("USD", depotHistoryCurrency(d, Scope.Group("g2")))
+        assertEquals("EUR", depotHistoryCurrency(d, Scope.Group("g1")))
+        assertEquals("EUR", depotHistoryCurrency(d, Scope.All))
     }
 }

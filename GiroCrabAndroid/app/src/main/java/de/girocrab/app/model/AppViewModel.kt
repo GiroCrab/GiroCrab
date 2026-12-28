@@ -9,10 +9,13 @@ import androidx.annotation.MainThread
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.girocrab.app.security.BankingPolicy
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreFileImportPreview
+import de.girocrab.app.security.CoreMergeStats
+import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.BatchTransferRequest
@@ -40,17 +43,25 @@ import de.girocrab.app.ui.screens.CollectionLineDraft
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.StandingOrderDraft
+import de.girocrab.app.ui.screens.StreamCoreTotals
+import de.girocrab.app.ui.screens.depotHistoryCurrency
 import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
 import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import uniffi.girocrab_core.CoreException
+import uniffi.girocrab_core.CategoryRole as CoreCategoryRole
 import uniffi.girocrab_core.fintsBuiltinProductIdAvailable
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
@@ -110,6 +121,34 @@ data class MerchantHistoryState(
     val error: String? = null,
 )
 
+/**
+ * 4.8b: Logo der offenen Händler-Domain (`fetch_logo`). [domain] hält eine späte Antwort von
+ * einer inzwischen anderen Domain fern; [error] ist nur ein echter Kernfehler. `bytes == null`
+ * ohne Fehler heißt: Online-Logos sind aus, es gibt kein Logo oder ein Negativ-Cache ist frisch.
+ */
+data class MerchantLogoState(
+    val domain: String,
+    val bytes: ByteArray? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+) {
+    // ByteArray equality is identity by default: identical bytes re-fetched after a cache clear
+    // would look "changed" and defeat StateFlow conflation/Compose equality (#926).
+    override fun equals(other: Any?): Boolean =
+        other is MerchantLogoState && domain == other.domain &&
+            bytes.contentEquals(other.bytes) && loading == other.loading && error == other.error
+
+    override fun hashCode(): Int {
+        var result = domain.hashCode()
+        result = 31 * result + (bytes?.contentHashCode() ?: 0)
+        result = 31 * result + loading.hashCode()
+        result = 31 * result + (error?.hashCode() ?: 0)
+        return result
+    }
+
+    override fun toString(): String =
+        "MerchantLogoState(domain=$domain, bytes=${bytes?.size}B, loading=$loading, error=$error)"
+}
 /** 4.1a: Ein Leseergebnis der Dokumentliste samt Zählern und Konto-Menüs. */
 private data class DocumentsRead(
     val documents: List<DocumentInfo>,
@@ -141,12 +180,18 @@ data class AppUiState(
     val error: String? = null,
     /** Erfolgsmeldung (z. B. Korrekturbuchung), die nicht als Fehler gerendert wird. */
     val notice: String? = null,
+    /** Die Domain in [notice], damit der Datenschutzmodus sie noch beim Anzeigen verdecken kann. */
+    val noticeDomain: String? = null,
     /**
      * 4.5a: Ids, die „Alle als gelesen“ im Kern markiert hat — die Snackbar der Buchungsliste
      * bietet damit `set_checked_for_ids(ids, false)` als Rücknahme an.
      */
     val undoCheckedIds: List<String> = emptyList(),
     val language: String = "de",
+    /** Signierte, geprüfte Projekt-Mitteilungen, die für diesen Bau gerade gelten. */
+    val announcements: List<Announcement> = emptyList(),
+    val announcementsEnabled: Boolean = true,
+    val dismissedAnnouncementIds: Set<String> = emptySet(),
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
     /**
@@ -245,6 +290,13 @@ data class AppUiState(
      */
     val merchantHistory: MerchantHistoryState? = null,
     /**
+     * 4.8b: Logo der zuletzt angefragten Händler-Domain aus `fetch_logo`; `null` = keine Buchung
+     * offen oder keine Domain. Im Demo-Modus bleibt es leer.
+     */
+    val merchantLogo: MerchantLogoState? = null,
+    /** Zählt Händler-Schreibzugriffe (Domain-Override); der Detail-Effekt lädt Logo/Historie neu. */
+    val merchantSettingsRevision: Int = 0,
+    /**
      * 4.1a: Dokumentliste aus `list_all_documents` mit dem zuletzt geladenen Filter. Leer im Demo
      * und solange nichts gelesen wurde.
      */
@@ -259,6 +311,14 @@ data class AppUiState(
     val documentAccountIds: List<Long> = emptyList(),
     /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
     val documentConnectionAccountIds: List<Long> = emptyList(),
+    /**
+     * Verbindung, für die [documentConnectionAccountIds] zuletzt erfolgreich gelesen wurde;
+     * `null`, solange kein erfolgreicher Leselauf für eine Verbindung vorliegt. Schützt die
+     * Konto-Validierung im Screen vor veralteten und fehlgeschlagenen Läufen (#3602 follow-up).
+     */
+    val documentConnectionAccountIdsFor: Long? = null,
+    /** Generation des letzten erfolgreichen Dokumenten-Leselaufs; nur dann wird validiert. */
+    val documentsLoadedGen: Int = 0,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     /**
@@ -298,8 +358,32 @@ data class AppUiState(
     val analyticsMonths: Int = 6,
     /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
     val analyticsLoading: Boolean = false,
+    /**
+     * Monatskopf und Top-Kategorien der Buchungsansicht aus dem Kern (#3148): Monatssummen aus
+     * `cashflow_by_period` und Kategoriebeträge aus `list_categories_filtered_amount`.
+     * `null` = keine Kernantwort (auch im Demo-Modus) — nie Ersatzsummen aus Rohbeträgen.
+     */
+    val streamCoreTotals: StreamCoreTotals? = null,
+    /** Wahr, solange die Kernabfrage für [streamCoreTotals] läuft. */
+    val streamCoreTotalsLoading: Boolean = false,
+    /** Steigt bei jeder Übernahme eines eigenen Tresor-Handles; UI-Drafts werden daran gebunden. */
+    val vaultSession: Int = 0,
+    /**
+     * Stable identity of the open own vault, derived from its canonical file path. Unlike
+     * [vaultSession], it is identical after process death for the same vault and different for a
+     * replacement vault, so saved drafts can be scoped to the vault that created them.
+     */
+    val currentVaultKey: String? = null,
     /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
     val analyticsEpoch: Int = 0,
+    /** Echter Depot-Wertverlauf aus dem Kern (`depot_value_history_aggregate`, #3927). */
+    val depotHistory: List<DepotValuePoint> = emptyList(),
+    /** Gewähltes Zeitfenster in Tagen; `null` = Depotkarte nicht sichtbar, kein Kern-Abruf. */
+    val depotHistoryDays: Int? = null,
+    /** Scope, für den die angezeigte Depot-Historie geladen wurde; Wechsel leert sie sofort. */
+    val depotHistoryScopeKey: String? = null,
+    /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
+    val depotHistoryCurrency: String = "EUR",
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -417,6 +501,116 @@ data class AppUiState(
     val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
+/**
+ * Outcome of one offline account creation attempt, kept in the ViewModel so a composition
+ * recreated by rotation still observes the completion of the submission it restored.
+ */
+data class OfflineAccountCreation(val token: Int, val success: Boolean)
+
+/**
+ * Vault-identity-scoped namespace for saveable offline account sheet drafts. The holder holding
+ * the draft is backed by the Activity's saved instance state, so it survives process death, while
+ * [AppUiState.vaultSession] restarts at 0 and can reach session 1 again after unlocking a
+ * different vault. Keying the draft by the canonical path of the open vault keeps a draft for the
+ * same vault reachable after process death (the user returns to the visible sheet and its draft),
+ * while a replacement vault gets a different key and can never read or submit the old draft.
+ */
+object OfflineAccountDraftScope {
+    /** Stable per-vault identity derived from its canonical path; unchanged across process death. */
+    fun vaultKey(canonicalVaultPath: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonicalVaultPath.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+    }
+
+    /**
+     * Full draft scope: the canonical path hash plus the persisted instance id of the vault file.
+     * A replacement vault can reuse the same canonical path after the device key is invalidated;
+     * rotating the instance id on replacement gives it a different scope while reopening the
+     * original vault keeps the same scope and restores its draft.
+     */
+    fun instanceKey(canonicalVaultPath: String, instanceId: String): String {
+        val base = vaultKey(canonicalVaultPath)
+        return if (instanceId.isEmpty()) base else "$base-$instanceId"
+    }
+
+    /** SaveableStateHolder key for the draft of [vaultKey] (`null` when no own vault is open). */
+    fun key(vaultKey: String?): String = "offline-account-${vaultKey ?: "none"}"
+
+    /** Fields of a submitted offline-account draft, used as its persisted pending marker. */
+    data class PendingSubmission(
+        val name: String,
+        val coreKind: String,
+        val currency: String,
+        val openingCents: Long,
+        val note: String = "",
+        val loanOriginalCents: Long? = null,
+    ) {
+        /** Bundle-safe string saved with the Activity state alongside the draft. */
+        fun marker(): String = listOf(
+            name.trim(), coreKind, currency.trim().uppercase(Locale.ROOT),
+            openingCents.toString(), note.trim(), loanOriginalCents?.toString().orEmpty(),
+        ).joinToString("\u001f") { it.replace("\u001f", "") }
+    }
+
+    /** An offline account in the loaded vault snapshot, reduced to the comparable fields. */
+    data class PendingAccount(
+        val id: Long,
+        val name: String,
+        val coreKind: String,
+        val currency: String,
+        val balanceCents: Long,
+    )
+
+    /**
+     * True when the loaded snapshot contains an account attributable to a pending submission.
+     * [baselineIds] are the offline account ids present when the submission started: an older
+     * account with identical attributes is never proof of creation, because the core permits
+     * duplicates and assigns every creation a fresh id. Loan submissions store the positive
+     * remaining debt in the marker while the core stores its negative balance.
+     */
+    fun committedSubmissionExists(
+        accounts: List<PendingAccount>,
+        marker: String,
+        baselineIds: Set<Long>,
+    ): Boolean {
+        val parts = marker.split("\u001f")
+        if (parts.size != 6) return false
+        val name = parts[0]
+        val kind = parts[1]
+        val currency = parts[2]
+        val cents = parts[3].toLongOrNull() ?: return false
+        val expectedBalance = if (kind == "LOAN") {
+            cents.takeIf { it != Long.MIN_VALUE }?.unaryMinus() ?: return false
+        } else cents
+        return accounts.any {
+            it.id !in baselineIds &&
+                it.name == name && it.coreKind == kind && it.currency == currency &&
+                it.balanceCents == expectedBalance
+        }
+    }
+
+    /**
+     * Holder keys whose saved draft must be dropped when the ViewModel reports [vaultSession]
+     * and [currentVaultKey], given the [savedVaultKey] restored with the Activity state.
+     *
+     * `vaultSession == 0` is the cold start before any vault was adopted in this process: the
+     * restored holder must stay untouched until unlock reveals whether the same vault or a
+     * replacement came back. Once a vault is adopted, a different key means a vault switch
+     * (in-process or after process death): both the old and any colliding new key are dropped.
+     * The same key means the same vault was restored or re-adopted, so its draft stays.
+     */
+    fun keysToDropOnAdoption(
+        vaultSession: Int,
+        currentVaultKey: String?,
+        savedVaultKey: String?,
+    ): List<String> = when {
+        vaultSession == 0 -> emptyList()
+        currentVaultKey == savedVaultKey -> emptyList()
+        else -> listOfNotNull(savedVaultKey, currentVaultKey).distinct().map(::key)
+    }
+}
+
 data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
@@ -448,6 +642,43 @@ data class FileImportUiState(
     val error: String? = null,
 )
 
+/**
+ * Zustand von „Tresor zusammenführen\" (Block 4.8, iOS `SyncFolder.merge`):
+ * Datei gewählt → Bestätigung → ggf. Schlüssel des anderen Tresors → Ergebnis/Fehler.
+ */
+data class MergeUiState(
+    val busy: Boolean = false,
+    /** Anzeigename der gewählten Datei; null = noch nichts gewählt/abgebrochen. */
+    val fileName: String? = null,
+    /** Die Datei öffnet ein anderer Schlüssel; der Dialog fragt ihn ab. */
+    val keyNeeded: Boolean = false,
+    val error: String? = null,
+    /** Kurzbericht nach erfolgreichem Zusammenführen. */
+    val result: String? = null,
+)
+
+/** Kurzbericht der Kernstatistik (`MergeStats`), sichtbar nach dem Zusammenführen. */
+fun formatMergeStats(stats: CoreMergeStats): String {
+    fun plural(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+    val parts = buildList {
+        if (stats.accountsAdded > 0) add(plural(stats.accountsAdded, "Konto", "Konten") + " ergänzt")
+        if (stats.categoriesAdded > 0) add(plural(stats.categoriesAdded, "Kategorie", "Kategorien") + " ergänzt")
+        if (stats.rulesAdded > 0) add(plural(stats.rulesAdded, "Regel", "Regeln") + " ergänzt")
+        if (stats.bookingsAdded > 0) add(plural(stats.bookingsAdded, "Buchung", "Buchungen") + " ergänzt")
+        if (stats.bookingsUpdated > 0) add(plural(stats.bookingsUpdated, "Buchung", "Buchungen") + " aktualisiert")
+        if (stats.groupsUpdated > 0) add(plural(stats.groupsUpdated, "Gruppe", "Gruppen") + " aktualisiert")
+        if (stats.documentsUpdated > 0) add(plural(stats.documentsUpdated, "Dokument", "Dokumente") + " aktualisiert")
+    }
+    if (parts.isEmpty()) {
+        return if (stats.changes > 0) {
+            "Zusammengeführt: ${stats.changes} ${if (stats.changes == 1L) "Änderung" else "Änderungen"} übernommen."
+        } else {
+            "Zusammengeführt — keine Änderungen."
+        }
+    }
+    return "Zusammengeführt: " + parts.joinToString(", ") + "."
+}
+
 /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
 private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
 
@@ -460,8 +691,14 @@ class AppViewModel(
      * launch starts on the biometric lock screen instead of loading the demo app.
      */
     private val hasLocalVault: Boolean = false,
+    /** Gespeicherte Sprachwahl (`system`, `de`, `en`), aus den Geräte-Einstellungen der Activity. */
+    initialLanguage: String = "de",
+    /** Signierte Projekt-Mitteilungen; null in Tests, die keine Ablage/Netz brauchen. */
+    private val announcementCenter: AnnouncementCenter? = null,
+    /** Persisted identity of the own-vault file instance; rotated when a replacement succeeds. */
+    private val vaultInstanceId: () -> String = { "" },
 ) : ViewModel() {
-    private val _state = MutableStateFlow(AppUiState())
+    private val _state = MutableStateFlow(AppUiState(language = LanguageChoice.normalize(initialLanguage)))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private val _backup = MutableStateFlow(BackupUiState())
@@ -470,8 +707,20 @@ class AppViewModel(
     private val _fileImport = MutableStateFlow(FileImportUiState())
     val fileImport: StateFlow<FileImportUiState> = _fileImport.asStateFlow()
 
+    private val _merge = MutableStateFlow(MergeUiState())
+    val merge: StateFlow<MergeUiState> = _merge.asStateFlow()
     private val _vaults = MutableStateFlow(VaultManagementState())
     val vaults: StateFlow<VaultManagementState> = _vaults.asStateFlow()
+    // Offline account sheet completion survives Activity recreation: a callback from the old
+    // composition cannot notify the restored sheet, so the current one observes this instead.
+    private val _offlineAccountCreation = MutableStateFlow<OfflineAccountCreation?>(null)
+    val offlineAccountCreation: StateFlow<OfflineAccountCreation?> = _offlineAccountCreation.asStateFlow()
+    // In-memory ownership of a live submission. Unlike a remember flag in the Activity it
+    // survives Activity recreation, and because it is not saved state it resets on process death:
+    // reconciliation only treats a pending marker as dead-process when no live operation owns it.
+    private val _offlineAccountSubmitting = MutableStateFlow(false)
+    val offlineAccountSubmitting: StateFlow<Boolean> = _offlineAccountSubmitting.asStateFlow()
+    private var offlineAccountSubmitToken = 0
 
     private var pendingFileImportBytes: ByteArray? = null
     private var fileImportJob: Job? = null
@@ -499,6 +748,23 @@ class AppViewModel(
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
+    /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
+    private var pendingMergeFile: File? = null
+    private var awaitingMergeDocument = false
+    /** Hält die laufende Zwischenkopie fest, damit Sperren/Abbrechen sie stoppen kann. */
+    private var mergeStageJob: Job? = null
+    /** Ungültig macht ein noch laufendes Staging, sobald der Tresor oder die Auswahl wechselt. */
+    private var mergeStageGen = 0L
+    /**
+     * Die gerade geschriebene Zwischenkopie samt Generation, solange sie noch nicht als
+     * [pendingMergeFile] veröffentlicht ist. Unter [recipientLock] lesen/schreiben.
+     */
+    private var activeMergeStageFile: File? = null
+    private var activeMergeStageGen = -1L
+    /** Der laufende Zusammenführen-Lauf; Tests warten darauf statt zu schlafen. */
+    var mergeJob: Job? = null
+        private set
+
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
 
@@ -506,6 +772,8 @@ class AppViewModel(
     var settingsLoad: Job? = null
         private set
 
+    /** Das Lesen von „Projekt-Mitteilungen“; muss vor dem init-Block stehen (Initialisierungsreihenfolge). */
+    var announcementsLoad: Job? = null
     /** Das Lesen der benannten Tresore (#1472); die Tests warten darauf wie auf [settingsLoad]. */
     var vaultsLoad: Job? = null
         private set
@@ -549,6 +817,9 @@ class AppViewModel(
     var merchantHistoryLoad: Job? = null
         private set
 
+    /** 4.8b: das Laden des Händler-Logos; Tests warten darauf statt zu schlafen. */
+    @Volatile
+    var merchantLogoLoad: Job? = null
     /** 4.1a: das Lesen der Dokumentliste; Tests warten darauf statt zu schlafen. */
     var documentsLoad: Job? = null
         private set
@@ -587,10 +858,14 @@ class AppViewModel(
      * überschreiben (# CodeRabbit #3189 review).
      */
     @Volatile private var flowTotalsGen = 0
+    @Volatile private var streamTotalsGen = 0
+    var streamTotalsLoad: Job? = null
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
+    /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
+    @Volatile private var depotHistoryGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -630,6 +905,47 @@ class AppViewModel(
     /** Laufende Kernabfrage für Kategorie-Vorschläge (#664); Tests warten darauf. */
     var categorySuggestionsLoad: Job? = null
         private set
+    /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
+    @Volatile private var merchantLogoGen = 0
+    /**
+     * 4.8b: Sitzungs-Cache je Domain; begrenzt auf 64 Einträge und 8 MiB rohe Bytes, damit lange
+     * Lesesitzungen keinen Speicher füllen (#974, #1004). Der Byte-Stand wird inkrementell geführt
+     * und der älteste Eintrag (access-order) direkt über den LinkedHashMap-Iterator entfernt, also
+     * O(1) pro Einfügen statt einer Summe über alle Werte.
+     */
+    private val merchantLogoCache = object : LinkedHashMap<String, ByteArray>(64, 0.75f, true) {
+        private val maxBytes = 8L * 1024 * 1024
+        private var bytesHeld = 0L
+
+        override fun put(key: String, value: ByteArray): ByteArray? {
+            val old = super.put(key, value)
+            bytesHeld += value.size.toLong() - (old?.size ?: 0)
+            evict()
+            return old
+        }
+
+        override fun remove(key: String): ByteArray? {
+            val old = super.remove(key)
+            if (old != null) bytesHeld -= old.size.toLong()
+            return old
+        }
+
+        override fun clear() {
+            super.clear()
+            bytesHeld = 0L
+        }
+
+        private fun evict() {
+            val it = entries.iterator()
+            while ((size > 64 || bytesHeld > maxBytes) && it.hasNext()) {
+                val eldest = it.next()
+                bytesHeld -= eldest.value.size.toLong()
+                it.remove()
+            }
+        }
+    }
+    /** 4.8b: laufender Abruf je Domain → Generation; ein zweiter Aufruf tritt dem ersten bei (#942). */
+    private val merchantLogoInFlight = HashMap<String, Int>()
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -659,7 +975,10 @@ class AppViewModel(
      */
     private val writeLock = Mutex()
 
-    init { bootstrap() }
+    init {
+        bootstrap()
+        startAnnouncements()
+    }
 
     // ---- Vault lifecycle ----
 
@@ -696,12 +1015,21 @@ class AppViewModel(
             // Der Handwechsel wird gemerkt: die Bankliste des alten Tresors darf nicht stehen bleiben,
             // sonst träfe ein Löschen die Id des anderen Tresors.
             val sameHandle = ownVault === vault
+            // Ein laufender Offline-Konto-Anlagevorgang gehört zur vorherigen Sitzung.
+            cancelOfflineAccountCreation()
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
+            ++depotHistoryGen
+            // 4.8b: dasselbe für das Händler-Logo.
+            invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
             if (!sameHandle) {
+                // Ein Logo aus dem vorherigen Tresor darf nicht aus dem Sitzungs-Cache in den
+                // neuen Tresor wandern; `loadMerchantLogo` würde es sonst ohne neues `fetchLogo`
+                // ausliefern. `closeOwnVault` leert ihn ebenfalls, hier hält es der Wechsel selbst.
+                merchantLogoCache.clear()
                 // Nur ein echter Tresorwechsel beginnt eine neue Tresor-Sitzung; ein erneutes
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
@@ -725,11 +1053,17 @@ class AppViewModel(
             // survive — only a successful prompt clears it.
             val locked = pendingBackgroundLock
             pendingBackgroundLock = false
+            // Eine stabile Tresor-Kennung aus dem kanonischen Pfad überlebt den Prozessneustart
+            // und unterscheidet einen Ersatz-Tresor vom wiederhergestellten eigenen Tresor.
+            val vaultKey = vault?.let(::activeVaultPath)?.let {
+                OfflineAccountDraftScope.instanceKey(it, vaultInstanceId())
+            }
             _state.update {
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    currentVaultKey = vaultKey,
                     // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
                     // Metadaten des vorherigen Tresors dürfen nicht stehen bleiben (#3669 review).
                     documents = if (sameHandle) it.documents else emptyList(),
@@ -737,6 +1071,8 @@ class AppViewModel(
                     documentsError = if (sameHandle) it.documentsError else null,
                     documentAccountIds = if (sameHandle) it.documentAccountIds else emptyList(),
                     documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
+                    documentConnectionAccountIdsFor = if (sameHandle) it.documentConnectionAccountIdsFor else null,
+                    documentsLoadedGen = if (sameHandle) it.documentsLoadedGen else 0,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -749,13 +1085,20 @@ class AppViewModel(
                     // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
+                    vaultSession = it.vaultSession + 1,
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
+                    streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
+                    depotHistory = emptyList(),
+                    depotHistoryDays = null,
+                    depotHistoryScopeKey = null,
+                    depotHistoryCurrency = "EUR",
+                    merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
                     // Das Lastschriftformular gehört zum Tresor: ein Wechsel/Kaltstart schließt es.
@@ -780,6 +1123,7 @@ class AppViewModel(
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
+        loadDepotHistory()
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -924,7 +1268,12 @@ class AppViewModel(
                 // der Kern kennt keinen Konto-Scope, iOS zeigt die Budgetkarte bewusst ungescoped.
                 val budgetProgress = vault.listCategoryBudgetProgress(today.year, today.monthValue)
                 val categoryAmounts = categories.map(::categoryAmount).toMutableList()
-                val uncategorizedRow = vault.listCategoriesFilteredAmount(
+                // „Ohne Kategorie“ direkt aus dem Kern mit denselben Regeln (Filter,
+                // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
+                // Differenz zum Cashflow (# CodeRabbit #3189 review). Der Kern liefert diese
+                // NULL-Kategorie-Summe nicht als ID-0-Zeile von list_categories_filtered_amount,
+                // sondern über das eigene Aggregat uncategorized_filtered_amount (#4102 review).
+                val uncategorized = abs(vault.uncategorizedFilteredAmount(
                     dateFrom = periodStart.toString(),
                     // Dieselbe Obergrenze wie die Kategorie-Query (Monatsende).
                     dateTo = today.withDayOfMonth(today.lengthOfMonth()).toString(),
@@ -934,14 +1283,8 @@ class AppViewModel(
                     amountMinCents = null,
                     amountMaxCents = null,
                     tagIds = emptyList(),
-                    // „Ohne Kategorie" direkt aus dem Kern mit denselben Regeln (Filter,
-                    // Richtung, Fenster, Erstattungen) wie die Kategorie-Summen — nicht als
-                    // Differenz zum Cashflow (# CodeRabbit #3189 review).
-                    untaggedOnly = true,
-                )
-                val uncategorized =
-                    uncategorizedRow.filter { it.id == 0L }
-                        .sumOf { abs(it.ownTotalCents) }
+                    untaggedOnly = false,
+                ))
                 if (uncategorized > 0) {
                     categoryAmounts += CategoryAmount(
                         id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
@@ -1069,6 +1412,20 @@ class AppViewModel(
             return
         }
         autoSyncStop()
+        // Switching to demo abandons a pending/staging own-vault merge: delete its copy and
+        // release the reservation; an older staging completion must not touch newer state.
+        synchronized(recipientLock) {
+            ++mergeStageGen
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            discardActiveMergeStage()
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = false
+            mergeJob?.cancel()
+            mergeJob = null
+            _merge.value = MergeUiState()
+        }
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
 
@@ -1088,7 +1445,9 @@ class AppViewModel(
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
             if (!discard) {
                 ++flowTotalsGen
+                ++streamTotalsGen
                 ++merchantHistoryGen
+                ++depotHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1096,6 +1455,7 @@ class AppViewModel(
                 // Demo → Own nicht wieder auftauchen.
                 ++selectionKpiGen
                 ++merchantHistoryGen
+                invalidateMerchantLogoLocked()
                 ++categorySuggestionsGen
                 synchronized(recurringPendingLock) {
                     recurringPendingToken = null
@@ -1115,6 +1475,7 @@ class AppViewModel(
                 if (discard) it.copy(loading = false)
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
+                    currentVaultKey = null,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
                     bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // 4.5b: Offline-Konten gehören zum eigenen Tresor, nicht in die Demo.
@@ -1123,6 +1484,8 @@ class AppViewModel(
                     documents = emptyList(), unseenDocuments = 0, documentsLoading = false,
                     documentsError = null, documentAccountIds = emptyList(),
                     documentConnectionAccountIds = emptyList(),
+                    documentConnectionAccountIdsFor = null,
+                    documentsLoadedGen = 0,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -1143,7 +1506,10 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
+                    streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
+                    merchantLogo = null,
+                    depotHistory = emptyList(),
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -1263,6 +1629,7 @@ class AppViewModel(
             pendingCollectionExport = null
             closeOwnVault()
             ownSnapshot = null
+            cancelOfflineAccountCreation()
             pendingBackgroundLock = false
             backgroundedAtMs = null
             // Der Zustandsreset leert `selectionKpi`; die Generation muss mitziehen, damit eine
@@ -1276,6 +1643,10 @@ class AppViewModel(
                 AppUiState(
                     privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData,
                     fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet(),
+                    language = it.language,
+                    announcements = it.announcements,
+                    announcementsEnabled = it.announcementsEnabled,
+                    dismissedAnnouncementIds = it.dismissedAnnouncementIds,
                     // Only an explicit bank-check confirmation clears an uncertain collection;
                     // lock/unlock of the same vault must not bypass that guard.
                     collectionUncertainAccountIds = uncertainIds,
@@ -1961,6 +2332,285 @@ class AppViewModel(
 
     fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
 
+    // ---- Weiteren Tresor zusammenführen (Block 4.8, iOS SyncFolder.merge) ----
+
+    /** Muss unter [recipientLock] laufen; entfernt nur die eigene aktive Zwischenkopie. */
+    private fun clearActiveMergeStage(file: File?, gen: Long) {
+        if (file != null && activeMergeStageFile === file && activeMergeStageGen == gen) {
+            activeMergeStageFile = null
+            activeMergeStageGen = -1L
+        }
+    }
+
+    /** Muss unter [recipientLock] laufen; gibt die laufende Zwischenkopie zum Löschen frei. */
+    private fun discardActiveMergeStage() {
+        activeMergeStageFile?.delete()
+        activeMergeStageFile = null
+        activeMergeStageGen = -1L
+    }
+
+    /** Aktiviert die Dateiauswahl (SAF) für eine andere Tresordatei. */
+    @MainThread
+    fun prepareMerge(): Boolean {
+        if (_merge.value.busy) {
+            _merge.update { it.copy(error = "Es läuft bereits ein Zusammenführen.") }
+            return false
+        }
+        if (_state.value.vaultState != VaultState.Own || ownVault == null) {
+            _merge.value = MergeUiState(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.")
+            return false
+        }
+        synchronized(recipientLock) {
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            ++mergeStageGen
+            discardActiveMergeStage()
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = true
+            _merge.value = MergeUiState(busy = true)
+        }
+        return true
+    }
+
+    @MainThread
+    fun mergePickerUnavailable() {
+        awaitingMergeDocument = false
+        _merge.value = MergeUiState(error = "Die Dateiauswahl ist nicht verfügbar.")
+    }
+
+    /**
+     * Kopiert die gewählte Datei in den privaten Zwischenspeicher: der Kern öffnet und migriert
+     * sie beim Zusammenführen in place, die SAF-Quelle darf er nicht schreiben. Danach steht die
+     * Bestätigung an ([MergeUiState.fileName]); erst [confirmMerge] schreibt in den eigenen Tresor.
+     */
+    @MainThread
+    fun stageMergeDocument(uri: Uri?, app: Context): Job? {
+        if (!awaitingMergeDocument) return null
+        awaitingMergeDocument = false
+        if (uri == null) {
+            _merge.value = MergeUiState()
+            return null
+        }
+        val vault = ownVault
+        if (cleared || vault == null || _state.value.vaultState != VaultState.Own) {
+            _merge.value = MergeUiState()
+            return null
+        }
+        val stageGen = mergeStageGen
+        mergeStageJob?.cancel()
+        var staged: File? = null
+        val job = viewModelScope.launch {
+            try {
+                val name = withContext(ioDispatcher) {
+                    // Check and create atomically with respect to prepare/cancel/close:
+                    // a cancelled predecessor must not sweep after a replacement staged its file.
+                    val file = synchronized(recipientLock) {
+                        if (!isActive || stageGen != mergeStageGen) {
+                            throw CancellationException("Zusammenführen abgebrochen")
+                        }
+                        File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir).also {
+                            staged = it
+                            activeMergeStageFile = it
+                            activeMergeStageGen = stageGen
+                        }
+                    }
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                if (!isActive) throw CancellationException("Zusammenführen abgebrochen")
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_MERGE_VAULT_BYTES) {
+                                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 512 MB).")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    } ?: error("Quelldatei lässt sich nicht öffnen")
+                    require(file.length() > 0L) { "Die gewählte Datei ist leer" }
+                    restoreDisplayName(app, uri)
+                }
+                synchronized(recipientLock) {
+                    if (cleared || stageGen != mergeStageGen || ownVault !== vault ||
+                        _state.value.vaultState != VaultState.Own) {
+                        staged?.delete()
+                        clearActiveMergeStage(staged, stageGen)
+                        // The staging operation was discarded by a mode/lock change. Its
+                        // generation still owns the reservation, so release it; an older job
+                        // must not clear a newer selection's busy state.
+                        if (!cleared && stageGen == mergeStageGen && _merge.value.busy) {
+                            _merge.value = MergeUiState()
+                        }
+                        return@launch
+                    }
+                    pendingMergeFile?.delete()
+                    pendingMergeFile = staged
+                    clearActiveMergeStage(staged, stageGen)
+                    _merge.value = MergeUiState(fileName = name)
+                }
+            } catch (e: CancellationException) {
+                staged?.delete()
+                synchronized(recipientLock) { clearActiveMergeStage(staged, stageGen) }
+                throw e
+            } catch (e: Exception) {
+                staged?.delete()
+                synchronized(recipientLock) { clearActiveMergeStage(staged, stageGen) }
+                if (stageGen == mergeStageGen && !cleared) {
+                    _merge.value = MergeUiState(
+                        error = "Datei nicht gelesen (${e.javaClass.simpleName}: ${e.message}).",
+                    )
+                }
+            }
+        }
+        mergeStageJob = job
+        return job
+    }
+
+    /** Bestätigt das Zusammenführen mit dem eigenen Schlüssel; bei fremdem Schlüssel fragt der Dialog. */
+    fun confirmMerge() = runMerge(remoteKey = null)
+
+    /**
+     * Zweiter Versuch mit dem Base64-Schlüssel des anderen Geräts (wie iOS `remoteKey`).
+     * Der Schlüssel bleibt nur im Aufruf; der Puffer wird danach genullt.
+     */
+    fun submitMergeKey(keyBase64: String) {
+        val key = try {
+            Base64.getDecoder().decode(keyBase64.trim())
+        } catch (_: IllegalArgumentException) {
+            _merge.update { it.copy(error = "Der Schlüssel ist kein gültiger Base64-Text.") }
+            return
+        }
+        if (key.size != NativeVaultOpener.MASTER_KEY_BYTES) {
+            key.fill(0)
+            _merge.update { it.copy(error = "Der Schlüssel muss 32 Byte lang sein.") }
+            return
+        }
+        runMerge(key)
+    }
+
+    private fun runMerge(remoteKey: ByteArray?) {
+        val staged = pendingMergeFile
+        if (staged == null) {
+            remoteKey?.fill(0)
+            return
+        }
+        if (_merge.value.busy) {
+            remoteKey?.fill(0)
+            return
+        }
+        if (!staged.exists() || staged.length() <= 0L) {
+            // The core would open a missing path as a new, empty vault and report "keine
+            // Änderungen" after merging nothing; require the staged copy to still be there.
+            remoteKey?.fill(0)
+            pendingMergeFile = null
+            _merge.update {
+                it.copy(
+                    busy = false,
+                    error = "Die ausgewählte Tresordatei ist nicht mehr verfügbar. " +
+                        "Bitte wähle die Datei erneut aus.",
+                    // The staged copy is gone, so a key-entry retry cannot work; show the
+                    // error-only dialog instead of looping with a cleared key field.
+                    keyNeeded = false,
+                    fileName = null,
+                )
+            }
+            return
+        }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            remoteKey?.fill(0)
+            _merge.update { it.copy(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.") }
+            return
+        }
+        _merge.update {
+            it.copy(busy = true, error = null, keyNeeded = it.keyNeeded && remoteKey != null)
+        }
+        mergeJob = viewModelScope.launch {
+            try {
+                writeLock.withLock {
+                    var committed = false
+                    try {
+                        val stats = withContext(ioDispatcher) {
+                            if (remoteKey == null) vault.mergePeerSnapshot(staged.path)
+                            else vault.mergeOtherVault(staged.path, remoteKey)
+                        }
+                        committed = true
+                        val snapshot = withContext(ioDispatcher) { vault.snapshot() }
+                        if (!isCurrent(vault) || _state.value.vaultState != VaultState.Own) return@withLock
+                        // Same handle: adoptOwn re-reads settings/banks and resets the view state
+                        // to the merged content without closing the vault.
+                        adoptOwn(snapshot, vault)
+                        pendingMergeFile = null
+                        staged.delete()
+                        _merge.value = MergeUiState(result = formatMergeStats(stats))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: CoreException.WrongKey) {
+                        if (!isCurrent(vault)) return@withLock
+                        _merge.update {
+                            it.copy(
+                                busy = false,
+                                keyNeeded = true,
+                                error = if (remoteKey == null) {
+                                    "Die Datei lässt sich mit dem Schlüssel dieses Geräts nicht öffnen. " +
+                                        "Bitte den Base64-Schlüssel des anderen Geräts eingeben."
+                                } else {
+                                    "Der eingegebene Schlüssel öffnet die Datei nicht."
+                                },
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (committed) {
+                            // The merge is in the vault; only the reload failed. Retrying would
+                            // merge new data again, so report the stale view instead.
+                            if (isCurrent(vault)) {
+                                pendingMergeFile = null
+                                staged.delete()
+                                _merge.value = MergeUiState(
+                                    error = "Zusammengeführt, aber die Anzeige ließ sich nicht neu laden " +
+                                        "(${e.javaClass.simpleName}: ${e.message}).",
+                                )
+                            }
+                        } else if (isCurrent(vault)) {
+                            // A failed retry with the other vault's key must keep the key entry
+                            // available; otherwise the next dialog retry runs without a key.
+                            _merge.update {
+                                it.copy(
+                                    busy = false,
+                                    keyNeeded = remoteKey != null,
+                                    error = errorText("Zusammenführen", e),
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                remoteKey?.fill(0)
+            }
+        }
+    }
+
+    /** Schließt Bestätigungs-/Schlüssel-/Ergebnisdialog und verwirft die Zwischenkopie. */
+    fun cancelMerge() {
+        if (_merge.value.busy && mergeJob?.isActive == true) return
+        synchronized(recipientLock) {
+            ++mergeStageGen
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            mergeJob?.cancel()
+            mergeJob = null
+            discardActiveMergeStage()
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = false
+            _merge.value = MergeUiState()
+        }
+    }
+
     // ---- Buchungsimport aus Datei (CSV/XML/CAMT/MT940) ----
 
     @MainThread
@@ -2112,12 +2762,29 @@ class AppViewModel(
                     }
                     ownSnapshot = snapshot
                     val notice = formatFileImportNotice(result)
-                    _state.update {
-                        if (it.vaultState == VaultState.Own) it.copy(data = snapshot, notice = notice) else it
+                    // Auch der Import ersetzt den ganzen Snapshot; gespeicherte Einstellungen
+                    // können sich geändert haben, die Logo-Abkürzung gilt nicht mehr (#940).
+                    // Laufende Abrufe werden abgebrochen und eine späte Antwort verfällt über
+                    // die Generation; Revision und Zustand stoßen das Neuladen an (#972, #981).
+                    synchronized(recipientLock) {
+                        merchantLogoCache.clear()
+                        invalidateMerchantLogoLocked()
+                        _state.update {
+                            if (it.vaultState == VaultState.Own) {
+                                it.copy(
+                                    data = snapshot,
+                                    notice = notice,
+                                    noticeDomain = null,
+                                    merchantLogo = null,
+                                    merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                )
+                            } else it
+                        }
                     }
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
+                    loadDepotHistory()
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -2247,9 +2914,24 @@ class AppViewModel(
             fileImportJob = null
             pendingFileImportBytes = null
             _fileImport.value = FileImportUiState()
+            // Eine Zwischenkopie eines fremden Tresors gehört nicht auf ein gesperrtes Gerät.
+            ++mergeStageGen
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            mergeJob?.cancel()
+            mergeJob = null
+            discardActiveMergeStage()
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = false
+            _merge.value = MergeUiState()
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            ++depotHistoryGen
+            invalidateMerchantLogoLocked()
+            // Das Logo gehört zur Sitzung des Tresors, nicht in den nächsten.
+            merchantLogoCache.clear()
             resetVaultManagement()
             synchronized(recurringPendingLock) {
                 recurringPendingToken = null
@@ -2259,6 +2941,9 @@ class AppViewModel(
                 it.copy(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
+                    depotHistory = emptyList(),
+                    depotHistoryDays = null,
+                    merchantLogo = null,
                     recurring = emptyList(),
                     recoveryKey = null,
                     recurringError = null,
@@ -2290,6 +2975,9 @@ class AppViewModel(
         pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
+        pendingMergeFile?.delete()
+        pendingMergeFile = null
+        synchronized(recipientLock) { discardActiveMergeStage() }
         retireTransfer()
         retireSync()
         closeOwnVault()
@@ -2297,8 +2985,8 @@ class AppViewModel(
     }
 
     fun clearError() = _state.update { it.copy(error = null) }
-    fun setNotice(text: String) = _state.update { it.copy(notice = text) }
-    fun clearNotice() = _state.update { it.copy(notice = null) }
+    fun setNotice(text: String) = _state.update { it.copy(notice = text, noticeDomain = null) }
+    fun clearNotice() = _state.update { it.copy(notice = null, noticeDomain = null) }
 
     // ---- Selection / search / filters ----
 
@@ -2351,6 +3039,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     fun selectGroup(groupId: String) {
@@ -2358,6 +3047,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     fun selectAccount(accountId: String) {
@@ -2365,6 +3055,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
@@ -2423,6 +3114,10 @@ class AppViewModel(
      * gewechselt haben —iOS hält die Flow einer Ansicht ebenfalls an deren Kontext.
      */
     fun reloadFlowTotals() {
+        // Monatskopf und Top-Kategorien hängen an denselben Hook-Punkten wie die Panel-Summen:
+        // Tresorübernahme, Filter-/Kontoauswahl und Buchungsänderungen (Write/Import) müssen alle
+        // die Kernwerte nachziehen, damit kein veralteter Monatskopf neben neuen Zeilen steht.
+        reloadStreamTotals()
         val vault = ownVault
         val state = _state.value
         val own = vault != null && state.vaultState == VaultState.Own
@@ -2463,6 +3158,148 @@ class AppViewModel(
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
             }
         }
+    }
+
+    /**
+     * Monatskopf und Top-Kategorien der Buchungsansicht aus dem Kern (#3148), wie die
+     * Auswertungsseite: `cashflow_by_period` für die Monatssummen und
+     * `list_categories_filtered_amount` für die Kategoriebeträge. Der Kern berücksichtigt
+     * Splitteile, Umbuchungen zwischen eigenen Konten und Kategorierollen. Eine fehlgeschlagene
+     * Kernabfrage lässt [AppUiState.streamCoreTotals] auf `null` statt Ersatzsummen zu zeigen.
+     */
+    fun reloadStreamTotals() {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            ++streamTotalsGen
+            _state.update { it.copy(streamCoreTotals = null, streamCoreTotalsLoading = own) }
+            streamTotalsGen
+        }
+        if (!own || vault == null) return
+        val ids = state.scopedAccountIds.map(::coreId)
+        // Eine leere Auswahl heißt im Kern „alle Konten“; für eine leere Gruppe gilt 0.
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == streamTotalsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update {
+                    it.copy(
+                        streamCoreTotals = StreamCoreTotals(emptyMap(), emptyList()),
+                        streamCoreTotalsLoading = false,
+                    )
+                }
+            }
+            return
+        }
+        val filter = state.filter
+        // `cashflow_by_period` liefert nur die letzten `count` Monate bis zum laufenden Monat
+        // (Kern begrenzt count auf 1..60); ältere Monate bleiben ohne Kernantwort.
+        val earliest = filterBookings(state.copy(search = ""))
+            .minOfOrNull { YearMonth.from(it.bookingDate) }
+        val count = (earliest?.let { ChronoUnit.MONTHS.between(it, YearMonth.now()).toInt() + 1 } ?: 1)
+            .coerceIn(1, 60)
+        streamTotalsLoad?.cancel()
+        streamTotalsLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                val cashflow = vault.cashflowByPeriod(
+                    granularity = CorePeriodGranularity.MONTH,
+                    count = count,
+                    accountIds = ids,
+                    respectInTotal = false,
+                )
+                // `untaggedOnly` ist ein Tag-Filter und darf nie für `filter.uncategorizedOnly`
+                // (fehlende Kategorie) benutzt werden (#4102 review): der Tag-Filter bleibt
+                // unabhängig über `tagIds` erhalten.
+                val tagIds = filter.tagId?.let { listOf(coreId(it)) } ?: emptyList()
+                // „Ohne Kategorie“ nur ohne ausgewählte Kategorie abfragen; bei gewählter
+                // Kategorie würde das Aggregat sonst unabhängig von `coreStreamCategories`
+                // fremde unkategorisierte Beträge anhängen (# CodeRabbit #4102 review).
+                // Der unabhängige Tag-Filter bleibt über `tagIds` erhalten.
+                val includeUncategorized = filter.direction != Direction.Income && filter.categoryId == null
+                val uncategorized = if (includeUncategorized) {
+                    abs(vault.uncategorizedFilteredAmount(
+                        dateFrom = filter.from?.toString(),
+                        dateTo = filter.to?.toString(),
+                        accountIds = ids,
+                        checked = null,
+                        direction = CoreBookingDirection.EXPENSE,
+                        amountMinCents = filter.minCents,
+                        amountMaxCents = filter.maxCents,
+                        tagIds = tagIds,
+                        untaggedOnly = false,
+                    ))
+                } else 0L
+                val categories = when {
+                    filter.direction == Direction.Income -> mutableListOf()
+                    // Bei „ohne Kategorie“ gehören keine kategorisierten Zeilen in die
+                    // Top-Kategorien; nur der unkategorisierte Betrag aus dem Kern wird gezeigt.
+                    filter.uncategorizedOnly -> mutableListOf()
+                    else -> coreStreamCategories(
+                        vault.listCategoriesFilteredAmount(
+                            dateFrom = filter.from?.toString(),
+                            dateTo = filter.to?.toString(),
+                            accountIds = ids,
+                            checked = null,
+                            direction = CoreBookingDirection.EXPENSE,
+                            amountMinCents = filter.minCents,
+                            amountMaxCents = filter.maxCents,
+                            tagIds = tagIds,
+                            untaggedOnly = false,
+                        ),
+                        filter,
+                    )
+                }
+                if (includeUncategorized && uncategorized > 0) {
+                    // „Ohne Kategorie“ aus dem unterstützten Kern-Aggregat mit denselben
+                    // Filtern wie die Auswertungsseite (#3189, #4102 review), nicht als
+                    // Differenz zum Cashflow und nicht über eine nie gelieferte ID-0-Zeile.
+                    categories += CategoryAmount(
+                        id = "", name = "Ohne Kategorie", colorHex = 0xFF607D8B,
+                        monthlyBudgetCents = null, amountCents = uncategorized,
+                    )
+                }
+                Result.success(
+                    StreamCoreTotals(
+                        monthlyFlows = cashflow.mapNotNull { row ->
+                            runCatching { YearMonth.parse(row.key) }.getOrNull()
+                                ?.let { it to FlowTotals(row.incomeCents, row.expenseCents) }
+                        }.toMap(),
+                        topCategories = categories,
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    gen != streamTotalsGen
+                ) {
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        streamCoreTotals = outcome.getOrNull(),
+                        streamCoreTotalsLoading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Filtert die Kern-Kategoriezeilen nur nach den für `list_categories_filtered_amount` nicht
+     * unterstützten App-Filtern; Beträge und Rollen bleiben unverändert vom Kern. */
+    private fun coreStreamCategories(rows: List<CoreCategory>, filter: BookingFilter): MutableList<CategoryAmount> {
+        val categoryId = filter.categoryId?.toLongOrNull()
+        return rows.asSequence()
+            // Neutral-Rolle ist im Kern eine Umbuchung (FlowKind::Transfer) und keine Ausgabe.
+            .filter { it.effectiveRole != CoreCategoryRole.NEUTRAL }
+            .filter { categoryId == null || it.id == categoryId }
+            .map(::categoryAmount)
+            .filter { it.amountCents > 0 }
+            .toMutableList()
     }
 
     // ---- Dokumente lesen (Block 4.1a) ----
@@ -2528,7 +3365,9 @@ class AppViewModel(
                     // ein Tresor- oder Moduswechsel setzt ihn zurück.
                     unseenDocuments = if (own) it.unseenDocuments else 0,
                     documentAccountIds = if (!own) emptyList() else if (silent) it.documentAccountIds else emptyList(),
-                    documentConnectionAccountIds = if (own && silent) it.documentConnectionAccountIds else emptyList(),
+                    // `documentConnectionAccountIds` und ihr Verbindungsnachweis bleiben bis zum
+                    // nächsten Erfolg stehen; bei Fehler oder verspäteter Antwort darf der Screen
+                    // nicht mit leeren/veralteten Ids validieren (#3602 follow-up).
                 )
             }
             documentsGen
@@ -2567,6 +3406,8 @@ class AppViewModel(
                                 documentsError = null,
                                 documentAccountIds = read.accountIds,
                                 documentConnectionAccountIds = read.connectionIds,
+                                documentConnectionAccountIdsFor = filter.connectionId,
+                                documentsLoadedGen = gen,
                             )
                         }
                     },
@@ -3122,6 +3963,93 @@ class AppViewModel(
         }
     }
 
+    /** Setzt das Zeitfenster der Depotkarte; `null` = Karte nicht sichtbar (kein Kern-Abruf). */
+    fun setDepotHistoryDays(days: Int?) {
+        var changed = false
+        synchronized(recipientLock) {
+            if (_state.value.depotHistoryDays != days) {
+                changed = true
+                ++depotHistoryGen
+                _state.update {
+                    it.copy(
+                        depotHistoryDays = days, depotHistory = emptyList(),
+                        depotHistoryScopeKey = null,
+                    )
+                }
+            }
+        }
+        if (changed && days != null) loadDepotHistory()
+    }
+
+    /**
+     * #3927: echter Depotwertverlauf aus dem Kern (`Vault::depot_value_history_aggregate`).
+     * Nur für das sichtbare Zeitfenster der Depotkarte; ohne ausdrücklichen Konto-Scope zählt
+     * der Kern alle Depots des Gesamtstands (inklusive Archiv-Abschneidung), bei einem
+     * Gruppen-Scope die Konten dieser Gruppe und bei einem Konto nur dieses. Ein Scope ohne
+     * auflösbare Depot-Konten löscht die Kurve statt auf alle Depots zurückzufallen. Handle,
+     * Modus, Generation und Veröffentlichung laufen gemeinsam unter [recipientLock], damit ein
+     * Tresorwechsel zwischen Prüfung und Update keine Kurve des vorherigen Tresors stehen lässt.
+     */
+    fun loadDepotHistory() {
+        var gen = 0
+        var current: OwnVault? = null
+        val state = synchronized(recipientLock) {
+            val s = _state.value
+            val own = ownVault != null && s.vaultState == VaultState.Own
+            gen = ++depotHistoryGen
+            current = ownVault.takeIf { own }
+            s
+        }
+        if (current == null) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
+            return
+        }
+        val days = state.depotHistoryDays
+        if (days == null) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
+            return
+        }
+        val scopeIds = state.scopedAccountIds
+        val accountIds = when (val scope = state.scope) {
+            Scope.All -> emptyList()
+            is Scope.Group -> scopeIds.mapNotNull(String::toLongOrNull)
+            is Scope.OneAccount -> listOfNotNull(scope.accountId.toLongOrNull())
+        }
+        if (state.scope != Scope.All && (accountIds.size != scopeIds.size || accountIds.isEmpty())) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
+            return
+        }
+        val currency = depotHistoryCurrency(state.data, state.scope)
+        val scopeKey = when (val sc = state.scope) {
+            Scope.All -> "all"
+            is Scope.Group -> "group:${sc.groupId}"
+            is Scope.OneAccount -> "account:${sc.accountId}"
+        }
+        if (state.depotHistoryScopeKey != scopeKey) {
+            _state.update {
+                it.copy(
+                    depotHistory = emptyList(), depotHistoryScopeKey = scopeKey,
+                    depotHistoryCurrency = currency,
+                )
+            }
+        }
+        val owner = current ?: return
+        viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { owner.depotValueHistory(accountIds, days.coerceAtLeast(0)) }
+            synchronized(recipientLock) {
+                if (cleared || gen != depotHistoryGen || ownVault !== owner ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@synchronized
+                }
+                outcome.fold(
+                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
+                    onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
+                )
+            }
+        }
+    }
+
     /**
      * 4.8a: Lädt die Händler-Historie der offenen Buchung aus dem Kern (`merchant_history`).
      * Der Aufruf läuft nur im eigenen Tresor und auf [ioDispatcher]; das Ergebnis wird unter
@@ -3130,12 +4058,16 @@ class AppViewModel(
      * [AppUiState.merchantHistory] (sichtbar, nicht als leere Karte).
      */
     fun loadMerchantHistory(booking: Booking) {
-        val vault = ownVault
-        val own = vault != null && _state.value.vaultState == VaultState.Own
         val merchantKey = booking.merchantKey
         val accountId = booking.accountId.toLongOrNull()
-        val gen = synchronized(recipientLock) {
-            ++merchantHistoryGen
+        // Handle und Modus gemeinsam unter `recipientLock` lesen (#924): dazwischen darf kein
+        // Adoptieren/Sperren liegen, sonst könnte der Auftrag mit einem schon geschlossenen
+        // Handle starten und der Zustand an der neuen Buchung hängen bleiben.
+        var gen = 0
+        val vault: OwnVault? = synchronized(recipientLock) {
+            val current = ownVault
+            val own = current != null && _state.value.vaultState == VaultState.Own
+            gen = ++merchantHistoryGen
             val entry = MerchantHistoryState(
                 bookingId = booking.id,
                 merchantKey = merchantKey,
@@ -3147,9 +4079,9 @@ class AppViewModel(
                 },
             )
             _state.update { it.copy(merchantHistory = entry) }
-            merchantHistoryGen
+            if (own) current else null
         }
-        if (!own || vault == null || merchantKey.isBlank() || accountId == null) return
+        if (vault == null || merchantKey.isBlank() || accountId == null) return
         merchantHistoryLoad = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 Result.success(vault.merchantHistory(merchantKey, accountId))
@@ -3197,6 +4129,252 @@ class AppViewModel(
         synchronized(recipientLock) {
             ++merchantHistoryGen
             _state.update { it.copy(merchantHistory = null) }
+        }
+    }
+
+    /**
+     * 4.8b: verwirft laufende Logo-Abrufe und lässt späte Antworten verfallen. Nur unter
+     * [recipientLock] aufrufen, weil [merchantLogoInFlight] und [merchantLogoGen] dann atomar
+     * mit dem Tresorwechsel/Moduswechsel gelten (#924, #942).
+     */
+    private fun invalidateMerchantLogoLocked(): Int {
+        merchantLogoInFlight.clear()
+        merchantLogoLoad?.cancel()
+        merchantLogoLoad = null
+        return ++merchantLogoGen
+    }
+
+    /**
+     * 4.8b: Lädt das Logo einer Händler-Domain aus `fetch_logo` (Tier 2) oder dem Sitzungs-Cache.
+     * Läuft nur im eigenen Tresor und auf [ioDispatcher]; Ergebnis und Fehler werden unter
+     * [recipientLock] gegen Handle, Modus und Generation geprüft. `null` vom Kern (Online-Logos
+     * aus, kein Favicon, frisches Negativ) ist kein Fehler; nur ein Kernfehler steht sichtbar in
+     * [MerchantLogoState.error].
+     */
+    fun loadMerchantLogo(domain: String) {
+        val clean = domain.trim()
+        if (clean.isEmpty()) {
+            synchronized(recipientLock) {
+                invalidateMerchantLogoLocked()
+                _state.update { it.copy(merchantLogo = null) }
+            }
+            return
+        }
+        var fetchVault: OwnVault? = null
+        var gen = 0
+        synchronized(recipientLock) {
+            // Handle und Modus atomar unter `recipientLock` lesen (#924): sonst kann ein Wechsel
+            // zwischen Lesen und Sperre den Abruf am alten/geschlossenen Handle starten und den
+            // Ladezustand an der neuen Buchung hängen lassen.
+            val current = ownVault
+            val own = current != null && _state.value.vaultState == VaultState.Own
+            if (!own || current == null) {
+                invalidateMerchantLogoLocked()
+                _state.update { it.copy(merchantLogo = null) }
+                return
+            }
+            val cached = merchantLogoCache[clean]
+            if (cached != null) {
+                invalidateMerchantLogoLocked()
+                _state.update {
+                    it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = cached))
+                }
+                return
+            }
+            // Derselbe Domain-Abruf läuft schon unter der aktuellen Generation: beitreten,
+            // statt ein zweites `fetchLogo` zu starten (#942).
+            if (merchantLogoInFlight[clean] == merchantLogoGen) {
+                _state.update {
+                    if (it.merchantLogo?.domain == clean && it.merchantLogo.loading) it
+                    else it.copy(merchantLogo = MerchantLogoState(domain = clean, loading = true))
+                }
+                return
+            }
+            gen = invalidateMerchantLogoLocked()
+            merchantLogoInFlight[clean] = gen
+            fetchVault = current
+            _state.update {
+                it.copy(merchantLogo = MerchantLogoState(domain = clean, loading = true))
+            }
+        }
+        val vault = fetchVault ?: return
+        val job = viewModelScope.launch(ioDispatcher) {
+            var outcome: Result<ByteArray?>? = null
+            try {
+                // Zwischen Sperre und Coroutinenstart kann gesperrt oder umgeschaltet worden
+                // sein; dann wird der Kern gar nicht erst mit dem alten/geschlossenen Handle
+                // gefragt (#924).
+                val current = synchronized(recipientLock) {
+                    if (
+                        cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                        merchantLogoGen != gen
+                    ) {
+                        null
+                    } else {
+                        vault
+                    }
+                }
+                if (current != null) {
+                    outcome = try {
+                        Result.success(current.fetchLogo(clean))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                val result = outcome ?: return@launch
+                synchronized(recipientLock) {
+                    // In-Flight-Eintrag atomar mit Cache und Zustand entfernen (#1028): sonst
+                    // startet ein Aufruf zwischen `finally` und Ergebnispfad einen zweiten
+                    // `fetchLogo` und dieses Ergebnis verfällt.
+                    if (merchantLogoInFlight[clean] == gen) merchantLogoInFlight.remove(clean)
+                    if (
+                        cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                        merchantLogoGen != gen
+                    ) {
+                        return@launch
+                    }
+                    result.fold(
+                        onSuccess = { bytes ->
+                            if (bytes != null) merchantLogoCache[clean] = bytes
+                            _state.update {
+                                it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = bytes))
+                            }
+                        },
+                        onFailure = { e ->
+                            _state.update {
+                                it.copy(
+                                    merchantLogo = MerchantLogoState(
+                                        domain = clean,
+                                        error = errorText("Logo laden", e),
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                }
+            } finally {
+                // Egal ob Erfolg, Fehler oder Abbruch: dieser laufende Auftrag ist beendet (#942).
+                // Auf dem Ergebnis-/Fehlerpfad wurde der Eintrag schon oben atomar entfernt (#1028).
+                synchronized(recipientLock) {
+                    if (merchantLogoInFlight[clean] == gen) merchantLogoInFlight.remove(clean)
+                }
+            }
+        }
+        synchronized(recipientLock) {
+            // Die Referenz nur halten, solange die Generation noch gilt (#1030): sonst kann
+            // eine Invalidierung zwischen Start und Zuweisung den alten Job treffen und diese
+            // Zuweisung einen neueren überschreiben.
+            if (
+                cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                merchantLogoGen != gen
+            ) {
+                job.cancel()
+            } else {
+                merchantLogoLoad = job
+            }
+        }
+    }
+
+    /** 4.8b: Leert das Logo der offenen Buchung beim Schließen; späte Antworten verfallen. */
+    fun clearMerchantLogo() {
+        synchronized(recipientLock) {
+            invalidateMerchantLogoLocked()
+            _state.update { it.copy(merchantLogo = null) }
+        }
+    }
+
+    /**
+     * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers über
+     * den Kern (`set_merchant_domain`, iOS `storeMerchantDomain`). Der Snapshot wird danach neu
+     * gelesen, damit jede Buchung des Händlers die neue Domain zeigt; der Logo-Cache der Sitzung
+     * verfällt, und [AppUiState.merchantSettingsRevision] stößt das Neuladen des offenen Details an.
+     * Ein Kernfehler erscheint als [AppUiState.error]; im Demo-Modus gibt es keinen Kern und die
+     * Änderung bleibt lokal wie bei [writeThrough].
+     */
+    fun setMerchantDomain(merchantKey: String, domain: String?) {
+        val key = merchantKey.trim()
+        if (key.isEmpty()) {
+            _state.update {
+                it.copy(error = "Händler-Domain speichern fehlgeschlagen: Händlerschlüssel fehlt.")
+            }
+            return
+        }
+        val clean = domain?.trim()?.takeIf { it.isNotEmpty() }
+        // Demo-vs-Kern atomar unter `recipientLock` entscheiden (#1015): sonst kann ein
+        // gleichzeitiger Lock/Adopt zwischen Lesen und Zweig den Demo-Pfad für einen zuvor
+        // eigenen Tresor wählen oder den Kern-Pfad für ein gerade geschlossenes Handle.
+        val vault = synchronized(recipientLock) {
+            val current = ownVault
+            if (current != null && _state.value.vaultState == VaultState.Own) current else null
+        }
+        if (vault == null) {
+            editData { d ->
+                d.copy(
+                    bookings = d.bookings.map { b ->
+                        if (b.merchantKey == key) {
+                            b.copy(
+                                merchantDomain = clean ?: "",
+                                merchantDomainSource = if (clean != null) "override" else "",
+                            )
+                        } else {
+                            b
+                        }
+                    },
+                )
+            }
+            synchronized(recipientLock) {
+                invalidateMerchantLogoLocked()
+                _state.update {
+                    it.copy(
+                        merchantLogo = null,
+                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                        notice = when {
+                            clean == null -> "Domain-Zuordnung entfernt"
+                            it.privacyMode -> "Domain gespeichert"
+                            else -> "Domain für $key: $clean"
+                        },
+                        noticeDomain = if (clean == null) null else clean,
+                    )
+                }
+            }
+            return
+        }
+        var stored: String? = null
+        queueWriteWithAfter(
+            "Händler-Domain speichern",
+            reloadOnFailedWrite = true,
+            write = { v -> stored = v.setMerchantDomain(key, clean) },
+        ) { outcome ->
+            // Der Erfolgspfad des Schreibers hat Cache, laufende Abrufe, das Logo und die
+            // Revision bereits invalidiert (#1002). Eine zweite Invalidierung hier würde einen
+            // schon gestarteten Abruf der neuen Domain abbrechen und die Revision doppelt
+            // erhöhen (#1032) — nur wenn der Snapshot nach dem Schreiben nicht gelesen werden
+            // konnte, wird die Invalidierung hier nachgeholt.
+            val staleSnapshot = outcome == WriteOutcome.WrittenStaleSnapshot
+            synchronized(recipientLock) {
+                if (staleSnapshot) {
+                    merchantLogoCache.clear()
+                    invalidateMerchantLogoLocked()
+                }
+                _state.update {
+                    it.copy(
+                        merchantLogo = if (staleSnapshot) null else it.merchantLogo,
+                        merchantSettingsRevision = if (staleSnapshot) {
+                            it.merchantSettingsRevision + 1
+                        } else {
+                            it.merchantSettingsRevision
+                        },
+                        notice = when {
+                            stored == null -> "Domain-Zuordnung entfernt"
+                            it.privacyMode -> "Domain gespeichert"
+                            else -> "Domain für $key: $stored – Logo wird geladen"
+                        },
+                        noticeDomain = stored,
+                    )
+                }
+            }
         }
     }
 
@@ -3334,25 +4512,34 @@ class AppViewModel(
         what: String,
         local: (VaultSnapshot) -> VaultSnapshot,
         reloadOnFailedWrite: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null,
         write: (OwnVault) -> Unit,
     ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             editData(local)
+            onResult?.invoke(false)
             return
         }
-        queueWrite(what, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+        queueWrite(what, reloadOnFailedWrite = reloadOnFailedWrite, onResult = onResult, write = write)
     }
 
     /** Queues one core write plus its reload; the next one waits for it. */
     private fun queueWrite(
         what: String,
         reloadOnFailedWrite: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null,
         write: (OwnVault) -> Unit,
     ) {
-        val vault = ownVault ?: return
+        val vault = ownVault
+        if (vault == null) {
+            onResult?.invoke(false)
+            return
+        }
         lastWrite = viewModelScope.launch {
-            runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+            val outcome = runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+            val success = outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot
+            onResult?.invoke(success && isCurrent(vault))
         }
     }
 
@@ -3360,14 +4547,20 @@ class AppViewModel(
     private fun queueWriteWithAfter(
         what: String,
         write: (OwnVault) -> Unit,
-        after: () -> Unit,
+        reloadOnFailedWrite: Boolean = false,
+        after: (WriteOutcome) -> Unit,
     ) {
         val vault = ownVault ?: return
         lastWrite = viewModelScope.launch {
-            val outcome = runWrite(what, vault, write = write)
+            val outcome = runWrite(
+                what,
+                vault,
+                reloadOnFailedWrite = reloadOnFailedWrite,
+                write = write,
+            )
             // Der Kern kann geschrieben haben, während das Snapshot-Lesen scheitert: die
             // Serienliste hat ihren eigenen Lesepfad und darf dann trotzdem neu geladen werden.
-            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after()
+            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after(outcome)
         }
     }
 
@@ -3412,9 +4605,26 @@ class AppViewModel(
                 outcome.fold(
                     onSuccess = { snapshot ->
                         ownSnapshot = snapshot
-                        // The demo may have replaced the screen while the write ran (`showDemo`):
-                        // own data must not land under the demo banner.
-                        _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
+                        // Ein voller Snapshot-Reload kann Einstellungen wie die Online-Logos
+                        // mitgebracht haben; die Sitzungs-Abkürzung darf sie nicht umgehen (#940).
+                        // Deshalb volle Invalidierung: laufenden Abruf abbrechen, Cache leeren,
+                        // gezeigtes Logo leeren und die Revision erhöhen, damit ein spätes Ergebnis
+                        // die Generation nicht mehr besteht und ein offenes Detail neu fragt (#1002).
+                        synchronized(recipientLock) {
+                            merchantLogoCache.clear()
+                            invalidateMerchantLogoLocked()
+                            // The demo may have replaced the screen while the write ran (`showDemo`):
+                            // own data must not land under the demo banner.
+                            _state.update {
+                                if (it.vaultState == VaultState.Own) {
+                                    it.copy(
+                                        data = snapshot,
+                                        merchantLogo = null,
+                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    )
+                                } else it
+                            }
+                        }
                         pruneSelection()
                         // Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und
                         // muss neu geladen werden (# CodeRabbit #3189 review).
@@ -3424,6 +4634,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
+                        loadDepotHistory()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -3442,11 +4653,31 @@ class AppViewModel(
                                 }
                                 if (refreshed != null && !cleared && ownVault === vault) {
                                     ownSnapshot = refreshed
-                                    _state.update { st ->
-                                        if (st.vaultState == VaultState.Own) {
-                                            st.copy(data = refreshed, error = errorText(what, e))
-                                        } else st.copy(error = errorText(what, e))
+                                    // Auch der Reload nach einem fehlgeschlagenen Write ersetzt den
+                                    // ganzen Snapshot: volle Logo-Invalidierung wie auf dem
+                                    // Erfolgspfad, sonst überlebt ein altes Logo bzw. ein laufender
+                                    // Abruf die neue Einstellung (#1002).
+                                    synchronized(recipientLock) {
+                                        merchantLogoCache.clear()
+                                        invalidateMerchantLogoLocked()
+                                        _state.update { st ->
+                                            if (st.vaultState == VaultState.Own) {
+                                                st.copy(
+                                                    data = refreshed,
+                                                    error = errorText(what, e),
+                                                    merchantLogo = null,
+                                                    merchantSettingsRevision =
+                                                        st.merchantSettingsRevision + 1,
+                                                )
+                                            } else st.copy(error = errorText(what, e))
+                                        }
                                     }
+                                    // Ein teilweise erfolgreicher Batch hat den Kern bereits
+                                    // geändert: die Monatskopf-/Top-Kategorien-Summen müssen
+                                    // mit dem neuen Snapshot nachziehen, ohne den ursprünglichen
+                                    // Schreibfehler zu überschreiben (#4102 review).
+                                    reloadStreamTotals()
+                                    loadDepotHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -3521,6 +4752,86 @@ class AppViewModel(
             _state.update { it.copy(categorySuggestions = it.categorySuggestions - bookingId) }
         } else if (_state.value.vaultState == VaultState.Demo) {
             reloadCategorySuggestions()
+        }
+    }
+
+    /**
+     * Batch-Kategorisierung in einem `writeLock`-Durchlauf und genau einem Reload (wie iOS
+     * `AppModel+Editing.swift`). Splitbuchungen werden dabei nie still überschrieben; die Auswahl
+     * wird erst nach Abschluss des Schreibvorgangs um die tatsächlich geschriebenen IDs bereinigt,
+     * sodass fehlgeschlagene oder übersprungene Splitbuchungen für einen erneuten Versuch markiert
+     * bleiben.
+     */
+    fun setCategoryForBookings(bookingIds: List<String>, categoryId: String?) {
+        val uniqueIds = bookingIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        val idSet = uniqueIds.toSet()
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            var writtenIds: Set<String> = emptySet()
+            editData { d ->
+                val (updated, written) = applyBatchCategoryToSnapshot(d, idSet, categoryId)
+                writtenIds = written
+                updated
+            }
+            if (writtenIds.isNotEmpty()) {
+                _state.update { s ->
+                    val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(
+                        s.selectedBookingIds,
+                        s.categorySuggestions,
+                        writtenIds,
+                        categoryId,
+                    )
+                    s.copy(
+                        selectedBookingIds = remainingSelected,
+                        categorySuggestions = updatedSuggestions,
+                    )
+                }
+                refreshSelectionKpi()
+            }
+            if (categoryId == null && _state.value.vaultState == VaultState.Demo) {
+                reloadCategorySuggestions()
+            }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            val writtenIds = LinkedHashSet<String>()
+            val outcome = runWrite("Kategorie speichern", vault, reloadOnFailedWrite = true) { v ->
+                val coreCategoryId = categoryId?.let(::coreId)
+                writeBatchCategoriesCollecting(
+                    uniqueIds = uniqueIds,
+                    writtenIds = writtenIds,
+                    isSplit = { id -> v.listTransactionSplits(coreId(id)).isNotEmpty() },
+                    writeOne = { id -> v.setTransactionCategory(coreId(id), coreCategoryId) },
+                )
+            }
+            // Ein teilweise fehlgeschlagener Batch hat den Kern bereits für die erfolgreichen Ids
+            // geändert; der Failure-Zweig von runWrite lädt den Snapshot, aber nicht die
+            // Kategorieauswertung neu (# CodeRabbit #3680 review). Der Fehlertext bleibt erhalten.
+            if (outcome == WriteOutcome.Failed) {
+                reloadAnalytics(_state.value.analyticsMonths)
+            }
+            if (outcome != WriteOutcome.Dropped && writtenIds.isNotEmpty()) {
+                _state.update { s ->
+                    val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(
+                        s.selectedBookingIds,
+                        s.categorySuggestions,
+                        writtenIds,
+                        categoryId,
+                    )
+                    s.copy(
+                        selectedBookingIds = remainingSelected,
+                        categorySuggestions = updatedSuggestions,
+                    )
+                }
+                refreshSelectionKpi()
+            }
+            // Beim Entfernen einer Kategorie: `Written` lädt die Vorschläge bereits in runWrite,
+            // aber Failed/WrittenStaleSnapshot lassen den Kernbestand ungeladen (wie der
+            // Demo-Zweig ihn nach dem Entfernen neu berechnet).
+            if (categoryId == null && outcome != WriteOutcome.Written) {
+                reloadCategorySuggestions()
+            }
         }
     }
 
@@ -3748,6 +5059,94 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Begins one offline account creation attempt. The token invalidates callbacks of earlier
+     * submissions and lets the current composition observe the completion in [offlineAccountCreation].
+     */
+    @MainThread
+    fun beginOfflineAccountCreation(): Int? {
+        if (_offlineAccountSubmitting.value) return null
+        _offlineAccountCreation.value = null
+        _offlineAccountSubmitting.value = true
+        return ++offlineAccountSubmitToken
+    }
+
+    /** Publishes the result only for the still-current submission; failures stay in [AppUiState.error]. */
+    @MainThread
+    fun finishOfflineAccountCreation(token: Int, success: Boolean) {
+        if (token == offlineAccountSubmitToken) {
+            _offlineAccountCreation.value = OfflineAccountCreation(token, success)
+        }
+    }
+
+    /** Invalidates a pending submission when the sheet is dismissed, locked or the vault changes. */
+    @MainThread
+    fun cancelOfflineAccountCreation() {
+        ++offlineAccountSubmitToken
+        _offlineAccountCreation.value = null
+        _offlineAccountSubmitting.value = false
+    }
+
+    /** Marks a delivered completion as consumed so it cannot re-trigger in the same composition. */
+    @MainThread
+    fun consumeOfflineAccountCreation(token: Int) {
+        if (_offlineAccountCreation.value?.token == token) {
+            _offlineAccountCreation.value = null
+            _offlineAccountSubmitting.value = false
+        }
+    }
+
+    /**
+     * Legt ein neues Offline-Konto im eigenen Tresor an (`create_offline_account` bzw.
+     * `create_offline_loan` für Darlehen, optional `set_account_note`; gespiegelt an iOS
+     * `OfflineAccountsUI.swift`: nur im eigenen Tresor, nicht in der Demo).
+     */
+    fun createOfflineAccount(
+        name: String,
+        coreKind: String,
+        currency: String,
+        openingCents: Long,
+        note: String = "",
+        loanOriginalCents: Long? = null,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (_state.value.vaultState != VaultState.Own) {
+            onResult(false)
+            return
+        }
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            onResult(false)
+            return
+        }
+        val cleanCurrency = currency.trim().uppercase(java.util.Locale.ROOT).ifEmpty { "EUR" }
+        val cleanNote = note.trim()
+        writeThrough(
+            "Offline-Konto anlegen",
+            local = { it },
+            reloadOnFailedWrite = true,
+            onResult = onResult,
+        ) { v ->
+            val id = if (coreKind == "LOAN") {
+                val original = loanOriginalCents
+                    ?: throw IllegalArgumentException("Ursprünglicher Kreditbetrag fehlt")
+                v.createOfflineLoan(cleanName, cleanCurrency, original, openingCents)
+            } else {
+                v.createOfflineAccount(cleanName, coreKind, cleanCurrency, openingCents)
+            }
+            try {
+                if (cleanNote.isNotEmpty()) {
+                    runCatching { v.setAccountNote(id, cleanNote) }
+                        .onFailure { e ->
+                            _state.update { it.copy(error = errorText("Notiz speichern", e)) }
+                        }
+                }
+            } finally {
+                reloadOfflineAccountIds(v)
+            }
+        }
+    }
+
     /** 4.5b: Löscht eine Buchung eines Offline-Kontos (`delete_manual_booking`); der Kern rechnet neu. */
     fun deleteManualBooking(bookingId: String) {
         writeThrough(
@@ -3805,7 +5204,7 @@ class AppViewModel(
         queueWriteWithAfter(
             "Alle als gelesen",
             write = { v -> v.setCheckedForIds(coreIds, true) },
-            after = { _state.update { it.copy(undoCheckedIds = ids) } },
+            after = { _ -> _state.update { it.copy(undoCheckedIds = ids) } },
         )
     }
 
@@ -3826,7 +5225,7 @@ class AppViewModel(
         queueWriteWithAfter(
             "Alle als gelesen zurücknehmen",
             write = { v -> v.setCheckedForIds(coreIds, false) },
-            after = { _state.update { it.copy(undoCheckedIds = emptyList()) } },
+            after = { _ -> _state.update { it.copy(undoCheckedIds = emptyList()) } },
         )
     }
 
@@ -4157,6 +5556,10 @@ class AppViewModel(
      * what the user sees when something is wrong with IBAN, amount or purpose.
      */
     fun startTransfer(draft: SepaTransferDraft, pin: String = "") {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Überweisungen senden.") }
+            return
+        }
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             submitTransfer(draft)
@@ -5937,7 +7340,81 @@ class AppViewModel(
 
     // ---- Settings ----
 
-    fun setLanguage(lang: String) = _state.update { it.copy(language = lang) }
+    fun setLanguage(lang: String) {
+        _state.update { it.copy(language = LanguageChoice.normalize(lang)) }
+        publishAnnouncements()
+    }
+
+    // ---- Projekt-Mitteilungen (Block 4.8, docs/announcements.md) ----
+
+    /** Lädt den gespeicherten (bereits geprüften) Stand und holt höchstens alle 6 Stunden neu. */
+    private fun startAnnouncements() {
+        val center = announcementCenter ?: return
+        center.onLoaded { if (!cleared) publishAnnouncements() }
+        if (!center.enabled) return
+        announcementsLoad = launchAnnouncementsRefresh(center)
+    }
+
+    /**
+     * A blocking `center.refresh()` cannot be interrupted by cancelling its coroutine. Publish
+     * once it returns (even after cancellation), reading the current enabled/feed state, so a
+     * quick off/on toggle cannot leave the banner stale.
+     */
+    private fun launchAnnouncementsRefresh(center: AnnouncementCenter): Job =
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { center.refresh() }
+            } finally {
+                if (!cleared) publishAnnouncements()
+            }
+        }
+
+    /**
+     * Wendet die aktuelle Systemsprache auf die sichtbaren Mitteilungen an (Konfigurationswechsel)
+     * und startet bei jeder Rückkehr in den Vordergrund einen Abruf, solange Mitteilungen an sind
+     * und kein Abruf läuft. `refresh()` erzwingt selbst die Sechs-Stunden-Frist.
+     */
+    fun refreshAnnouncements() {
+        val center = announcementCenter ?: return
+        if (center.enabled && announcementsLoad?.isActive != true) {
+            announcementsLoad = launchAnnouncementsRefresh(center)
+        }
+        publishAnnouncements()
+    }
+
+    private fun publishAnnouncements() {
+        val center = announcementCenter ?: return
+        val language = LanguageChoice.resolve(_state.value.language, center.systemLanguage)
+        _state.update {
+            it.copy(
+                announcements = center.visible(language),
+                announcementsEnabled = center.enabled,
+                dismissedAnnouncementIds = center.dismissed,
+            )
+        }
+    }
+
+    /** Einstellungen › Allgemein: ein Schalter stoppt Anzeige und Abruf. */
+    fun setAnnouncementsEnabled(enabled: Boolean) {
+        val center = announcementCenter ?: return
+        // Cancel a previous fetch before replacing it (or when disabling), so a superseded
+        // refresh cannot publish after the later toggle. Its blocking refresh still finishes
+        // and publishes in launchAnnouncementsRefresh, so the replacement never loses adoption.
+        announcementsLoad?.cancel()
+        center.enabled = enabled
+        publishAnnouncements()
+        if (enabled) {
+            announcementsLoad = launchAnnouncementsRefresh(center)
+        } else {
+            announcementsLoad = null
+        }
+    }
+
+    fun dismissAnnouncement(id: String) {
+        val center = announcementCenter ?: return
+        center.dismiss(id)
+        publishAnnouncements()
+    }
 
     /**
      * Legt einen Bankzugang an (`add_bank_connection`). Die PIN aus dem Dialog wird nicht
@@ -5998,6 +7475,7 @@ class AppViewModel(
             // Die im Dialog eingegebene PIN nimmt der erste Abruf direkt mit — der Kern bekommt
             // sie nur mit diesem einen Lauf, gespeichert wird sie nicht.
             var newId: Long? = null
+            refreshPolicyBeforeAdding(login)
             val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
                 // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
@@ -6022,6 +7500,16 @@ class AppViewModel(
     }
 
     /**
+     * Holt die Banking-Richtlinie, bevor der Kern einen neuen Zugang annimmt oder ablehnt. Vor dem
+     * Schreibzugriff, nicht darin: der Abruf kann dauern und hielte sonst jedes andere Speichern
+     * auf. Der Anmeldename `demo` steht für die simulierte Bank und ruft nichts ab.
+     */
+    private suspend fun refreshPolicyBeforeAdding(loginName: String) {
+        if (loginName.trim().equals("demo", ignoreCase = true)) return
+        withContext(Dispatchers.IO) { BankingPolicy.refresh() }
+    }
+
+    /**
      * PSD2-Zugang über Enable Banking anlegen. Land und ASPSP kommen aus dem
      * Kern-Verzeichnis (`search_banks`); der Kern schlüsselt den Zugang als
      * `enablebanking:<land>:<aspsp>` — ohne sie wäre der Zugang anonym (#2848 Review).
@@ -6037,6 +7525,7 @@ class AppViewModel(
         lastWrite = viewModelScope.launch {
             // Wie FinTS: nach dem Anlegen den ersten Abruf anstoßen (iOS-Parität).
             var newId: Long? = null
+            refreshPolicyBeforeAdding(loginName)
             val outcome = runBankWrite("PSD2-Zugang anlegen", vault, null) {
                 newId = it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
             }
@@ -6328,32 +7817,38 @@ class AppViewModel(
     }
 
     /**
-     * 4.5b: Liest die Ids der Offline-Konten (`list_offline_account_ids`). Der Lesevorgang läuft
-     * auf `Dispatchers.IO`; veröffentlicht wird nur in den eigenen Modus und nur für denselben
-     * Handle. Ein Fehler blendet den Editor aus und wird sichtbar gemeldet — eine stille leere
-     * Liste sähe aus wie „keine Offline-Konten“.
+     * 4.5b: Liest die Ids der Offline-Konten (`list_offline_account_ids`). Lesen und
+     * Veröffentlichen laufen zusammen unter [writeLock]: eine ältere Adoption darf die Ids
+     * nicht erst nach dem Reload eines gerade angelegten Offline-Kontos veröffentlichen und damit
+     * den neuen Stand überschreiben. Ein Fehler blendet den Editor aus und wird sichtbar
+     * gemeldet — eine stille leere Liste sähe aus wie „keine Offline-Konten“.
      */
     private fun reloadOfflineAccountIds(vault: OwnVault) {
         offlineAccountsLoad = viewModelScope.launch(ioDispatcher) {
-            val outcome = try {
-                Result.success(vault.listOfflineAccountIds().toSet())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-            synchronized(recipientLock) {
-                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
-                    return@launch
+            writeLock.withLock {
+                val outcome = try {
+                    Result.success(vault.listOfflineAccountIds().toSet())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
-                outcome.fold(
-                    onSuccess = { ids -> _state.update { it.copy(offlineAccountIds = ids) } },
-                    onFailure = { e ->
-                        _state.update {
-                            it.copy(offlineAccountIds = emptySet(), error = errorText("Offline-Konten lesen", e))
-                        }
-                    },
-                )
+                synchronized(recipientLock) {
+                    if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                        return@withLock
+                    }
+                    outcome.fold(
+                        onSuccess = { ids -> _state.update { it.copy(offlineAccountIds = ids) } },
+                        onFailure = { e ->
+                            _state.update {
+                                it.copy(
+                                    offlineAccountIds = emptySet(),
+                                    error = errorText("Offline-Konten lesen", e),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -6419,6 +7914,12 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        ++depotHistoryGen
+                        // Auch dieser volle Snapshot-Reload kann Einstellungen wie die
+                        // Online-Logos mitgebracht haben; der Sitzungs-Cache darf die Kernprüfung
+                        // nicht umgehen (#1013).
+                        merchantLogoCache.clear()
+                        invalidateMerchantLogoLocked()
                         // Ein Bank-Abruf kann neue Dokumente/Postfach-Belege schreiben, ohne den
                         // Snapshot der Dokumentliste zu ändern: laufende Listen-/Abzeichen-Reads
                         // sofort invalidieren und danach mit dem aktuellen Filter neu lesen.
@@ -6431,6 +7932,7 @@ class AppViewModel(
                                     data = lists.snapshot, bankConnections = lists.connections,
                                     analyticsEpoch = it.analyticsEpoch + 1,
                                     merchantHistory = null,
+                                    merchantLogo = null,
                                 )
                             } else {
                                 it
@@ -6441,6 +7943,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
+                    loadDepotHistory()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
@@ -7623,7 +9126,11 @@ class AppViewModel(
             return
         }
         lastWrite = viewModelScope.launch {
-            runSettingsWrite("Einstellung speichern", vault) { it.setSetting(key, value) }
+            runSettingsWrite(
+                "Einstellung speichern",
+                vault,
+                invalidateMerchantLogos = key == MERCHANT_ONLINE_LOGOS_KEY,
+            ) { it.setSetting(key, value) }
         }
     }
     /** Liest eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
@@ -7661,12 +9168,37 @@ class AppViewModel(
      * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
      * Snapshot-Reload — Einstellungen stehen nicht im Speicherabzug, nur die Liste wird neu gelesen.
      */
-    private suspend fun runSettingsWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
+    private suspend fun runSettingsWrite(
+        what: String,
+        vault: OwnVault,
+        invalidateMerchantLogos: Boolean = false,
+        write: (OwnVault) -> Unit,
+    ) =
         writeLock.withLock {
             _state.update { it.copy(saving = true, error = null) }
             withContext(Dispatchers.IO) {
                 try {
                     write(vault)
+                    if (invalidateMerchantLogos) {
+                        // Der Sitzungs-Cache ist nur eine Abkürzung vor `fetch_logo`; ändert
+                        // sich der Online-Logos-Anbieter (insbesondere auf „off"), muss er
+                        // verfallen, sonst überlebt ein altes Logo die Einstellung (#940).
+                        // Das geschieht sofort nach dem erfolgreichen Write und unabhängig
+                        // vom anschließenden Lesen: scheitert `listSettings()`/`fintsProductIdMode()`,
+                        // darf das alte Logo trotzdem nicht im Cache oder Zustand überleben.
+                        synchronized(recipientLock) {
+                            if (ownVault === vault) {
+                                merchantLogoCache.clear()
+                                invalidateMerchantLogoLocked()
+                                _state.update {
+                                    it.copy(
+                                        merchantLogo = null,
+                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     val settings = vault.listSettings().map(VaultSnapshotMapper::setting)
                     val mode = vault.fintsProductIdMode()
                     if (ownVault === vault) {
@@ -7783,8 +9315,18 @@ class AppViewModel(
         /** Schlüssel der eigenen FinTS-Produkt-ID im Kern (`connectors::fints::product_id::OWN_KEY`). */
         const val FINTS_PRODUCT_ID_KEY = "fints.product_id"
 
+        /** Kern-Schlüssel des Online-Logo-Anbieters; `off` schaltet auch den Sitzungs-Cache ab. */
+        private const val MERCHANT_ONLINE_LOGOS_KEY = "merchants.online_logos"
+
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"
+
+        /**
+         * Obergrenze für eine Tresordatei beim Zusammenführen — unabhängig von der
+         * Import-Grenze für Buchungsdateien (25 MB), da ein eigener Tresor mit Jahren
+         * von Buchungen und Dokumenten deutlich größer sein kann.
+         */
+        private const val MAX_MERGE_VAULT_BYTES: Long = 512L * 1024L * 1024L
 
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
@@ -7926,6 +9468,52 @@ internal fun writePreviewFile(target: File, write: (File) -> Unit) {
         throw e
     }
 }
+/**
+ * Updates non-split bookings in [data] matching [targetIds] and returns the updated snapshot
+ * together with the exact IDs that were updated (split bookings stay untouched and unwritten).
+ */
+internal fun applyBatchCategoryToSnapshot(
+    data: VaultSnapshot,
+    targetIds: Set<String>,
+    categoryId: String?,
+): Pair<VaultSnapshot, Set<String>> {
+    val writtenIds = LinkedHashSet<String>()
+    val updatedBookings = data.bookings.map { booking ->
+        if (booking.id in targetIds && booking.splits.isEmpty()) {
+            writtenIds += booking.id
+            booking.copy(categoryId = categoryId, categoryByRule = false)
+        } else {
+            booking
+        }
+    }
+    return data.copy(bookings = updatedBookings) to writtenIds
+}
+
+/**
+ * Writes categories for [uniqueIds], skipping split bookings and recording only IDs whose write
+ * actually succeeded into [writtenIds] so failed or skipped IDs remain selected for retry.
+ */
+internal fun writeBatchCategoriesCollecting(
+    uniqueIds: List<String>,
+    writtenIds: MutableSet<String>,
+    isSplit: (String) -> Boolean,
+    writeOne: (String) -> Unit,
+) {
+    var firstFailure: Exception? = null
+    for (id in uniqueIds) {
+        try {
+            if (!isSplit(id)) {
+                writeOne(id)
+                writtenIds += id
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (firstFailure == null) firstFailure = e
+        }
+    }
+    firstFailure?.let { throw it }
+}
 
 /**
  * Entscheidet, ob eine während des Schreibens veränderte Sitzung die fertige Vorschau noch
@@ -8009,3 +9597,22 @@ fun safeDocumentFileName(raw: String?): String =
     raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
         ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
         ?: "beleg"
+
+/**
+ * Removes only [writtenIds] from the active selection (and from suggestions when assigning a
+ * non-null category), preserving unprocessed split bookings and failed writes.
+ */
+internal fun applyBatchCategoryOutcome(
+    selectedBookingIds: Set<String>,
+    categorySuggestions: Map<String, BookingCategorySuggestion>,
+    writtenIds: Set<String>,
+    categoryId: String?,
+): Pair<Set<String>, Map<String, BookingCategorySuggestion>> {
+    val remainingSelected = selectedBookingIds - writtenIds
+    val updatedSuggestions = if (categoryId != null) {
+        categorySuggestions - writtenIds
+    } else {
+        categorySuggestions
+    }
+    return remainingSelected to updatedSuggestions
+}

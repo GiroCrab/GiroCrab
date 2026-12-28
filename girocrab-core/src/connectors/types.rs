@@ -633,10 +633,14 @@ pub struct FetchResult {
     /// Bank entries delivered as a cash account and a depot (#2997).
     pub depot_splits: Vec<super::depot_split::DepotSplit>,
     /// Accounts (external refs) whose balance could not be read this time: the
-    /// reported `balance_cents` is a placeholder and the stored balance stays.
+    /// reported `balance_cents` is a placeholder and the stored balance stays,
+    /// with its currency if the account carries an empty one.
     pub balances_unknown: Vec<String>,
     /// Explicit bank-reported balances, including zero; never derive a replacement.
     pub balances_reported: Vec<String>,
+    /// The login may have more depots than `accounts` lists (their list could not be read): a
+    /// single fetched one does not show that the only imported depot is the same.
+    pub depots_incomplete: bool,
     /// Credit line (cents, positive) of accounts (external ref) whose issuer reports one (#1143).
     pub credit_limits: Vec<(String, i64)>,
     /// Amount the bank reports as still available (cents) of accounts (external ref) (#2626).
@@ -652,7 +656,8 @@ pub struct FetchResult {
     /// including the ones that have none.
     pub standing_orders_fetched: Vec<String>,
     /// Scheduled transfers (Terminüberweisungen, HKCSB) the bank reported; they are matched with
-    /// the stored ones of each account in `scheduled_transfers_fetched`.
+    /// the stored ones of each account in `scheduled_transfers_fetched`. Those of an account not
+    /// in it (list incomplete) only add or update stored orders (#3660).
     pub scheduled_transfers: Vec<RemoteScheduledTransfer>,
     /// Accounts (external refs) whose scheduled transfers were fetched completely.
     pub scheduled_transfers_fetched: Vec<String>,
@@ -677,6 +682,12 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// `source_url` of PostBox documents that were listed but could not be downloaded
+    /// (`postbox_fetched` is false then): their tries are counted per login.
+    pub postbox_failed: Vec<String>,
+    /// The PostBox listing had to leave something out: the documents above are stored,
+    /// and the PostBox stays due.
+    pub postbox_partial: bool,
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,
@@ -891,8 +902,13 @@ pub trait BankConnector: Send {
     fn order_submitted(&self) -> bool {
         false
     }
+    /// true if the bank refused a direct debit, but its answer leaves open whether it took the order.
+    fn refused_debit_may_be_open(&self) -> bool {
+        false
+    }
     /// true while the bank may still hold an order that could be paid
-    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry.
+    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry. false after
+    /// `CancellationFailed` means the bank had already accepted the order.
     fn has_open_order(&self) -> bool {
         false
     }

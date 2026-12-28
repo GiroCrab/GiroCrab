@@ -117,7 +117,73 @@ final class BugReportTests: XCTestCase {
         let direct = BugReport.issueURL(info: info(log: log), knownTerms: terms, withScreenshot: true)
         let sanitized = BugReport.sanitizedLog(log, knownTerms: terms)
         XCTAssertEqual(sanitized, ["2026-11-14 10:00 · FinTS · manual · failed · Überweisung an [REDACTED] abgelehnt"])
-        XCTAssertEqual(BugReport.issueURL(info: info(log: log), sanitizedLog: sanitized, withScreenshot: true), direct)
+        XCTAssertEqual(BugReport.issueURL(info: info(log: log), sanitizedLog: sanitized, sanitizedAppLog: [], withScreenshot: true), direct)
+    }
+
+    // MARK: app log (ADR 0007, #2171)
+
+    private func appLogEntry(_ message: String, count: UInt32 = 1) -> AppLogEntry {
+        AppLogEntry(firstSeenMs: 1_795_000_000_000, lastSeenMs: 1_795_200_000_000, count: count,
+                    severity: .error, message: message)
+    }
+
+    func testAppLogIsAttachedByDefaultOnlyWithAVaultOpen() {
+        var options = BugReport.Options()
+        XCTAssertTrue(options.includesAppLog(vaultOpen: true))
+        XCTAssertFalse(options.includesAppLog(vaultOpen: false))
+        // a choice made in one state says nothing about the other
+        options.includeAppLogWithoutVault = true
+        options.includeAppLog = false
+        XCTAssertFalse(options.includesAppLog(vaultOpen: true))
+        XCTAssertTrue(options.includesAppLog(vaultOpen: false))
+    }
+
+    func testAppLogPassesTheVaultsKnownTerms() {
+        var report = info()
+        report.appLogLines = BugReport.appLogLines([
+            appLogEntry("Tresor-Abgleich: Erika Mustermann nicht abgeschlossen", count: 3), appLogEntry("einmalig"),
+        ])
+        let lines = BugReport.diagnostics(report, knownTerms: ["Erika Mustermann"]).components(separatedBy: "\n")
+        let year = "2026"
+        let since = String(localized: "seit \(year)")
+        XCTAssertFalse(lines.contains { $0.contains("Erika") }, "\(lines)")
+        XCTAssertTrue(lines.contains { $0.contains("· error · 3× \(since)-") && $0.hasSuffix("[REDACTED] nicht abgeschlossen") }, "\(lines)")
+        XCTAssertTrue(lines.contains { $0.hasSuffix("· error · einmalig") }, "\(lines)")
+        // without entries no empty heading
+        XCTAssertFalse(BugReport.diagnostics(info(), knownTerms: []).contains(String(localized: "App-Protokoll (neueste zuerst):")))
+    }
+
+    func testDemoReportNeverHasTheRealAppLog() {
+        AppLog.shared.record(event: .vaultSyncFailed(step: .mergeSnapshot, cause: .wrongKey))
+        let real = BugReport.appLogEntries(demo: false).first?.message // newest first
+        XCTAssertNotNil(real)
+        let demo = BugReport.appLogEntries(demo: true)
+        XCTAssertFalse(demo.isEmpty)
+        XCTAssertFalse(demo.contains { $0.message == real })
+    }
+
+    func testEveryLogLineOfADemoReportIsMarked() {
+        for demo in [true, false] {
+            var report = info(log: [entry("Abruf")])
+            report.demo = demo
+            report.appLogLines = BugReport.appLogLines([appLogEntry("App")])
+            let lines = BugReport.diagnostics(report, knownTerms: []).components(separatedBy: "\n")
+                .filter { $0.hasSuffix("· Abruf") || $0.hasSuffix("· App") }
+            XCTAssertEqual(lines.count, 2)
+            XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("Demo · ") == demo }, "\(lines)")
+        }
+    }
+
+    func testLongLogsLeaveRoomForTheNewestOfBoth() throws {
+        let long = String(repeating: "ä", count: 200)
+        var report = info(log: (0..<15).map { entry("Abruf\($0) \(long)") })
+        report.appLogLines = BugReport.appLogLines((0..<40).map { appLogEntry("App\($0) \(long)") })
+        XCTAssertEqual(report.appLogLines.count, Int(BugReport.logEntries))
+        let url = BugReport.issueURL(info: report, knownTerms: [], withScreenshot: true)
+        XCTAssertLessThanOrEqual(url.absoluteString.utf8.count, BugReport.maxURLLength)
+        let body = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "body" }?.value)
+        XCTAssertTrue(body.contains("Abruf0 ") && body.contains("App0 "), body)
+        XCTAssertFalse(body.contains("Abruf14 ") || body.contains("App14 "), body)
     }
 
     func testMasksAreBlackInTheComposedImage() throws {

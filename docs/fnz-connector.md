@@ -129,6 +129,15 @@ Cash rows that are still only an order (no `transactionId` yet) use their own
 booked row replaces them instead of duplicating them. Depot events without a
 payment amount must carry `numberSign` `0` (also in migrated history).
 
+**Distributions.** The portal lists a distribution without an amount; the money appears only as
+`Wiederanlage Fondsertrag`, with no cash booking. That row stays a purchase, and
+`fnz/reinvestments.rs` puts one distribution with the reinvested amount beside it
+(`external_id` of the purchase + `:ertrag`), marked `(netto)` because the journal names neither
+gross amount nor tax. If the portal states a distribution of the fund with an amount within 14 days,
+only that one counts. It is derived from the stored rows, at every fetch and once when the vault is
+opened after the update. The amount keeps the currency the portal states, usually that of the fund
+(e.g. USD for a fund kept in USD); it is not converted.
+
 The observed fund inventory supplies **no acquisition price**. Its lifetime
 profit/loss includes realized gains/distributions and is not an unrealized
 per-position gain. The importer therefore leaves acquisition price unknown;
@@ -138,6 +147,21 @@ Document metadata resolves the account via
 `depot.externalDepotNumber.externalDepotNumber`.
 `fnz:{connection-id}:{encoded-document-id}` identifies an imported document;
 the session prefix is not stored.
+
+## Debug log
+
+On macOS and Linux, a fetch with `GIROCRAB_DEPOT_DEBUG=1` writes the structure of the answer to a local file. Quit
+GiroCrab, start it in a terminal and fetch:
+
+```sh
+GIROCRAB_DEPOT_DEBUG=1 /Applications/GiroCrab.app/Contents/MacOS/GiroCrabMac   # Linux: GIROCRAB_DEPOT_DEBUG=1 girocrab
+grep -E ' (equateplus|quirion|fnz): ' "${TMPDIR:-/tmp}/girocrab-depot-debug.log"
+```
+
+Per step (accounts, inventories, holdings, bookings, documents) the lines show the number of rows, each different layout with its
+count, and name and source line of a failed check. They hold field names and value types, never a value; names
+that could be identifiers appear as `<id>`. Document lines appear only in the browser flow. On Linux the browser window
+reads only the account overview, so use the direct login there for the lines on accounts, inventories, holdings and bookings.
 
 ## Validation
 
