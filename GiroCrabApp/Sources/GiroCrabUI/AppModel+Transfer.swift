@@ -287,6 +287,7 @@ extension AppModel {
             waitingOrderStart = nil
             transferBusy = false  // `action` sets it again when the order goes out
             if refusesOrder() { return }  // a fetch may have started during the wait
+            advanziaWorkflow?.showPrompt = false  // a failed one: it would come up before the order's TAN prompt
             click.action()
         }
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import GiroCrabCore
 #if os(macOS)
@@ -19,9 +20,18 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     var collected = 0
     var stopped = false
     var rejectCollection = false
+    var rejectCode = false
+    var duringNextTick: (() async -> Void)?
     init(profile: AdvanziaProfile) { self.profile = profile }
-    func tick(loginName: String) async {}
-    func submitSMS(_ code: String) async throws { submitted += 1 }
+    func tick(loginName: String) async {
+        let action = duringNextTick
+        duringNextTick = nil
+        await action?()
+    }
+    func submitSMS(_ code: String) async throws {
+        submitted += 1
+        if rejectCode { throw AdvanziaBrowserError(code: "OTP") }
+    }
     func submitCredentials(loginName: String, password: String) async throws { credentialsSubmitted += 1 }
     func stop() { stopped = true }
     func collect() async throws -> AdvanziaCapture {
@@ -240,6 +250,143 @@ final class AdvanziaBackgroundTests: XCTestCase {
         model.orderEnding = false
         job.restart()
         XCTAssertFalse(model.advanziaWorkflow === job, "control")
+    }
+    // MARK: never beside an order
+
+    private let notSent = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
+    /// No key: no download, an order starts at once. Held: it waits until `fetcher` is released.
+    private func usePolicy(_ fetcher: HeldFetcher? = nil, key: Curve25519.Signing.PrivateKey? = nil) {
+        model.bankingPolicy = BankingPolicy(publicKeys: key.map { [$0.publicKey.rawRepresentation.base64EncodedString()] } ?? [],
+                                            store: MemoryStore(), fetcher: fetcher, bundled: nil,
+                                            distribution: .developerID, bundleVersion: "0.7.1")
+    }
+    /// Clicks in a form without a real order: true if it went out.
+    private func orderGoesOut() -> Bool {
+        var sent = false
+        model.startOrder { sent = true }
+        return sent
+    }
+    private func checkEveryFormRefuses(_ what: String, line: UInt = #line) {
+        let forms: [(ReferenceWritableKeyPath<AppModel, Bool>, () -> Void)] = [
+            (\.showTransferSheet, { self.model.startTransfer() }), (\.showBatchSheet, { self.model.startBatch() }),
+            (\.showStandingSheet, { self.model.startStandingOrder() }), (\.showCollectionSheet, { XCTAssertFalse(self.orderGoesOut()) }),
+        ]
+        model.transferDraft.name = "Erika Beispiel"
+        for (form, click) in forms {
+            model.transferError = nil; model.mandateError = nil
+            model[keyPath: form] = true
+            click()
+            let error = form == \.showCollectionSheet ? model.mandateError : model.transferError
+            XCTAssertEqual(error, notSent, "\(what), \(form)", line: line)
+            XCTAssertTrue(model[keyPath: form] && model.transferDraft.name == "Erika Beispiel" && !model.transferBusy
+                          && !model.orderUsesBankDialog, "\(what), \(form)", line: line)
+            model[keyPath: form] = false
+        }
+        model.transferError = nil; model.mandateError = nil
+    }
+
+    func testNoOrderGoesOutDuringAnAdvanziaFetch() async throws {
+        usePolicy()
+        checkEveryFormRefuses("asked for, the add-bank sheet still open")
+        let job = try await started()
+        checkEveryFormRefuses("signing in")
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms)
+        job.showPrompt = false
+        checkEveryFormRefuses("waiting for the code behind a closed prompt")
+        job.target = 0; fake.ready = true
+        await job.advance()
+        XCTAssertEqual(job.phase, .finished)
+        XCTAssertTrue(orderGoesOut())
+        XCTAssertNil(model.transferError)
+    }
+    func testAnOrderGoesOutAfterACancelledAdvanziaFetch() async throws {
+        usePolicy()
+        let job = try await started()
+        XCTAssertFalse(orderGoesOut())
+        job.cancel()
+        XCTAssertTrue(orderGoesOut())
+    }
+    func testAnAdvanziaFetchThatRunsAfterThePolicyWaitRefusesTheOrder() async throws {
+        let job = try await started()
+        model.advanziaWorkflow = nil
+        let key = Curve25519.Signing.PrivateKey()
+        let open = Data(#"{"schema":1,"sequence":1,"rules":[]}"#.utf8)
+        let held = HeldFetcher(.success((open, try key.signature(for: open))))
+        usePolicy(held, key: key)
+        var sent = false
+        model.startOrder { sent = true }
+        XCTAssertNotNil(model.waitingOrderStart)
+        model.advanziaWorkflow = job  // whatever let it through
+        held.release()
+        for _ in 0..<1000 where model.waitingOrderStart != nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(sent)
+        XCTAssertEqual(model.transferError, notSent)
+        XCTAssertFalse(model.transferBusy)
+    }
+    /// It stays until the user closes it, so it must not keep orders out; and it stays failed while one runs.
+    func testAFailedFetchLeavesOrdersAloneAndIsNotResumedDuringOne() async throws {
+        usePolicy()
+        let job = try await started()
+        job.target = 0; fake.error = "Fiktiver Fehler"
+        await job.advance()
+        XCTAssertEqual(job.phase, .failed); XCTAssertTrue(job.showPrompt)
+        XCTAssertTrue(orderGoesOut())
+        XCTAssertFalse(job.showPrompt, "it would come up before the TAN prompt")
+        XCTAssertTrue(model.advanziaWorkflow === job)
+
+        model.orderEnding = true
+        fake.error = nil; fake.ready = true
+        job.resumeInBrowser()
+        await job.advance()
+        XCTAssertEqual(job.phase, .failed); XCTAssertFalse(job.showBrowser); XCTAssertEqual(fake.collected, 0)
+        XCTAssertEqual(job.error, AppModel.skippedByOrder)
+        model.orderEnding = false
+        job.resumeInBrowser()
+        XCTAssertNil(job.error)
+        XCTAssertFalse(orderGoesOut(), "it runs again")
+        await job.advance()
+        XCTAssertEqual(job.phase, .finished); XCTAssertEqual(fake.collected, 1)
+        XCTAssertTrue(orderGoesOut())
+    }
+    /// The add-bank sheet closes during an order: dropped with a notice, so it neither runs nor keeps orders out.
+    func testAWaitingFetchIsDroppedWhenItWouldStartDuringAnOrder() async throws {
+        usePolicy()
+        let job = try XCTUnwrap(flow)
+        model.orderEnding = true
+        job.start()
+        XCTAssertNil(model.advanziaWorkflow); XCTAssertFalse(job.active)
+        XCTAssertEqual(model.toast, AppModel.skippedByOrder)
+        model.orderEnding = false
+        XCTAssertTrue(orderGoesOut())
+    }
+    /// The answer of a tick is older than the code sent meanwhile: it must not bring a failed fetch back to life.
+    func testAnOutdatedTickDoesNotReviveAFailedFetch() async throws {
+        usePolicy()
+        let job = try await started()
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms)
+        fake.duringNextTick = { [fake] in  // the code is still on its way
+            job.submitCode("123456")
+            fake?.error = "Fiktiver Fehler"
+        }
+        await job.advance()
+        XCTAssertEqual(job.phase, .sms, "the next tick says it, once the code is out")
+        for _ in 0..<100 where job.submittingCode { await Task.yield() }
+        XCTAssertEqual(job.phase, .authorizing)
+        fake.error = nil; fake.authentication = .loading
+        await job.advance()
+        for _ in 0..<15 { fake.authentication = .sms; await job.advance() }
+        XCTAssertEqual(job.phase, .sms, "asked again")
+        fake.rejectCode = true
+        fake.duringNextTick = {  // the code fails before the tick is over
+            job.submitCode("123456")
+            for _ in 0..<100 where job.submittingCode { await Task.yield() }
+        }
+        await job.advance()
+        XCTAssertEqual(fake.submitted, 2, "control")
+        XCTAssertEqual(job.phase, .failed)
+        XCTAssertTrue(orderGoesOut())
     }
     func testMissingPasswordUsesNativePromptInsteadOfOpeningTheBankPage() async throws {
         fake.authentication = .credentials

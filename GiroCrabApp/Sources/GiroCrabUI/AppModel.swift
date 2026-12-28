@@ -1220,7 +1220,10 @@ public final class AppModel {
     @ObservationIgnored var fetchesStarting = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
-    var fetchUsesBankDialog: Bool { syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive }
+    /// Advanzia has a dialog of its own; it counts all the same.
+    var fetchUsesBankDialog: Bool {
+        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
     var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the

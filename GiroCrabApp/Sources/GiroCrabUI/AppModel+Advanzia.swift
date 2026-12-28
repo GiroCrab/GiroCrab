@@ -29,7 +29,7 @@ extension AppModel {
     }
 
     /// False during an order, and says so.
-    func canRestartAdvanzia(_ connection: BankConnection) -> Bool { !refusesFetch(connection) }
+    func canRunAdvanzia(_ connection: BankConnection) -> Bool { !refusesFetch(connection) }
 
     /// Imports affect counters, the selected ledger and the dashboard. Keep the
     /// bulk queries off the main actor and bind every refresh to the imported vault.

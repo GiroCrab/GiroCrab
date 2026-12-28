@@ -42,6 +42,10 @@ final class AdvanziaWorkflow {
     var browser: PortalBrowser? { session?.portal }
     var active: Bool { !stopped && model?.isCurrent(pin) == true }
     var canSubmitCode: Bool { active && phase == .sms && !submittingCode }
+    /// No order runs beside it (`fetchUsesBankDialog`): from its creation on, also while it waits for a code behind a
+    /// closed prompt. A failed one waits for the user for good, so it does not count; only `mayRun` brings it back.
+    var usesBank: Bool { active && phase != .failed && phase != .finished }
+    private var canAdvance: Bool { usesBank && !submittingCode }
 
     init(connection: BankConnection, model: AppModel, pin: VaultPin,
          password: String? = nil, statementAccount: Int64? = nil, months: UInt8 = 0,
@@ -57,6 +61,7 @@ final class AdvanziaWorkflow {
     }
     func start() {
         guard task == nil, active else { return }
+        guard mayRun() else { cancel(); return }  // nothing would start it later
         task = Task { [weak self] in await self?.run() }
     }
     private func run() async {
@@ -100,9 +105,10 @@ final class AdvanziaWorkflow {
     }
     /// One tick is also used by fictional session drivers in regression tests.
     func advance() async {
-        guard active, let session, phase != .failed, phase != .finished, !submittingCode else { return }
+        guard canAdvance, let session else { return }
         await session.tick(loginName: connection.loginName)
-        guard active, !Task.isCancelled else { return }
+        // a code sent during the tick makes its answer outdated, and may have failed: that must stay
+        guard canAdvance, !Task.isCancelled else { return }
         if let failure = session.error { fail(failure); return }
         if session.ready {
             stalledTicks = 0
@@ -291,12 +297,17 @@ final class AdvanziaWorkflow {
         automatic.finish(success: false)
     }
     func resumeInBrowser() {
-        guard active else { return }
+        guard active, phase != .failed || mayRun() else { return }
         showBrowser = true; showPrompt = true
-        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; submittedCode = false }
+        if phase == .failed { phase = .signingIn; error = nil; automatic.retry(); stalledTicks = 0; submittedCode = false }
+    }
+    /// Asked by whatever sets it going. During an order it stays as it is and says so in its prompt too, which covers the toast.
+    private func mayRun() -> Bool {
+        guard let model, model.canRunAdvanzia(connection) else { error = AppModel.skippedByOrder; return false }
+        return true
     }
     func restart() {
-        guard let model, model.canRestartAdvanzia(connection) else { return }  // else this one stays, to try again later
+        guard mayRun(), let model else { return }  // else this one stays, to try again later
         cancel()
         model.startAdvanzia(connection, statementAccount: statementAccount, months: months,
                             refreshAccountID: refreshAccountID)
