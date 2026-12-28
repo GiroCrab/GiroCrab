@@ -43,7 +43,8 @@ private struct RestoreConfirmation: ViewModifier {
                     await proceed(request, preview, changed: false)
                 }
             }
-            .confirmationDialog("Tresor ersetzen?", isPresented: $asking, titleVisibility: .visible) {
+            // an alert: iOS shows a confirmation dialog without „Abbrechen“
+            .alert("Tresor ersetzen?", isPresented: $asking) {
                 Button("Ersetzen", role: .destructive) {
                     guard let pending else { return }
                     self.pending = nil
