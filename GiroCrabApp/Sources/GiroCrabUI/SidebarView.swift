@@ -33,6 +33,7 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         weak var hostView: NSView?
         private var monitor: Any?
         private var pendingClick: DispatchWorkItem?
+        private var tableTracked = false
 
         init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void,
              onOnlySelectedRow: @escaping (SidebarItem) -> (() -> Void)?,
@@ -99,9 +100,11 @@ private struct SidebarInputMonitor: NSViewRepresentable {
             }
         }
 
-        /// A click that leaves the table's selection as it is never reaches the List's binding. AppKit
-        /// tracks the mouse in its own loop, so the default mode runs again when the click or drag is over.
-        /// Then wait for a second click, as AppKit does before it reduces several selected rows to one.
+        /// A click that leaves the table's selection as it is never reaches the List's binding. When the
+        /// table takes a click, it tracks the mouse in the event tracking mode, and the default mode runs again
+        /// once the click or drag is over. A click that only activates the app is not tracked and selects nothing,
+        /// here as on any other row. Then wait for a second click, as AppKit does before it reduces several
+        /// selected rows to one.
         private func handleClick(_ event: NSEvent, in table: NSTableView, row: Int) {
             guard event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control]),
                   table.numberOfSelectedRows == 1,
@@ -109,12 +112,12 @@ private struct SidebarInputMonitor: NSViewRepresentable {
                   let item = SidebarHighlightOverride.item(in: rowView),
                   let completeClick = onOnlySelectedRow(item) else { return }
             let drags = NSPasteboard(name: .drag).changeCount
+            tableTracked = false
+            RunLoop.main.perform(inModes: [.eventTracking]) { [weak self] in self?.tableTracked = true }
             RunLoop.main.perform(inModes: [.default]) { [weak self] in
-                // still pressed: a drag began, or the table did not take the click
-                guard NSEvent.pressedMouseButtons & 1 == 0,
-                      NSPasteboard(name: .drag).changeCount == drags else { return }
+                guard let self, self.tableTracked, NSPasteboard(name: .drag).changeCount == drags else { return }
                 let click = DispatchWorkItem(block: completeClick)
-                self?.pendingClick = click
+                self.pendingClick = click
                 DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: click)
             }
         }
