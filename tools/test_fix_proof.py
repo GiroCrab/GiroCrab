@@ -469,7 +469,8 @@ class BankData(unittest.TestCase):
         rows += [("A", p(c, "expected"), p(c, "expected")) for c in ("new", "renamed", "pure", "other")]
         base = Side(old=("X", "2"))
         head = Side(new=("X", "3"), renamed=("X", "3"), pure=("X", "2"), other=("Y", "3"))
-        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/new", "bank/renamed"])
+        # "other" may be "old" with an edited input, "pure" is a copy with the old result
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/new", "bank/other", "bank/renamed"])
 
     def test_a_new_case_next_to_a_deleted_one_with_another_input_is_named(self):
         class Side:
@@ -790,7 +791,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([t["status"] for t in res["tests"]], ["proven"])
         self.assertIn('["standard/abruf/new"]', res["tests"][0]["reason"])  # not the renamed case
         s = fp.combine(plan, [res])
-        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", []))  # a pure rename changes no result
+        # a pure rename changes no result; the new case could be the old one, moved and edited
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["standard/abruf/new"]))
         self.assertEqual(self.git("status", "--porcelain"), "")  # golden files untouched
 
     def test_same_test_path_in_another_crate_does_not_replace_the_runner(self):
@@ -825,6 +827,24 @@ class EndToEnd(unittest.TestCase):
         s = fp.combine(plan, [res])
         self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["bank/old"]))
         self.assertIn("Bestehendes Ergebnis geändert: `bank/old`", fp.render_summary(s))
+
+    def test_moved_and_edited_case_is_named_when_git_takes_its_copy_for_the_rename(self):
+        plan, res = self.bankdata("bd-copy", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/moved/case.json": "10", f"{CASES}/bank/moved/expected.json": "11",
+            f"{CASES}/bank/new/case.json": "1", f"{CASES}/bank/new/expected.json": "2",
+        }, remove=[f"{CASES}/bank/old/case.json", f"{CASES}/bank/old/expected.json"])
+        self.assertIn(["R", f"{CASES}/bank/new/case.json", f"{CASES}/bank/old/case.json"], plan["changed"])
+        self.assertIn('["bank/moved"]', res["tests"][0]["reason"])  # the unchanged copy proves nothing
+        s = fp.combine(plan, [res])
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["bank/moved"]))
+
+    def test_unchanged_copy_of_a_case_is_no_proof(self):
+        plan, res = self.bankdata("bd-same", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/copy/case.json": "1", f"{CASES}/bank/copy/expected.json": "2"})
+        self.assertEqual([(t["cases"], t["status"]) for t in res["tests"]], [(["bank/copy"], "not_red")])
+        self.assertTrue(fp.fails(fp.combine(plan, [res])))
 
     def test_fixture_that_is_green_without_the_fix_is_no_proof(self):
         plan, res = self.bankdata("bd-green", {

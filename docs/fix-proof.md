@@ -103,7 +103,8 @@ Cargo-Workspace.
 - Auch eine geänderte `expected.json` eines bestehenden Falls kann den Fix beweisen, etwa wenn sie ein falsches
   Ergebnis korrigiert. Sie kann aber auch eine ungewollte Nebenwirkung auf eine andere Bank verdecken. Die
   Job-Summary nennt solche Fälle deshalb unter „Bestehendes Ergebnis geändert“; ob das neue Ergebnis fachlich
-  stimmt, prüft das Review.
+  stimmt, prüft das Review. Benennt ein PR einen Fall um oder löscht er einen, steht dort auch ein neuer Fall mit
+  anderem Ergebnis: Er könnte der alte sein, verschoben und zugleich geändert.
 - Der Bankdaten-Test bricht beim ersten unlesbaren Fall ab. Ist einer der geänderten Fälle ohne den Fix nicht
   lesbar, zählt auch die Abweichung in den anderen nicht: solche Fälle auf getrennte PRs verteilen oder einen
   Rust-Test ergänzen.

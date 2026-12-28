@@ -660,11 +660,9 @@ def bankdata_rewritten(rows, btree, htree):
     for status, _, old in rows:
         if status in "DR" and BANKDATA_CASE_RE.match(old) and old.endswith("/case.json"):
             gone.setdefault(btree.read(old), []).append(btree.read(old.removesuffix("case.json") + "expected.json"))
-    # A deleted case whose input is nowhere in the PR may have moved with an edited input: git and the
-    # comparison above cannot tell, so a new case with a result unlike the deleted ones is named as well.
-    kept = {htree.read(path) for status, path, _ in rows if status != "D" and path.endswith("/case.json")}
-    lost = [btree.read(old.removesuffix("case.json") + "expected.json") for status, _, old in rows
-            if status == "D" and BANKDATA_CASE_RE.match(old) and old.endswith("/case.json") and btree.read(old) not in kept]
+    # A case that is gone may also have moved with an edited input, even if git pairs it with a copy of the
+    # old one. Nothing here can tell that from a new case, so one with a result unlike theirs is named as well.
+    lost = [expected for results in gone.values() for expected in results]
     cases = []
     for status, path, old in rows:
         m = BANKDATA_CASE_RE.match(path)
@@ -1075,7 +1073,8 @@ def render_summary(s):
     if s["is_fix"] and s["rewritten_cases"]:
         names = ", ".join(f"`{c}`" for c in s["rewritten_cases"])
         lines += [f"⚠️ Bestehendes Ergebnis geändert: {names}. Bitte fachlich prüfen, ob die neue `expected.json` "
-                  "stimmt oder der Fix hier ungewollt wirkt.", ""]
+                  "stimmt oder der Fix hier ungewollt wirkt. Benennt der PR einen Fall um oder löscht er einen, "
+                  "kann auch ein neuer Fall hier stehen.", ""]
     if s["verdict"] == "not_covered":
         lines += ["Fix-Proof prüft bisher nur Rust-Code des Root-Workspaces (`girocrab-core`, `girocrab-mcp`, …). "
                   "Für Fixes an der App für macOS und iOS oder an den Ports für Linux, Windows und Android "
