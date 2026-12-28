@@ -94,12 +94,19 @@ class BankProject(unittest.TestCase):
             (self.issue, [{'login': 'example-dev'}], True),
             ({**self.issue, 'body': 'changed'}, [{'login': 'example-dev'}], False),
         ]:
-            with mock.patch.object(bp, 'project_config', return_value=('project', {})), mock.patch.object(bp, 'graphql', return_value={'addProjectV2ItemById': {'item': {'id': 'item'}}}), mock.patch.object(bp, 'reconcile_fields', return_value=True), mock.patch.object(bp.ic, 'api', return_value=latest), mock.patch.object(bp.ic, 'pages', return_value=assignable), mock.patch.object(bp.ic, 'gh') as gh:
+            with mock.patch.object(bp, 'project_config', return_value=('project', {})), mock.patch.object(bp, 'graphql', return_value={'addProjectV2ItemById': {'item': {'id': 'item'}}}), mock.patch.object(bp, 'reconcile_fields', return_value=True), mock.patch.object(bp.ic, 'api', side_effect=[self.issue, latest]), mock.patch.object(bp.ic, 'pages', return_value=assignable), mock.patch.object(bp.ic, 'gh') as gh:
                 bp.sync(self.issue, self.desired, 7, 'GiroCrab/GiroCrab')
                 if expected:
                     gh.assert_called_once_with('api', 'repos/GiroCrab/GiroCrab/issues/42/assignees', '-f', 'assignees[]=example-dev')
                 else:
                     gh.assert_not_called()
+
+    def test_issue_edited_before_routing_is_left_alone(self):
+        for change in ({'state': 'closed'}, {'title': 'changed'}, {'body': 'changed'}):
+            with mock.patch.object(bp.ic, 'api', return_value={**self.issue, **change}), mock.patch.object(bp, 'project_config') as config, mock.patch.object(bp, 'graphql') as gql:
+                bp.sync(self.issue, self.desired, 7, 'GiroCrab/GiroCrab')
+                config.assert_not_called()
+                gql.assert_not_called()
 
     def test_live_write_requires_flag(self):
         with mock.patch.dict(os.environ, {'GH_REPO': 'GiroCrab/GiroCrab', 'BANK_COMMUNITY_PROJECT_ENABLED': 'false'}), mock.patch.object(sys, 'argv', ['bank_project.py', '--issue-number', '42', '--apply']), mock.patch.object(bp.ic, 'api', return_value=self.issue), mock.patch.object(bc, 'load', return_value=(self.routes, self.data)), mock.patch.object(bp, 'sync') as sync:
