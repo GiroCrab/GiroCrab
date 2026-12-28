@@ -259,7 +259,8 @@ fn the_adapter_speaks_the_cores_protocol() {
             "field" => json!("any"),
             "match_kind" => json!("keyword"),
             "apply" => json!("none"),
-            "tags" => Value::Null, // existing tags only
+            "tags" => Value::Null,               // existing tags only
+            "expected_split_state" => json!(""), // the booking is not split yet
             "min_amount_cents" | "max_amount_cents" => json!(-100),
             _ => match schema["type"].as_str() {
                 Some("integer") => json!(1),

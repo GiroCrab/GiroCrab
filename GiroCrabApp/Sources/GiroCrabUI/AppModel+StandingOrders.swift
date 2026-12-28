@@ -143,13 +143,7 @@ extension AppModel {
             activeTransfer = session
             // the TAN sheet asks to compare what was sent: amount and the end of the recipient IBAN (#949, #1475)
             activeTransferComparison = TanComparison(iban: request.recipientIban, amountCents: request.amountCents)
-            Task {
-                do {
-                    self.handleTransfer(try await session.start(), connection: connection)
-                } catch {
-                    self.finishTransfer(error: error)
-                }
-            }
+            sendOrder(session, connection: connection)
         } catch {
             transferError = describe(error)
         }
@@ -197,15 +191,7 @@ extension AppModel {
         reloadAll()
     }
 
-    /// The user cancelled while the bank waited for the TAN: nothing was sent, back to the sheet.
-    func cancelStandingOrderRun() {
-        activeTransferIsStanding = false
-        standingDraft.pin = ""
-        transferError = String(localized: "Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
-        showStandingSheet = true
-    }
-
-    /// An error before the bank accepted anything: back to the sheet, nothing is lost.
+    /// Cancelled, or an error before the bank accepted anything: back to the sheet, nothing is lost.
     func failStandingOrder() {
         activeTransferIsStanding = false
         standingDraft.pin = ""

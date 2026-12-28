@@ -50,6 +50,7 @@ mod debit;
 mod dialog;
 pub mod keyfile;
 pub mod kku;
+pub(crate) mod mailbox;
 pub mod mt535;
 pub mod mt940;
 pub mod pain008;
@@ -338,6 +339,13 @@ struct FinTsState {
     /// last FinTS account list, reused by `postfach_only` fetches (#2633).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     postfach_accounts: Vec<super::sparkasse_postfach::LoginAccount>,
+    /// `source_url` of the mailbox documents already loaded (HKKAA), also of those not stored
+    /// because the same PDF was there before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mailbox_known: Vec<String>,
+    /// `source_url` of mailbox documents that failed, the latest last: tried after all others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mailbox_refused: Vec<String>,
 }
 
 /// Account from the user parameter data (HIUPD).
@@ -499,6 +507,10 @@ pub struct FinTsConnector {
     /// `begin()` skipped the FinTS dialog because `StatementsOnly` goes straight to the
     /// Sparkasse e-Postfach fallback (#2633).
     postfach_only: bool,
+    /// Mailbox list of the login (HKPOF), read once per fetch.
+    mailbox: Option<mailbox::Listing>,
+    /// PDF bytes this fetch holds from the mailbox.
+    mailbox_bytes: usize,
     /// Optional mock portal for deterministic unit tests of the Sparkasse e-Postfach fallback.
     #[cfg(test)]
     postfach_portal: Option<std::sync::Arc<dyn super::sparkasse_postfach::Portal>>,
@@ -605,6 +617,8 @@ impl FinTsConnector {
             sca_seen_changed: false,
             postfach_changed: false,
             postfach_only: false,
+            mailbox: None,
+            mailbox_bytes: 0,
             #[cfg(test)]
             postfach_portal: None,
             sca_asked: HashSet::new(),
@@ -981,6 +995,17 @@ impl BankConnector for FinTsConnector {
                     what: trf("Konto {0}", &[wanted]),
                 });
             };
+            if self.uses_mailbox(upd.as_ref()) {
+                let m = self
+                    .mailbox_documents(ctx, &accounts, wanted, false)
+                    .await?;
+                result.documents = m.documents;
+                result.documents_incomplete = m.incomplete;
+                result.warnings = m.warnings;
+                result.hints = m.hints;
+                result.state = Some(SecretJson::encode(&self.st)?);
+                return Ok(result);
+            }
             // HKEKA when it offers PDF, else HKEKP (DKB #449, Sparkassen #2575)
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
@@ -1039,6 +1064,8 @@ impl BankConnector for FinTsConnector {
         }
         // Accounts whose automatic weekly statements fall back to the Sparkasse e-Postfach.
         let mut postfach_due: Vec<String> = Vec::new();
+        // Accounts whose automatic weekly statements come from the bank's mailbox.
+        let mut mailbox_due: Vec<String> = Vec::new();
         // One account (#1124): ask the bank only for it.
         let labels: Vec<String> = accounts.iter().map(|(a, _)| account_label(a)).collect();
         let only = ctx.only_among(&labels);
@@ -1487,7 +1514,11 @@ impl BankConnector for FinTsConnector {
             }
             // Opt-in (GitHub #57): PDF statements, at most weekly per account. A failure
             // never fails the sync; the explicit fetch reports errors instead.
-            if auto_statements.contains(label) {
+            if auto_statements.contains(label) && self.uses_mailbox(upd.as_ref()) {
+                if !ctx.skipped_accounts.contains(label) {
+                    mailbox_due.push(label.clone());
+                }
+            } else if auto_statements.contains(label) {
                 let tx = self.statement_tx();
                 let upd_ok = tx.is_some_and(allowed);
                 self.log_statement_support(Some(upd_ok));
@@ -1645,6 +1676,8 @@ impl BankConnector for FinTsConnector {
                 );
             }
         }
+        self.weekly_mailbox(ctx, &accounts, &mailbox_due, &mut result)
+            .await;
         result.warnings = errors;
         result.hints = hints;
         result.approval_skipped = self.approval_skipped;
@@ -1670,11 +1703,18 @@ impl BankConnector for FinTsConnector {
     /// (`listed`): their bookings were not stored.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         let tan_functions_changed = self.st.tan_functions != self.stored.tan_functions;
-        if !self.sca_seen_changed && !self.postfach_changed && !tan_functions_changed {
+        // a mailbox that only refuses: the next fetch starts behind the refused documents
+        let refused_changed = self.st.mailbox_refused != self.stored.mailbox_refused;
+        if !self.sca_seen_changed
+            && !self.postfach_changed
+            && !tan_functions_changed
+            && !refused_changed
+        {
             return None;
         }
         let mut kept = self.st.clone();
         kept.listed.clone_from(&self.stored.listed);
+        kept.mailbox_known.clone_from(&self.stored.mailbox_known);
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
@@ -1798,6 +1838,9 @@ fn apply_balance(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mailbox_tests;
 
 #[cfg(test)]
 mod sca_seen_tests {

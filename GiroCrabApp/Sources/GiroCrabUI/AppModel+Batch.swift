@@ -162,13 +162,7 @@ extension AppModel {
             activeTransferIsBatch = true
             activeBatchRows = Set(draft.rows.map(\.id))
             activeTransfer = session
-            Task {
-                do {
-                    self.handleTransfer(try await session.start(), connection: connection)
-                } catch {
-                    self.finishTransfer(error: error)
-                }
-            }
+            sendOrder(session, connection: connection)
         } catch {
             transferError = describe(error)
         }
