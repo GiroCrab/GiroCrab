@@ -47,6 +47,8 @@ struct Ui {
     /// FinTS logins of „TAN-Verfahren“ with their methods and stored choice (#2047).
     tan_logins: Vec<view::TanLogin>,
     log: Vec<SyncLogEntry>,
+    /// Counts the log loads: only the latest one may fill the dialog.
+    log_load: u64,
     restore_armed: bool,
     clear_armed: bool,
     cancel: Option<Arc<AtomicBool>>,
@@ -1359,13 +1361,22 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
     };
     let v = v.clone();
     let asked = v.clone();
+    let load = with_ui(|u| {
+        u.log_load += 1;
+        u.log_load
+    });
+    if searched {
+        gs.set_log_masked(rows(Vec::new()));
+        gs.set_log_masked_summary(SharedString::new());
+    }
     spawn(
         win,
         "Wird geladen …",
         move || v.list_sync_log(filter).map_err(|e| e.to_string()),
         move |win, list| {
-            // locked or switched meanwhile: nothing of that vault goes back into the dialog
-            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
+            // a newer search asked meanwhile, or locked or switched: this answer is outdated
+            let outdated = with_ui(|u| u.log_load) != load;
+            if outdated || !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
                 return;
             }
             let gs = win.global::<SettingsImportState>();

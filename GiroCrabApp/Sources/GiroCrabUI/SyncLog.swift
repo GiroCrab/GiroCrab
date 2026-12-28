@@ -194,7 +194,7 @@ struct SyncLogView: View {
             ToolbarItem {
                 Button { confirmClear = true } label: { Label("Protokoll leeren …", systemImage: "trash") }
                     .help("Alle Einträge löschen")
-                    .disabled(entries.isEmpty && search.isEmpty && !onlyErrors && connectionID == nil)
+                    .disabled(sorted.isEmpty && search.isEmpty && !onlyErrors && connectionID == nil)
             }
         }
         .confirmationDialog("Protokoll leeren?", isPresented: $confirmClear) {
