@@ -386,8 +386,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com, mein.gebuhrenfrei.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com, mein.gebuhrenfrei.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."

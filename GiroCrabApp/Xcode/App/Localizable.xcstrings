@@ -4416,13 +4416,13 @@
         }
       }
     },
-    "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
+    "Advanzia Bank (Kreditkarte, Gebührenfrei oder Tagesgeld)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Advanzia Bank (credit card or overnight savings)"
+            "value" : "Advanzia Bank (credit card, Gebührenfrei or overnight savings)"
           }
         }
       }
@@ -28486,13 +28486,24 @@
         }
       }
     },
-    "Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+    "Kreditkarte (Gebührenfrei)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Credit cards use mein.advanzia.com, overnight savings accounts use mein.advanziakonto.com. After adding, sign-in runs in the background; only a required approval is shown."
+            "value" : "Credit card (Gebührenfrei)"
+          }
+        }
+      }
+    },
+    "Kreditkarten laufen über mein.advanzia.com oder mein.gebuhrenfrei.com, Tagesgeldkonten über mein.advanziakonto.com. Wählen Sie das Portal, bei dem Sie sich sonst anmelden. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit cards use mein.advanzia.com or mein.gebuhrenfrei.com, overnight savings accounts use mein.advanziakonto.com. Choose the portal where you usually sign in. After adding, sign-in runs in the background; only a required approval is shown."
           }
         }
       }
