@@ -159,10 +159,17 @@ def main():
     if (type(number) is not int or number < 1 or not bc.LOGIN.fullmatch(author)
             or issue['user'].get('type') == 'Bot' or issue.get('pull_request')):
         return
-    # Form-like text alone must never suppress the original bug-report welcome.
-    if volunteer_application(issue, allow_form=not issue.get('title', '').startswith('[BUG]')):
-        return  # A volunteer application is not a request to implement an issue.
     repo = os.environ['GH_REPO']
+
+    # Form-like text alone must never suppress the original bug-report welcome.
+    def application(candidate):
+        return volunteer_application(candidate, allow_form=not candidate.get('title', '').startswith('[BUG]'))
+
+    if application(issue):
+        # A rerun replays the opened event: the title may have been corrected since.
+        issue = api(f'repos/{repo}/issues/{number}')
+        if application(issue):
+            return  # A volunteer application is not a request to implement an issue.
     comments = pages(f'repos/{repo}/issues/{number}/comments?per_page=100')
     already_welcomed = previous_ai_invite(comments)
     original = ''

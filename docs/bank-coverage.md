@@ -34,6 +34,7 @@ Gemeinsame Adapter teilen sich ihre Maintainer. Tester werden pro Zugangsweg gez
 | comdirect | Offizielle API | `comdirect` | 0 | 0 | Maintainer, Tester |
 | Consorsbank | FinTS 3.0 | `matrix:Consorsbank` | 0 | 0 | Maintainer, Tester |
 | Consorsbank (Online-Archiv, inoffiziell) | Direkt-API (inoffiziell) | `matrix:Consorsbank (Online-Archiv, inoffiziell)` | 0 | 0 | Maintainer, Tester |
+| DAB BNP Paribas | Browser-Portal (inoffiziell) | `dab` | 0 | 0 | Maintainer, Tester |
 | easybank (ehem. Barclays) | Direkt-API (inoffiziell) | `easybank` | 0 | 0 | Maintainer, Tester |
 | Edenred | Browser-Portal (inoffiziell) | `edenred` | 0 | 0 | Maintainer, Tester |
 | EquatePlus | Browser-Portal (inoffiziell) | `equateplus` | 0 | 0 | Maintainer, Tester |

@@ -107,11 +107,13 @@ class BankCommunity(unittest.TestCase):
 
     def test_paypal_requires_explicit_route(self):
         heading = '### Bank / Konnektor\n'
-        for value in ('PayPal', 'PAYPAL', 'PayPal (DE)', 'PayPal (DE) | enablebanking'):
+        for value in ('PayPal', 'PAYPAL'):
             self.assertIsNone(bc.explicit_route(heading + value, self.routes), value)
         for value, route_id in [('paypal', 'paypal'), ('PayPal | paypal', 'paypal'),
                                 ('matrix:PayPal (DE)', 'matrix:PayPal (DE)'),
-                                ('enablebanking:DE:PayPal', 'enablebanking:DE:PayPal')]:
+                                ('PayPal (DE)', 'matrix:PayPal (DE)'),
+                                ('PayPal (DE) | enablebanking', 'matrix:PayPal (DE)'),
+                                ('enablebanking:DE:PayPal', 'matrix:PayPal (DE)')]:
             self.assertEqual(bc.explicit_route(heading + value, self.routes)['id'], route_id)
 
     def test_outreach_history_uses_comment_creation_not_issue_creation(self):
@@ -373,6 +375,20 @@ class BankCommunity(unittest.TestCase):
     def test_strict_json_rejects_duplicate_keys(self):
         with self.assertRaises(ValueError):
             json.loads('{"a":1,"a":2}', object_pairs_hook=bc.strict_object)
+
+
+class DirectoryTwinTests(unittest.TestCase):
+    def test_both_ids_of_a_bank_are_one_route(self):
+        routes = bc.catalog()
+        for value in ('matrix:ING', 'fints:50010517', 'ING', 'ING | fints'):
+            body = f'### Bank / Konnektor\n\n{value}\n'
+            self.assertEqual(bc.explicit_route(body, routes)['id'], 'matrix:ING', value)
+        self.assertNotIn('fints:50010517', routes)
+
+    def test_extra_marker_keeps_the_page(self):
+        start, end = '<!-- sync:bank-community:start -->', '<!-- sync:bank-community:end -->'
+        with self.assertRaises(ValueError):
+            bc.render_site({'connections': [], 'as_of': '2026-01-01'}, f'{start}keep{start}{end}')
 
 
 if __name__ == '__main__':
