@@ -1290,6 +1290,12 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
 /// How often a waiting dialog looks at its stop signal.
 const REPLY_STEP: Duration = Duration::from_millis(50);
 
+#[cfg(test)]
+thread_local! {
+    /// Told when this thread shows a prompt, so a test need not guess how long that takes.
+    static PROMPT_SHOWN: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
+}
+
 /// Bridges the sync worker thread to the Slint dialog. The worker blocks on `replies` until the
 /// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
@@ -1380,6 +1386,12 @@ impl DialogBridge {
     }
 
     fn show(&self, mode: &'static str, title: String, message: String, image: Option<Vec<u8>>) {
+        #[cfg(test)]
+        PROMPT_SHOWN.with_borrow(|shown| {
+            shown.iter().for_each(|tx| {
+                let _ = tx.send(());
+            })
+        });
         let (sync_prompt, sync) = (self.sync_prompt.clone(), self.stop.is_some());
         self.post(move |w| {
             sync_prompt.store(sync, Ordering::SeqCst);
@@ -4427,6 +4439,23 @@ mod tests {
         assert!(payment.wait_push(&challenge, Duration::from_millis(1), false));
     }
 
+    /// Longest a test waits for another thread before it fails.
+    const SOON: Duration = Duration::from_secs(10);
+
+    /// Runs `ask` on its own thread. The first channel reports each prompt it shows, the second
+    /// its result.
+    fn on_thread<T: Send + 'static>(
+        ask: impl FnOnce() -> T + Send + 'static,
+    ) -> (Receiver<()>, Receiver<T>) {
+        let (shown, prompts) = std::sync::mpsc::channel();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            PROMPT_SHOWN.set(Some(shown));
+            let _ = done.send(ask());
+        });
+        (prompts, result)
+    }
+
     /// #3992: two runs waiting for an answer each end with their own stop, no reply needed.
     #[test]
     fn every_stopped_run_stops_waiting() {
@@ -4439,13 +4468,12 @@ mod tests {
             sync_prompt: first.sync_prompt.clone(),
             stop: Some(runs.add()),
         };
-        let waiting: Vec<_> = [first, second]
-            .into_iter()
-            .map(|b| std::thread::spawn(move || b.ask_secret("Testbank").is_none()))
-            .collect();
-        std::thread::sleep(Duration::from_millis(100));
+        let (first_shown, first) = on_thread(move || first.ask_secret("Testbank").is_none());
+        first_shown.recv_timeout(SOON).unwrap();
+        let (_, second) = on_thread(move || second.ask_secret("Testbank").is_none());
         runs.cancel();
-        assert!(waiting.into_iter().all(|w| w.join().unwrap()));
+        assert!(first.recv_timeout(SOON).unwrap());
+        assert!(second.recv_timeout(SOON).unwrap());
     }
 
     /// #3992: a second run waits its turn and never takes the first one's answer.
@@ -4459,17 +4487,21 @@ mod tests {
             sync_prompt: first.sync_prompt.clone(),
             stop: Some(stop::Stop::default()),
         };
-        let pin = |b: DialogBridge| std::thread::spawn(move || b.ask_secret("Testbank"));
-        let wait = || std::thread::sleep(Duration::from_millis(200));
-        let first = pin(first);
-        wait();
-        let second = pin(second);
-        wait();
+        let pin = |b: DialogBridge| on_thread(move || b.ask_secret("Testbank"));
+        let (first_shown, first) = pin(first);
+        first_shown.recv_timeout(SOON).unwrap();
+        let (second_shown, second) = pin(second);
+        // no second prompt while the first is open
+        assert!(
+            second_shown
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        );
         tx.send(Some("111".into())).unwrap();
-        assert_eq!(first.join().unwrap().unwrap().as_str(), "111");
-        wait();
+        assert_eq!(first.recv_timeout(SOON).unwrap().unwrap().as_str(), "111");
+        second_shown.recv_timeout(SOON).unwrap();
         tx.send(Some("222".into())).unwrap();
-        assert_eq!(second.join().unwrap().unwrap().as_str(), "222");
+        assert_eq!(second.recv_timeout(SOON).unwrap().unwrap().as_str(), "222");
     }
 
     /// #3992: "Abbrechen" (`on_tan_cancel`) and the lock end a waiting prompt without the UI
@@ -4483,8 +4515,8 @@ mod tests {
             let (replies, sync_prompt) = (sync.replies.clone(), sync.sync_prompt.clone());
             // without a window nothing renders: the sync's dialog is on screen
             sync_prompt.store(true, Ordering::SeqCst);
-            let waiting = std::thread::spawn(move || sync.ask_secret("Testbank").is_none());
-            std::thread::sleep(Duration::from_millis(200));
+            let (shown, waiting) = on_thread(move || sync.ask_secret("Testbank").is_none());
+            shown.recv_timeout(SOON).unwrap();
             // the UI thread; a blocked one fails the test instead of hanging it
             let (done, clicked) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -4495,8 +4527,8 @@ mod tests {
                 }
                 done.send(()).unwrap();
             });
-            clicked.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert!(waiting.join().unwrap());
+            clicked.recv_timeout(SOON).unwrap();
+            assert!(waiting.recv_timeout(SOON).unwrap());
             assert!(replies.lock().unwrap().try_recv().is_err());
         }
     }
@@ -4509,10 +4541,10 @@ mod tests {
         let run = runs.lock().unwrap().add();
         let (tx, payment) = bridge(None);
         let sync_prompt = payment.sync_prompt.clone();
-        let waiting = std::thread::spawn(move || payment.ask_secret("Testbank").is_none());
-        std::thread::sleep(Duration::from_millis(200));
+        let (shown, waiting) = on_thread(move || payment.ask_secret("Testbank").is_none());
+        shown.recv_timeout(SOON).unwrap();
         assert!(!cancel_prompt(&sync_prompt, &runs, &tx));
-        assert!(waiting.join().unwrap());
+        assert!(waiting.recv_timeout(SOON).unwrap());
         assert!(!run.stopped());
     }
 
@@ -4526,14 +4558,14 @@ mod tests {
         let (tx, payment) = bridge(None);
         let sync_prompt = payment.sync_prompt.clone();
         sync_prompt.store(true, Ordering::SeqCst);
-        let waiting = std::thread::spawn(move || payment.ask_secret("Testbank"));
-        std::thread::sleep(Duration::from_millis(200));
+        let (shown, waiting) = on_thread(move || payment.ask_secret("Testbank"));
+        shown.recv_timeout(SOON).unwrap();
         assert!(cancel_prompt(&sync_prompt, &runs, &tx));
         assert!(run.stopped());
         // the payment was not answered and still waits
-        assert!(!waiting.is_finished());
+        assert!(waiting.recv_timeout(Duration::from_millis(200)).is_err());
         tx.send(None).unwrap();
-        assert!(waiting.join().unwrap().is_none());
+        assert!(waiting.recv_timeout(SOON).unwrap().is_none());
     }
 
     /// #3992: locked while it waits for another prompt, a run starts nothing.
