@@ -741,6 +741,7 @@ fn map_fints_capabilities(bpd: &FinTsBpdView) -> Vec<Capability> {
         caps.push(Capability::StandingOrders);
     }
     let has_docs = has("HKEKP")
+        || (has("HKPOF") && has("HKKAA"))
         || supported_implemented_version(bpd, "HKEKA").is_some_and(|v| hkeka_offers_pdf(bpd, v));
     if has_docs {
         caps.push(Capability::Documents);

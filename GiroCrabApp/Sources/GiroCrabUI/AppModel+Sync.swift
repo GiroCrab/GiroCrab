@@ -51,6 +51,7 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
+            if waitsForBankDialog(connection) { return }
             if let gate = bankingGate(for: connection) {
                 clearSyncTargets()
                 if syncRunActive {
@@ -625,8 +626,10 @@ extension AppModel {
     /// again after the logins still waiting, or right away when the run is over.
     func retryInSyncRun(_ id: Int64) {
         guard var run = syncRun, let c = connections.first(where: { $0.id == id }) else { return }
-        let idle = run.isFinished && syncingConnectionID == nil
+        let over = run.isFinished
+        let idle = over && syncingConnectionID == nil
         guard run.retry(id) else { return }
+        if over { syncQueue = [] }  // a login asked for outside the run (waitsForBankDialog)
         syncRun = run
         syncRunActions[id] = nil
         syncRunBrowserImports[id] = nil
@@ -746,6 +749,27 @@ extension AppModel {
         }
     }
 
+    /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), or the
+    /// bank dialog of a login given up still closes. `connection` is fetched after it; a PIN typed
+    /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
+    /// last asked for: the browser window of a login outside the run does not go on with the queue.
+    private func waitsForBankDialog(_ connection: BankConnection) -> Bool {
+        guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
+        if !syncRunActive {
+            syncQueue = [connection]
+        } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
+                  !syncQueue.contains(where: { $0.id == connection.id }) {
+            syncQueue.insert(connection, at: 0)
+        }
+        return true
+    }
+
+    /// After a scheduled fetch: a login asked for while it ran is next. Without one nothing
+    /// is left to do; the end of a finished run was announced already.
+    private func resumeAfterScheduledSync() {
+        if !syncQueue.isEmpty { syncNextInQueue() }
+    }
+
     /// "Abruf abgeschlossen: 4 abgerufen, 1 übersprungen, 0 fehlgeschlagen".
     static func syncRunSummary(_ run: SyncRun) -> String {
         String(localized: "Abruf abgeschlossen: \(run.doneCount) abgerufen, \(run.skippedCount) übersprungen, \(run.failedCount) fehlgeschlagen")
@@ -770,7 +794,7 @@ extension AppModel {
     }
 
     func startSync(_ connection: BankConnection, secret: String) {
-        guard let vault else { return }
+        guard let vault, !waitsForBankDialog(connection) else { return }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -863,8 +887,14 @@ extension AppModel {
                 quietSyncConnectionID = nil
                 let s = activeSession
                 activeSession = nil
-                syncingConnectionID = nil
-                Task { await s?.cancel() }
+                let generation = syncGeneration
+                // as in skipCurrentSync: the bank dialog ends before the next login starts
+                Task {
+                    await s?.cancel()
+                    guard self.syncGeneration == generation else { return }
+                    self.syncingConnectionID = nil
+                    self.resumeAfterScheduledSync()
+                }
                 checkConsentExpiry()
                 return
             case .finished:
@@ -984,7 +1014,7 @@ extension AppModel {
             }
             // its sheet cannot show over the sync window: asked once that is closed
             if syncRun == nil { checkPendingAccountSelection() }
-            syncNextInQueue()
+            if wasQuiet { resumeAfterScheduledSync() } else { syncNextInQueue() }
         }
     }
 
@@ -1146,17 +1176,20 @@ extension AppModel {
             logSync(connectionID: id, source: syncLogSource(for: id), outcome: .cancelled,
                     message: String(localized: "Vom Benutzer abgebrochen"))
         }
+        quietSyncConnectionID = nil
         activeSession = nil
         activeChallenge = nil
         pendingLogin = nil
         clearSyncTargets()
-        syncGeneration &+= 1
-        let generation = syncGeneration
         // "Alle abbrechen": the window stays and shows the rest as skipped
         syncQueue = []
         let inRun = syncRunActive
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
+        // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
+        if inRun, s == nil, syncingConnectionID != nil { return }
+        syncGeneration &+= 1
+        let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
             Task { await s?.cancel() }
@@ -1197,6 +1230,7 @@ extension AppModel {
             let name = connections.first { $0.id == quietID }?.displayName ?? ""
             toast = String(localized: "\(name): automatischer Abruf fehlgeschlagen – \(describe(error))")
             autoSyncStatus.failureDetail = describe(error)
+            resumeAfterScheduledSync()
             return
         }
         statementsAccountID = nil

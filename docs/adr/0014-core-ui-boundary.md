@@ -1,6 +1,6 @@
 # 0014 – The core owns business decisions
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-12-18\
 **Discussion** · [#3404](https://github.com/GiroCrab/GiroCrab/issues/3404), [#2211](https://github.com/GiroCrab/GiroCrab/issues/2211), [#2648](https://github.com/GiroCrab/GiroCrab/issues/2648), [#3756](https://github.com/GiroCrab/GiroCrab/issues/3756)
 
