@@ -28,6 +28,15 @@ public final class AppModel {
         didSet {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
+            if webLoginConnection?.connector == .dab {
+                // A DAB browser and its queue belong to the previous vault.
+                // Discard them without logging or advancing into the new vault.
+                syncGeneration &+= 1
+                resetSyncBatch()
+                afterWebLoginDismiss = nil
+                webLoginConnection = nil
+                clearSyncTargets()
+            }
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             selectionKpiTask?.cancel()
             selectionKpiTask = nil

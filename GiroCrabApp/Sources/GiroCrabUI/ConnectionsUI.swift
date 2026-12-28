@@ -78,9 +78,9 @@ struct PinSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
                         saveLoginIfChanged()
-                        if !inSyncRunWindow { dismiss() }
+                        guard model.requestBrowserLogin(currentConnection) else { return }
                         model.pendingLogin = nil
-                        model.requestBrowserLogin(currentConnection)
+                        if !inSyncRunWindow { dismiss() }
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -95,9 +95,9 @@ struct PinSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
                         saveLoginIfChanged()
-                        if !inSyncRunWindow { dismiss() }
+                        guard model.requestBrowserLogin(currentConnection) else { return }
                         model.pendingLogin = nil
-                        model.requestBrowserLogin(currentConnection)
+                        if !inSyncRunWindow { dismiss() }
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -494,8 +494,8 @@ struct ConnectionEditSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
                             guard save() else { return }
+                            guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
                             dismiss()
-                            model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         Button { importingStatement = true } label: { Label("CSV- oder PDF-Kontoauszug importieren …", systemImage: "doc.badge.plus") }
@@ -545,8 +545,8 @@ struct ConnectionEditSheet: View {
                     Section {
                         Button {
                             guard save() else { return }
+                            guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
                             dismiss()
-                            model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         if savesPortalLogin {
@@ -766,8 +766,8 @@ struct ConnectionEditSheet: View {
                     if isTR {
                         Button {
                             guard save() else { return }
+                            guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
                             dismiss()
-                            model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection)
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }
                     }
                     Button {

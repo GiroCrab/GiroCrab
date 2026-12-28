@@ -499,6 +499,19 @@ enum DABTable {
         known.isEmpty || known.contains("\(product):\(number)")
     }
 
+    static func selectedProductRef(_ info: [String:Any]) -> String? {
+        guard let number = info["number"] as? String else { return nil }
+        let depot = info["depot"] as? [String:Any]
+        let cash = info["cash"] as? [[String]]
+        guard (depot != nil) != (cash != nil) else { return nil }
+        if let depot {
+            guard depot["positions"] is [[String]], depot["total"] is String else { return nil }
+            return productRef("depot:\(number)")
+        }
+        if let cash, bookings(cash) != nil { return productRef("cash:\(number)") }
+        return nil
+    }
+
     static func depotMessage(_ code: String, _ data: [String:Any]) -> String {
         let hints = [
             "D01": String(localized: "Bitte das DAB-Tradingcenter öffnen."),
@@ -818,7 +831,7 @@ enum DABTable {
     """#
 
     static func csv(_ rows: [[String]], currency: String) -> Data? {
-        guard (1...5000).contains(rows.count) else { return nil }
+        guard rows.count <= 5000 else { return nil }
         var result = "Buchungstag;Betrag;Verwendungszweck;Valuta;Name;Währung;Buchungstext\n"
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
@@ -899,32 +912,23 @@ enum DABSecrets {
         guard try whileMapped() else { throw Failure.unavailable }
         guard !value.access.isEmpty, !value.identifier.isEmpty else { throw Failure.unavailable }
         let bytes = try JSONEncoder().encode(value)
-        for protected in [true,false] {
-            var query = key(profile,protected)
-            query[kSecValueData as String] = bytes
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            let status = client.add(query)
-            if status == errSecSuccess {
-                let cleanup = client.delete(key(profile, !protected))
-                guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
-                    throw Failure.cleanupRequired
-                }
-                return
+        // Never downgrade a successful save to the legacy keychain. The
+        // fallback in read() exists only to migrate existing entries.
+        var query = key(profile,true)
+        query[kSecValueData as String] = bytes
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = client.add(query)
+        if status == errSecDuplicateItem {
+            guard client.update(key(profile, true), [kSecValueData as String: bytes]) == errSecSuccess else {
+                throw Failure.unavailable
             }
-            if status == errSecDuplicateItem {
-                let changes = [kSecValueData as String: bytes]
-                guard client.update(key(profile, protected), changes) == errSecSuccess else {
-                    throw Failure.unavailable
-                }
-                let cleanup = client.delete(key(profile, !protected))
-                guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
-                    throw Failure.cleanupRequired
-                }
-                return
-            }
-            if status != errSecMissingEntitlement { throw Failure.unavailable }
+        } else if status != errSecSuccess {
+            throw Failure.unavailable
         }
-        throw Failure.unavailable
+        let cleanup = client.delete(key(profile, false))
+        guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
+            throw Failure.cleanupRequired
+        }
     }
 
     // Update only preferences of an existing mapped login. Keep credentials and
@@ -2391,9 +2395,7 @@ struct DABImportSheet: View {
                     arguments: [:], in:nil, contentWorld:.defaultClient)
                 try checkSession(pin)
                 guard web.url == source, !web.isLoading, let info = value as? [String:Any],
-                      let number = info["number"] as? String,
-                      (info["depot"] != nil) != (info["cash"] != nil),
-                      let ref = DABTable.productRef("\(info["depot"] != nil ? "depot" : "cash"):\(number)") else { return }
+                      let ref = DABTable.selectedProductRef(info) else { return }
                 manualSelectionRef = ref
                 confirmManual = true
             } catch { }

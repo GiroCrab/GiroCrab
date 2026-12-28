@@ -873,6 +873,75 @@ impl Vault {
         number: String,
         document_id: String,
     ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_post_needed_inner(connection_id, incarnation, number, document_id)
+    }
+
+    /// Check account-local availability before opening another document.
+    pub fn dab_post_account_available(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_post_account_available_inner(connection_id, incarnation, number)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_dab_post(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.import_dab_post_inner(
+            connection_id,
+            incarnation,
+            number,
+            title,
+            received,
+            bytes,
+            document_id,
+        )
+    }
+
+    /// Require a known product number within this connection.
+    pub fn import_dab_pdf(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.import_dab_pdf_inner(connection_id, incarnation, number, title, received, bytes)
+    }
+}
+
+impl Vault {
+    fn dab_post_needed_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        document_id: String,
+    ) -> CoreResult<bool> {
         if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
             return Err(invalid());
         }
@@ -890,7 +959,7 @@ impl Vault {
     /// After a received PDF fails to save, distinguish a now-excluded or
     /// unknown account from a connection-wide failure. The latter must stop
     /// a browser batch before any further unread documents are opened.
-    pub fn dab_post_account_available(
+    fn dab_post_account_available_inner(
         &self,
         connection_id: i64,
         incarnation: i64,
@@ -911,7 +980,7 @@ impl Vault {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn import_dab_post(
+    fn import_dab_post_inner(
         self: Arc<Self>,
         connection_id: i64,
         incarnation: i64,
@@ -934,7 +1003,7 @@ impl Vault {
     }
 
     /// Require a known product number within this connection.
-    pub fn import_dab_pdf(
+    fn import_dab_pdf_inner(
         self: Arc<Self>,
         connection_id: i64,
         incarnation: i64,
@@ -1064,6 +1133,60 @@ impl Vault {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn dab_post_exports_are_unavailable_without_webkit() {
+        if AVAILABLE {
+            return;
+        }
+        let dir = crate::test_support::TempDir::new("dab_post_platform");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234".to_string();
+        let expected = unavailable().to_string();
+        assert_eq!(
+            v.dab_post_needed(id, token, number.clone(), "42".into())
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            v.dab_post_account_available(id, token, number.clone())
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            v.clone()
+                .import_dab_pdf(
+                    id,
+                    token,
+                    number.clone(),
+                    "Test".into(),
+                    "01.03.2026".into(),
+                    b"%PDF-".to_vec()
+                )
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            v.clone()
+                .import_dab_post(
+                    id,
+                    token,
+                    number,
+                    "Test".into(),
+                    "01.03.2026".into(),
+                    b"%PDF-".to_vec(),
+                    "42".into()
+                )
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+    }
+
     #[test]
     fn dab_unavailable_for_new_connections() {
         if AVAILABLE {
@@ -2582,7 +2705,7 @@ mod tests {
         assert_eq!(v.list_accounts().unwrap().len(), 3);
         let number = "000000001234";
         assert!(
-            v.dab_post_needed(
+            v.dab_post_needed_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 number.into(),
@@ -2592,7 +2715,7 @@ mod tests {
         );
         assert!(
             v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     v.dab_sync_incarnation_inner(id).unwrap(),
                     number.into(),
@@ -2604,7 +2727,7 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            !v.dab_post_needed(
+            !v.dab_post_needed_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 number.into(),
@@ -2639,7 +2762,7 @@ mod tests {
             .unwrap();
         assert!(
             v.clone()
-                .import_dab_pdf(
+                .import_dab_pdf_inner(
                     id,
                     incarnation,
                     number.into(),
@@ -2668,12 +2791,12 @@ mod tests {
             None
         );
         assert!(
-            v.dab_post_needed(id, incarnation, number.into(), "42".into())
+            v.dab_post_needed_inner(id, incarnation, number.into(), "42".into())
                 .unwrap()
         );
         assert!(
             !v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     incarnation,
                     number.into(),
@@ -2685,7 +2808,7 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            !v.dab_post_needed(id, incarnation, number.into(), "42".into())
+            !v.dab_post_needed_inner(id, incarnation, number.into(), "42".into())
                 .unwrap()
         );
         let still: (i64, Option<i64>, String) = v
@@ -2747,7 +2870,7 @@ mod tests {
             let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
             let post = |v: &Arc<Vault>, id| {
                 v.clone()
-                    .import_dab_post(
+                    .import_dab_post_inner(
                         id,
                         v.dab_sync_incarnation_inner(id).unwrap(),
                         number.into(),
@@ -2760,7 +2883,7 @@ mod tests {
             };
             let manual = |v: &Arc<Vault>, id| {
                 v.clone()
-                    .import_dab_pdf(
+                    .import_dab_pdf_inner(
                         id,
                         v.dab_sync_incarnation_inner(id).unwrap(),
                         number.into(),
@@ -2775,7 +2898,7 @@ mod tests {
                 assert!(manual(&b, 42));
                 assert!(!post(&a, 7));
                 assert!(
-                    b.dab_post_needed(
+                    b.dab_post_needed_inner(
                         42,
                         b.dab_sync_incarnation_inner(42).unwrap(),
                         number.into(),
@@ -2815,7 +2938,7 @@ mod tests {
                     )
                     .unwrap();
                 assert!(
-                    !b.dab_post_needed(
+                    !b.dab_post_needed_inner(
                         42,
                         b.dab_sync_incarnation_inner(42).unwrap(),
                         number.into(),
@@ -2881,7 +3004,7 @@ mod tests {
                 if mode == "manual" || mode == "promoted" {
                     let id = v.list_bank_connections().unwrap()[0].id;
                     assert!(
-                        !v.dab_post_needed(
+                        !v.dab_post_needed_inner(
                             id,
                             v.dab_sync_incarnation_inner(id).unwrap(),
                             number.into(),
@@ -2984,11 +3107,11 @@ mod tests {
         // Verify that the fixture is accepted before archiving.
         let token = v.dab_sync_incarnation_inner(id).unwrap();
         assert!(
-            v.dab_post_account_available(id, token, number.into())
+            v.dab_post_account_available_inner(id, token, number.into())
                 .unwrap()
         );
         assert!(
-            v.dab_post_needed(
+            v.dab_post_needed_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 number.into(),
@@ -3004,16 +3127,16 @@ mod tests {
             )
             .unwrap();
         assert!(
-            !v.dab_post_account_available(id, token, number.into())
+            !v.dab_post_account_available_inner(id, token, number.into())
                 .unwrap()
         );
         assert!(
-            v.dab_post_account_available(id, token + 1, number.into())
+            v.dab_post_account_available_inner(id, token + 1, number.into())
                 .is_err()
         );
         let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
         assert!(
-            v.dab_post_needed(
+            v.dab_post_needed_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 number.into(),
@@ -3023,7 +3146,7 @@ mod tests {
         );
         assert!(
             v.clone()
-                .import_dab_pdf(
+                .import_dab_pdf_inner(
                     id,
                     v.dab_sync_incarnation_inner(id).unwrap(),
                     number.into(),
@@ -3035,7 +3158,7 @@ mod tests {
         );
         assert!(
             v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     v.dab_sync_incarnation_inner(id).unwrap(),
                     number.into(),
@@ -3062,7 +3185,7 @@ mod tests {
         let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
         assert!(
             v.clone()
-                .import_dab_pdf(
+                .import_dab_pdf_inner(
                     id,
                     token,
                     number.into(),
@@ -3082,12 +3205,12 @@ mod tests {
         };
         let before = identity();
         assert!(
-            v.dab_post_needed(id, token, number.into(), "42".into())
+            v.dab_post_needed_inner(id, token, number.into(), "42".into())
                 .unwrap()
         );
         assert!(
             !v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     token,
                     number.into(),
@@ -3099,21 +3222,21 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            !v.dab_post_needed(id, token, number.into(), "42".into())
+            !v.dab_post_needed_inner(id, token, number.into(), "42".into())
                 .unwrap()
         );
         assert_eq!(identity(), before);
         // A disabled connection is not an account-local exclusion.
         v.set_documents_fetch(id, false).unwrap();
         assert!(
-            v.dab_post_account_available(id, token, number.into())
+            v.dab_post_account_available_inner(id, token, number.into())
                 .is_err()
         );
         v.set_documents_fetch(id, true).unwrap();
         // Another ID for the same bytes must not erase the first known ID.
         assert!(
             !v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     token,
                     number.into(),
@@ -3125,7 +3248,7 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            !v.dab_post_needed(id, token, number.into(), "42".into())
+            !v.dab_post_needed_inner(id, token, number.into(), "42".into())
                 .unwrap()
         );
         let count: i64 = v
@@ -3156,12 +3279,12 @@ mod tests {
         let number = "1234567890";
         let bytes = b"%PDF-1.4\n%%EOF".to_vec();
         assert!(
-            v.dab_post_needed(id, old, number.into(), "42".into())
+            v.dab_post_needed_inner(id, old, number.into(), "42".into())
                 .is_err()
         );
         assert!(
             v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     old,
                     number.into(),
@@ -3174,7 +3297,7 @@ mod tests {
         );
         assert!(
             v.clone()
-                .import_dab_pdf(
+                .import_dab_pdf_inner(
                     id,
                     old,
                     number.into(),
@@ -3185,12 +3308,12 @@ mod tests {
                 .is_err()
         );
         assert!(
-            v.dab_post_needed(id, current, number.into(), "42".into())
+            v.dab_post_needed_inner(id, current, number.into(), "42".into())
                 .unwrap()
         );
         assert!(
             v.clone()
-                .import_dab_post(
+                .import_dab_post_inner(
                     id,
                     current,
                     number.into(),
@@ -3271,7 +3394,7 @@ mod tests {
         assert_eq!(h[0].current_price_cents, 1000);
         assert_eq!(h[0].native_price_cents, Some(1400));
         let pdf = |n: &str| {
-            v.clone().import_dab_pdf(
+            v.clone().import_dab_pdf_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 n.into(),
@@ -3284,7 +3407,7 @@ mod tests {
         assert!(pdf("000000001234").unwrap());
         assert!(!pdf("000000001234").unwrap());
         let needed = |n: &str| {
-            v.dab_post_needed(
+            v.dab_post_needed_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 n.into(),
@@ -3294,7 +3417,7 @@ mod tests {
         assert!(needed("000000009999").is_err());
         assert!(needed("000000001234").unwrap());
         let post = || {
-            v.clone().import_dab_post(
+            v.clone().import_dab_post_inner(
                 id,
                 v.dab_sync_incarnation_inner(id).unwrap(),
                 "000000001234".into(),
@@ -3392,7 +3515,7 @@ mod tests {
         assert_eq!(v.list_holdings(depot.id).unwrap()[0].quantity, 10.0);
         assert!(
             v.clone()
-                .import_dab_pdf(
+                .import_dab_pdf_inner(
                     id,
                     v.dab_sync_incarnation_inner(id).unwrap(),
                     "000000011234".into(),
