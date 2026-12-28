@@ -650,7 +650,8 @@ fn different_creditor_ids_and_opening_balances_end_alike() {
         },
         "SELECT creditor_id FROM creditor_ids ORDER BY account_id LIMIT 1",
     );
-    assert_eq!(a, b);
+    // removed on one device: no collection until it is entered again
+    assert_eq!((a.as_deref(), b.as_deref()), (Some(""), Some("")));
     let (a, b) = converges(
         "UPDATE opening_balances SET updated_ms = ?1",
         |v, who| {

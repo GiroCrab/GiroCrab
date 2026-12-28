@@ -17,11 +17,11 @@ COL = rf"\b{FREE}[a-z_]+_ms"
 PLAIN = re.compile(rf"{COL}\s*=\s*(\?\d+|excluded\.[a-z_]+_ms)\b"
                    rf"|THEN\s+\?\d+\s+ELSE\s+{COL}\b"
                    rf"|{COL}\s*=\s*MAX\(\s*(\w+_ms\s*,\s*\?\d+|\?\d+\s*,\s*\w+_ms)\s*\)"
-                   r"|MAX\((\?\d+\s*,\s*)?(\w+\.)?\w+_ms\s*\+\s*1\s*,\s*(\?\d|excluded)"
-                   r"|MAX\((\?\d+|excluded\.\w+)\s*,\s*(\w+\.)?\w+_ms\s*\+\s*1"
+                   r"|MAX\(\s*(\?\d+\s*,\s*)?(\w+\.)?\w+_ms\s*\+\s*1\s*,\s*(\?\d|excluded)"
+                   r"|MAX\(\s*(\?\d+|excluded\.\w+)\s*,\s*(\w+\.)?\w+_ms\s*\+\s*1"
                    r"|now_ms\(\)\s*\.max\(", re.I)
-WHERE = re.compile(r"\b(WHERE|AND|OR|SELECT|ON)\b[^=]*$", re.I)
-FN = re.compile(r"^( {0,4})(pub(\([a-z]+\))? )?(const )?fn \w+")
+WHERE = re.compile(r"\b(WHERE|AND|OR|SELECT|ON)\b[^=,]*$", re.I)
+FN = re.compile(r"^( {0,4})(pub(\([a-z]+\))? )?(const )?(async )?fn \w+")
 bad = 0
 for path in filter(None, sys.stdin.read().split("\0")):
     if re.search(r"(^|/)(tests|[a-z_]*_tests)(\.rs$|/)", path):
@@ -37,9 +37,11 @@ for path in filter(None, sys.stdin.read().split("\0")):
         text = "\n".join("" if l.lstrip().startswith("//") else l for l in body)
         for m in PLAIN.finditer(text):
             i = a + text.count("\n", 0, m.start())
-            before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
-            # after `ON CONFLICT .. DO UPDATE SET` it is an assignment again
-            if WHERE.search(re.split(r"\bSET\b", before, flags=re.I)[-1]):
+            # from the start of the SQL string, whose condition may span lines
+            before = text[text.rfind(chr(34), 0, m.start()) + 1 : m.start()]
+            # only `x_ms = ?3` can be a condition; after `DO UPDATE SET` or `THEN` it is none
+            tail = re.split(r"\b(?:SET|THEN)\b", before, flags=re.I)[-1]
+            if re.match(COL, m.group(), re.I) and WHERE.search(tail):
                 continue
             if any("// stamp: " in p for p in lines[max(0, i - 8) : i]):
                 continue

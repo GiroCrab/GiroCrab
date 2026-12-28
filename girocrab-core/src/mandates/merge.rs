@@ -8,7 +8,7 @@
 //! and stays deleted unless it was edited again after that. Creditor IDs: the
 //! newest value wins (a removed ID is an empty value with a stamp). Two edits after the same
 //! stamp get the same one (`next_version_stamp`): then the larger content wins, and a
-//! deletion wins over an edit: a mandate that comes back could be collected again. Unclear collections: see `unclear`.
+//! deletion or removal wins over an edit: a mandate that comes back could be collected again. Unclear collections: see `unclear`.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -245,7 +245,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             conn.execute(
                 "INSERT INTO creditor_ids(account_id, creditor_id, updated_ms) VALUES (?1, ?2, ?3)
                  ON CONFLICT(account_id) DO UPDATE SET creditor_id = ?2, updated_ms = ?3
-                 WHERE (?3, ?2) > (creditor_ids.updated_ms, creditor_ids.creditor_id)",
+                 WHERE (?3, ?2 = '', ?2)
+                     > (creditor_ids.updated_ms, creditor_ids.creditor_id = '', creditor_ids.creditor_id)",
                 params![local, id, ms],
             )?;
         }
