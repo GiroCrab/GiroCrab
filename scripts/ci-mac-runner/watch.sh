@@ -13,17 +13,16 @@ swift_job() {
   gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
     --jq ".jobs[] | select(.name == \"swift\") | \"\(.status) \(.labels | join(\",\"))\""
 }
-# The re-run joins the concurrency group of ci.yml and would cancel a newer run of the branch.
-is_newest() {
-  local newest
-  newest=$(gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
-    -f branch="$(run_field head_branch)" -f per_page=1 --jq '.workflow_runs[0].id')
-  [ "$newest" = "$RUN_ID" ]
+# A failed query must not look like a reason to stop: callers assign the result and check it.
+newest_run() {
+  gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+    -f branch="$branch" -f per_page=1 --jq '.workflow_runs[0].id'
 }
+branch=$(run_field head_branch)
 
 # `changes` has to finish before the Swift job exists, hence more checks than the limit.
 for _ in $(seq 1 $((limit * 3))); do
-  job=$(swift_job)
+  job=$(swift_job) || { sleep "$pause"; continue; }
   case "$job" in
     "queued $label") waited=$((waited + 1)) ;;
     "") [ "$(run_field status)" != completed ] || exit 0 ;;
@@ -34,9 +33,12 @@ for _ in $(seq 1 $((limit * 3))); do
 done
 [ "$waited" -ge "$limit" ] || exit 0
 
-is_newest || exit 0
+# The re-run joins the concurrency group of ci.yml and would cancel a newer run of the branch.
+newest=$(newest_run)
+[ "$newest" = "$RUN_ID" ] || exit 0
 # The Mac may have taken the job in the meantime.
-[ "$(swift_job)" = "queued $label" ] || exit 0
+job=$(swift_job)
+[ "$job" = "queued $label" ] || exit 0
 
 echo "No Mac runner for run $RUN_ID; running it again on GitHub."
 gh run cancel "$RUN_ID" -R "$REPO"
@@ -47,8 +49,8 @@ for _ in $(seq 1 30); do
   [ "$status" != completed ] || break
   sleep "$pause"
 done
-if [ "$status" = completed ]; then
-  is_newest || exit 0   # pushed while we waited
+if [ "$status" = completed ] && newest=$(newest_run); then
+  [ "$newest" = "$RUN_ID" ] || exit 0   # pushed while we waited
   for _ in 1 2 3; do
     ! gh run rerun "$RUN_ID" -R "$REPO" || exit 0
     sleep "$pause"
