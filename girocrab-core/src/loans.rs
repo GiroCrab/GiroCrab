@@ -874,6 +874,39 @@ pub(crate) fn create_in(conn: &Connection, setup: &LoanSetup) -> CoreResult<i64>
     Ok(id)
 }
 
+/// The values behind [`Vault::loan_state`]. Values, not edit stamps: a change that was undone
+/// is none. Left out is what follows from other data: the balance and the place in the list.
+/// Links count whoever made them; one taken back (`excluded`) does not.
+fn loan_state(conn: &Connection, account_id: i64) -> CoreResult<String> {
+    conn.query_row(
+        "SELECT json_array(
+                a.name, a.note, a.kind, a.currency, a.owner, a.iban, a.account_number,
+                a.bank_name, IFNULL(a.bank_label, ''), a.sf_symbol, IFNULL(a.color_hex, ''),
+                a.group_id, a.user_group_uuid, a.include_in_total, a.initial_balance_cents,
+                a.archived_unix IS NOT NULL,
+                l.anchor_date, l.anchor_balance_cents, l.interest_rate_ppm, l.match_expr,
+                c.repayment_rate_ppm, c.payment_cents, c.fixed_until,
+                (SELECT json_group_array(entry) FROM
+                    (SELECT transaction_id || ' ' || part_uuid AS entry FROM loan_links
+                      WHERE loan_account_id = a.id AND source != 'excluded' ORDER BY entry)),
+                (SELECT count(*) FROM transactions WHERE account_id = a.id AND deleted_ms IS NULL),
+                (SELECT count(*) FROM booking_documents WHERE account_id = a.id),
+                (SELECT count(*) FROM document_links WHERE account_id = a.id AND deleted_ms IS NULL),
+                (SELECT count(*) FROM rule_accounts x JOIN rules r ON r.id = x.rule_id
+                  WHERE x.account_id = a.id AND r.deleted_ms IS NULL))
+           FROM accounts a
+           LEFT JOIN loan_terms l ON l.account_id = a.id
+           LEFT JOIN loan_conditions c ON c.account_id = a.id
+          WHERE a.id = ?1 AND a.deleted_ms IS NULL",
+        [account_id],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| CoreError::NotFound {
+        what: trf("Darlehen {0}", &[&account_id]),
+    })
+}
+
 #[uniffi::export]
 impl Vault {
     /// All manual loans (archived ones included) with their computed state.
@@ -899,6 +932,27 @@ impl Vault {
         let id = create_in(&tx, &setup)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// What the user or a sync can change on a loan, as an opaque text to compare: see
+    /// [`Vault::delete_unchanged_loan`].
+    pub fn loan_state(&self, account_id: i64) -> Result<String, CoreError> {
+        loan_state(&*self.db()?, account_id)
+    }
+
+    /// Undo of [`Vault::create_manual_loan`]: deletes the loan if it still is as `state`
+    /// (`loan_state` right after creating it) says. `false`: something changed since, nothing
+    /// is deleted (#4049). Comparing and deleting are one step.
+    pub fn delete_unchanged_loan(&self, account_id: i64, state: String) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if loan_state(&tx, account_id)? != state {
+            return Ok(false);
+        }
+        crate::sync_merge::soft_delete_account(&tx, account_id)?;
+        refresh_all(&tx)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Changes name, amounts, Stand, rate and expression of a manual loan.
