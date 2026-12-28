@@ -29,7 +29,8 @@ extension AppModel {
         }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
         // closed window meanwhile must not start it afterwards (#2055 review).
-        let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
+        let generation = syncGeneration
+        let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? generation : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
             // locked or another vault meanwhile: the ids may name another login or account there
@@ -43,7 +44,7 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
-            if waitsForBankDialog(connection, targets) { return }
+            if waitsForBankDialog(connection, targets, askedAt: generation) { return }
             if let gate = bankingGate(for: connection) {
                 clearSyncTargets()
                 if syncRunActive {
@@ -741,12 +742,15 @@ extension AppModel {
         }
     }
 
-    /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), or the
-    /// bank dialog of a login given up still closes. `connection` is fetched after it; a PIN typed
+    /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), the
+    /// bank dialog of a login given up still closes, or another fetch began since `connection` was
+    /// asked for (`askedAt`, a `syncGeneration`). It is fetched after that one; a PIN typed
     /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
     /// last asked for: the browser window of a login outside the run does not go on with the queue.
-    private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets) -> Bool {
-        guard let current = syncingConnectionID, quietSyncConnectionID == current || activeSession == nil else { return false }
+    private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets, askedAt: Int? = nil) -> Bool {
+        guard let current = syncingConnectionID,
+              quietSyncConnectionID == current || activeSession == nil || (askedAt ?? syncGeneration) != syncGeneration
+        else { return false }
         if !syncRunActive {
             syncQueue = [connection]
             queuedSyncTargets = targets
@@ -773,9 +777,10 @@ extension AppModel {
     func clearSyncTargets() { syncTargets = SyncTargets() }
 
     /// Another vault: the ids of a login asked for before may name another one there. A request that
-    /// waits for the policy sees it by `vaultRevision`.
+    /// waits for the policy sees it by `vaultRevision`. A running fetch still needs its targets for
+    /// its result, and an open prompt for the fetch it starts.
     func dropWaitingSync() {
-        clearSyncTargets()
+        if syncingConnectionID == nil, pendingLogin == nil, setupRequest == nil { clearSyncTargets() }
         if !syncRunActive { syncQueue = [] }
     }
 

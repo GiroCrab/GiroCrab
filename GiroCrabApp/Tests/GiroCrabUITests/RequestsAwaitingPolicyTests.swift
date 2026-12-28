@@ -210,16 +210,49 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
             model.useVault(other, demo: true)
             model.useVault(own, demo: true)
             model.demoActive = false
-            XCTAssertNil(model.statementsAccountID, "the button is on again (\(name))")
             fetcher.release()
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertNil(model.syncingConnectionID, name)
+            XCTAssertNil(model.statementsAccountID, "the button is on again (\(name))")
         }
 
         try await whileThePolicyIsChecked([clicks[0].click, clicks[1].click])
         XCTAssertEqual(model.syncQueue.count, 1)
+        let running = runningFetch
         model.useVault(other, demo: true)
         XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertEqual(runningFetch, running, "still needs it for its result")
+    }
+
+    /// An open PIN prompt keeps to its account, also when the vault is replaced (a restored backup).
+    func testAPromptKeepsItsAccountInAReplacedVault() throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, nil))
+        model.requestSyncAccount(account)
+        XCTAssertNotNil(model.pendingLogin)
+        model.useVault(try XCTUnwrap(model.vault), demo: true)
+        model.demoActive = false
+        model.startSync(login, secret: "12345")  // what the prompt does
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+    }
+
+    /// Another fetch began while the click waited and is at the bank already: the click waits for its
+    /// end, and only then asks for the PIN.
+    func testAClickWaitsForAFetchThatBeganMeanwhile() async throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, nil))
+        let fetcher = try holdThePolicy()
+        model.requestSyncAccount(account)
+        try await waitUntil("policy download") { fetcher.calls == 1 }
+        model.startSync(scheduled, secret: "12345")
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        fetcher.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(model.pendingLogin)
+        XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
+
+        end()
+        try await waitUntil("PIN prompt") { model.pendingLogin?.connection.id == login.id }
+        model.startSync(login, secret: "12345")
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
     }
 
     /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
