@@ -19,7 +19,7 @@ final class FetchOrOrderTests: XCTestCase {
     private var fetches: [FetchSession] { BankVault.fetches }
 
     override func setUp() async throws {
-        BankVault.orders = []; BankVault.fetches = []
+        BankVault.orders = []; BankVault.fetches = []; BankVault.strictEntered = false
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         clearBankingBlock()
         // no key: no download, a start runs at once
@@ -232,10 +232,16 @@ final class FetchOrOrderTests: XCTestCase {
             XCTAssertEqual(orders.count, before, "nothing is sent (\(how))")
             XCTAssertEqual(model.transferError, notSent)
             XCTAssertTrue(model.showTransferSheet && model.transferDraft.iban == iban && !model.transferBusy, "\(how)")
-            model.showCollectionSheet = true
+            model.transferError = nil
+            model.showCollectionSheet = true  // left behind by a page that is gone
+            model.startTransfer()
+            XCTAssertEqual(model.transferError, notSent, "the form on screen says it")
+            XCTAssertNil(model.mandateError)
+            model.showTransferSheet = false
             model.startOrder { XCTFail("a collection starts") }
-            XCTAssertEqual(model.mandateError, model.transferError, "a collection says it in its own form")
+            XCTAssertEqual(model.mandateError, notSent, "a collection says it in its own form")
             model.showCollectionSheet = false; model.mandateError = nil
+            model.showTransferSheet = true
             try await end(fetch, how)
             model.startTransfer()
             try await waitUntil("the order after the fetch (\(how))") { orders.count == before + 1 }
@@ -482,12 +488,17 @@ final class FetchOrOrderTests: XCTestCase {
     /// The late start of a cancelled fetch must not end the one that runs now.
     func testALateStartAfterAVaultSwapLeavesTheNewFetchAlone() async throws {
         let c = try login
+        let hold = DispatchSemaphore(value: 0)
+        BankVault.strictHold = hold
+        defer { hold.signal(); BankVault.strictHold = nil }
         try startStrictFetch(of: c)
-        try await Task.sleep(for: .milliseconds(50))  // begun, or there is no late start
+        try await waitUntil("the start") { BankVault.strictEntered }
         model.cancelSync()
         try swapVault()
         model.syncingConnectionID = c.id  // the new one
-        try await Task.sleep(for: .milliseconds(600))  // `beginStrictAccountSync` takes 200 ms
+        hold.signal()
+        try await waitUntil("the end of the old start") { fetches.last?.cancels == 1 }
+        try await settle()
         XCTAssertEqual(model.syncingConnectionID, c.id)
     }
 
@@ -600,6 +611,9 @@ private final class FetchSession: SyncSession, @unchecked Sendable {
 private final class BankVault: Vault, @unchecked Sendable {
     @MainActor static var orders: [OrderSession] = []
     @MainActor static var fetches: [FetchSession] = []
+    /// `beginStrictAccountSync` waits for it, if set, after saying that it was called.
+    @MainActor static var strictHold: DispatchSemaphore?
+    @MainActor static var strictEntered = false
     private func fetch() -> SyncSession {
         MainActor.assumeIsolated { let s = FetchSession(); Self.fetches.append(s); return s }
     }
@@ -611,7 +625,8 @@ private final class BankVault: Vault, @unchecked Sendable {
     }
     /// Called off the main thread; takes long enough for a vault swap.
     override func beginStrictAccountSync(accountId: Int64, connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession {
-        Thread.sleep(forTimeInterval: 0.2)
+        let hold = DispatchQueue.main.sync { Self.strictEntered = true; return Self.strictHold }
+        if let hold { hold.wait() } else { Thread.sleep(forTimeInterval: 0.2) }
         return DispatchQueue.main.sync { fetch() }
     }
     override func beginSync(connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession { fetch() }

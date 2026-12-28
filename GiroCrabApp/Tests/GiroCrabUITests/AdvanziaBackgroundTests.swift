@@ -230,6 +230,17 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertTrue(job.needsAccountChoice); XCTAssertTrue(job.showPrompt)
         XCTAssertEqual(job.target, -1); XCTAssertEqual(driver.collected, 0)
     }
+    /// "Erneut versuchen" during an order starts nothing, so the failed attempt must stay to be tried again.
+    func testARetryDuringAnOrderKeepsTheWorkflow() async throws {
+        let job = try await started()
+        model.orderEnding = true
+        job.restart()
+        XCTAssertTrue(model.advanziaWorkflow === job)
+        XCTAssertNotNil(job.session)
+        model.orderEnding = false
+        job.restart()
+        XCTAssertFalse(model.advanziaWorkflow === job, "control")
+    }
     func testMissingPasswordUsesNativePromptInsteadOfOpeningTheBankPage() async throws {
         fake.authentication = .credentials
         let job = try await started()

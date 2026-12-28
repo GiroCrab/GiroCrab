@@ -296,7 +296,7 @@ final class AdvanziaWorkflow {
         if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; submittedCode = false }
     }
     func restart() {
-        guard let model else { return }
+        guard let model, model.canRestartAdvanzia(connection) else { return }  // else this one stays, to try again later
         cancel()
         model.startAdvanzia(connection, statementAccount: statementAccount, months: months,
                             refreshAccountID: refreshAccountID)

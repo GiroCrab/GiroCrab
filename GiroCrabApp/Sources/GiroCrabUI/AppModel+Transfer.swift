@@ -296,13 +296,18 @@ extension AppModel {
     private func refusesOrder() -> Bool {
         guard fetchUsesBankDialog else { return false }
         let text = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
-        let shown = (showCollectionSheet ? mandateError : transferError) ?? ""
+        let shown = (collectionFormInFront ? mandateError : transferError) ?? ""
         if !shown.contains(text) { tellInOrderForm(shown.isEmpty ? text : shown + " " + text) }
         return true
     }
 
+    /// `showCollectionSheet` alone can be true without a form on screen (its page was left): another form comes first.
+    private var collectionFormInFront: Bool {
+        showCollectionSheet && !showTransferSheet && !showBatchSheet && !showStandingSheet
+    }
+
     private func tellInOrderForm(_ message: String) {
-        if showCollectionSheet { mandateError = message } else { transferError = message }
+        if collectionFormInFront { mandateError = message } else { transferError = message }
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
