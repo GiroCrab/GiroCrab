@@ -207,6 +207,18 @@ pub(crate) const ASSIGN_COPY_ACCOUNT_SQL: &str = "UPDATE booking_documents SET a
                               WHERE content_sha256 = ?2 AND account_id IS NULL AND booking_id IS NULL
                               RETURNING id";
 
+/// A copy of fetched content without a booking gets the booking the bank names for it, unless
+/// the user unlinked it (#4111). One copy only: a second would be the same receipt twice.
+pub(crate) const LINK_COPY_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
+                              WHERE id = (SELECT d.id FROM booking_documents d
+                                            INDEXED BY booking_documents_hash
+                                           WHERE d.content_sha256 = ?2 AND d.booking_id IS NULL
+                                             AND NOT EXISTS (SELECT 1 FROM settings
+                                                   WHERE key = 'doc.unlinked.' || d.id)
+                                           ORDER BY d.id LIMIT 1)
+                                AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                              RETURNING id";
+
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
 const CAMT_ID_PREFIX: &str = "camt:";
 
@@ -3041,6 +3053,12 @@ fn store_fetch_inner(
                 if match_rules.is_some() {
                     changed_document_ids.extend(assigned);
                 }
+            }
+            // the stored copy then gets the booking the bank names for it (a copy linked to another
+            // booking was no copy, see SAME_CONTENT_SQL)
+            if stored_already && let Some(booking_id) = booking_id {
+                tx.query_row(LINK_COPY_BOOKING_SQL, params![booking_id, sha], |_| Ok(()))
+                    .optional()?;
             }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {

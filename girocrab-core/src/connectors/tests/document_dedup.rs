@@ -154,11 +154,8 @@ fn a_guessed_account_is_not_given_to_a_stored_copy() {
     assert_eq!(stored(&v), [("import:1".to_string(), None)]);
 }
 
-#[test]
-fn the_same_receipt_at_another_booking_is_stored() {
-    // one receipt can belong to two bookings (#2803)
-    let (_dir, v) = vault("girocrab-dedup-booking");
-    let c = connection(&v);
+/// Bookings `a` and `b` on the account `giro`; the id of a booking by its external id.
+fn with_bookings(v: &Vault, c: i64) -> impl Fn(&str) -> i64 + '_ {
     let booking = |id: &str| RemoteTransaction {
         account_ref: "giro".into(),
         external_id: id.into(),
@@ -174,21 +171,45 @@ fn the_same_receipt_at_another_booking_is_stored() {
         transactions: vec![booking("a"), booking("b")],
         ..Default::default()
     };
-    store_fetch(&v, ConnectorKind::Ffb, c, first).unwrap();
-    let booking_a: i64 = v
-        .db()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM transactions WHERE external_id = 'a'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    imported(&v, Some(account_id(&v, "giro")), Some(booking_a));
-    let at = |booking: &str, source: &str| RemoteDocument {
+    store_fetch(v, ConnectorKind::Ffb, c, first).unwrap();
+    move |id| {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+/// A fetched document the bank files at a booking.
+fn at(booking: &str, source: &str) -> RemoteDocument {
+    RemoteDocument {
         booking_external_id: Some(booking.into()),
         ..fetched("giro", source)
-    };
+    }
+}
+
+fn booking_of(v: &Vault, source: &str) -> Option<i64> {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT booking_id FROM booking_documents WHERE source_url = ?1",
+            [source],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn the_same_receipt_at_another_booking_is_stored() {
+    // one receipt can belong to two bookings (#2803)
+    let (_dir, v) = vault("girocrab-dedup-booking");
+    let c = connection(&v);
+    let booking = with_bookings(&v, c);
+    imported(&v, Some(account_id(&v, "giro")), Some(booking("a")));
     let data = FetchResult {
         documents: vec![at("a", "ffb:postfach:1"), at("b", "ffb:postfach:2")],
         ..Default::default()
@@ -197,6 +218,42 @@ fn the_same_receipt_at_another_booking_is_stored() {
     assert_eq!(s.documents_imported, 1, "only the one at booking b");
     let sources: Vec<String> = stored(&v).into_iter().map(|(s, _)| s).collect();
     assert_eq!(sources, ["import:1", "ffb:postfach:2"]);
+}
+
+#[test]
+fn a_stored_copy_without_a_booking_gets_the_one_the_bank_names() {
+    let (_dir, v) = vault("girocrab-dedup-link");
+    let c = connection(&v);
+    let booking = with_bookings(&v, c);
+    imported(&v, None, None);
+    let data = || FetchResult {
+        documents: vec![at("b", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data()).unwrap();
+    assert_eq!(stored(&v).len(), 1);
+    assert_eq!(booking_of(&v, "import:1"), Some(booking("b")));
+    assert_eq!(
+        stored(&v)[0].1,
+        Some(account_id(&v, "giro")),
+        "and its account"
+    );
+}
+
+#[test]
+fn a_copy_the_user_unlinked_stays_unlinked() {
+    let (_dir, v) = vault("girocrab-dedup-unlinked");
+    let c = connection(&v);
+    let booking = with_bookings(&v, c);
+    let id = imported(&v, Some(account_id(&v, "giro")), Some(booking("b")));
+    v.link_document(id, None).unwrap();
+    let data = FetchResult {
+        documents: vec![at("b", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 1);
+    assert_eq!(booking_of(&v, "import:1"), None);
 }
 
 #[test]
