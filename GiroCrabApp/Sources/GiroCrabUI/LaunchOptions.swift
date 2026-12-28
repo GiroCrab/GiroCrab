@@ -59,6 +59,7 @@ import Foundation
 ///  --window-width <pt>    (macOS, with --screenshot) resize the main window first, to check narrow layouts
 ///  --depot-tab activities|distributions|plans (demo) open a securities depot on its activities, distributions or
 ///                         savings plans tab
+///  --demo-new-user        (macOS, demo) starts like a new installation, in „Einfach“ (stored as usual)
 ///  --privacy[=all]        (developer) draw every window as in privacy mode: amounts
 ///                         hidden, with `=all` personal data too
 ///  --demo-menu <title>    (macOS, with --screenshot and GIROCRAB_SCREENSHOT_NATIVE=1)
@@ -116,6 +117,8 @@ public struct LaunchOptions: Sendable {
     /// (demo) `--demo-view-mode simple|advanced`: starts in that view (stored, the switch still works), so that
     /// `scripts/ui-shots.py --arg` can record both
     var demoViewMode: ViewMode?
+    /// (demo) `--demo-new-user`: starts like a new installation; from the second start on the stored view counts
+    var demoNewUser = false
     #endif
     /// (demo) "transfer", "moneymoney", "moneymoney-db" or "print": open that sheet with fictional data
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
@@ -183,6 +186,7 @@ public struct LaunchOptions: Sendable {
         inspectorDetail = arguments.firstIndex(of: "--demo-inspector-detail")
             .flatMap { $0 + 1 < arguments.count ? InspectorDetail(rawValue: arguments[$0 + 1]) : nil }
         #if os(macOS)
+        demoNewUser = arguments.contains("--demo-new-user")
         demoViewMode = arguments.firstIndex(of: "--demo-view-mode")
             .flatMap { $0 + 1 < arguments.count ? ViewMode(rawValue: arguments[$0 + 1]) : nil }
         #endif
