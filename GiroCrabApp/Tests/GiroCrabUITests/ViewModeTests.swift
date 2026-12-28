@@ -159,6 +159,16 @@ final class ViewModeTests: XCTestCase {
         }
     }
 
+    func testSelectedCompactRowStaysOnOneLineOnlyBesideTheInspectorOfTheSimpleView() {
+        let model = makeModel()
+        XCTAssertFalse(model.inspectorReplacesRowDetails(shown: true), "compact in the advanced view unfolds")
+        model.switchView(to: .simple)
+        XCTAssertTrue(model.inspectorReplacesRowDetails(shown: true))
+        XCTAssertFalse(model.inspectorReplacesRowDetails(shown: false))
+        XCTAssertFalse(BookingDensity.compact.showsDetails(isActive: true, besideInspector: true))
+        XCTAssertTrue(BookingDensity.spacious.showsDetails(isActive: true, besideInspector: true))
+    }
+
     func testInterruptedSwitchIsFinishedAtTheNextLaunch() {
         defaults.set("spacious", forKey: BookingDensity.defaultsKey)
         let advanced = values(defaults)

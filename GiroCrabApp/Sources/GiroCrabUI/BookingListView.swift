@@ -734,6 +734,7 @@ struct DayCardRow: View {
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
     @State private var compactDetailsCollapsed = false
+    @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     #if os(macOS)
     @Environment(\.bookingVisibilityObserver) private var visibilityObserver
     #endif
@@ -799,7 +800,7 @@ struct DayCardRow: View {
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
         if density != .spacious, model.singleSelectedBookingID == booking.id, !toggle, !extend {
-            if togglesDetails { compactDetailsCollapsed.toggle() }
+            if togglesDetails, !inspectorReplacesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
         }
@@ -1005,6 +1006,7 @@ struct BookingRow: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
     var compactDetailsCollapsed = false
+    @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     var balance: RunningBalance?
     var striped = false
     var hasDatedDayHeader = false
@@ -1089,7 +1091,8 @@ struct BookingRow: View {
     }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed,
+                             besideInspector: inspectorReplacesDetails)
     }
 
     private var categoryInSummary: Bool {
@@ -1645,7 +1648,8 @@ struct BookingRow: View {
         .background { rowBackground }
         #if os(macOS)
         .background {
-            if density == .compact && showsDetails {
+            // the selected row, also where it stays on one line: `SelectionScroller` stops aiming once it is in view
+            if density == .compact && (showsDetails || (inspectorReplacesDetails && model.singleSelectedBookingID == booking.id)) {
                 ExpandedBookingMarker(id: booking.id)
                 GeometryReader { row in
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity

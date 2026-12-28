@@ -43,6 +43,11 @@ extension AppModel {
         }
     }
 
+    /// „Einfach“: a compact list does not unfold the selected booking beside the inspector, which shows the same.
+    func inspectorReplacesRowDetails(shown: Bool) -> Bool {
+        viewMode.template == .simple && shown && showsBookingInspector
+    }
+
     /// The values of the active view that live in memory; the others are read through `@AppStorage`.
     /// Assigned only when they differ: each assignment writes, and a default must not become a stored choice.
     private func reloadViewSet() {
