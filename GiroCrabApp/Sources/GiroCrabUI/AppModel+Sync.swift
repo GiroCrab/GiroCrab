@@ -40,7 +40,7 @@ extension AppModel {
         // closed window meanwhile must not start it afterwards (#2055 review).
         let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
         let currentVaultRevision = vaultRevision
-        withFreshBankingPolicy { [self] in
+        startFetch(connection) { [self] in
             if let selectedAccountID {
                 guard vaultRevision == currentVaultRevision,
                       let selected = selectedAccountForSync, selected.id == selectedAccountID,
@@ -80,6 +80,38 @@ extension AppModel {
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
         }
+    }
+
+    /// Waits for the banking policy with a fetch asked for by hand: not beside an order, neither now nor after the wait.
+    private func startFetch(_ connection: BankConnection?, _ action: @escaping @MainActor () -> Void) {
+        if refusesFetch(connection) { return }
+        fetchesStarting += 1
+        withFreshBankingPolicy { [self] in
+            fetchesStarting -= 1
+            if !refusesFetch(connection) { action() }
+        }
+    }
+
+    /// No fetch beside an order. Says so and drops what was asked for; a login of a run is left out with this
+    /// reason and the run goes on. `connection`: nil for a run that has not begun.
+    func refusesFetch(_ connection: BankConnection?) -> Bool {
+        guard orderUsesBankDialog else { return false }
+        if let connection, quietSyncConnectionID == connection.id {  // scheduled: silent, a later tick tries again
+            quietSyncConnectionID = nil
+            return true
+        }
+        if let connection, pendingLogin?.connection.id == connection.id { pendingLogin = nil }
+        clearSyncTargets()
+        if let connection, syncRunActive, syncRun?.contains(connection.id) == true {
+            if portalBatchConnectionID == connection.id { portalBatchConnectionID = nil }
+            syncRun?.skip(connection.id, reason: Self.skippedByOrder)
+            syncNextInQueue()
+        } else {
+            if !syncRunActive { syncQueue = [] }
+            // no alert: it could keep the order's TAN sheet from opening
+            showToast(Self.skippedByOrder, notice: true)
+        }
+        return true
     }
 
     /// The Einstellungen sheet is gone (its `onDismiss`): starts the sync that waited for it,
@@ -482,7 +514,7 @@ extension AppModel {
             return
         }
         refreshAssetPrices()
-        withFreshBankingPolicy { [self] in
+        startFetch(nil) { [self] in
             guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
@@ -523,7 +555,7 @@ extension AppModel {
     /// Cancel button of the TAN sheet. In a batch it drops this login and goes
     /// on with the next one (on the last one it ends the batch with its notice).
     func skipCurrentSync() {
-        guard syncRunActive, activeTransfer == nil else { cancelSync(); return }
+        guard syncRunActive, orderToCancel == nil else { cancelSync(); return }
         if let id = activeChallenge?.connection.id ?? syncingConnectionID {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
@@ -552,6 +584,8 @@ extension AppModel {
     static var skippedByUser: String { String(localized: "Von Ihnen übersprungen") }
     /// Reason for a login the banking policy blocks (security lock).
     static var skippedByLock: String { String(localized: "Wegen Sicherheitssperre übersprungen") }
+    /// Reason for a login an order kept from being fetched; also the notice outside a run.
+    static var skippedByOrder: String { String(localized: "Während eines Auftrags ist kein Abruf möglich. Bitte danach erneut abrufen.") }
 
     /// "Alle abbrechen": ends the running sync and closes whichever prompt of
     /// the batch is open (PIN, setup, browser login, TAN). The sync window stays
@@ -794,7 +828,7 @@ extension AppModel {
     }
 
     func startSync(_ connection: BankConnection, secret: String) {
-        guard let vault, !waitsForBankDialog(connection) else { return }
+        guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection) else { return }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -929,7 +963,7 @@ extension AppModel {
                     outcome: s.warnings.isEmpty ? .ok : .partial,
                     message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
                     imported: Int(s.transactionsImported))
-            activeChallenge = nil
+            if activeChallenge?.forOrder != true { activeChallenge = nil }
             syncingConnectionID = nil
             activeSession = nil
             // Only a sync of the whole login in this vault tells the history's state: one account
@@ -1056,7 +1090,8 @@ extension AppModel {
                 try? await Task.sleep(nanoseconds: UInt64(max(interval, 1)) * 1_000_000_000)
             }
             guard !Task.isCancelled, let self else { return }
-            if let transfer = self.activeTransfer {
+            if self.activeChallenge?.forOrder == true {
+                guard let transfer = self.activeTransfer else { return }
                 do {
                     let step = try await transfer.poll()
                     guard self.activeTransfer === transfer else { return }  // cancelled meanwhile
@@ -1106,7 +1141,8 @@ extension AppModel {
     }
 
     func submitCode(_ code: String) {
-        if let transfer = activeTransfer, let ch = activeChallenge {
+        if let ch = activeChallenge, ch.forOrder {
+            guard let transfer = activeTransfer else { return }
             activeChallenge?.busy = true
             activeChallenge?.error = nil
             Task {
@@ -1159,9 +1195,12 @@ extension AppModel {
         }
     }
 
+    /// The order "Abbrechen" gives up: not when the prompt on screen is a fetch's.
+    private var orderToCancel: TransferSession? { activeChallenge?.forOrder == false ? nil : activeTransfer }
+
     func cancelSync() {
         pollTask?.cancel()
-        if let t = activeTransfer {
+        if let t = orderToCancel {
             endOrder(t, message: activeTransferIsDebit
                 ? String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
                 : activeTransferIsBatch
@@ -1207,6 +1246,12 @@ extension AppModel {
         }
     }
 
+    private func endFetchPrompt() {
+        guard activeChallenge?.forOrder != true else { return }
+        pollTask?.cancel()
+        activeChallenge = nil
+    }
+
     func finishSync(error: Error) {
         let failedID = quietSyncConnectionID ?? syncingConnectionID
         logSync(connectionID: failedID, source: syncLogSource(for: failedID), outcome: .error, message: describe(error))
@@ -1223,9 +1268,8 @@ extension AppModel {
         if let quietID = quietSyncConnectionID {
             // scheduled sync: a notice instead of dialogs / login prompts
             quietSyncConnectionID = nil
-            pollTask?.cancel()
+            endFetchPrompt()
             activeSession = nil
-            activeChallenge = nil
             syncingConnectionID = nil
             let name = connections.first { $0.id == quietID }?.displayName ?? ""
             toast = String(localized: "\(name): automatischer Abruf fehlgeschlagen – \(describe(error))")
@@ -1237,9 +1281,8 @@ extension AppModel {
         postboxConnectionID = nil
         // syncAccountID stays: the retry and the prompts below keep to the account
         syncingConnectionIDBeforeError = syncingConnectionID
-        pollTask?.cancel()
+        endFetchPrompt()
         activeSession = nil
-        activeChallenge = nil
         syncingConnectionID = nil
         if let failedID, strictAccountSyncConnectionID == failedID { refreshSelectedAccountEligibility() }
         // Trade Republic or Kontist on its stored session alone (no PIN given, none stored) whose
@@ -1366,7 +1409,7 @@ extension AppModel {
 
     /// Skipped by the user or by "Alle abbrechen": worth another try (a lock is not).
     static func retryableSkip(_ reason: String) -> Bool {
-        reason == skippedByUser || reason == syncRunCancelled || reason == browserClosed
+        reason == skippedByUser || reason == syncRunCancelled || reason == browserClosed || reason == skippedByOrder
     }
 
     /// Reason for a login whose browser window closed without a fetch.

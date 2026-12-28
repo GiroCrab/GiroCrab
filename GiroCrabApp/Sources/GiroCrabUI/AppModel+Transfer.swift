@@ -263,14 +263,14 @@ extension AppModel {
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
     /// - its flag is in the condition of the overlay in `RootView`.
     func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
-        guard waitingOrderStart == nil, activeTransfer == nil, !orderEnding else { return }
+        guard !orderUsesBankDialog, !refusesOrder() else { return }
         // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
         // This click is told so here instead of sending; a later one sends.
         let now = uptime()
         if let notice = transferCancelNotice {
             transferCancelNotice = nil
             noticeToldAt = now
-            if showCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
+            tellInOrderForm(notice.formMessage)
             return
         }
         // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
@@ -286,8 +286,20 @@ extension AppModel {
             guard let click = waitingOrderStart, click.id == id else { return }
             waitingOrderStart = nil
             transferBusy = false  // `action` sets it again when the order goes out
+            if refusesOrder() { return }  // a fetch may have started during the wait
             click.action()
         }
+    }
+
+    /// No order beside a fetch: says so in the form, which stays filled.
+    private func refusesOrder() -> Bool {
+        guard fetchUsesBankDialog else { return false }
+        tellInOrderForm(String(localized: "Gerade läuft ein Abruf. Bitte danach erneut freigeben. Es wurde nichts gesendet."))
+        return true
+    }
+
+    private func tellInOrderForm(_ message: String) {
+        if showCollectionSheet { mandateError = message } else { transferError = message }
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
@@ -355,12 +367,12 @@ extension AppModel {
             activeChallenge = nil
             payeeCheck = PendingPayeeCheck(connection: connection, check: check)
         case .needsChallenge(let c):
-            activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false)
+            activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false, forOrder: true)
             activeChallenge?.orderApproval = activeTransfer?.awaitsOrderApproval() == true
             if c.kind == .decoupledPush || c.kind == .progress { schedulePoll(connection: connection, interval: c.pollIntervalSeconds) }
         case .stillWaiting(let c):
             if activeChallenge == nil {
-                activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true)
+                activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true, forOrder: true)
             } else {
                 activeChallenge?.waiting = true
                 activeChallenge?.busy = false

@@ -208,7 +208,7 @@ extension AppModel {
 
     private var canStartScheduledBankSync: Bool {
         vault != nil && !isDemo && syncingConnectionID == nil && activeChallenge == nil
-            && !transferBusy && pendingLogin == nil && webLoginConnection == nil
+            && !transferBusy && !orderUsesBankDialog && pendingLogin == nil && webLoginConnection == nil
             // a finished sync window waits for "Fertig" and only shows its result (#1997)
             && setupRequest == nil && syncQueue.isEmpty && !syncRunActive
             // a sync asked for in the closing Einstellungen sheet comes first (#1831)

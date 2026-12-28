@@ -967,6 +967,11 @@ public final class AppModel {
                 if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
                 return
             }
+            if let c = webLoginConnection, orderUsesBankDialog {
+                webLoginConnection = nil
+                _ = refusesFetch(c)
+                return
+            }
             // a portal login of "Alle Konten abrufen" closed: on with the next login once
             // its sheet is gone (RootView's onDismiss), so the next window is not opened
             // while this one is still being dismissed
@@ -1211,6 +1216,12 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Fetches waiting for the banking policy (`startFetch`).
+    @ObservationIgnored var fetchesStarting = 0
+    /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
+    /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
+    var fetchUsesBankDialog: Bool { syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive }
+    var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.

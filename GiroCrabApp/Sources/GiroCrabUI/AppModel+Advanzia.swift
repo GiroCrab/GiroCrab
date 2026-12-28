@@ -14,6 +14,7 @@ extension AppModel {
             if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection) }
             return
         }
+        if refusesFetch(connection) { return }
         if let running = advanziaWorkflow {
             if running.connection.id == connection.id && password == nil {
                 running.showPrompt = true

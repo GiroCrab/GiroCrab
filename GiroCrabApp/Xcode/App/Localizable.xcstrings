@@ -21408,6 +21408,17 @@
         }
       }
     },
+    "Gerade läuft ein Abruf. Bitte danach erneut freigeben. Es wurde nichts gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A fetch is running. Please approve again afterwards. Nothing was sent."
+          }
+        }
+      }
+    },
     "Gerätecode" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45541,6 +45552,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The access method can't be switched while a fetch is running."
+          }
+        }
+      }
+    },
+    "Während eines Auftrags ist kein Abruf möglich. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetching isn't possible while an order is in progress. Please fetch again afterwards."
           }
         }
       }
