@@ -600,6 +600,12 @@ protocol SyncSessionDriving: AnyObject {
     func submitCode(code: String) async throws -> SyncStep
     func skip() async throws -> SyncStep
     func cancel() async
+    /// What the sync stored, also when the user cancelled while it was being stored (#4114).
+    func stored() -> SyncSummary?
+}
+
+extension SyncSessionDriving {
+    func stored() -> SyncSummary? { nil }
 }
 
 extension SyncSession: SyncSessionDriving {}

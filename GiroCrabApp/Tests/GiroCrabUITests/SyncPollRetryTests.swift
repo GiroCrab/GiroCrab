@@ -13,6 +13,9 @@ private final class FakePollSession: SyncSessionDriving {
     var entersFetchOnPoll = false
     var cancelled = false
     var polls = 0
+    /// Set while `cancel()` waits: the core was just storing the finished fetch.
+    var storesOnCancel: SyncSummary?
+    private var kept: SyncSummary?
 
     func poll() async throws -> SyncStep {
         polls += 1
@@ -23,7 +26,8 @@ private final class FakePollSession: SyncSessionDriving {
     func isFetching() -> Bool { fetching }
     func submitCode(code: String) async throws -> SyncStep { XCTFail("Unexpected TAN"); throw CoreError.SessionClosed }
     func skip() async throws -> SyncStep { XCTFail("Unexpected skip"); throw CoreError.SessionClosed }
-    func cancel() async { cancelled = true }
+    func cancel() async { cancelled = true; kept = storesOnCancel }
+    func stored() -> SyncSummary? { kept }
 }
 
 @MainActor
@@ -41,6 +45,41 @@ final class SyncPollRetryTests: XCTestCase {
         model.activeSession = session
         model.handle(.needsChallenge(challenge: initial ?? challenge), connection: connection)
         return model
+    }
+
+    private func newestLogEntry(_ model: AppModel) throws -> SyncLogEntry {
+        let id = try XCTUnwrap(model.connections.first).id
+        let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 1)
+        return try XCTUnwrap(XCTUnwrap(model.vault).listSyncLog(filter: filter).first)
+    }
+
+    /// #4114: closing the window while the finished fetch is being stored is no cancelled fetch.
+    func testClosingTheWindowWhileTheFetchIsStoredIsLoggedAsFinished() async throws {
+        for warnings in [[], ["Visa fehlt"]] {
+            let session = FakePollSession()
+            session.storesOnCancel = SyncSummary(accountsUpdated: 1, transactionsImported: 3, transactionsCategorized: 0,
+                                                 transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                                 postboxDocuments: nil, warnings: warnings, hints: [])
+            let model = try start(session)
+            let version = model.syncLogVersion
+            model.cancelSync()
+            XCTAssertNil(model.activeChallenge)
+            for _ in 0..<1000 where model.syncLogVersion == version { await Task.yield() }
+            let entry = try newestLogEntry(model)
+            XCTAssertEqual(entry.outcome, warnings.isEmpty ? .ok : .partial)
+            XCTAssertEqual(entry.imported, 3)
+        }
+    }
+
+    func testCancellingBeforeTheEndIsLoggedAsCancelled() async throws {
+        let session = FakePollSession()
+        let model = try start(session)
+        let version = model.syncLogVersion
+        model.cancelSync()
+        for _ in 0..<1000 where model.syncLogVersion == version { await Task.yield() }
+        XCTAssertTrue(session.cancelled)
+        XCTAssertEqual(try newestLogEntry(model).outcome, .cancelled)
+        XCTAssertEqual(model.syncLogVersion, version + 1, "one entry")
     }
 
     func testNetworkThenStillWaitingThenFinished() async throws {

@@ -530,6 +530,7 @@ extension AppModel {
         }
         pollTask?.cancel()
         let s = activeSession
+        let id = syncingConnectionID, source = syncLogSource(for: syncingConnectionID)
         activeSession = nil
         activeChallenge = nil
         clearSyncTargets()
@@ -539,7 +540,7 @@ extension AppModel {
             // end the bank dialog first: the next login may be the same bank.
             // syncingConnectionID stays set until then, so neither a scheduled
             // sync nor a new "Alle abrufen" can start in between.
-            await s?.cancel()
+            await self.endGivenUpSync(s, connectionID: id, source: source, message: Self.skippedByUser)
             // "Alle abbrechen", a lock or a new sync meanwhile own the state now:
             // never end a session this skip did not start.
             guard self.syncGeneration == generation else { return }
@@ -924,11 +925,7 @@ extension AppModel {
         case .finished(let s):
             // a scheduled sync of another login leaves a pending "<Konto> abrufen" alone
             if account(syncAccountID, of: connection) != nil { syncAccountID = nil }
-            // what the bank would not give is no success (#1627)
-            logSync(connectionID: connection.id, source: syncLogSource(for: connection.id),
-                    outcome: s.warnings.isEmpty ? .ok : .partial,
-                    message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
-                    imported: Int(s.transactionsImported))
+            logFinishedSync(s, connectionID: connection.id, source: syncLogSource(for: connection.id))
             activeChallenge = nil
             syncingConnectionID = nil
             activeSession = nil
@@ -1172,10 +1169,8 @@ extension AppModel {
             return
         }
         let s = activeSession
-        if s != nil, let id = syncingConnectionID {
-            logSync(connectionID: id, source: syncLogSource(for: id), outcome: .cancelled,
-                    message: String(localized: "Vom Benutzer abgebrochen"))
-        }
+        let id = syncingConnectionID, source = syncLogSource(for: syncingConnectionID)
+        let message = String(localized: "Vom Benutzer abgebrochen")
         quietSyncConnectionID = nil
         activeSession = nil
         activeChallenge = nil
@@ -1192,7 +1187,7 @@ extension AppModel {
         let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
-            Task { await s?.cancel() }
+            Task { await self.endGivenUpSync(s, connectionID: id, source: source, message: message) }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
             if inRun { syncNextInQueue() }
             return
@@ -1200,11 +1195,37 @@ extension AppModel {
         // As in skipCurrentSync: the bank dialog ends first, so an "Erneut versuchen" in the
         // window (queued meanwhile) never meets it still open at the same bank.
         Task {
-            await s?.cancel()
+            await self.endGivenUpSync(s, connectionID: id, source: source, message: message)
             guard self.syncGeneration == generation else { return }
             self.syncingConnectionID = nil
             self.syncNextInQueue()
         }
+    }
+
+    /// Ends the bank dialog of a sync the user gave up and logs how it ended: a fetch that was just
+    /// being stored runs to its end (ADR 0002), so it is a finished one and its data shows (#4114).
+    private func endGivenUpSync(_ session: (any SyncSessionDriving)?, connectionID: Int64?, source: SyncLogSource,
+                                message: String) async {
+        guard let session else { return }
+        let vault = self.vault
+        await session.cancel()
+        // locked or swapped meanwhile: the log of this vault is out of reach
+        guard let vault, self.vault === vault, let connectionID else { return }
+        guard let summary = session.stored() else {
+            logSync(connectionID: connectionID, source: source, outcome: .cancelled, message: message)
+            return
+        }
+        logFinishedSync(summary, connectionID: connectionID, source: source)
+        documentsVersion += 1
+        reloadAllInBackground()
+    }
+
+    /// What the bank would not give is no success (#1627).
+    private func logFinishedSync(_ s: SyncSummary, connectionID: Int64, source: SyncLogSource) {
+        let connector = connections.first { $0.id == connectionID }?.connector
+        logSync(connectionID: connectionID, source: source, outcome: s.warnings.isEmpty ? .ok : .partial,
+                message: connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
+                imported: Int(s.transactionsImported))
     }
 
     func finishSync(error: Error) {
