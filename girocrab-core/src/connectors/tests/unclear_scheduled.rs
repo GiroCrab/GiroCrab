@@ -41,9 +41,11 @@ impl BankConnector for Unclear {
     }
 }
 
-/// The day `n` days from today.
+/// The day `n` days from the start of the tests: the same day in one test, also around midnight.
 fn day(n: i64) -> String {
-    (crate::dates::today() + crate::dates::days(n)).to_string()
+    static TODAY: std::sync::LazyLock<jiff::civil::Date> =
+        std::sync::LazyLock::new(crate::dates::today);
+    (*TODAY + crate::dates::days(n)).to_string()
 }
 
 struct Case {
@@ -339,5 +341,25 @@ async fn an_order_gone_from_the_bank_s_list_does_not_clear_it_up() {
     c.send(single(Some(day(30)))).await;
     c.fetch(vec![], vec![]);
     assert_eq!(c.v.count_planned_payments().unwrap(), 0);
+    assert_eq!(c.unclear().len(), 1);
+}
+
+/// An equal open order does not stand in for a settled one the bank lists again.
+#[tokio::test]
+async fn an_equal_order_does_not_clear_up_another_one() {
+    let other = || RemoteScheduledTransfer {
+        order_id: "4712".into(),
+        ..listed("OTHER", day(30))
+    };
+    let c = Case::new();
+    c.fetch(vec![], vec![listed("GC1", day(30)), other()]);
+    c.fetch(vec![], vec![other()]); // 4711 left the list: settled
+    c.send(single(Some(day(30)))).await;
+    c.fetch(vec![], vec![listed("GC1", day(30)), other()]);
+    assert_eq!(
+        c.v.count_planned_payments().unwrap(),
+        1,
+        "only the other one"
+    );
     assert_eq!(c.unclear().len(), 1);
 }

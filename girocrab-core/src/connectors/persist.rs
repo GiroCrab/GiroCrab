@@ -2653,7 +2653,8 @@ fn store_fetch_inner(
             crate::security_transactions::link_cash_bookings(&tx)?;
         }
         // An unclear order the bank now lists itself, by its reference, is certain: planned. Only
-        // if "Geplant" shows it (open, not past): otherwise the user would see neither.
+        // if "Geplant" shows this very order (open, not past), not just an equal one: otherwise the
+        // user would see neither.
         let unclear_like = format!("%{}%", super::transfer_session::UNCLEAR_STATUS);
         let current_day = today();
         for o in &data.scheduled_transfers {
@@ -2670,7 +2671,8 @@ fn store_fetch_inner(
                     AND EXISTS (
                         SELECT 1 FROM planned_transfers p WHERE p.account_id = ?2
                           AND p.settled_ms IS NULL AND p.execution_date = ?5
-                          AND p.recipient_iban = ?6 AND p.amount_cents = ?7)",
+                          AND p.recipient_iban = ?6 AND p.amount_cents = ?7
+                          AND p.bank_order_id = ?8 AND (?8 <> '' OR p.end_to_end_id = ?3))",
                 params![
                     crate::dates::now_ms(),
                     id,
@@ -2678,7 +2680,8 @@ fn store_fetch_inner(
                     unclear_like,
                     o.execution_date,
                     o.recipient_iban,
-                    o.amount_cents
+                    o.amount_cents,
+                    o.order_id
                 ],
             )?;
         }
