@@ -9,7 +9,8 @@
 # <gerät>.log und build.log (package: package.xcresult, package.log, package-build.log). Der Build-Ordner (~1 GB) wird danach gelöscht, es sei denn KEEP_BUILD=1 ist gesetzt
 # (dann sind Folgeläufe schneller).
 # Exit-Code: 0 = Tests liefen, keiner schlug fehl; 1 = Testfehler; 2 = Setup (xcframework, Build oder Teststart);
-#   3 = kein Simulator; 4 = kein Test ausgeführt (z. B. falscher Testname). Bei „both“ gilt der kleinste Code über 0.
+#   3 = kein Simulator; 4 = kein Test ausgeführt (z. B. falscher Testname). Bei „both“ gilt der kleinste Code über 0;
+#   64 = falscher Aufruf.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -76,6 +77,8 @@ verdict() { # <Gerät> <Exit-Code von xcodebuild> -> Exit-Code nach der Liste ob
     return 1
   elif [ "$2" -ne 0 ]; then
     report "$1: Teststart gescheitert (xcodebuild: $2) – $counts"; return 2
+  elif [ -z "$total" ]; then # kein Nachweis ist nicht „kein Test“
+    report "$1: Ergebnis nicht lesbar, siehe $1.log"; return 2
   elif [ $(( ${total:-0} - ${skipped:-0} )) -le 0 ]; then
     report "$1: kein Test ausgeführt – $counts"; return 4
   fi
@@ -83,7 +86,6 @@ verdict() { # <Gerät> <Exit-Code von xcodebuild> -> Exit-Code nach der Liste ob
 }
 
 run() { # <Gerät> <UDID>
-  rm -rf "$OUT/$1.xcresult"
   report "$1: $(device "$2")"
   SECONDS=0
   xcode "$1" test-without-building -destination "id=$2" -resultBundlePath "$OUT/$1.xcresult" \
@@ -94,12 +96,14 @@ run() { # <Gerät> <UDID>
 rc=0
 worst() { if [ "$1" -ne 0 ] && { [ "$rc" -eq 0 ] || [ "$1" -lt "$rc" ]; }; then rc=$1; fi; }
 names=() ids=()
-add() { # <Gerät> <Name-Muster>
-  local id; id="$(udid "$2")"
-  if [ -n "$id" ]; then names+=("$1"); ids+=("$id"); else report "$1: kein Simulator gefunden"; worst 3; fi
+add() { # <Gerät> <Name-Muster …>, das erste mit Treffer gilt
+  local device="$1" id="" name; shift
+  rm -rf "$OUT/$device.xcresult" "$OUT/$device.log" # auch wenn schon der Build scheitert, bleibt kein altes Ergebnis liegen
+  for name in "$@"; do [ -n "$id" ] || id="$(udid "$name")"; done
+  if [ -n "$id" ]; then names+=("$device"); ids+=("$id"); else report "$device: kein Simulator gefunden"; worst 3; fi
 }
-case "$which" in iphone|both) add iphone '^iPhone [0-9]' ;; esac
-case "$which" in package) add package '^iPhone [0-9]' ;; esac
+case "$which" in iphone|both) add iphone '^iPhone [0-9]' '^iPhone ' ;; esac
+case "$which" in package) add package '^iPhone [0-9]' '^iPhone ' ;; esac
 case "$which" in ipad|both) add ipad '^iPad Pro' ;; esac
 [ ${#ids[@]} -gt 0 ] || exit "$rc"
 
