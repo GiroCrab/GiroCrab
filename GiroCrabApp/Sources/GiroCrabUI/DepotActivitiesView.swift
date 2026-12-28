@@ -21,6 +21,8 @@ struct DepotActivitiesView: View {
     let query: String
     let periodTitle: String
     let wide: Bool
+    /// The row a jump led to, tinted for a moment.
+    var revealedID: Int64?
 
     /// Years with at least one activity in the chosen period, newest first: a year outside the period
     /// would only give an empty table.
@@ -175,6 +177,7 @@ struct DepotActivitiesView: View {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                     Group { if wide { wideRow(t) } else { narrowRow(t) } }
                         .contextMenu { IsinCopyMenuItem(isin: t.isin) }
+                        .background { if t.id == revealedID { Theme.selection.transition(.opacity) } }
                         // alternating row tints of the colour style, like the booking list
                         .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                 }

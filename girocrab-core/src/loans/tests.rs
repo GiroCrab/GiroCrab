@@ -1035,3 +1035,48 @@ fn the_preview_skips_a_payment_a_bank_loan_matches_as_well() {
     assert!(preview.matches.is_empty());
     assert_eq!(preview.status.remaining_cents, 8_400_00);
 }
+
+/// #4049: a loan or refund link added to a part changes the state an open edit is based on.
+#[test]
+fn links_of_a_part_belong_to_the_state_of_its_split() {
+    let (v, _p) = temp_vault();
+    let (_, _, rewe) = seed(&v);
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rewe, vec![part(-30_00), part(-20_00)])
+        .unwrap();
+    let uuid = v.list_transaction_splits(rewe).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
+        .unwrap();
+    let state = || v.split_editor_state(rewe).unwrap().split_state;
+
+    let unlinked = state();
+    v.set_split_part_loan(rewe, uuid.clone(), Some(loan))
+        .unwrap();
+    let with_loan = state();
+    assert_ne!(with_loan, unlinked);
+
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO refund_links(refund_id, original_id, original_part, refund_cents,
+                                      original_cents, created_ms, changed_ms)
+             SELECT id, ?1, ?2, 100, -3000, 1, 1 FROM transactions WHERE id != ?1 LIMIT 1",
+            rusqlite::params![rewe, uuid],
+        )
+        .unwrap();
+    let with_refund = state();
+    assert_ne!(with_refund, with_loan);
+
+    // unlinked and linked again: the same link, but later in the order of allocation
+    v.db()
+        .unwrap()
+        .execute("UPDATE refund_links SET created_ms = 2, changed_ms = 2", [])
+        .unwrap();
+    assert_ne!(state(), with_refund);
+}
