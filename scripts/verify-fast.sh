@@ -68,6 +68,7 @@ skip() { results+=("skipped|$1|$2"); }
 run "cargo fmt --check" cargo fmt --all -- --check
 run "FinTS product ID scan" scripts/fints-registrierung.sh scan
 run "third-party notices" scripts/check-third-party-notices.sh
+run "crate versions in the notices" python3 -I scripts/update-notice-versions.py --check
 for l in scripts/lint-*.sh; do run "$(basename "$l" .sh)" "$l"; done
 if command -v lychee >/dev/null; then
   run "relative links in Markdown" scripts/check-doc-links.sh
@@ -79,11 +80,15 @@ if touched '^(scripts|tools)/.*\.py$'; then
 fi
 if touched '^scripts/test-.*\.cjs$|portal|AxaShareplanUI\.swift$|UnionInvestmentUI\.swift$|BerghausCieUI\.swift$'; then
   if command -v node >/dev/null; then
-    run "portal script tests" node --test scripts/test-fnz-portal.cjs scripts/test-quirion-portal.cjs scripts/test-sharinbox-portal.cjs scripts/test-axashareplan-portal.cjs scripts/test-unioninvestment-portal.cjs scripts/test-berghauscie-portal.cjs scripts/test-schwaebisch-hall-portal.cjs scripts/test-advanzia-portal.cjs
+    run "portal script tests" bash -O failglob -c 'node --test scripts/test-*.cjs'
   else skip "portal script tests" "node missing"; fi
 fi
 if [ "$linux" = true ]; then
   run "GiroCrabLinux cargo fmt --check" bash -c 'cd GiroCrabLinux && cargo fmt -- --check'
+  if command -v node >/dev/null; then
+    run "QML function tests" bash -O failglob -c 'node --test GiroCrabLinux/scripts/test-*.mjs'
+    run "Linux portal script tests" bash -O failglob -c 'node --test scripts/test-*-linux.cjs'
+  else skip "QML function tests" "node missing"; fi
 fi
 if [ "$mode" != lint ]; then
   if [ "$rust" = true ]; then

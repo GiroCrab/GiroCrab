@@ -41,13 +41,27 @@ MIN_SKIP_REASON = 8
 # A PR that changes the verifier itself cannot prove anything with it (the card says so).
 VERIFIER_PATHS = ("tools/fix_proof.py", ".github/workflows/fix-proof.yml")
 RUST_TEST_DIR_RE = re.compile(r"(^|/)(tests|test_support|fixtures)(/|$)|(^|/)(tests|test_support)\.rs$|_tests?\.rs$")
+# Bank data fixtures (ADR 0009): one runner test replays every case, so a changed case is a change
+# of that test. Its message names the cases that differ (girocrab-core/tests/bankdata/README.md).
+# Folder names: German letters, digits, "_", "-", "." and spaces. The runner prints exactly these unescaped, so
+# its message can be matched by name; `plan` stops at a case with any other character.
+_CASE_DIR = r"(?!\.\.?/)[A-Za-z0-9ÄÖÜäöüß_. -]+"
+BANKDATA_CASE_RE = re.compile(rf"^girocrab-core/tests/bankdata/({_CASE_DIR}(?:/{_CASE_DIR})*)/(?:case|expected)\.json$")
+BANKDATA_RUNNER = {"lang": "rust", "package": "girocrab-core", "crate_dir": "girocrab-core", "target": "lib",
+                   "path": "connectors::tests::bankdata::bank_data_fixtures_match_their_golden_files",
+                   "file": "girocrab-core/src/connectors/tests/bankdata.rs"}
+BANKDATA_DIFF_RE = re.compile(r" panicked at [^\n]*\nbank data fixtures differ from expected\.json: \[(.*?)\];")
+# What the runner prints for a case that differs: the booked data, not needed for the proof.
+# A timeout can cut it off before the closing brace; the line run_logged adds ends it then.
+BANKDATA_ACTUAL_RE = re.compile(r"^(--- [^\n]+/expected\.json\n\+\+\+ actual\n)\{\n.*?(?:^\}$|(?=\n\[fix-proof\] exit=))", re.M | re.S)
 STRONG = ("proven",)
 WEAK = ("proven_build",)
-STATUSES = ("proven", "proven_build", "not_red", "head_failed", "not_run")
+STATUSES = ("proven", "proven_build", "not_red", "base_error", "head_failed", "not_run")
 LABELS = {
     "proven": "🟥→🟩 rot → grün",
     "proven_build": "🟧→🟩 rot (ohne Fix nicht baubar) → grün",
     "not_red": "🟩→🟩 grün → grün (beweist den Fix nicht)",
+    "base_error": "⚪️ ohne den Fix rot, aber nicht am Ergebnis einer geänderten Fixture (kein Beweis)",
     "head_failed": "❌ auf dem PR-Head rot",
     "not_run": "⚪️ nicht gelaufen",
 }
@@ -55,13 +69,14 @@ VERDICTS = {
     "proven": "✅ Fix bewiesen",
     "proven_weak": "❌ Fix nur schwach belegt: ohne den Fix lassen sich die Tests nicht bauen",
     "not_red": "❌ Fix nicht bewiesen: kein neuer Test schlägt ohne den Fix fehl",
+    "base_error": "❌ Fix nicht bewiesen: der Bankdaten-Test scheitert ohne den Fix aus einem anderen Grund",
     "missing": "❌ Fix ohne neuen oder geänderten Test",
     "not_run": "⚪️ Tests nicht gelaufen",
     "skipped": "⏭️ Ausnahme begründet (Fix-Proof: skip)",
     "not_covered": "➖ Fix ohne Rust-Produktionscode des Root-Workspaces: Fix-Proof prüft hier nichts",
     "not_applicable": "➖ kein Fix: nichts zu beweisen",
 }
-FAILING_VERDICTS = ("proven_weak", "not_red", "missing", "not_run")
+FAILING_VERDICTS = ("proven_weak", "not_red", "base_error", "missing", "not_run")
 
 
 # --------------------------------------------------------------------------- shell + git
@@ -619,12 +634,57 @@ def find_exemption(body, messages):
     return None
 
 
+def bankdata_cases(rows):
+    """Bank data cases with a new, changed or renamed file. A deleted case leaves nothing to replay."""
+    hits = (BANKDATA_CASE_RE.match(path) for status, path, _ in rows if status != "D")
+    return sorted({m.group(1) for m in hits if m})
+
+
+def check_bankdata_names(rows):
+    """A case the runner replays but `BANKDATA_CASE_RE` skips would lose its proof without a word."""
+    bad = sorted({path for status, path, _ in rows if status != "D" and path.startswith("girocrab-core/tests/bankdata/")
+                  and path.endswith(("/case.json", "/expected.json")) and not BANKDATA_CASE_RE.match(path)})
+    if bad:
+        raise RuntimeError("bank data folders may only use German letters, digits, '_', '-', '.' and spaces; "
+                           f"please rename: {', '.join(map(ascii, bad))}")
+
+
+def bankdata_rewritten(rows, btree, htree):
+    """Cases whose existing expected.json has new content. That can correct a wrong golden file or hide a
+    side effect on another bank; only a person can tell, so the summary names them."""
+    # Git may report a renamed case with a new result as a rename of case.json only.
+    moved = {path: old for status, path, old in rows if status == "R" and path.endswith("/case.json")}
+    # It pairs a case.json with one new path only. Every other new case with the input of a case that
+    # is gone counts as renamed, too.
+    gone = {}
+    for status, _, old in rows:
+        if status in "DR" and BANKDATA_CASE_RE.match(old) and old.endswith("/case.json"):
+            gone.setdefault(btree.read(old), []).append(btree.read(old.removesuffix("case.json") + "expected.json"))
+    # A case that is gone may also have moved with an edited input, even if git pairs it with a copy of the
+    # old one. Nothing here can tell that from a new case, so one with a result unlike theirs is named as well.
+    lost = [expected for results in gone.values() for expected in results]
+    cases = []
+    for status, path, old in rows:
+        m = BANKDATA_CASE_RE.match(path)
+        if status == "D" or not m or not path.endswith("/expected.json"):
+            continue
+        new_input = path.removesuffix("expected.json") + "case.json"
+        old_input = moved.get(new_input)
+        before = [btree.read(old_input.removesuffix("case.json") + "expected.json" if old_input else old)]
+        if status != "M" and not old_input:
+            before = gone.get(htree.read(new_input)) or ([b for b in before if b is not None] or lost)
+        if any(b is not None for b in before) and htree.read(path) not in before:
+            cases.append(m.group(1))
+    return sorted(cases)
+
+
 def build_plan(root, base, head=None, title="", body=""):
     root = Path(root).resolve()
     base_sha = rev_parse(root, base)
     head_sha = rev_parse(root, head) if head else None
     btree, htree = Tree(root, base_sha), Tree(root, head_sha)
     rows = changed_files(root, base_sha, head_sha)
+    check_bankdata_names(rows)
     messages = commit_messages(root, base_sha, head_sha)
     tests, production = [], []
     for status, path, old in rows:
@@ -649,6 +709,14 @@ def build_plan(root, base, head=None, title="", body=""):
                 full = "::".join(x for x in (prefix, name) if x)
                 tests.append({"lang": "rust", "package": pkg, "crate_dir": crate_dir, "target": target,
                               "path": full, "file": path, "change": "modified" if name in before else "added"})
+    cases = bankdata_cases(rows)
+    if cases:
+        same = ("package", "target", "path", "file")  # another crate may have a test of the same path
+        runner = next((t for t in tests if all(t[k] == BANKDATA_RUNNER[k] for k in same)), None)
+        if runner is None:
+            runner = {**BANKDATA_RUNNER, "change": "fixture"}
+            tests.append(runner)
+        runner["cases"] = cases
     paths = [p for _, p, _ in rows] + [o for s, _, o in rows if s == "R"]
     return {
         "schema": SCHEMA,
@@ -660,6 +728,7 @@ def build_plan(root, base, head=None, title="", body=""):
         "verifier_changed": any(p in VERIFIER_PATHS for p in paths),
         "changed": [[s, p, o] for s, p, o in rows],
         "production": production,
+        "rewritten_cases": bankdata_rewritten(rows, btree, htree),
         "tests": tests,
     }
 
@@ -768,7 +837,10 @@ def run_logged(cmd, cwd, env, log_path, timeout):
             p.wait()
             rc = None
         log.write(f"\n[fix-proof] exit={rc} after {time.time() - start:.0f}s\n")
-    return rc, Path(log_path).read_text(encoding="utf-8", errors="replace")
+    # CI keeps the logs for 30 days: the case names stay, the data of the fixtures does not.
+    text = BANKDATA_ACTUAL_RE.sub(r"\1[fix-proof] values left out", Path(log_path).read_text(encoding="utf-8", errors="replace"))
+    Path(log_path).write_text(text, encoding="utf-8")
+    return rc, text
 
 
 CARGO_RUNNING_RE = re.compile(r"^\s*Running \S")
@@ -856,6 +928,15 @@ def classify(base_status, head_status, base_build_failed, base_timed_out, revert
     return "not_run"  # no base result and no compile error: nothing was proven
 
 
+def bankdata_differs(output, cases):
+    """True if the runner compared the vault with expected.json and one of `cases` differs. Any other
+    failure (unknown connector, unreadable JSON, a panic on the way) says nothing about the bug."""
+    # Only the runner's own panic message: other tests and programs write to the same log.
+    block = output.partition(f"---- {BANKDATA_RUNNER['path']} stdout ----\n")[2]
+    m = BANKDATA_DIFF_RE.search(re.split(r"^(?:---- \S+ stdout ----|failures:)$", block, maxsplit=1, flags=re.M)[0])
+    return bool(m) and not set(cases).isdisjoint(re.findall(r'"([^"]*)"', m.group(1)))
+
+
 def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
     root = Path(root).resolve()
     tests = [t for t in plan["tests"] if t["lang"] == "rust"]
@@ -867,12 +948,13 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
         return out
     env = dict(os.environ, GIROCRAB_SKIP_SWIFT="1", CARGO_TERM_COLOR="never", RUST_BACKTRACE="0",
                CARGO_TARGET_DIR=os.environ.get("CARGO_TARGET_DIR", str(root / "target")))
+    env.pop("BANKDATA_UPDATE", None)  # would rewrite the golden files and pass on both sides
     # One cargo invocation per test target: a base compile error in the unit tests must not
     # hide an integration test that does compile (and can be red on its own).
     by_target = {}
     for t in tests:
         by_target.setdefault((t["package"], t["crate_dir"], t["target"]), []).append(t)
-    head_res, base_res = {}, {}
+    head_res, base_res, base_text = {}, {}, {}
     if plan["head"] and rev_parse(root, "HEAD") != plan["head"]:
         raise RuntimeError(f"the planned head {plan['head'][:10]} is not checked out")
     with BaseWorktree(root, plan["base"], keep) as wt:
@@ -911,6 +993,8 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
                     log(f"fix-proof: base does not compile with the PR's tests in {', '.join(culprits)};"
                         " those stay at base, retrying")
                 store[(pkg, target)] = (results, build_failed, rc is None, failure_reasons(text))
+                if side == "base":
+                    base_text[(pkg, target)] = text
         out["reverted"] = sorted(reverted)
     for t in tests:
         hr = head_res.get((t["package"], t["target"]), ({},))[0]
@@ -919,8 +1003,10 @@ def run_rust(plan, root, out_dir, timeout=1800, keep=False, log=print):
         restored = t["file"] in out["reverted"]
         base = None if restored else br.get(t["path"])
         status = classify(base, hr.get(t["path"]), bfail, btime, restored)
+        if status == "proven" and "cases" in t and not bankdata_differs(base_text[(t["package"], t["target"])], t["cases"]):
+            status = "base_error"
         out["tests"].append({**t, "status": status, "base": base, "head": hr.get(t["path"]),
-                             "reason": why.get(t["path"], "") if status == "proven" else "",
+                             "reason": why.get(t["path"], "") if status in ("proven", "base_error") else "",
                              "overlay_reverted": restored})
     out["status"] = "ran"
     return out
@@ -950,6 +1036,8 @@ def combine(plan, results):
         verdict = "proven_weak"
     elif counts["not_red"]:
         verdict = "not_red"
+    elif counts["base_error"]:
+        verdict = "base_error"
     else:
         verdict = "not_run"
     if plan["exempt"] and verdict in FAILING_VERDICTS:
@@ -963,6 +1051,7 @@ def combine(plan, results):
         "base": plan["base"],
         "head": plan["head"],
         "production_files": len(plan["production"]),
+        "rewritten_cases": plan.get("rewritten_cases", []),
         "counts": counts,
         "tests": tests[:50],
         "tests_total": len(tests),
@@ -981,6 +1070,11 @@ def render_summary(s):
     if s["verifier_changed"]:
         lines += ["⚠️ Dieser PR ändert den Prüfer selbst (`tools/fix_proof.py` oder `fix-proof.yml`): "
                   "sein Ergebnis ist kein unabhängiger Beleg.", ""]
+    if s["is_fix"] and s["rewritten_cases"]:
+        names = ", ".join(f"`{c}`" for c in s["rewritten_cases"])
+        lines += [f"⚠️ Bestehendes Ergebnis geändert: {names}. Bitte fachlich prüfen, ob die neue `expected.json` "
+                  "stimmt oder der Fix hier ungewollt wirkt. Benennt der PR einen Fall um oder löscht er einen, "
+                  "kann auch ein neuer Fall hier stehen.", ""]
     if s["verdict"] == "not_covered":
         lines += ["Fix-Proof prüft bisher nur Rust-Code des Root-Workspaces (`girocrab-core`, `girocrab-mcp`, …). "
                   "Für Fixes an der App für macOS und iOS oder an den Ports für Linux, Windows und Android "

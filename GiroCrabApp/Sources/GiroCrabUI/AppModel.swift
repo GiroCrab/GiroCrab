@@ -558,10 +558,8 @@ public final class AppModel {
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String { filterSymbol(direction: directionFilter) }
-
-    func filterSymbol(direction: BookingDirection) -> String {
-        statusFilter == .all && direction == .all && !excludesSubcategories
+    var filterSymbol: String {
+        statusFilter == .all && directionFilter == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.
@@ -756,15 +754,13 @@ public final class AppModel {
     /// The individual filters of the pinned categories, saved (#1469).
     @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
-    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
-        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
+        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
             SidebarPart.saveHidden(hiddenSidebarParts)
-            // without its field a search would keep accounts out of the list unseen
-            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
         }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
@@ -788,6 +784,8 @@ public final class AppModel {
         didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: AccountSidebarMode.defaultsKey) }
     }
     #if os(macOS)
+    /// „Einfach“ or „Erweitert“; changed by `switchView(to:)`.
+    var viewMode: ViewMode = .advanced
     /// The tab „Ansicht anpassen“ shows.
     var viewTab: ViewTab = .sidebar
     /// Counted up by „Abschnitte ordnen …“ there: the inspector starts its edit mode.
@@ -855,6 +853,10 @@ public final class AppModel {
     var mandateError: String?
     var mandateNote: String?
     var mandatesVersion = 0 { didSet { refreshSidebarCounts() } }
+    /// Number of the last mandate load started and of the one shown: loads run side by side (page, sync),
+    /// and an older one that ends later must not bring back its list.
+    @ObservationIgnored var mandatesLoad = 0
+    @ObservationIgnored var mandatesShown = 0
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
@@ -1369,9 +1371,15 @@ public final class AppModel {
     public init(options: LaunchOptions = .current) {
         self.options = options
         StartupClock.mark("AppModel.init begin")
+        #if os(macOS)
+        startSimpleIfNew() // before anything is written
+        #endif
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
@@ -1866,7 +1874,7 @@ public final class AppModel {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
         } catch {
             // refused before anything is touched: the own vault stays as it was
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
             return
         }
         if prepared == nil {
@@ -1910,7 +1918,7 @@ public final class AppModel {
             selectedBookingID = (bookings.first(where: { $0.flow == .consumption && $0.documentCount > 0 }) ?? bookings.first(where: { $0.flow == .consumption }))?.id
             #endif
         } catch {
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
         }
     }
 
@@ -2098,7 +2106,7 @@ public final class AppModel {
             action()
         } else {
             pendingOwnVaultAction = action
-            vaultState = .locked
+            leaveMainView(to: .locked)
             if let request = requestOwnVaultUnlock { request() } else { unlock() }
         }
     }
@@ -2134,7 +2142,7 @@ public final class AppModel {
                     self.keyAdoption = .idle
                     self.adoptSyncKey(text)
                 }
-                vaultState = .locked
+                leaveMainView(to: .locked)
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
             } else if isMissingKeyRecoveryAllowed {
                 adoptSyncKeyWhileLocked(pasted)
@@ -2505,7 +2513,7 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
         } else {
-            vaultState = .locked
+            leaveMainView(to: .locked)
             unlock()
         }
     }
@@ -2534,7 +2542,7 @@ public final class AppModel {
         guard demoActive, ownVault == nil, !Self.vaultMayHoldRealData else { return }
         lockPreview = true
         demoDismissedLock = true
-        vaultState = .locked
+        leaveMainView(to: .locked)
     }
 
     /// Leaves the lock-screen preview back to the demo (never offered with real data).
@@ -2553,6 +2561,16 @@ public final class AppModel {
         releaseVaultState()
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
+    }
+
+    /// Shows the lock screen in place of the main view without releasing a vault (leaving the demo,
+    /// or a demo that does not open).
+    /// `lock()` and the reset end the text editing in `releaseVaultState()`.
+    private func leaveMainView(to state: VaultState) {
+        #if os(macOS)
+        ToolbarSearch.endEditing()
+        #endif
+        vaultState = state
     }
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).

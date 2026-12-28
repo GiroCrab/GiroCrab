@@ -8,6 +8,10 @@ bank exports (MT940/CAMT/CSV) or real people's names. Use invented data (e.g. th
 
 > **Feature freeze (v0.9):** GiroCrab is currently in a feature freeze. Please focus pull requests on **bugfixes, stabilization, and tests** rather than new features. Feature ideas can still be discussed in issues for a later release.
 
+## Bank Community / Bankpatenschaften
+
+Help with [bank connector maintenance and testing](docs/bank-community.md). Participation is voluntary; testers do not need programming experience. See [coverage and route IDs](docs/bank-coverage.md). No credentials or real banking data in public issues.
+
 ## Setup
 
 ```bash
@@ -179,6 +183,13 @@ To avoid two people building the same thing (it has happened, e.g. account group
   must fail without the fix and pass with it (Swift and port fixes are not checked yet). Check before pushing:
   `python3 -I tools/fix_proof.py check --base upstream/main`. If a fix cannot be tested automatically, write
   `Fix-Proof: skip – <reason>` in the PR body.
+* **Restart failed checks with a comment, not with an empty commit** (a new commit runs the whole CI again). As the author
+  of the PR, comment `/rerun` to restart everything that failed or was cancelled, or `/rerun swift` for a single job (its
+  name as shown in the checks, or a unique part of it). If no failed job has that name, it can also be a workflow: `/rerun ci`
+  restarts all failed jobs of CI. Checks that depend on a restarted one run again too, other passed checks do not. This works
+  once the workflow has finished. If CI jobs found no runner and nothing else failed, they are restarted automatically
+  (twice); if something else failed as well, use `/rerun`. A restart tests the same state as before: if the fix is on `main`
+  by now, merge `main` into your branch instead.
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 
@@ -230,6 +241,7 @@ fehlende Angabe mit ⚠️.
 - [ ] **Linux / serde:** every `uniffi::Record` / `uniffi::Enum` carries the `serde` `cfg_attr`. `scripts/lint-serde-feature.sh` passes and `cargo check -q -p girocrab-core --features serde` builds.
 - [ ] **iOS:** with `#if os(macOS)` or other platform-specific APIs, the iOS target still builds (`xcodebuild -quiet`, iOS scheme).
 - [ ] **Schema:** a new table or column is a new entry at the end of `STEPS` in `girocrab-core/src/schema.rs`, plus the fixture (`cargo run -q -p girocrab-core --example make_fixture_vault`). Describe the step in the module comment of `schema.rs` and in the table of `docs/ARCHITECTURE.md` (checked by `scripts/lint-schema-docs.sh`). Check what `vault/merge.rs` (iCloud merge) does with it. Never edit an existing step.
+- [ ] **Bank data:** a `fix:` that changes what `store_fetch` or the logic behind it stores (accounts, balances, duplicates, holds, categories, transfers) brings a new or changed bank data fixture where possible, otherwise a unit test; a new connector brings its first booking pattern. Invented or anonymised data only, see [`girocrab-core/tests/bankdata/README.md`](girocrab-core/tests/bankdata/README.md). Explain every changed `expected.json` in the PR. / Ein Fix an gespeicherten Bankdaten bringt nach Möglichkeit eine Fixture mit; jede geänderte `expected.json` wird im PR begründet.
 - [ ] **Strings:** `scripts/xcstrings.py check` passes.
 - [ ] **Swift tests and `UserDefaults`:** tests that use `UserDefaults.standard` carry `// test: serial-defaults` (run serially after the parallel phase, `scripts/swift-test-split.sh`). Other classes run in parallel; one that needs a machine that is not busy says so: `// test: serial-defaults (timing: <why>)`; own suites always with `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
 - [ ] **Before pushing:** `cargo fmt --all`, `cargo clippy -q --workspace --all-targets -- -D warnings`, `scripts/lint-appmodel-internals.sh`.

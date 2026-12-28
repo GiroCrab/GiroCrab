@@ -386,8 +386,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com, mein.gebuhrenfrei.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com, mein.gebuhrenfrei.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."
@@ -2817,6 +2817,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Ungültiger Zeitraum." => "Invalid period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
+        "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert." => {
+            "The split has changed in the meantime. Nothing was saved."
+        }
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
             "A split booking needs at least two non-zero parts."
         }
@@ -3263,6 +3266,18 @@ fn english(de: &str) -> Option<&'static str> {
             "bunq accepted the cancellation, but the status is not confirmed yet."
         }
         "Die Überweisung wurde bereits ausgeführt." => "The transfer has already been executed.",
+        "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen." => {
+            "The bank may have accepted the collection anyway. Please check there before you submit it again."
+        }
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
+            "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
+        }
+        "Die Bank hat den Einzug bereits angenommen." => {
+            "The bank has already accepted the collection."
+        }
+        "Der Einzug kann bei der Bank schon freigegeben sein." => {
+            "The collection may already have been approved at the bank."
+        }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
         }

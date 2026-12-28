@@ -131,6 +131,8 @@ struct MainToolbarCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .toolbar) {
             let store = ToolbarLayoutStore.shared
+            ViewModeMenuItems(model: model)
+                .disabled(!model.isUnlocked)
             CustomizeViewButton(model: model)
             Divider()
             // Stored independently of the order of the toolbar entries.

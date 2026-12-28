@@ -28,8 +28,8 @@ final class ToolbarLayoutTests: XCTestCase {
         window.setContentSize(NSSize(width: 720, height: 600))
         XCTAssertEqual(accessory.view.frame.width, originalWidth - 180, accuracy: 1)
 
-        host.update(content: AnyView(EmptyView()), showsToolbar: false, height: 38, geometry: MacToolbarGeometry())
-        XCTAssertEqual(accessory.view.frame.width, 40)
+        host.update(content: AnyView(EmptyView()), showsToolbar: false, controlsWidth: 320, height: 38, geometry: MacToolbarGeometry())
+        XCTAssertEqual(accessory.view.frame.width, 320, "room for the switch of the view")
         host.removeFromSuperview()
         XCTAssertTrue(window.titlebarAccessoryViewControllers.isEmpty)
     }
@@ -127,7 +127,7 @@ final class ToolbarLayoutTests: XCTestCase {
         store.layout.entries.swapAt(0, 1)
         XCTAssertNotEqual(ToolbarLayoutStore(defaults: defaults).layout.entries, ToolbarLayout.standard.entries)
 
-        ViewOption.restore(.toolbar, in: defaults)
+        ViewOption.restore(.toolbar, to: .advanced, in: defaults)
         store.reload()
         let reopened = ToolbarLayoutStore(defaults: defaults).layout
         XCTAssertEqual(reopened.entries, ToolbarLayout.standard.entries)

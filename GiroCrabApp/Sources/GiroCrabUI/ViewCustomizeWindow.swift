@@ -1,7 +1,7 @@
 #if os(macOS)
 import SwiftUI
 
-/// „Ansicht anpassen“: the one place for what the main window shows, with a tab per area and a reset.
+/// „Ansicht anpassen“: the one place for what the active view shows, with a tab per area and a reset.
 /// It floats over the main window, so every change shows at once. Rules: docs/ANSICHTEN_UI.md.
 struct ViewCustomizeWindow: View {
     static let id = "view-customize"
@@ -13,8 +13,19 @@ struct ViewCustomizeWindow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Picker("Ansicht", selection: Binding(get: { model.viewMode }, set: { model.chooseView($0) })) {
+                    ForEach(ViewMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Text("Gilt nur für die Ansicht „\(model.viewMode.title)“.")
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.secondary)
+            }
+            .padding(16)
             tabs
-                .padding(.top, 12)
             Divider()
             if let note = model.note(for: model.viewTab) {
                 Label(note, systemImage: "info.circle")
@@ -142,7 +153,7 @@ private struct SidebarCustomizeTab: View {
             }
             if model.hasArchivedAccounts {
                 // not part of the reset: it changes what „Alle Konten“ lists
-                Section("Konten") {
+                Section("Gilt für beide Ansichten") {
                     Toggle("Archivierte Konten anzeigen",
                            isOn: Binding(get: { model.showArchivedAccounts }, set: { model.showArchivedAccounts = $0 }))
                 }
@@ -192,14 +203,9 @@ private struct InspectorCustomizeTab: View {
     var body: some View {
         List {
             ViewOptionToggle("Infospalte anzeigen", ViewLayout.inspectorKey)
-            Picker(selection: $detail) {
-                ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
-            } label: {
-                Text("Detailgrad").fixedSize()
-            }
-            .fixedSize()
-            .disabled(!showInspector)
-            .help("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")
+            Toggle("Ausführliche Infospalte", isOn: InspectorDetail.isAdvanced($detail))
+                .disabled(!showInspector)
+                .help("Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe.")
             Button("Abschnitte ordnen …") { model.inspectorLayoutRequest += 1 }
                 .disabled(!showInspector || detail != .advanced || !model.canArrangeInspector)
             Text(model.shows(.bookings) && model.isMultiSelection
@@ -212,18 +218,18 @@ private struct InspectorCustomizeTab: View {
     }
 }
 
-/// Asks what to reset: the open tab or everything.
+/// Asks what to reset: the open tab or the whole view. The other view stays either way.
 private struct ViewResetConfirmation: ViewModifier {
     @Binding var isPresented: Bool
     let model: AppModel
 
     func body(content: Content) -> some View {
-        content.confirmationDialog("Ansicht auf Standard zurücksetzen?", isPresented: $isPresented, titleVisibility: .visible) {
+        content.confirmationDialog("Ansicht „\(model.viewMode.title)“ auf Standard zurücksetzen?", isPresented: $isPresented, titleVisibility: .visible) {
             Button("Nur „\(model.viewTab.title)“ zurücksetzen") { model.restoreViewStandard(model.viewTab) }
             Button("Alle Reiter zurücksetzen", role: .destructive) { model.restoreViewStandard() }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind.")
+            Text("Die andere Ansicht, Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind.")
         }
     }
 }

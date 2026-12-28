@@ -343,6 +343,29 @@ struct LockView: View {
     /// The unlock has been waiting for a while: most likely a Touch ID or
     /// Keychain prompt the user hasn't noticed (behind the window, other screen).
     @State private var waitingLong = false
+    /// The automatic unlock waits until Touch ID / Face ID is usable again (#3729).
+    @State private var biometryLockedOut = false
+
+    private var lockoutHint: LocalizedStringKey {
+        let name = VaultKeyManager.shared.biometryName
+        #if os(iOS)
+        return "\(name) ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihren Gerätecode ein, dann ist die Funktion wieder verfügbar."
+        #else
+        return "\(name) ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihr Mac-Passwort ein, dann ist die Funktion wieder verfügbar."
+        #endif
+    }
+
+    /// Below the unlock button, which keeps working (it asks for the password meanwhile).
+    @ViewBuilder private var lockoutNote: some View {
+        if biometryLockedOut && model.vaultState == .locked {
+            Text(lockoutHint)
+                .appFont(.callout)
+                .foregroundStyle(brand ? Color.white.opacity(0.7) : Theme.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private var waitingHint: LocalizedStringKey {
         #if os(iOS)
@@ -426,6 +449,7 @@ struct LockView: View {
                         .frame(maxWidth: 460)
                 }
                 brandUnlockControl
+                lockoutNote
                 if model.lockPreview && !AppModel.vaultMayHoldRealData && model.vaultState != .unlocking {
                     Button("Zurück zur Demo") { model.endLockPreview() }
                         .buttonStyle(.borderless)
@@ -450,7 +474,12 @@ struct LockView: View {
             KeyPasteSheet().environment(model)
         }
         .task {
-            if model.vaultState == .locked && error == nil && !model.demoDismissedLock { model.unlock() }
+            guard model.vaultState == .locked && error == nil && !model.demoDismissedLock else { return }
+            await AutoUnlock.system.run(
+                stillLocked: { model.vaultState == .locked && !model.demoDismissedLock },
+                onWaiting: { biometryLockedOut = $0 },
+                unlock: { model.unlock() }
+            )
         }
         .task(id: model.vaultState == .unlocking) {
             waitingLong = false
@@ -482,6 +511,7 @@ struct LockView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(model.vaultState == .unlocking)
+            lockoutNote
             if model.vaultState == .unlocking {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -602,6 +632,7 @@ struct MainSplitView: View {
             HStack(spacing: 0) {
                 bookingColumn
                     .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
+                    .environment(\.inspectorReplacesRowDetails, model.inspectorReplacesRowDetails(shown: showInspector))
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {

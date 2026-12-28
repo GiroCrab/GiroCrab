@@ -7,11 +7,14 @@ import GiroCrabCore
 struct AssetSectionCard<Content: View>: View {
     let title: LocalizedStringKey
     @AppStorage private var expanded: Bool
+    /// Offered while the card is folded: ends the filter its drawing set, so nothing works unseen.
+    private let clearFilter: (() -> Void)?
     let content: () -> Content
 
-    init(title: LocalizedStringKey, expandedKey: String, defaultExpanded: Bool = true,
+    init(title: LocalizedStringKey, expandedKey: String, defaultExpanded: Bool = true, clearFilter: (() -> Void)? = nil,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title
+        self.clearFilter = clearFilter
         self._expanded = AppStorage(wrappedValue: defaultExpanded, expandedKey)
         self.content = content
     }
@@ -37,11 +40,22 @@ struct AssetSectionCard<Content: View>: View {
             .accessibilityValue(expanded ? Text("Ausgeklappt") : Text("Eingeklappt"))
             if expanded {
                 content()
+            } else if let clearFilter {
+                ShowAllSlicesButton(action: clearFilter)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(CompositionSurface())
+    }
+}
+
+private struct ShowAllSlicesButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("Alle anzeigen", systemImage: "xmark.circle.fill") }
+            .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
     }
 }
 
@@ -106,10 +120,19 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
         Binding(get: { CompositionDisplay(rawValue: displayRaw) ?? .ring }, set: { displayRaw = $0.rawValue })
     }
 
+    /// The other view may have the card folded: a filter set before the switch can still be ended.
+    private var clearWhileFolded: (() -> Void)? {
+        #if os(macOS)
+        filter != nil ? { filter = nil } : nil
+        #else
+        nil
+        #endif
+    }
+
     var body: some View {
         let all = slices
         let total = all.reduce(Int64(0)) { $0 + $1.cents }
-        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey) {
+        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey, clearFilter: clearWhileFolded) {
             controls
             if let note {
                 Text(note).appFont(.caption).foregroundStyle(BandText.secondary)
@@ -130,10 +153,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                     .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
                 }
                 if filter != nil {
-                    Button { filter = nil } label: {
-                        Label("Alle anzeigen", systemImage: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
+                    ShowAllSlicesButton { filter = nil }
                 }
             } else {
                 Text(emptyText).appFont(.caption).foregroundStyle(BandText.secondary)

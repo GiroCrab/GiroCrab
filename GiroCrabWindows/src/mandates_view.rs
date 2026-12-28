@@ -466,6 +466,7 @@ mod tests {
             active,
             last_collected: None,
             next_sequence: "FRST".into(),
+            unclear_due: None,
         }
     }
 

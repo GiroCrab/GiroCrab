@@ -329,6 +329,28 @@
         }
       }
     },
+    "%@ ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihr Mac-Passwort ein, dann ist die Funktion wieder verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is currently locked, for example after a restart. Enter your Mac password once to make it available again."
+          }
+        }
+      }
+    },
+    "%@ ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihren Gerätecode ein, dann ist die Funktion wieder verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is currently locked, for example after a restart. Enter your device passcode once to make it available again."
+          }
+        }
+      }
+    },
     "%@ kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4416,13 +4438,13 @@
         }
       }
     },
-    "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
+    "Advanzia Bank (Kreditkarte, Gebührenfrei oder Tagesgeld)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Advanzia Bank (credit card or overnight savings)"
+            "value" : "Advanzia Bank (credit card, Gebührenfrei or overnight savings)"
           }
         }
       }
@@ -6931,17 +6953,6 @@
         }
       }
     },
-    "Ansicht auf Standard zurücksetzen?" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reset the view to its defaults?"
-          }
-        }
-      }
-    },
     "Ansicht wählen (⌘1, ⌘2, ⌘3)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6949,6 +6960,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choose View (⌘1, ⌘2, ⌘3)"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” View"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“ auf Standard zurücksetzen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset the “%@” view to its defaults?"
+          }
+        }
+      }
+    },
+    "Ansicht „%@“ ist aktiv. Klicken zeigt „%@“ (⌥⌘E)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The “%@” view is active. Click for “%@” (⌥⌘E)."
           }
         }
       }
@@ -7916,6 +7960,17 @@
         }
       }
     },
+    "Ausführliche Infospalte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detailed Inspector"
+          }
+        }
+      }
+    },
     "Ausführung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8425,17 +8480,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save selection"
-          }
-        }
-      }
-    },
-    "Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Selection, filters, archived accounts, and data stay as they are."
           }
         }
       }
@@ -13794,6 +13838,17 @@
         }
       }
     },
+    "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The collection could not be cancelled. Please do not submit it again."
+          }
+        }
+      }
+    },
     "Der Import wird abgebrochen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15208,6 +15263,16 @@
         }
       }
     },
+    "Die Kontenauswahl konnte nicht gelesen werden. Bitte erneut speichern." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account selection could not be read. Please save again."
+          }
+        }
+      }
+    },
     "Die Kopie behält Logo, Farbe und Art von „%@“ und ersetzt den eingebauten Händler, solange es sie gibt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15664,6 +15729,17 @@
         }
       }
     },
+    "Die andere Ansicht, Auswahl, Filter, archivierte Konten und Daten bleiben, wie sie sind." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other view, selection, filters, archived accounts, and data stay as they are."
+          }
+        }
+      }
+    },
     "Die bestehende Aufteilung konnte nicht geladen werden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15886,6 +15962,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The transfer could not be cancelled."
+          }
+        }
+      }
+    },
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
           }
         }
       }
@@ -18013,6 +18100,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "One-off mandate (EM)"
+          }
+        }
+      }
+    },
+    "Einmalmandat, bereits eingezogen am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One-off mandate, already collected on %@"
           }
         }
       }
@@ -21767,6 +21865,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Applies to positions classified as Real estate with instrument Direct holding."
+          }
+        }
+      }
+    },
+    "Gilt für beide Ansichten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to both views"
+          }
+        }
+      }
+    },
+    "Gilt nur für die Ansicht „%@“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies to the “%@” view only."
           }
         }
       }
@@ -28432,13 +28552,24 @@
         }
       }
     },
-    "Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+    "Kreditkarte (Gebührenfrei)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Credit cards use mein.advanzia.com, overnight savings accounts use mein.advanziakonto.com. After adding, sign-in runs in the background; only a required approval is shown."
+            "value" : "Credit card (Gebührenfrei)"
+          }
+        }
+      }
+    },
+    "Kreditkarten laufen über mein.advanzia.com oder mein.gebuhrenfrei.com, Tagesgeldkonten über mein.advanziakonto.com. Wählen Sie das Portal, bei dem Sie sich sonst anmelden. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit cards use mein.advanzia.com or mein.gebuhrenfrei.com, overnight savings accounts use mein.advanziakonto.com. Choose the portal where you usually sign in. After adding, sign-in runs in the background; only a required approval is shown."
           }
         }
       }
@@ -39320,6 +39451,17 @@
         }
       }
     },
+    "Status unklar, bitte bei der Bank prüfen (fällig am %@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status unclear, please check with the bank (due on %@)"
+          }
+        }
+      }
+    },
     "Status, Buchungsart, Betrag, Tags, Konten und Zeitraum gelten auch für die Summen in der Seitenleiste" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45689,6 +45831,17 @@
         }
       }
     },
+    "Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows every section of a transaction in the inspector; “Customize” arranges them. When off, it shows the header, actions and one line per detail."
+          }
+        }
+      }
+    },
     "Zeigt noch Stand am %@ …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46976,6 +47129,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "sorted ascending"
+          }
+        }
+      }
+    },
+    "bereits eingereicht, fällig am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "already submitted, due on %@"
           }
         }
       }
@@ -48498,13 +48662,13 @@
         }
       }
     },
-    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen." : {
+    "Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opens the “Customize View” window: what each area shows, in which order, and how dense. Changes show at once."
+            "value" : "Opens the “Customize View” window: what each area shows, in which order and how densely. Changes show at once. There are two views, each remembers its own adjustments. ⌥⌘E switches."
           }
         }
       }

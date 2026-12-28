@@ -71,7 +71,7 @@ final class BookingHeaderLayoutTests: XCTestCase {
         defaults.set(CardAvailabilityPlacement.belowBalance.rawValue, forKey: ViewLayout.headerCardAvailabilityPlacementKey)
         store.layout.setShown(false, for: .documents)
 
-        ViewOption.restore(.header, in: defaults)
+        ViewOption.restore(.header, to: .advanced, in: defaults)
         store.reload()
 
         let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))

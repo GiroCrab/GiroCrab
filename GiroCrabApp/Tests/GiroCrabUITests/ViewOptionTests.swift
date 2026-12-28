@@ -46,17 +46,16 @@ final class ViewOptionTests: XCTestCase {
             for match in try String(contentsOf: file, encoding: .utf8).matches(of: pattern) {
                 guard let key = keys[String(match.1)] else { continue }
                 read.insert(key)
-                // the reset starts over like a new installation, a screen without a stored value stays as detailed as before
-                let standard = key == InspectorDetail.defaultsKey ? InspectorDetail.advanced.rawValue
-                    : String(describing: try XCTUnwrap(ViewOption[key].standard))
+                let standard = String(describing: try XCTUnwrap(ViewOption[key].standard))
                 XCTAssertEqual(plain(String(match.2)), standard, "\(match.1) in \(file.lastPathComponent)")
             }
         }
         XCTAssertEqual(Set(keys.values).subtracting(read), [])
         // whatever is not compared here has a store of its own
         XCTAssertEqual(Set(ViewOption.all.map(\.key)).subtracting(keys.values),
-                       [SidebarPart.hiddenKey, AccountSidebarMode.defaultsKey, ToolbarLayout.defaultsKey,
-                        BookingHeaderLayoutStore.defaultsKey])
+                       Set([SidebarPart.hiddenKey, AccountSidebarMode.defaultsKey, ToolbarLayout.defaultsKey,
+                            BookingHeaderLayoutStore.defaultsKey, SidebarPart.categoriesCollapsedKey]
+                           + ViewModeTests.expandedKeys))
     }
 
     /// `InspectorDetail.advanced.rawValue`, `.standard`, `true` and `""` as stored.
@@ -85,19 +84,47 @@ final class ViewOptionTests: XCTestCase {
         }
     }
 
-    /// Only the reset leads to „Einfach“; the update keeps „Erweitert“ for whoever has data.
-    func testInspectorDetailChangesOnlyWithTheReset() {
-        let store = InMemoryDefaults()
-        InspectorDetail.migrate(store: store, hasData: true)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.advanced.rawValue)
-        ViewOption.restore(.list, in: store)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.advanced.rawValue)
+    /// The full inspector belongs to „Erweitert“, the short one to „Einfach“. A stored choice changes only with the reset.
+    func testInspectorDetailStartsWithItsViewAndChangesOnlyWithTheReset() {
+        let store = InMemoryDefaults(), sets = ViewSets(defaults: store)
+        var detail: String? { store.string(forKey: InspectorDetail.defaultsKey) }
+        sets.startSimple()
+        XCTAssertEqual(detail, "simple", "new installation")
+        sets.switchTo(.advanced)
+        XCTAssertEqual(detail, "advanced", "the first switch")
 
-        ViewOption.restore(.inspector, in: store)
-        let new = InMemoryDefaults()
-        InspectorDetail.migrate(store: new, hasData: false)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), InspectorDetail.simple.rawValue)
-        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), new.string(forKey: InspectorDetail.defaultsKey))
+        store.set("simple", forKey: InspectorDetail.defaultsKey)
+        sets.switchTo(.simple)
+        sets.switchTo(.advanced)
+        XCTAssertEqual(detail, "simple", "the user's choice")
+        InspectorDetail.migrate(store: store, hasData: true)
+        ViewOption.restore(.list, to: .advanced, in: store)
+        XCTAssertEqual(detail, "simple")
+        ViewOption.restore(.inspector, to: .advanced, in: store)
+        XCTAssertEqual(detail, "advanced")
+        ViewOption.restore(.inspector, to: .simple, in: store)
+        XCTAssertEqual(detail, "simple")
+    }
+
+    /// The inspector has no switch of its own: the full one starts with the bar for „Anpassen“, the short one at the top.
+    func testInspectorHasNoSwitchAndNoEmptyBarAboveTheShortOne() throws {
+        let model = makeModel()
+        model.sidebarSelection = .allAccounts
+        model.selectedBookingIDs = [try XCTUnwrap(model.visibleBookings.first).id]
+        for detail in InspectorDetail.allCases {
+            AppDefaults.store.set(detail.rawValue, forKey: InspectorDetail.defaultsKey)
+            let window = show(InspectorView().environment(model), size: NSSize(width: 340, height: 700))
+            defer { window.close() }
+            let content = try XCTUnwrap(window.contentView)
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            func top(_ view: NSView) -> CGFloat { content.bounds.maxY - content.convert(view.bounds, from: view).maxY }
+            let list = try XCTUnwrap(all(content).first { $0 is NSScrollView && $0.bounds.height > 300 })
+            let gap = content.isFlipped ? content.convert(list.bounds, from: list).minY : top(list)
+            if detail == .simple { XCTAssertEqual(gap, 0, accuracy: 1) } else { XCTAssertGreaterThan(gap, 15) }
+            XCTAssertFalse(all(content).contains { view in
+                view is NSSwitch && view.enclosingScrollView == nil
+            }, "\(detail)")
+        }
     }
 
     func testSectionsCanBeArrangedForOneBookingOnly() throws {
@@ -139,9 +166,10 @@ final class ViewOptionTests: XCTestCase {
         var opened = 0
         let items = CommandPaletteView.customizeItems(model) { opened += 1 }
         for option in ViewOption.all {
-            let item = try XCTUnwrap(items.first { $0.title == option.name }, option.name)
+            guard let name = option.name else { continue }
+            let item = try XCTUnwrap(items.first { $0.title == name }, name)
             item.action()
-            XCTAssertEqual(model.viewTab, option.tab, option.name)
+            XCTAssertEqual(model.viewTab, option.tab, name)
         }
         XCTAssertGreaterThan(opened, 15)
     }
