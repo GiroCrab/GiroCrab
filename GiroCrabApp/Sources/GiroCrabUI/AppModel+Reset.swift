@@ -33,6 +33,7 @@ extension AppModel {
             return
         }
         #if os(macOS)
+        ViewSets().startSimple()
         prepareViewSets()
         #endif
         demoDismissedLock = false
