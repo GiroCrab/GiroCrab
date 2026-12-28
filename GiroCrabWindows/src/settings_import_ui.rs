@@ -1361,34 +1361,46 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
     };
     let v = v.clone();
     let asked = v.clone();
-    let load = with_ui(|u| {
-        u.log_load += 1;
-        u.log_load
-    });
-    if searched {
-        gs.set_log_masked(rows(Vec::new()));
-        gs.set_log_masked_summary(SharedString::new());
-    }
+    let load = begin_log_load(win, searched);
     spawn(
         win,
         "Wird geladen …",
         move || v.list_sync_log(filter).map_err(|e| e.to_string()),
         move |win, list| {
-            // a newer search asked meanwhile, or locked or switched: this answer is outdated
-            let outdated = with_ui(|u| u.log_load) != load;
-            if outdated || !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
-                return;
+            // locked or switched meanwhile: nothing of that vault goes back into the dialog
+            if vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
+                show_log(win, load, searched, list);
             }
-            let gs = win.global::<SettingsImportState>();
-            gs.set_log(rows(view::log_lines(&list)));
-            let masked = view::masked_log_lines(&list, searched);
-            gs.set_log_masked_summary(format!("{} Einträge (Zeiten in UTC)", masked.len()).into());
-            gs.set_log_masked(rows(masked));
-            gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
-            set_status(win, "");
-            with_ui(|u| u.log = list);
         },
     );
+}
+
+/// Numbers a new log load. A search hides the masked rows of the load before at once.
+fn begin_log_load(win: &MainWindow, searched: bool) -> u64 {
+    if searched {
+        let gs = win.global::<SettingsImportState>();
+        gs.set_log_masked(rows(Vec::new()));
+        gs.set_log_masked_summary(SharedString::new());
+    }
+    with_ui(|u| {
+        u.log_load += 1;
+        u.log_load
+    })
+}
+
+/// Fills the dialog with the answer of `load`, unless a newer one was asked for meanwhile.
+fn show_log(win: &MainWindow, load: u64, searched: bool, list: Vec<SyncLogEntry>) {
+    if with_ui(|u| u.log_load) != load {
+        return;
+    }
+    let gs = win.global::<SettingsImportState>();
+    gs.set_log(rows(view::log_lines(&list)));
+    let masked = view::masked_log_lines(&list, searched);
+    gs.set_log_masked_summary(format!("{} Einträge (Zeiten in UTC)", masked.len()).into());
+    gs.set_log_masked(rows(masked));
+    gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
+    set_status(win, "");
+    with_ui(|u| u.log = list);
 }
 
 fn wire_log(win: &MainWindow) {
@@ -1760,6 +1772,32 @@ pub(super) mod tests {
             assert!(!gs.get_busy());
             assert_eq!(gs.get_status(), message);
         }
+    }
+
+    #[test]
+    fn a_late_older_load_does_not_bring_rows_back_into_a_search() {
+        use super::{SettingsImportState, SyncLogEntry};
+        use girocrab_core::sync_log::{SyncLogOutcome, SyncLogSource};
+        use slint::{ComponentHandle, Model};
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let entry = SyncLogEntry {
+            id: 1,
+            timestamp_ms: 0,
+            connection_id: None,
+            connection_name: "Musterbank".into(),
+            source: SyncLogSource::Manual,
+            outcome: SyncLogOutcome::Ok,
+            message: "Tagesgeld Beispiel".into(),
+            imported: 0,
+        };
+        let unfiltered = super::begin_log_load(&win, false);
+        let search = super::begin_log_load(&win, true);
+        super::show_log(&win, search, true, vec![entry.clone()]);
+        super::show_log(&win, unfiltered, false, vec![entry.clone(), entry]);
+        assert_eq!(gs.get_log_masked().row_count(), 0);
+        assert_eq!(gs.get_log().row_count(), 1);
     }
 
     #[test]
