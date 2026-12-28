@@ -814,9 +814,11 @@ impl Vault {
     /// so the anchor balance in its place is a user edit and syncs.
     fn store_setup(conn: &Connection, id: i64, s: &LoanSetup, editor: bool) -> CoreResult<()> {
         let now = crate::dates::now_ms();
+        // an unchanged name is no edit: stamped, it would beat a rename on another device
         conn.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?2 WHERE id = ?3",
-            params![s.name, now, id],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms)
+              WHERE id = ?2 AND name IS NOT ?1",
+            params![s.name, id],
         )?;
         // an original amount the user entered or cleared in the editor syncs like
         // the name (#2164); the same amount is no edit. Otherwise the anchor
@@ -856,8 +858,8 @@ pub(crate) fn create_in(conn: &Connection, setup: &LoanSetup) -> CoreResult<i64>
     let (group, sym, order) = crate::connectors::group_for(AccountKind::Loan);
     let gid = Vault::ensure_group(conn, group, sym, order)?;
     conn.execute(
-        "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, sf_symbol, sort_order, created_ms)
-         VALUES (NULL, ?1, ?2, ?3, 'loan', ?4, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?5)",
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, sf_symbol, sort_order, created_ms, name_ms)
+         VALUES (NULL, ?1, ?2, ?3, 'loan', ?4, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?5, ?5)",
         params![
             gid,
             format!("manual-loan-{}", uuid::Uuid::new_v4()),

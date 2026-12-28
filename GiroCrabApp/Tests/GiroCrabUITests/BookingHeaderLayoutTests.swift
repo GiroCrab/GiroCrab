@@ -19,7 +19,8 @@ final class BookingHeaderLayoutTests: XCTestCase {
         XCTAssertFalse(reopened.layout.visibleRows.contains(filters))
         let previousPosition = reopened.layout.rows.firstIndex(of: filters)
         reopened.layout.setShown(true, for: .filters)
-        XCTAssertEqual(reopened.layout.visibleRows.firstIndex(of: filters), previousPosition)
+        XCTAssertEqual(reopened.layout.rows.firstIndex(of: filters), previousPosition)
+        XCTAssertTrue(reopened.layout.visibleRows.contains(filters))
         reopened.layout = BookingHeaderLayout()
         XCTAssertEqual(BookingHeaderLayoutStore(defaults: defaults).layout, BookingHeaderLayout())
     }
@@ -45,6 +46,18 @@ final class BookingHeaderLayoutTests: XCTestCase {
         XCTAssertFalse(reopened.layout.visibleRows.contains(.item(.analytics)))
     }
 
+    func testDirectionIsOffAtItsPlaceInNewAndSavedLayouts() throws {
+        XCTAssertFalse(BookingHeaderLayout().isShown(.direction))
+        let data = Data(#"{"order":["period","documents"],"hidden":["analytics"],"hasSeparateDividers":true}"#.utf8)
+        var layout = try JSONDecoder().decode(BookingHeaderLayout.self, from: data)
+        XCTAssertFalse(layout.isShown(.direction), "nothing new shows after the update")
+        XCTAssertEqual(Array(layout.rows.prefix(3)), [.item(.period), .item(.direction), .item(.documents)])
+
+        layout.setShown(true, for: .direction)
+        let reopened = try JSONDecoder().decode(BookingHeaderLayout.self, from: JSONEncoder().encode(layout))
+        XCTAssertTrue(reopened.isShown(.direction))
+    }
+
     func testRestoringDefaultsResetsAllAccountDetailsAndTheLayout() throws {
         let suite = testDefaultsSuite("BookingHeaderDefaults")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -58,7 +71,8 @@ final class BookingHeaderLayoutTests: XCTestCase {
         defaults.set(CardAvailabilityPlacement.belowBalance.rawValue, forKey: ViewLayout.headerCardAvailabilityPlacementKey)
         store.layout.setShown(false, for: .documents)
 
-        store.restoreDefaults()
+        ViewOption.restore(.header, to: .advanced, in: defaults)
+        store.reload()
 
         let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
         for key in visibleByDefault { XCTAssertEqual(reopened.object(forKey: key) as? Bool, true, key) }
@@ -91,7 +105,7 @@ final class BookingHeaderLayoutTests: XCTestCase {
         reopened.layout.removeSeparator(standard)
         XCTAssertEqual(
             BookingHeaderLayoutStore(defaults: defaults).layout.visibleRows,
-            BookingHeaderLayout.Item.allCases.map(BookingHeaderLayout.Row.item)
+            BookingHeaderLayout.Item.allCases.filter { $0 != .direction }.map(BookingHeaderLayout.Row.item)
         )
     }
 

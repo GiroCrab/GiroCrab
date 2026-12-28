@@ -32,6 +32,9 @@ extension AppModel {
             if vaultState == .starting { restartAfterReset() }
             return
         }
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         demoDismissedLock = false
         lockPreview = false
         restartAfterReset()
