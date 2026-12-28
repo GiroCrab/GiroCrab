@@ -46,6 +46,7 @@ mod settings_import_ui;
 mod sync_flow;
 mod tags_ui;
 mod transfer_flow;
+mod transfer_notice;
 mod updates;
 mod vault_key;
 mod views_ui;
@@ -133,6 +134,8 @@ fn replace_session(win: &MainWindow, vault: Option<&Arc<Vault>>) {
     // Disconnect a waiting worker before the next vault can use the overlay.
     DialogBridge::retire(win);
     SESSION.store(vault.map_or(0, session_id), Ordering::SeqCst);
+    win.set_sync_status(SharedString::new());
+    transfer_notice::select(win, vault.map(Arc::as_ref));
 }
 
 fn open_vault(demo: bool) -> Result<Arc<Vault>, String> {
@@ -1303,6 +1306,7 @@ struct DialogBridge {
     win: slint::Weak<MainWindow>,
     owner: std::sync::Weak<Sender<BankReply>>,
     replies: Receiver<BankReply>,
+    transfer: Option<Arc<transfer_notice::Origin>>,
 }
 
 impl DialogBridge {
@@ -1371,6 +1375,41 @@ impl DialogBridge {
         reply.filter(|_| self.owner.strong_count() != 0)
     }
 
+    fn wait_for_push(
+        &self,
+        c: &Challenge,
+        interval: Duration,
+        retrying: bool,
+        submitted: bool,
+    ) -> bool {
+        let started = std::time::Instant::now();
+        let title = if c.title.is_empty() {
+            "Freigabe in der Bank-App".to_string()
+        } else {
+            c.title.clone()
+        };
+        let mode = if retrying { "push-retry" } else { "push" };
+        let shown = self.show(mode, title, challenge_text(c), None).is_some();
+        // Even when the sender is gone, a deliberate cancel can still be queued.
+        // Never turn a lock into a cancellation of an order already at the bank.
+        match self
+            .replies
+            .recv_timeout(if shown { interval } else { Duration::ZERO })
+        {
+            Ok(None) => false,
+            Ok(Some(_)) | Err(RecvTimeoutError::Timeout)
+                if shown && self.owner.strong_count() != 0 =>
+            {
+                true
+            }
+            _ if submitted => {
+                std::thread::sleep(interval.saturating_sub(started.elapsed()));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// One masked entry in the PIN dialog (`"pin"` = password field). Empty stays `Some("")`
     /// so the flow can name the missing field.
     fn ask_masked(&self, title: &str, message: String) -> Option<Zeroizing<String>> {
@@ -1432,19 +1471,7 @@ impl sync_flow::Ui for DialogBridge {
     }
 
     fn wait_push(&self, c: &Challenge, interval: Duration, retrying: bool) -> bool {
-        let title = if c.title.is_empty() {
-            "Freigabe in der Bank-App".to_string()
-        } else {
-            c.title.clone()
-        };
-        let mode = if retrying { "push-retry" } else { "push" };
-        if self.show(mode, title, challenge_text(c), None).is_none() {
-            return false;
-        }
-        match self.replies.recv_timeout(interval) {
-            Ok(None) | Err(RecvTimeoutError::Disconnected) => false,
-            Ok(Some(_)) | Err(RecvTimeoutError::Timeout) => true,
-        }
+        self.wait_for_push(c, interval, retrying, false)
     }
 
     fn open_url(&self, url: &str) -> Result<(), String> {
@@ -2438,6 +2465,7 @@ impl DialogBridge {
             win: win.as_weak(),
             owner,
             replies,
+            transfer: None,
         })
     }
 
@@ -2447,10 +2475,20 @@ impl DialogBridge {
         }
     }
 
-    // Sync and transfer completions have identical UI effects.
-    fn finish(self, win: &MainWindow, vault: &Arc<Vault>, result: Result<String, String>) {
+    fn finish(mut self, win: &MainWindow, vault: &Arc<Vault>, result: Result<String, String>) {
         let current = self.owner.strong_count() != 0 && is_current(vault);
+        let transfer = self.transfer.take();
+        if current {
+            Self::retire(win);
+        }
         drop(self);
+        let message = result.unwrap_or_else(|e| e);
+        let status = if let Some(source) = transfer {
+            transfer_notice::deliver(win, source, message);
+            SharedString::new()
+        } else {
+            message.into()
+        };
         if !current {
             return;
         }
@@ -2458,17 +2496,32 @@ impl DialogBridge {
         views_ui::invalidate_planned_count();
         show(win, vault, selected);
         win.set_busy(false);
-        win.set_sync_status(result.unwrap_or_else(|e| e).into());
+        win.set_sync_status(status);
     }
 }
 
 // Release the import reservation even on unwind. Only retire our own prompt.
 impl Drop for DialogBridge {
     fn drop(&mut self) {
-        let retire = self.owned(|win| Self::retire(&win));
-        let release = move |win| {
+        // Normal completion has already retired the sender. If the worker
+        // unwound, release only the UI it still owns, never a later job's.
+        let transfer = self.transfer.take();
+        let interrupted = self.owned(|win| {
+            Self::retire(&win);
+            win.set_busy(false);
+            win.set_sync_status("Bankvorgang unerwartet beendet.".into());
+        });
+        let release = move |win: MainWindow| {
             BANK_JOBS.set(BANK_JOBS.get() - 1);
-            retire(win);
+            if let Some(source) = transfer {
+                transfer_notice::deliver(
+                    &win,
+                    source,
+                    "Überweisungsergebnis unklar. Bitte das Konto prüfen und NICHT erneut senden."
+                        .into(),
+                );
+            }
+            interrupted(win);
         };
         if let Some(win) = self.win.upgrade() {
             release(win);
@@ -2726,12 +2779,19 @@ impl transfer_flow::TransferStepper for CoreTransfer {
             .block_on(self.session.confirm_payee())
             .map_err(|e| e.to_string())
     }
-    fn cancel(&self) {
-        let _ = self.rt.block_on(self.session.cancel());
+    fn awaits_order_approval(&self) -> bool {
+        self.session.awaits_order_approval()
+    }
+    fn cancel(&self) -> girocrab_core::connectors::CancelOutcome {
+        self.rt.block_on(self.session.cancel())
     }
 }
 
 impl transfer_flow::TransferUi for DialogBridge {
+    fn wait_approval(&self, c: &Challenge, interval: Duration) -> bool {
+        self.wait_for_push(c, interval, false, true)
+    }
+
     fn confirm_payee(&self, check: &PayeeCheck) -> bool {
         self.show(
             "confirm",
@@ -3026,6 +3086,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let vault: Arc<Mutex<Option<Arc<Vault>>>> = Arc::new(Mutex::new(None));
     let demo_active = Arc::new(Mutex::new(demo_mode));
     wire_prompt_replies(&win);
+    let weak = win.as_weak();
+    win.on_acknowledge_transfer(move || {
+        if let Some(win) = weak.upgrade() {
+            transfer_notice::acknowledge(&win);
+        }
+    });
     win.set_first_run(std::fs::metadata(vault_path()).map_or(true, |m| m.len() == 0));
 
     let open = {
@@ -3959,9 +4025,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            let Some(job) = DialogBridge::begin(&win, &v) else {
+            let Some(source_vault) = transfer_notice::origin() else {
+                win.set_transfer_status("Der Tresor konnte nicht eindeutig zugeordnet werden. Die Überweisung wurde nicht gestartet.".into());
                 return;
             };
+            let Some(mut job) = DialogBridge::begin(&win, &v) else {
+                return;
+            };
+            job.transfer = Some(source_vault);
             // Frozen now (#949): later form edits never change what the TAN dialog asks to compare.
             let comparison = tan_comparison_ui::TanComparison::new(
                 &request.recipient_iban,
@@ -4336,8 +4407,103 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
 mod tests {
     use super::*;
 
+    // Both window tests replace the process-wide SESSION pointer.
+    static SESSION_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn transfer_result_waits_for_the_original_file_and_explicit_acknowledgement() {
+        let _guard = SESSION_TEST.lock().unwrap();
+        let win = settings_import_ui::tests::test_window();
+        win.set_unlocked(true);
+        let db = TempDb::new("notice");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        replace_session(&win, Some(&vault));
+        let mut job = DialogBridge::begin(&win, &vault).unwrap();
+        job.transfer = Some(transfer_notice::origin().unwrap());
+        replace_session(&win, None);
+        let other_db = TempDb::new("other");
+        let other = Vault::open(other_db.path_string(), vec![7; 32]).unwrap();
+        replace_session(&win, Some(&other));
+        win.set_busy(true);
+        win.set_sync_status("Neuer Import".into());
+        let notice = "Referenz GC123. Nicht gespeichert. NICHT erneut senden.";
+        job.finish(&win, &vault, Ok(notice.into()));
+        assert!(win.get_busy() && win.get_transfer_notice().is_empty());
+        assert_eq!(win.get_sync_status(), "Neuer Import");
+        drop(vault);
+        // Same path, same key, different database: no disclosure.
+        let moved = test_tmp::path("original.sqlite");
+        std::fs::rename(db.path_string(), &moved).unwrap();
+        let replacement = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        replace_session(&win, Some(&replacement));
+        assert!(win.get_transfer_notice().is_empty());
+        let original = Vault::open(moved.to_string_lossy().into_owned(), vec![7; 32]).unwrap();
+        replace_session(&win, Some(&original));
+        assert_eq!(win.get_transfer_notice(), notice);
+        win.set_privacy(true);
+        transfer_notice::acknowledge(&win);
+        replace_session(&win, None);
+        assert!(win.get_transfer_notice().is_empty());
+        win.set_privacy(false);
+        replace_session(&win, Some(&original));
+        assert_eq!(win.get_transfer_notice(), notice);
+        let source = transfer_notice::origin().unwrap();
+        transfer_notice::deliver(&win, source, "Zweite Meldung".into());
+        assert!(win.get_transfer_notice().starts_with(notice));
+        assert!(win.get_transfer_notice().contains("Weitere Rückmeldungen"));
+        transfer_notice::acknowledge(&win);
+        assert_eq!(win.get_transfer_notice(), "Zweite Meldung");
+        transfer_notice::acknowledge(&win);
+        replace_session(&win, Some(&original));
+        assert!(win.get_transfer_notice().is_empty());
+        replace_session(&win, None);
+    }
+
+    #[test]
+    fn disconnected_approval_is_not_a_cancel_and_unfinished_jobs_release_the_ui() {
+        let _guard = SESSION_TEST.lock().unwrap();
+        let win = settings_import_ui::tests::test_window();
+        let db = TempDb::new("approval");
+        let vault = Vault::open(db.path_string(), vec![9; 32]).unwrap();
+        let challenge = Challenge {
+            kind: ChallengeKind::DecoupledPush,
+            title: String::new(),
+            message: String::new(),
+            method_name: String::new(),
+            redirect_url: None,
+            image: None,
+            expires_in_seconds: None,
+            poll_interval_seconds: 1,
+        };
+        for cancel in [false, true] {
+            replace_session(&win, Some(&vault));
+            let job = DialogBridge::begin(&win, &vault).unwrap();
+            if cancel {
+                with_state(|st| st.bank_reply.as_ref().unwrap().send(None).unwrap());
+            }
+            replace_session(&win, None);
+            assert_eq!(
+                job.wait_for_push(&challenge, Duration::ZERO, false, true),
+                !cancel
+            );
+            assert!(!job.wait_for_push(&challenge, Duration::ZERO, false, false));
+            assert!(!win.get_tan_open());
+        }
+        replace_session(&win, Some(&vault));
+        let mut abandoned = DialogBridge::begin(&win, &vault).unwrap();
+        abandoned.transfer = Some(transfer_notice::origin().unwrap());
+        win.set_busy(true);
+        win.set_tan_open(true);
+        drop(abandoned);
+        assert!(!win.get_busy() && !win.get_tan_open());
+        assert!(win.get_transfer_notice().contains("NICHT erneut senden"));
+        assert_eq!(BANK_JOBS.get(), 0);
+        replace_session(&win, None);
+    }
+
     #[test]
     fn import_password_prompt_belongs_to_the_current_session() {
+        let _guard = SESSION_TEST.lock().unwrap();
         let win = settings_import_ui::tests::test_window();
         wire_prompt_replies(&win);
         let db = TempDb::new("import-prompt");

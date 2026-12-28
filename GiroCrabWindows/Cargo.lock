@@ -2106,6 +2106,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "winapi-util",
  "zeroize",
 ]
 

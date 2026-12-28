@@ -104,6 +104,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | **`keyring`** (Windows Credential Manager, `windows-native`) | `3.6.3` | `MIT OR Apache-2.0` | [https://github.com/hwchen/keyring-rs](https://github.com/hwchen/keyring-rs) |
 | **`rfd`** (native file dialog for the import, Windows only, no default features) | `0.18.0` | `MIT` | [https://github.com/PolyMeilex/rfd](https://github.com/PolyMeilex/rfd) |
 | **`clipboard-win`** (GiroCode image to the clipboard, Windows only) | `5.5.0` | `BSL-1.0` | [https://github.com/DoumanAsh/clipboard-win](https://github.com/DoumanAsh/clipboard-win) |
+| **`winapi-util`** (file identity for pending transfer notices, Windows only) | `0.1.11` | `Unlicense OR MIT` | [https://github.com/BurntSushi/winapi-util](https://github.com/BurntSushi/winapi-util) |
 
 ## Swift Packages (`GiroCrabApp`)
 

@@ -939,6 +939,8 @@ export component MainWindow inherits Window {
         }
     }
     in property <string> sync-status;
+    in property <string> transfer-notice;
+    callback acknowledge-transfer();
     in property <string> total;
     in property <bool> busy: false;
     in property <[AccountRow]> accounts;
@@ -1805,6 +1807,21 @@ export component MainWindow inherits Window {
                                 horizontal-alignment: center; vertical-alignment: center;
                             }
                         }
+                    }
+                }
+            }
+            if root.unlocked && root.transfer-notice != "": Rectangle {
+                background: Theme.warning-bg;
+                height: max(40px, notice-text.preferred-height + 16px);
+                HorizontalLayout {
+                    padding: 8px; spacing: 12px;
+                    notice-text := Text {
+                        text: root.privacy ? "Überweisungsrückmeldung im Privatmodus ausgeblendet." : root.transfer-notice;
+                        color: Theme.warning-text; wrap: word-wrap;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                    }
+                    if !root.privacy: Button {
+                        text: "Gelesen"; clicked => { root.acknowledge-transfer(); }
                     }
                 }
             }
