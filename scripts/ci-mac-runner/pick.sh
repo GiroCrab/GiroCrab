@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Prints the `runs-on` label for the Swift job: the self-hosted Mac while it is free, else
-# GitHub's runner. Any doubt means GitHub. Needs GH_TOKEN (actions: read), REPO, EVENT,
-# ASSOCIATION (pull request author) and MAC_RUNNER (repository variable, "on" enables).
+# GitHub's runner. Any doubt means GitHub. Needs GH_TOKEN (actions: read, issues: read),
+# REPO, EVENT and ASSOCIATION (pull request author). Off switch: a repository label named
+# mac-runner-aus. Not a variable: runs of fork pull requests get no repository variables.
 # This only distributes jobs, it protects nothing: a fork can edit the workflow.
 set -uo pipefail
 label=macmini-ci
 hosted() { echo macos-latest; exit 0; }
 
-[ "${MAC_RUNNER:-}" = on ] || hosted
 if [ "${EVENT:-}" = pull_request ]; then
   case "${ASSOCIATION:-}" in OWNER|MEMBER|COLLABORATOR) ;; *) hosted ;; esac
 fi
+
+labels=$(gh api --paginate "repos/$REPO/labels?per_page=100" --jq '.[].name') || hosted
+case $'\n'"$labels"$'\n' in *$'\nmac-runner-aus\n'*) hosted ;; esac
 
 # Busy: a job of an unfinished run already asks for the label (running or waiting).
 for status in queued in_progress; do
