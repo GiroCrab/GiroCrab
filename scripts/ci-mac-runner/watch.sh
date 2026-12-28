@@ -7,6 +7,7 @@ label=macmini-ci
 pause=${PAUSE:-30}
 limit=${LIMIT:-20}   # checks in a row with the job waiting: 10 min
 waited=0
+failed=0
 
 run_field() { gh api "repos/$REPO/actions/runs/$RUN_ID" --jq ".$1"; }
 swift_job() {
@@ -22,7 +23,8 @@ branch=$(run_field head_branch)
 
 # `changes` has to finish before the Swift job exists, hence more checks than the limit.
 for _ in $(seq 1 $((limit * 3))); do
-  job=$(swift_job) || { sleep "$pause"; continue; }
+  job=$(swift_job) || { failed=1; sleep "$pause"; continue; }
+  failed=0
   case "$job" in
     "queued $label") waited=$((waited + 1)) ;;
     "") [ "$(run_field status)" != completed ] || exit 0 ;;
@@ -31,7 +33,7 @@ for _ in $(seq 1 $((limit * 3))); do
   [ "$waited" -lt "$limit" ] || break
   sleep "$pause"
 done
-[ "$waited" -ge "$limit" ] || exit 0
+[ "$waited" -ge "$limit" ] || exit "$failed"   # 1: we could not look until the end
 
 # The re-run joins the concurrency group of ci.yml and would cancel a newer run of the branch.
 newest=$(newest_run)
@@ -49,9 +51,10 @@ for _ in $(seq 1 30); do
   [ "$status" != completed ] || break
   sleep "$pause"
 done
-if [ "$status" = completed ] && newest=$(newest_run); then
-  [ "$newest" = "$RUN_ID" ] || exit 0   # pushed while we waited
+if [ "$status" = completed ]; then
   for _ in 1 2 3; do
+    newest=$(newest_run) || break
+    [ "$newest" = "$RUN_ID" ] || exit 0   # pushed while we waited
     ! gh run rerun "$RUN_ID" -R "$REPO" || exit 0
     sleep "$pause"
   done
