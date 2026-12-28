@@ -138,6 +138,10 @@ pub struct ApiAccount {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_credit_cents: Option<i64>,
     pub archived: bool,
+    /// Takes bookings entered by hand, as in the app (`list_offline_account_ids`, #2771). Not every
+    /// account without a bank connection does: assets, wallets and loans not created as offline accounts do not. Also
+    /// `true` while `archived`, when the apps offer no new booking.
+    pub offline: bool,
     /// Last successful sync of the account (Unix seconds): the later of its bank
     /// connection's sync and its own single-account fetch (#1716).
     pub last_sync_unix: Option<i64>,
@@ -311,6 +315,7 @@ enum ApiMethod {
     Categories,
     Tags,
     Rules,
+    AccountGroups,
     Transactions,
     Summary,
     SetCategory,
@@ -341,6 +346,7 @@ impl ApiMethod {
         Self::Categories,
         Self::Tags,
         Self::Rules,
+        Self::AccountGroups,
         Self::Transactions,
         Self::Summary,
         Self::SetCategory,
@@ -357,6 +363,7 @@ impl ApiMethod {
             Self::Categories => "categories",
             Self::Tags => "tags",
             Self::Rules => "rules",
+            Self::AccountGroups => "account_groups",
             Self::Transactions => "transactions",
             Self::Summary => "summary",
             Self::SetCategory => "set_category",
@@ -373,6 +380,7 @@ impl ApiMethod {
             "categories" => Ok(Self::Categories),
             "tags" => Ok(Self::Tags),
             "rules" => Ok(Self::Rules),
+            "account_groups" => Ok(Self::AccountGroups),
             "transactions" => Ok(Self::Transactions),
             "summary" => Ok(Self::Summary),
             "set_category" => Ok(Self::SetCategory),
@@ -393,6 +401,7 @@ impl ApiMethod {
             | Self::Categories
             | Self::Tags
             | Self::Rules
+            | Self::AccountGroups
             | Self::Transactions
             | Self::Summary => MethodAccess::Read,
             Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
@@ -643,6 +652,7 @@ impl Vault {
             ApiMethod::Categories => to_value(self.api_categories()?),
             ApiMethod::Tags => to_value(self.api_tags(&scope)?),
             ApiMethod::Rules => to_value(self.api_rules(&scope)?),
+            ApiMethod::AccountGroups => to_value(self.api_account_groups(&scope)?),
             // a new rule changes the app's rule list even when it categorised nothing
             ApiMethod::CreateRule => {
                 return Ok((
@@ -681,6 +691,7 @@ impl Vault {
             .into_iter()
             .map(|c| (c.id, c.last_sync_unix))
             .collect();
+        let offline: HashSet<i64> = self.list_offline_account_ids()?.into_iter().collect();
         let numbers = |s: String| Some(s).filter(|s| scope.share_account_numbers && !s.is_empty());
         Ok(self
             .list_accounts()?
@@ -695,6 +706,7 @@ impl Vault {
                 credit_limit_cents: a.credit_limit_cents,
                 available_credit_cents: a.available_credit_cents,
                 archived: a.archived_unix.is_some(),
+                offline: offline.contains(&a.id),
                 last_sync_unix: a
                     .connection_id
                     .and_then(|c| last_sync.get(&c).copied().flatten())
@@ -1193,6 +1205,7 @@ fn api_transaction(
 }
 
 mod edit;
+mod groups;
 mod rules;
 #[cfg(any(unix, windows))]
 pub mod server;

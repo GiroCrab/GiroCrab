@@ -44,7 +44,12 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # actions: read – pick.sh looks up whether the self-hosted Mac is busy
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      mac-runner: ${{ steps.mac.outputs.label }}
       rust: ${{ steps.f.outputs.rust }}
       swift: ${{ steps.f.outputs.swift }}
       macos-local-api: ${{ steps.f.outputs.macos_local_api }}
@@ -152,6 +157,16 @@ jobs:
             # a manifest or the policy files can change the result; main keeps checking every push
             flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
           } >> "$GITHUB_OUTPUT"
+      # Where the Swift job runs (scripts/ci-mac-runner/README.md)
+      - name: Pick the macOS runner
+        id: mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          MAC_RUNNER: ${{ vars.MAC_RUNNER }}
+        run: echo "label=$(scripts/ci-mac-runner/pick.sh)" >> "$GITHUB_OUTPUT"
 
   # Known vulnerabilities / unmaintained crates in Cargo.lock (RustSec). Warnings fail the job;
   # accepted exceptions live in `.cargo/audit.toml` with a reason.
@@ -432,7 +447,7 @@ jobs:
   swift:
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'
-    runs-on: macos-latest
+    runs-on: ${{ needs.changes.outputs.mac-runner || 'macos-latest' }}
     timeout-minutes: 45
     env:
       # The Swift tests need a working core, not a small one: without LTO it builds in well under

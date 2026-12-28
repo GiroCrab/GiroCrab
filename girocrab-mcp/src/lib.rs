@@ -87,8 +87,10 @@ const TOOLS: &[Tool] = &[
         name: "list_accounts",
         method: "accounts",
         description: "The shared accounts with name, bank, kind, currency, balance in cents \
-            (balance_cents) and its date, and the last sync. IBAN and account number only \
-            when the user shares them.",
+            (balance_cents) and its date, and the last sync. offline is true for an account \
+            without a bank connection that takes bookings entered by hand; an archived one \
+            keeps offline=true but takes no new bookings in the app. IBAN and account number \
+            only when the user shares them.",
         schema: no_arguments,
         access: Access::Read,
     },
@@ -193,6 +195,19 @@ const TOOLS: &[Tool] = &[
             empty = all accounts), enabled, match_count (bookings on shared accounts it \
             categorised) and tags. name and pattern are null when they would show text \
             fields the user does not share.",
+        schema: no_arguments,
+        access: Access::Read,
+    },
+    Tool {
+        name: "list_account_groups",
+        method: "account_groups",
+        description: "The user's own account groups as far as the shared accounts show \
+            them. groups is a flattened tree (a group's subgroups follow it): id, parent_id \
+            (null = top level), name, depth, position among the listed groups of the same \
+            parent, symbol, color (#RRGGBB or null) and account_ids, the group's own shared \
+            accounts in the order GiroCrab shows them (ids as in list_accounts). \
+            ungrouped_account_ids are the shared accounts in no group. A group \
+            without a shared account, itself or in a subgroup, is not listed.",
         schema: no_arguments,
         access: Access::Read,
     },
@@ -827,8 +842,8 @@ fn initialize(params: &Value) -> (Value, &'static str) {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "girocrab-mcp", "title": "GiroCrab", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Access to the accounts, bookings, categories, tags and totals the \
-            user shares in GiroCrab. Reading only, except set_category, set_tags, set_splits and \
+        "instructions": "Access to the accounts, account groups, bookings, categories, tags \
+            and totals the user shares in GiroCrab. Reading only, except set_category, set_tags, set_splits and \
             create_rule, which work only while the user allows each kind of change; nothing else \
             can be changed, and nothing can be paid. Keep categories the user set by hand \
             (category_source manual) unless asked to change them. Amounts are in cents. If a tool \

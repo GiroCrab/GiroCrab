@@ -18,6 +18,11 @@ enum ViewLayout {
         #endif
     }
 
+    /// Booking rows stand name above amount on an iPhone at accessibility text sizes (#4082).
+    static func stacksBookingRow(phone: Bool, typeSize: DynamicTypeSize) -> Bool {
+        phone && typeSize.isAccessibilitySize
+    }
+
     /// Top and bottom padding of a day header in the booking list.
     static func dayHeaderPadding(_ density: BookingDensity, phone: Bool) -> CGFloat {
         phone || density == .compact ? 3 : 6
