@@ -58,4 +58,11 @@ final class HeaderPieSlicesTests: XCTestCase {
         XCTAssertFalse(slices.contains { $0.id == "invested" })
         XCTAssertTrue(AccountExpensePie.slices(income: 0, consumption: 0, invested: 0).isEmpty)
     }
+
+    func testAStoredPieShowsAsTheLineInAValueHistory() {
+        XCTAssertEqual(BalanceChartStyle.historyStyles, [.line, .bars])
+        XCTAssertEqual(BalanceChartStyle.pie.shown(in: BalanceChartStyle.historyStyles), .line)
+        XCTAssertEqual(BalanceChartStyle.bars.shown(in: BalanceChartStyle.historyStyles), .bars)
+        XCTAssertEqual(BalanceChartStyle.pie.shown(in: BalanceChartStyle.allCases), .pie)
+    }
 }

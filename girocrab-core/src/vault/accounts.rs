@@ -127,6 +127,12 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> CoreResult<(i64, bool)> {
+        if connector == ConnectorKind::Dab
+            && !crate::connectors::dab::AVAILABLE
+            && !crate::demo::is_magic_demo_login(&login_name)
+        {
+            return Err(crate::connectors::dab::unavailable());
+        }
         let info = crate::connectors::descriptor(connector);
         let login_name = super::connections::normalize_login(connector, &login_name);
         // Same provider + same login: update instead of creating a duplicate.
@@ -515,6 +521,11 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> Result<i64, CoreError> {
+        // A DAB access uses its own connector key and catalog bank code, not
+        // the generic FinTS key (the same BLZ also belongs to Consorsbank).
+        if connector == ConnectorKind::Dab {
+            return self.add_bank_connection(connector, display_name, login_name);
+        }
         if !crate::demo::is_magic_demo_login(&login_name) {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
@@ -551,11 +562,18 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        // the login and its full fetch together: a retry finds the login and marks nothing
+        // The DAB login name is a display label, not a bank principal. A new
+        // access must not silently open another live access with that label.
         let tx = db.unchecked_transaction()?;
+        let dab_browser =
+            connector == ConnectorKind::Dab && !crate::demo::is_magic_demo_login(&login_name);
+        if dab_browser {
+            crate::connectors::dab::check_access_label(&tx, &login_name, None)?;
+        }
+        // Other connectors and simulated DAB logins keep the normal history request.
         let (id, created) =
             Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
-        if created {
+        if created && !dab_browser {
             crate::connectors::history::request_default(&tx, id)?;
         }
         tx.commit()?;
@@ -671,7 +689,8 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         Self::purge_connection(&tx, connection_id)?;
         tx.commit()?;
-        drop(db);
+        // Clear the queue under the same vault lock as deletion. A revived
+        // connection may reuse the ID but cannot queue a capture until we unlock.
         self.pending_account_fetches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1541,18 +1560,26 @@ impl Vault {
         aggregate: bool,
         skip_uncovered: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
-        let single = account_ids.len() == 1;
-        let ids: Vec<i64> = accounts
+        // Only depots take part in a depot history: a non-depot account in the
+        // same group (e.g. a cash account) must not make a lone USD depot look
+        // like a multi-currency selection (#3996).
+        let has_scope = !account_ids.is_empty();
+        let selected: std::collections::HashSet<i64> = account_ids.into_iter().collect();
+        let depots: Vec<_> = accounts
             .iter()
             .filter(|a| {
                 a.kind == AccountKind::Brokerage
-                    && (single || a.currency == currency)
-                    && if account_ids.is_empty() {
-                        a.in_history
+                    && if has_scope {
+                        selected.contains(&a.id)
                     } else {
-                        account_ids.contains(&a.id)
+                        a.in_history
                     }
             })
+            .collect();
+        let single = has_scope && depots.len() == 1;
+        let ids: Vec<i64> = depots
+            .iter()
+            .filter(|a| single || a.currency == currency)
             .map(|a| a.id)
             .collect();
         let today = crate::dates::today();
@@ -1601,8 +1628,8 @@ impl Vault {
 impl Vault {
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?3 WHERE id = ?2",
-            params![name, account_id, crate::dates::now_ms()],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+            params![name, account_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
