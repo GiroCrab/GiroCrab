@@ -87,6 +87,15 @@ final class VaultKeyPasteboardTests: XCTestCase {
         XCTAssertEqual(pb.string(forType: .string), "später kopiert")
     }
 
+    /// Returns once every timer that was due earlier has cleaned up: a copy on another pasteboard, due later, is gone.
+    private func earlierTimersHaveRun() async throws {
+        let later = scratchPasteboard()
+        defer { later.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: later, lifetime: .milliseconds(200))
+        for _ in 0..<250 where holdsKey(later) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(holdsKey(later))
+    }
+
     private func holdsKey(_ pb: NSPasteboard) -> Bool {
         pb.data(forType: NSPasteboard.PasteboardType(VaultKeyManager.keyPasteboardType)) != nil
     }
@@ -117,7 +126,7 @@ final class VaultKeyPasteboardTests: XCTestCase {
         VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(100))
         pb.clearContents()
         pb.setString("später kopiert", forType: .string)
-        try await Task.sleep(for: .milliseconds(400))
+        try await earlierTimersHaveRun()
         XCTAssertEqual(pb.string(forType: .string), "später kopiert")
     }
 
@@ -127,7 +136,7 @@ final class VaultKeyPasteboardTests: XCTestCase {
         defer { pb.releaseGlobally() }
         VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(100))
         VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
-        try await Task.sleep(for: .milliseconds(400))
+        try await earlierTimersHaveRun()
         XCTAssertTrue(holdsKey(pb), "the first timer has run out by now")
     }
 
