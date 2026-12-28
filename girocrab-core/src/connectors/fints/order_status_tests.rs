@@ -659,6 +659,8 @@ async fn a_result_that_voids_the_open_approval_sends_the_order_again() {
     use After::*;
     const HITAN: &str = "HITAN:8:7:5+4++ORDER+Bitte freigeben.'";
     let void = "HIRMS:3:2:3+3945::Freigabe kann nicht erteilt werden.'";
+    // side by side: each one waits a second before it asks for the result
+    let mut runs = tokio::task::JoinSet::new();
     for (said, challenge, expected) in [
         ("HIRMS:4:2:4+0010::Erhalten.'", "", SentAgain),
         ("HIRMS:4:2:5+3955::App.'", HITAN, SentAgain),
@@ -669,10 +671,13 @@ async fn a_result_that_voids_the_open_approval_sends_the_order_again() {
         ("HIRMS:4:2:3+3091::Unnoetig.'", "", Unclear),
     ] {
         for result in ["RVNM", "RCVC"] {
-            let got = name_checked(said, challenge, false, Some(result), void).await;
-            assert_eq!(got, expected, "{said}{challenge} {result}");
+            runs.spawn(async move {
+                let got = name_checked(said, challenge, false, Some(result), void).await;
+                assert_eq!(got, expected, "{said}{challenge} {result}");
+            });
         }
     }
+    runs.join_all().await;
 }
 
 /// Sends an order whose name check says `said` + `challenge` of it, with RVNM at once or, asked for
@@ -804,15 +809,29 @@ fn executed_counts_only_for_a_segment_that_carries_the_order() {
         // no telling what it means: neither a confirmation nor a clear refusal
         (9, false, false),
     ] {
-        let executed = format!("HIRMS:3:2:{seg}+0020::Auftrag ausgefuehrt.'");
-        let classify = |rest: &str| {
-            let mut bank = reply(format!("HIRMG:2:2+3060::Hinweise.'{executed}{rest}").as_bytes());
-            bank.sent = sent.map(|(n, id)| (n, id.to_string())).into();
-            classify_approval_reply(&bank, false)
-        };
-        assert_eq!(classify("") == OrderReply::Accepted, confirms, "{seg}");
-        let got = classify("HIRMS:4:2:4+9941::TAN ungueltig.'");
-        assert_eq!(got == OrderReply::Rejected, refused, "{seg}: {got:?}");
+        // 3045 (handed over) speaks only of instant payments
+        for (code, instant, counts) in [
+            ("0020", false, true),
+            ("3045", true, true),
+            ("3045", false, false),
+        ] {
+            let executed = format!("HIRMS:3:2:{seg}+{code}::Auftrag ausgefuehrt.'");
+            let classify = |rest: &str| {
+                let answer = format!("HIRMG:2:2+3060::Hinweise.'{executed}{rest}");
+                let mut bank = reply(answer.as_bytes());
+                bank.sent = sent.map(|(n, id)| (n, id.to_string())).into();
+                classify_approval_reply(&bank, instant)
+            };
+            let case = format!("{code}@{seg} instant={instant}");
+            let accepted = classify("") == OrderReply::Accepted;
+            assert_eq!(accepted, confirms && counts, "{case}");
+            let got = classify("HIRMS:4:2:4+9941::TAN ungueltig.'");
+            assert_eq!(
+                got == OrderReply::Rejected,
+                refused || !counts,
+                "{case}: {got:?}"
+            );
+        }
     }
 }
 

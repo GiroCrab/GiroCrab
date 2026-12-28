@@ -138,7 +138,7 @@ fn confirms_order(reply: &BankReply, instant: bool) -> bool {
                 // a segment GiroCrab did not send, the signature, the name check
                 Some(None | Some("HNSHK" | "HNSHA" | "HKVPP")) => false,
                 // HKVPA has the order executed, but next to the order only the order counts
-                Some(Some("HKVPA")) => is_executed(&c.0, false) && !sends_order(reply),
+                Some(Some("HKVPA")) => is_executed(&c.0, instant) && !sends_order(reply),
                 Some(Some(_)) => true,
             }
     });
