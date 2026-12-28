@@ -30,8 +30,10 @@ ApplicationWindow {
     property bool ascending: false
     property var selection: ({})
     readonly property bool filtered: search !== "" || onlyErrors || connectionID !== null
+    /// Privacy mode covers names and messages, so a search must not tell which rows hold a text.
+    readonly property bool searchHidden: search !== "" && AppModel.masking(search) !== search
     readonly property var sorted: {
-        const out = entries.slice()
+        const out = searchHidden ? [] : entries.slice()
         const k = sortKey === "time" ? (e => e.timestamp_ms) : (e => e.connection_name.toLowerCase())
         out.sort((a, b) => { const x = k(a), y = k(b); return (x < y ? -1 : x > y ? 1 : 0) * (ascending ? 1 : -1) })
         return out
@@ -62,6 +64,7 @@ ApplicationWindow {
         return ""
     }
     function copySelection() {
+        if (!AppModel.exportAllowed) return
         AppModel.copyToClipboard(sorted.filter(e => selection[e.id]).map(message).join("\n"))
     }
     function select(id, toggle) {
@@ -79,7 +82,8 @@ ApplicationWindow {
         nameFilters: [qsTr("CSV-Datei (*.csv)")]
         currentFolder: StandardPaths.writableLocation(StandardPaths.DocumentsLocation)
         selectedFile: currentFolder + "/GiroCrab-Abrufprotokoll.csv"
-        onAccepted: AppModel.run(() => AppModel.core("write_text_file", {
+        // checked again: privacy mode may have been switched on while the dialog was open
+        onAccepted: if (AppModel.exportAllowed) AppModel.run(() => AppModel.core("write_text_file", {
             path: AppModel.localPath(selectedFile), text: AppModel.syncLogCSV(win.sorted) }))
     }
     ConfirmDialog {
@@ -91,7 +95,7 @@ ApplicationWindow {
     }
     AppMenu {
         id: rowMenu
-        AppMenuItem { text: qsTr("Meldung kopieren"); enabled: Object.keys(win.selection).length > 0; onTriggered: win.copySelection() }
+        AppMenuItem { text: qsTr("Meldung kopieren"); enabled: AppModel.exportAllowed && Object.keys(win.selection).length > 0; onTriggered: win.copySelection() }
     }
 
     header: ToolBar {
@@ -103,7 +107,7 @@ ApplicationWindow {
             AppComboBox {
                 id: connectionPicker
                 implicitWidth: 200
-                model: [{ id: null, name: qsTr("Alle Konten") }].concat(AppModel.connections.map(c => ({ id: c.id, name: c.display_name })))
+                model: [{ id: null, name: qsTr("Alle Konten") }].concat(AppModel.connections.map(c => ({ id: c.id, name: AppModel.masking(c.display_name) })))
                 textRole: "name"
                 onActivated: i => win.connectionID = model[i].id
             }
@@ -113,7 +117,7 @@ ApplicationWindow {
                 ToolTip.text: qsTr("Nur fehlgeschlagene und unvollständige Abrufe zeigen")
             }
             Item { Layout.fillWidth: true }
-            IconButton { symbol: "square.and.arrow.up"; text: qsTr("Exportieren …"); enabled: win.entries.length > 0
+            IconButton { symbol: "square.and.arrow.up"; text: qsTr("Exportieren …"); enabled: AppModel.exportAllowed && win.sorted.length > 0
                          ToolTip.text: qsTr("Angezeigte Einträge als CSV exportieren"); onClicked: exportDialog.open() }
             IconButton { symbol: "trash"; text: qsTr("Protokoll leeren …"); enabled: win.entries.length > 0 || win.filtered
                          ToolTip.text: qsTr("Alle Einträge löschen"); onClicked: confirmClear.open() }
@@ -168,13 +172,16 @@ ApplicationWindow {
                     Text { Layout.preferredWidth: win.timeWidth; font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: Theme.text
                            text: new Date(rowItem.modelData.timestamp_ms).toLocaleString(Fmt.locale, Fmt.pattern("d. MMM yyyy, HH:mm:ss")) }
                     Text { Layout.preferredWidth: win.connectionWidth; font.pixelSize: Theme.body; color: Theme.text; elide: Text.ElideRight
-                           text: rowItem.modelData.connection_name === "" ? "–" : rowItem.modelData.connection_name }
+                           text: rowItem.modelData.connection_name === "" ? "–" : rowItem.modelData.connection_name
+                           Sensitive { when: rowItem.modelData.connection_name !== "" } }
                     RowLayout { Layout.preferredWidth: win.outcomeWidth; Layout.fillWidth: false; spacing: 5
                         SFIcon { symbol: rowItem.modelData.outcome === "Ok" ? "checkmark.circle.fill" : rowItem.modelData.outcome === "Partial" ? "exclamationmark.circle.fill" : rowItem.modelData.outcome === "Error" ? "exclamationmark.triangle.fill" : "minus.circle.fill"
                                  size: 13; color: rowItem.outcomeColor }
                         Text { text: AppModel.syncLogOutcomeTitles[rowItem.modelData.outcome]; font.pixelSize: Theme.body; color: rowItem.outcomeColor } }
                     Text { id: msg; Layout.fillWidth: true; font.pixelSize: Theme.body; color: Theme.text; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
-                           text: win.message(rowItem.modelData) }
+                           text: win.message(rowItem.modelData)
+                           // a stored message can name accounts; the booking count that stands in for none does not
+                           Sensitive { when: rowItem.modelData.message !== "" } }
                 }
                 TapHandler { acceptedModifiers: Qt.NoModifier; onTapped: win.select(rowItem.modelData.id, false) }
                 TapHandler { acceptedModifiers: Qt.ControlModifier; onTapped: win.select(rowItem.modelData.id, true) }
@@ -184,7 +191,7 @@ ApplicationWindow {
             // ContentUnavailableView
             ColumnLayout {
                 anchors.centerIn: parent
-                visible: win.entries.length === 0
+                visible: win.sorted.length === 0
                 width: Math.min(parent.width - 40, 420)
                 spacing: 8
                 SFIcon { Layout.alignment: Qt.AlignHCenter; symbol: win.filtered ? "magnifyingglass" : "list.bullet.clipboard"; size: 36; color: Theme.tertiary }

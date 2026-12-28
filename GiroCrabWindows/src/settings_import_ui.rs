@@ -1346,6 +1346,7 @@ fn save_net_refunds(v: &Vault, on: bool) -> (Option<bool>, Result<(), String>) {
 fn load_log(win: &MainWindow, v: &Arc<Vault>) {
     let gs = win.global::<SettingsImportState>();
     let search = gs.get_log_search().trim().to_string();
+    let searched = !search.is_empty();
     let filter = SyncLogFilter {
         connection_id: None,
         only_errors: gs.get_log_errors(),
@@ -1357,9 +1358,12 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
         win,
         "Wird geladen …",
         move || v.list_sync_log(filter).map_err(|e| e.to_string()),
-        |win, list| {
+        move |win, list| {
             let gs = win.global::<SettingsImportState>();
             gs.set_log(rows(view::log_lines(&list)));
+            let masked = view::masked_log_lines(&list, searched);
+            gs.set_log_masked_summary(format!("{} Einträge (Zeiten in UTC)", masked.len()).into());
+            gs.set_log_masked(rows(masked));
             gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
             set_status(win, "");
             with_ui(|u| u.log = list);
@@ -1400,6 +1404,9 @@ fn wire_log(win: &MainWindow) {
     let weak = win.as_weak();
     gs.on_log_export(move || {
         let Some(win) = weak.upgrade() else { return };
+        if privacy_on(&win) {
+            return set_status(&win, "Im Privatmodus ist der Export gesperrt.");
+        }
         let list = with_ui(|u| u.log.clone());
         spawn(
             &win,
