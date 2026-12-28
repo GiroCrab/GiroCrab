@@ -495,8 +495,15 @@ enum DABTable {
         return "\(kind):\(number)"
     }
 
-    static func manualScopeAllows(_ known: Set<String>, _ product: String, _ number: String) -> Bool {
-        known.isEmpty || known.contains("\(product):\(number)")
+    // Only a genuinely new access may bootstrap from a manually confirmed
+    // bank session. Existing but pending/unrecognized choices prove no scope.
+    static func manualKnownProducts(_ choices: [ConnectionAccountChoice]) -> Set<String>? {
+        guard !choices.isEmpty else { return nil }
+        return Set(choices.filter { !$0.pending }.compactMap { productRef($0.accountRef) })
+    }
+
+    static func manualScopeAllows(_ known: Set<String>?, _ product: String, _ number: String) -> Bool {
+        known?.contains("\(product):\(number)") ?? true
     }
 
     static func selectedProductRef(_ info: [String:Any]) -> String? {
@@ -2214,7 +2221,7 @@ struct DABImportSheet: View {
                     let selection = try await pin.run { try $0.connectionAccountSelectionSnapshot(connectionId: id) }
                     try checkSession(pin)
                     guard selection.dabIncarnation == incarnation else { return }
-                    manualKnown = Set(selection.choices.filter { !$0.pending }.compactMap { DABTable.productRef($0.accountRef) })
+                    manualKnown = DABTable.manualKnownProducts(selection.choices)
                 } else { manualKnown = nil }
                 awaitingBank = false
                 phase = .running

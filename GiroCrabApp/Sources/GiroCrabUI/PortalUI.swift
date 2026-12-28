@@ -497,13 +497,18 @@ extension AppModel {
             catch { acknowledgePortal = false }
             // On migration failure still remove WebKit data, but keep the
             // legacy list until any DAB obligations can be classified safely.
-            guard vaultRevision == revision else { continue }
+            guard vaultRevision == revision else {
+                Self.portalCleanupAgain = true
+                continue
+            }
             await removeListedStores(dabKeychain: false, revision: revision, acknowledge: acknowledgePortal, remove: removePortalStore)
             #if os(macOS)
             // A Keychain failure retains only the Keychain obligation, never
             // a previously completed WebKit cleanup or a non-DAB login.
             await removeListedStores(dabKeychain: true, revision: revision, remove: removeDABKeychain)
             #endif
+            // A revision can also change while removal or acknowledgement awaits.
+            if vaultRevision != revision { Self.portalCleanupAgain = true }
         } while Self.portalCleanupAgain
     }
 
