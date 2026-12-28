@@ -123,8 +123,9 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(save.waitForExistence(timeout: 5), "Formular öffnet sich nicht")
         XCTAssertEqual(done.count, 1, "„Fertig“ auf dem Formular")
         done.firstMatch.tap()
-        // nicht „+“: Das verdeckt auf dem iPhone schon das Formular
-        XCTAssertTrue(save.waitForNonExistence(timeout: 5), "„Fertig“ schließt die Regeln nicht")
+        // beides: „Fertig“ steht in jeder Spalte, zurück zur Liste genügt also nicht
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5), "„Fertig“ schließt das Formular nicht")
+        XCTAssertTrue(done.firstMatch.waitForNonExistence(timeout: 5), "„Fertig“ schließt die Regeln nicht")
     }
 
     /// „Regel erstellen“ im Detailblatt zeigt die Regeln sofort, nicht erst nach dem Schließen der Details.
