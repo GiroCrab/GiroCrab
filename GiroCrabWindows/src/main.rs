@@ -54,7 +54,7 @@ mod views_ui;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1318,20 +1318,24 @@ impl DialogBridge {
     }
 
     /// Waits for an answer, at most `limit`. A locked order stops waiting: `Ok(None)`. The
-    /// lock is looked up again and again, so no prompt waits on behind the lock screen.
+    /// queue is only looked at, never held, so a waiting dialog blocks no other one.
     fn wait_reply(&self, limit: Option<Duration>) -> Result<Option<String>, RecvTimeoutError> {
-        const STEP: Duration = Duration::from_millis(100);
+        const STEP: Duration = Duration::from_millis(50);
         let deadline = limit.map(|l| Instant::now() + l);
-        let replies = self.replies.lock().unwrap();
         loop {
             if self.order.as_ref().is_some_and(order_guard::Locked::is_set) {
                 return Ok(None);
             }
-            let left = deadline.map_or(STEP, |d| d.saturating_duration_since(Instant::now()));
-            match replies.recv_timeout(left.min(STEP)) {
-                Err(RecvTimeoutError::Timeout) if deadline.is_none() || left > STEP => {}
-                reply => return reply,
+            match self.replies.lock().unwrap().try_recv() {
+                Ok(reply) => return Ok(reply),
+                Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+                Err(TryRecvError::Empty) => {}
             }
+            let left = deadline.map_or(STEP, |d| d.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            std::thread::sleep(left.min(STEP));
         }
     }
 
@@ -3879,6 +3883,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_busy(true);
             win.set_sync_status("Überweisung läuft …".into());
             let (weak, bridge, orders) = (win.as_weak(), bridge.clone(), orders.clone());
+            let demo_active = demo_active.clone();
             std::thread::spawn(move || {
                 let result = run_transfer(
                     v.clone(),
@@ -3899,7 +3904,13 @@ fn main() -> Result<(), slint::PlatformError> {
                         show(&win, &v, sel);
                         win.set_busy(false);
                     }
-                    win.set_sync_status(result.unwrap_or_else(|e| e).into());
+                    // after a lock the status line never carries an outcome into another
+                    // vault (or onto the lock screen); the next send there still tells it
+                    if !locked.is_set()
+                        || (win.get_unlocked() && *demo_active.lock().unwrap() == demo)
+                    {
+                        win.set_sync_status(result.unwrap_or_else(|e| e).into());
+                    }
                 });
             });
         });
