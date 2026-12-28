@@ -19,4 +19,7 @@ Code in der VM ausführen, auch mit eigenem `runs-on`. Den Mac deshalb in ein ei
 6. Die Verteilung ist aktiv. Abschalten: im Repository ein Label `mac-runner-aus` anlegen (löschen
    schaltet wieder ein). Keine Repository-Variable: Läufe von Fork-PRs bekommen keine.
 
+Nimmt der Mac einen Job 10 Minuten lang nicht an (ausgeschaltet, ohne Netz), bricht
+`mac-runner-watch.yml` den Lauf ab und startet ihn neu; der zweite Versuch läuft bei GitHub.
+
 Das Image monatlich neu bauen (`run.sh prepare`), damit die Runner-Version aktuell bleibt.
