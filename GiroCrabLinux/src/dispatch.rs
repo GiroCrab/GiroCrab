@@ -369,9 +369,16 @@ fn merged_into<'a>(
 }
 
 /// Before a login is changed (it may be merged into another) or deleted, its customer ID goes with
-/// it: a log line from before must still be blacked out in the bug report.
+/// it: a log line from before must still be blacked out in the bug report. The last account of a login
+/// takes the login along.
 fn remember_customer_id_of(a: &Value) {
-    if let (Ok(v), Ok(id)) = (vault(), arg::<i64>(a, "connection_id"))
+    let Ok(v) = vault() else { return };
+    let connection = arg::<i64>(a, "connection_id").ok().or_else(|| {
+        let account: i64 = arg(a, "account_id").ok()?;
+        let accounts = v.list_accounts().ok()?;
+        accounts.iter().find(|x| x.id == account)?.connection_id
+    });
+    if let Some(id) = connection
         && let Ok(Some(customer)) = v.get_setting(crate::bug_report::customer_id_key(id))
     {
         crate::bug_report::remember_customer_id(customer);
@@ -763,7 +770,10 @@ fn vault() -> Result<Arc<Vault>, String> {
 }
 
 fn call(method: &str, a: &Value) -> R {
-    if matches!(method, "update_bank_connection" | "delete_bank_connection") {
+    if matches!(
+        method,
+        "update_bank_connection" | "delete_bank_connection" | "delete_account"
+    ) {
         remember_customer_id_of(a);
     }
     match method {
@@ -7170,6 +7180,69 @@ mod tests {
         assert_eq!(stored(older), "");
         drop(v);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The customer ID of a login that is deleted, alone or with its last account, or renamed is still
+    /// blacked out in the bug report.
+    #[test]
+    fn customer_id_of_a_deleted_login_stays_known() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let accounts = accounts.as_array().unwrap();
+        let of = |c: &Value| {
+            accounts
+                .iter()
+                .filter(|a| a["connection_id"] == *c)
+                .collect::<Vec<_>>()
+        };
+        let connections = call_ok("list_bank_connections", json!({}));
+        let connections = connections.as_array().unwrap();
+        let v = super::vault().unwrap();
+        let known = |id: &str| {
+            crate::bug_report::known_terms(&v, &[], &[])
+                .unwrap()
+                .contains(&id.to_string())
+        };
+        let give = |c: &Value, id: &str| {
+            let key = crate::bug_report::customer_id_key(c["id"].as_i64().unwrap());
+            v.set_setting(key, id.into()).unwrap();
+        };
+        let with_accounts: Vec<&Value> = connections
+            .iter()
+            .filter(|c| !of(&c["id"]).is_empty())
+            .collect();
+        let (gone, renamed, emptied) = (with_accounts[0], with_accounts[1], with_accounts[2]);
+
+        give(gone, "KUNDE-WEG-1");
+        call_ok(
+            "delete_bank_connection",
+            json!({ "connection_id": gone["id"] }),
+        );
+        assert!(known("KUNDE-WEG-1"), "deleted login");
+
+        give(renamed, "KUNDE-WEG-2");
+        super::remember_customer_id_of(&json!({ "connection_id": renamed["id"] }));
+        give(renamed, "");
+        assert!(known("KUNDE-WEG-2"), "login about to be merged");
+
+        give(emptied, "KUNDE-WEG-3");
+        for a in of(&emptied["id"]) {
+            call_ok(
+                "set_account_archived",
+                json!({ "account_id": a["id"], "archived": true }),
+            );
+            call_ok("delete_account", json!({ "account_id": a["id"] }));
+        }
+        let left = call_ok("list_bank_connections", json!({}));
+        assert!(
+            left.as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["id"] != emptied["id"]),
+            "the last account takes its login along"
+        );
+        assert!(known("KUNDE-WEG-3"), "login gone with its last account");
     }
 
     /// Konten › „Mögliche Duplikate …“ (#1497, #2576): a booking entered twice is offered as a

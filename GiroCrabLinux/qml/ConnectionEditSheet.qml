@@ -242,7 +242,11 @@ Sheet {
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         // an untouched field must not overwrite what the login it was merged into has
         if (isFinTs && customerID.trim() !== initialCustomerID) {
-            if (!AppModel.setFinTsCustomerID(connection, l, customerID)) return false
+            if (!AppModel.setFinTsCustomerID(connection, l, customerID)) {
+                // this login is gone: another try here would only bring the same message
+                if (mergedAway) close()
+                return false
+            }
             initialCustomerID = customerID.trim()
         }
         if (keys.concat(advancedKeys).some(isEBAppKey)) {

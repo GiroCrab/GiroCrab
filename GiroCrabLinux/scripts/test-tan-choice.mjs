@@ -126,3 +126,15 @@ test("a failed TAN write leaves the period of the next fetch unchanged", () => {
     assert.equal(s.initialFullHistory, "");
     assert.equal(s.closed, 0, "the sheet stays open with the draft");
 });
+
+test("a customer ID no login can take closes the sheet only when its login is gone (#3859)", () => {
+    const step = sheet.slice(sheet.indexOf("if (isFinTs && customerID.trim() !== initialCustomerID) {"));
+    const body = step.slice(0, step.indexOf("\n        }\n") + 10);
+    for (const [mergedAway, stored, closed] of [[true, false, 1], [false, false, 0], [true, true, 0]]) {
+        const s = vm.createContext({ isFinTs: true, customerID: " K1 ", initialCustomerID: "", mergedAway, connection: { id: 1 }, l: "x",
+            closed: 0, close() { s.closed++ }, AppModel: { setFinTsCustomerID: () => stored } });
+        assert.equal(vm.runInContext(`(() => { ${body}; return true })()`, s), stored);
+        assert.equal(s.closed, closed);
+        assert.equal(s.initialCustomerID, stored ? "K1" : "");
+    }
+});
