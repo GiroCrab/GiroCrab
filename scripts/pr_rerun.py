@@ -11,6 +11,7 @@ original run: none to secrets for a fork's PR; a branch in this repository (auth
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -24,6 +25,8 @@ FAILED = {"failure", "cancelled", "timed_out"}
 # GitHub allows 50; the automatic retries of ci-rerun.yml count too.
 MAX_ATTEMPTS = 10
 PAGE_SIZE = 100
+# HTTPError, no connection, timeout; an answer that breaks off is an HTTPException, not an OSError.
+REQUEST_ERRORS = (OSError, http.client.HTTPException)
 
 
 def parse_command(body: str) -> str | None:
@@ -73,13 +76,13 @@ def select(name: str, runs: list[dict], jobs: dict[int, list[dict]]) -> list[tup
     return []
 
 
-def refusal(error: OSError) -> str:
+def refusal(error: Exception) -> str:
     """GitHub's own words, e.g. that the workflow is already running or the run is too old."""
     if isinstance(error, urllib.error.HTTPError):
         try:
             with error:
                 return str(json.loads(error.read())["message"])
-        except (ValueError, KeyError, TypeError, OSError):
+        except (ValueError, KeyError, TypeError, *REQUEST_ERRORS):
             return f"HTTP {error.code}"
     return str(error) or type(error).__name__
 
@@ -113,7 +116,7 @@ def handle(repo: str, pr: dict, name: str) -> tuple[list[str], list[str]]:
         try:
             gh_api("POST", f"/repos/{repo}/actions/{path}")
             started.append(label)
-        except OSError as error:  # HTTPError, no connection, timeout: report it and go on with the rest
+        except REQUEST_ERRORS as error:  # report it and go on with the rest
             reason = code(refusal(error))
             print(f"::warning::Re-run of {path} failed: {reason}")
             notes.append(f"Der Neustart von {code(label)} hat nicht geklappt: {reason}. Läuft der Workflow schon wieder, "

@@ -1,5 +1,6 @@
 """Tests for the /rerun command: python3 -m unittest scripts/test_pr_rerun.py"""
 import contextlib
+import http.client
 import io
 import os
 import sys
@@ -20,6 +21,11 @@ def run(run_id, name, conclusion="failure", **more):
 
 def job(job_id, name, conclusion="failure"):
     return {"id": job_id, "name": name, "conclusion": conclusion}
+
+
+class CutOff(io.BytesIO):
+    def read(self, *_):
+        raise http.client.IncompleteRead(b'{"mess')
 
 
 class Api:
@@ -129,6 +135,13 @@ class RerunTests(unittest.TestCase):
         self.assertEqual((api.reruns, api.reactions), (["runs/2/rerun-failed-jobs"], ["rocket"]))
         self.assertIn("Neu gestartet: `Fix-Proof`", api.comments[0])
         self.assertIn("timed out", api.comments[0])
+
+    def test_an_answer_that_breaks_off_does_not_stop_the_other_reruns(self):
+        for error, shown in ((urllib.error.HTTPError("", 403, "refused", {}, CutOff()), "`HTTP 403`"),
+                             (http.client.IncompleteRead(b""), "IncompleteRead")):
+            api = self.command("/rerun", self.ci(refuse={"1": error}))
+            self.assertEqual((api.reruns, api.reactions), (["runs/2/rerun-failed-jobs"], ["rocket"]))
+            self.assertIn(shown, api.comments[0])
 
     def test_a_failed_run_behind_many_newer_ones_is_found(self):
         edits = [run(1000 - i, "Fix-Proof", "success") for i in range(pr_rerun.PAGE_SIZE)]
