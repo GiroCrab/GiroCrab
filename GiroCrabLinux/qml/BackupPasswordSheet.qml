@@ -17,13 +17,15 @@ Sheet {
     property bool copied: false
     /// The suggestion was copied, so the user has it (`copied` ends after 60 s, this does not).
     property bool taken: false
+    /// The last password made here. `suggestion` ends with the first edit, this stays: the edit can be undone.
+    property string generated: ""
     /// Hidden and not copied: a backup saved now would have a password nobody knows.
-    readonly property bool suggestionUnseen: suggestion !== "" && !taken && AppModel.secretsBlocked
+    readonly property bool suggestionUnseen: generated !== "" && password.text === generated && !taken && AppModel.secretsBlocked
     readonly property bool ready: restoring ? password.text !== ""
         : BackupModel.acceptable(password.text, repeated.text) && !suggestionUnseen
 
-    onAboutToShow: { password.text = ""; repeated.text = ""; suggestion = ""; copied = false; taken = false; password.forceActiveFocus() }
-    onClosed: { password.text = ""; repeated.text = ""; suggestion = "" }
+    onAboutToShow: { password.text = ""; repeated.text = ""; suggestion = ""; generated = ""; copied = false; taken = false; password.forceActiveFocus() }
+    onClosed: { password.text = ""; repeated.text = ""; suggestion = ""; generated = "" }
     function accept() {
         if (!ready) return
         const p = password.text
@@ -34,7 +36,7 @@ Sheet {
     function suggest() {
         const p = BackupModel.suggestedPassword()
         if (p === "") return
-        password.text = p; repeated.text = p; suggestion = p; copied = false; taken = false
+        generated = p; password.text = p; repeated.text = p; suggestion = p; copied = false; taken = false
     }
     Timer { id: copiedReset; interval: 60000; onTriggered: sheet.copied = false }
     // a lock closes the sheet: nothing of the vault stays on screen

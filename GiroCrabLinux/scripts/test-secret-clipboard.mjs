@@ -52,8 +52,10 @@ test("a lock closes the sheet with the suggested password", () => {
 test("no backup with a suggested password nobody has seen", () => {
     const at = backup.indexOf("readonly property bool ready: "), end = backup.indexOf("\n\n", at);
     const ready = backup.slice(at + "readonly property bool ready: ".length, end);
-    const state = (suggestion, taken, secretsBlocked) => {
-        const c = { restoring: false, suggestion, taken, AppModel: { secretsBlocked }, password: { text: "kawxe7-hupdyq" }, repeated: { text: "kawxe7-hupdyq" },
+    // `typed`: the first edit has ended the suggestion row, the fields hold this now
+    const state = (generated, taken, secretsBlocked, typed) => {
+        const text = typed || "kawxe7-hupdyq";
+        const c = { restoring: false, suggestion: typed ? "" : generated, generated, taken, AppModel: { secretsBlocked }, password: { text }, repeated: { text },
                     BackupModel: { acceptable: (a, b) => a.length >= 8 && a === b } };
         c.suggestionUnseen = vm.runInNewContext(expression(backup, "suggestionUnseen"), c);
         return vm.runInNewContext(ready, c);
@@ -62,5 +64,11 @@ test("no backup with a suggested password nobody has seen", () => {
     assert.equal(state("kawxe7-hupdyq", false, true), false, "hidden and never copied");
     assert.equal(state("kawxe7-hupdyq", true, true), true, "copied before privacy mode");
     assert.equal(state("", false, true), true, "typed by the user");
+    assert.equal(state("kawxe7-hupdyq", false, true, "kawxe7-hupdyq"), false, "edited and undone again");
+    assert.equal(state("kawxe7-hupdyq", true, true, "kawxe7-hupdyq"), true, "the same, but copied before");
+    assert.equal(state("kawxe7-hupdyq", false, true, "mein-eigenes"), true, "replaced by an own one");
+    assert.match(backup, /onAboutToShow: \{[^\n]*generated = ""/);
+    assert.match(backup, /onClosed: \{[^\n]*generated = ""/);
+    assert.match(backup, /function suggest\(\) \{[^}]*generated = p; /);
     assert.match(backup, /text: qsTr\("Passwort vorschlagen"\);[^\n]*\n\s+enabled: !AppModel\.secretsBlocked/);
 });
