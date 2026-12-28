@@ -391,6 +391,31 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Alltag & Konsum"].firstMatch.waitForExistence(timeout: 10))
     }
 
+    /// „+“ in der Regelliste öffnet das Formular, auch nach dem Zurückgehen wieder.
+    func testNewRuleOpensTheForm() {
+        let app = launchApp(extraArguments: ["--demo-sheet", "rules"])
+        let add = app.buttons["Neue Regel"].firstMatch
+        let save = app.buttons["Speichern & anwenden"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "Regelliste öffnet sich nicht")
+        for _ in 1...2 {
+            add.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 5), "„+“ öffnet kein Formular")
+            let back = app.buttons["BackButton"].firstMatch // fehlt, wo Liste und Formular nebeneinander stehen
+            if back.exists { back.tap() }
+            XCTAssertTrue(add.waitForExistence(timeout: 5), "kein Weg zurück zur Liste")
+        }
+    }
+
+    func testRuleFromABookingOpensTheForm() {
+        let app = launchApp(view: "alle")
+        let booking = app.descendants(matching: .any)["bookings.list"].descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'EDEKA'")).firstMatch
+        XCTAssertTrue(booking.waitForExistence(timeout: 10))
+        booking.press(forDuration: 1.2)
+        tapMenuEntry("Regel für diesen Händler erstellen …", in: app)
+        XCTAssertTrue(app.buttons["Speichern & anwenden"].firstMatch.waitForExistence(timeout: 5), "Aus der Buchung öffnet sich kein Formular")
+    }
+
     func testPortraitTabsRestorePaymentView() {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(view: "alle")
