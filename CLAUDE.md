@@ -272,7 +272,7 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
   previous head, manual run: everything). Linux (`qt-minimum`, `debian`) runs for `GiroCrabLinux/**`, `girocrab-core/**` (not `*.md`) and
   `**/Localizable.xcstrings`; Flatpak for `GiroCrabLinux/**` and `girocrab-core/Cargo.toml`; `windows-core` for the core only; `windows-app` for
   `GiroCrabWindows/**` and the core, its release build + installer for `GiroCrabWindows/**`/`scripts/package-windows.ps1` only; `swift` for
-  `GiroCrabApp/**` and the core; `ios-simulator` (`ui-nav-check.sh`, not on pushes to main) for the app sources, the framework build and
+  `GiroCrabApp/**` and the core; `ios-simulator` (`ui-nav-check.sh`, after `swift`, not on pushes to main) for the app sources, the framework build and
   `lib/vault/schema/sys.rs` on the iPhone, for the navigation files and UI tests also on the iPad (`scripts/test_ci_changes.py` tests this selection).
   The cheap lint steps of `rust` always run. In PRs Debian/Flatpak build only amd64/x86_64 (arm64/aarch64 on main).
 - `rust` (fmt, lints, clippy, `cargo test --workspace`) runs on Ubuntu; the macOS-only branches of the local API are tested in `swift`.

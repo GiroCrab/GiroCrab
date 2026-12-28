@@ -540,12 +540,18 @@ jobs:
   # The iPhone/iPad app in the simulator (XCUITests, scripts/ui-nav-check.sh). Demo data in a
   # throw-away vault: no keychain, no signing, no secrets. Does not replace a test on a device.
   ios-simulator:
-    needs: changes
+    # After `swift`: it gets the first free Mac, a red one costs no second Mac, and a restart by
+    # mac-runner-watch.yml (all jobs, while `swift` waits) interrupts no simulator.
+    needs: [changes, swift]
     # Not on pushes to main: the next merge cancels most of them, and a Mac would run for nothing.
-    if: contains(fromJSON('["pull_request", "merge_group", "workflow_dispatch"]'), github.event_name) && needs.changes.outputs.ios == 'true'
-    # Not the self-hosted Mac: it has one place, which `swift` needs.
+    # `swift` is skipped when only this job or its script changed.
+    if: >-
+      !cancelled() && contains(fromJSON('["success", "skipped"]'), needs.swift.result) &&
+      contains(fromJSON('["pull_request", "merge_group", "workflow_dispatch"]'), github.event_name) &&
+      needs.changes.outputs.ios == 'true'
+    # Not the self-hosted Mac: it has one place, which `swift` needs, and only `swift` is watched there.
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
     env:
       # as in `swift`
       CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -586,7 +592,7 @@ jobs:
         run: ./build-xcframework.sh --check --need-ios --need-sim
       # Exit codes: head of the script. Shorter than the job, so a hanging test leaves time for the upload.
       - name: Build the app, run the navigation tests
-        timeout-minutes: 50
+        timeout-minutes: ${{ needs.changes.outputs.ipad == 'true' && 80 || 50 }}
         env:
           DEVICE: ${{ needs.changes.outputs.ipad == 'true' && 'both' || 'iphone' }}
         run: scripts/ui-nav-check.sh "$DEVICE"

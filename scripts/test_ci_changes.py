@@ -104,6 +104,14 @@ class SimulatorJobTests(unittest.TestCase):
         """`/rerun ios-simulator` and a required check need this name: no `name:`, no matrix, no called workflow."""
         self.assertNotRegex(job("ios-simulator"), r"(?m)^    (name|strategy|uses):")
 
+    def test_swift_goes_first_and_only_a_red_one_stops_the_simulator(self):
+        text = job("ios-simulator")
+        self.assertIn("needs: [changes, swift]", text)
+        self.assertIn("""!cancelled() && contains(fromJSON('["success", "skipped"]'), needs.swift.result) &&""", text)
+
+    def test_it_never_runs_on_the_self_hosted_mac(self):
+        self.assertIn("\n    runs-on: macos-latest\n", job("ios-simulator"))
+
     def test_a_failed_test_cannot_stay_green(self):
         self.assertNotIn("continue-on-error", job("ios-simulator"))
 
