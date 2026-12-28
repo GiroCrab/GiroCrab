@@ -2270,10 +2270,10 @@ pub(crate) fn merge_rows(
                     conn.execute(
                         "UPDATE transactions SET purpose = COALESCE(?2, purpose),
                          booking_text = COALESCE(?3, booking_text),
-                         text_ms = CASE WHEN ?2 IS NULL THEN text_ms ELSE ?5 END,
+                         text_ms = CASE WHEN ?2 IS NULL THEN text_ms ELSE next_version_stamp(text_ms) END,
                          import_fp = CASE WHEN ?2 IS NULL THEN import_fp ELSE ?4 END
                          WHERE id = ?1",
-                        params![e.id, change.purpose, change.booking_text, fp, now_ms()],
+                        params![e.id, change.purpose, change.booking_text, fp],
                     )?;
                     changed = true;
                 }
@@ -2286,8 +2286,9 @@ pub(crate) fn merge_rows(
             }
             if let Some(c) = cat_id.filter(|_| e.category_source != "manual") {
                 conn.execute(
-                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual', category_ms = ?3 WHERE id = ?2",
-                    params![c, e.id, now_ms()],
+                    "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = 'manual',
+                            category_ms = next_version_stamp(category_ms) WHERE id = ?2",
+                    params![c, e.id],
                 )?;
                 changed = true;
             }
@@ -2305,8 +2306,8 @@ pub(crate) fn merge_rows(
             }
             if !note.is_empty() && e.note.trim().is_empty() {
                 conn.execute(
-                    "UPDATE transactions SET note = ?1, note_ms = ?3 WHERE id = ?2",
-                    params![note, e.id, now_ms()],
+                    "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
+                    params![note, e.id],
                 )?;
                 st.notes += notes;
                 changed = true;

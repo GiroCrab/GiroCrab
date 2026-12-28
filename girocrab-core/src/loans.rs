@@ -813,7 +813,6 @@ impl Vault {
     /// amount means the user emptied the field (the editor shows the stored one),
     /// so the anchor balance in its place is a user edit and syncs.
     fn store_setup(conn: &Connection, id: i64, s: &LoanSetup, editor: bool) -> CoreResult<()> {
-        let now = crate::dates::now_ms();
         // an unchanged name is no edit: stamped, it would beat a rename on another device
         conn.execute(
             "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms)
@@ -826,12 +825,11 @@ impl Vault {
         // entered amount (stamp > 0).
         conn.execute(
             "UPDATE accounts SET initial_balance_cents = ?2,
-                    initial_balance_ms = CASE WHEN ?4 THEN max(initial_balance_ms + 1, ?3) ELSE 0 END
-              WHERE id = ?1 AND initial_balance_cents IS NOT ?2 AND (?4 OR initial_balance_ms = 0)",
+                    initial_balance_ms = CASE WHEN ?3 THEN next_version_stamp(initial_balance_ms) ELSE 0 END
+              WHERE id = ?1 AND initial_balance_cents IS NOT ?2 AND (?3 OR initial_balance_ms = 0)",
             params![
                 id,
                 s.original_cents.unwrap_or(s.anchor_balance_cents),
-                now,
                 s.original_cents.is_some() || editor
             ],
         )?;
@@ -1217,7 +1215,7 @@ impl Vault {
                      ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET
                          loan_account_id = excluded.loan_account_id,
                          source = excluded.source,
-                         updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
+                         updated_ms = next_version_stamp(loan_links.updated_ms)",
                     params![transaction_id, part_uuid, loan, now],
                 )?;
                 if is_manual_loan(&tx, loan)? {
@@ -1230,9 +1228,9 @@ impl Vault {
                 {
                     tx.execute(
                         "UPDATE loan_links
-                            SET source = 'excluded', updated_ms = MAX(updated_ms + 1, ?3)
+                            SET source = 'excluded', updated_ms = next_version_stamp(updated_ms)
                           WHERE transaction_id = ?1 AND part_uuid = ?2",
-                        params![transaction_id, part_uuid, crate::dates::now_ms()],
+                        params![transaction_id, part_uuid],
                     )?;
                 }
                 if whole && previous.is_some() {

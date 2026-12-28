@@ -881,7 +881,7 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
             let mut rules = crate::vault::Vault::load_rules(&tx)?;
             rules.retain(|r| crate::rules::CompiledRule::compile(r.clone()).is_ok());
             for id in disabled {
-                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, 0)?;
+                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, false)?;
             }
         }
     }

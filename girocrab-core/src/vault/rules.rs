@@ -221,12 +221,13 @@ impl Vault {
         Ok(changed.len() as u32)
     }
 
-    /// Re-evaluates automatic assignments previously made by the edited rule.
+    /// Re-evaluates automatic assignments previously made by the edited rule. `stamp`: as an
+    /// edit of the bookings; a schema step leaves their stamps alone.
     pub(crate) fn refresh_rule_categories(
         conn: &Connection,
         rules: &[Rule],
         rule_id: i64,
-        category_ms: i64,
+        stamp: bool,
     ) -> CoreResult<HashSet<i64>> {
         let owned: HashSet<i64> = conn
             .prepare(&format!(
@@ -250,11 +251,11 @@ impl Vault {
         )?;
         let changed = Self::categorise_by_rules(conn, &category_rules, false, Some(&owned))?;
         // An explicit application supersedes older manual edits during sync.
-        if !changed.is_empty() {
+        if stamp && !changed.is_empty() {
             conn.execute(
-                "UPDATE transactions SET category_ms = MAX(category_ms, ?1)
-                 WHERE id IN (SELECT value FROM json_each(?2))",
-                params![category_ms, serde_json::to_string(&changed)?],
+                "UPDATE transactions SET category_ms = next_version_stamp(category_ms)
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+                [serde_json::to_string(&changed)?],
             )?;
         }
         Ok(changed)
@@ -416,10 +417,11 @@ impl Vault {
         } else {
             tx.execute(
                 "UPDATE rules SET name=?1, category_id=?2, field=?3, match_kind=?4, pattern=?5, case_sensitive=?6, min_amount_cents=?7,
-                        max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11, updated_ms=?13, tag_uuids=?14 WHERE id=?12",
+                        max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11,
+                        updated_ms=next_version_stamp(updated_ms), tag_uuids=?13 WHERE id=?12",
                 params![rule.name, category, rule.field.as_str(), kind, rule.pattern, rule.case_sensitive as i64,
                         rule.min_amount_cents, rule.max_amount_cents, rule.account_ids.iter().min(), rule.priority, rule.enabled as i64, rule.id,
-                        crate::dates::now_ms(), tag_uuids],
+                        tag_uuids],
             )?;
             crate::rules::store_rule_accounts(&tx, rule.id, &rule.account_ids)?;
             rule.id
@@ -543,11 +545,10 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let rules = Self::load_rules(&tx)?;
-        let now = crate::dates::now_ms();
         let mut changed = if only_uncategorized {
             HashSet::new()
         } else {
-            Self::refresh_rule_categories(&tx, &rules, rule_id, now)?
+            Self::refresh_rule_categories(&tx, &rules, rule_id, true)?
         };
         let Some(index) = rules
             .iter()
@@ -616,10 +617,10 @@ impl Vault {
             }
             let mut update = tx.prepare(
                 "UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule',
-                 category_ms = MAX(category_ms, ?3) WHERE id = ?4",
+                 category_ms = next_version_stamp(category_ms) WHERE id = ?3",
             )?;
             for (id, category) in matching {
-                update.execute(params![category, rule_id, now, id])?;
+                update.execute(params![category, rule_id, id])?;
                 changed.insert(id);
             }
         }

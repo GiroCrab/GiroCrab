@@ -895,13 +895,14 @@ impl Vault {
         // Keep the list index hot between scans. Negative cache_size is in KiB,
         // allocated on demand, per live vault (also on mobile).
         conn.pragma_update(Some("main"), "cache_size", -16_384)?;
+        // before the repairs: they stamp what they change
+        crate::dates::register_next_version_stamp(&conn)?;
         Self::repair(&conn);
         // Fetch and import loops cycle through about a dozen cached statements
         // per booking; an LRU smaller than the cycle would evict every one.
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
-        crate::dates::register_next_version_stamp(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
             dab_capture_lock: Mutex::new(()),
