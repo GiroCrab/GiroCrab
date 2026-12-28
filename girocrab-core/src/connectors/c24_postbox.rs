@@ -46,6 +46,7 @@ pub(crate) struct C24Postbox {
     /// `source_url` -> (IBAN, account or pocket number) of the listed statements.
     owners: HashMap<String, (String, String)>,
     incomplete: bool,
+    partial_selection: bool,
 }
 
 impl C24Postbox {
@@ -57,6 +58,7 @@ impl C24Postbox {
             login: Login::Idle,
             owners: HashMap::new(),
             incomplete: false,
+            partial_selection: false,
         }
     }
 
@@ -96,6 +98,10 @@ impl C24Postbox {
 
     async fn post(&self, path: &str, body: Value) -> CoreResult<Value> {
         parse(&self.call(Method::POST, path, Some(body)).await?)
+    }
+
+    async fn items(&self, path: &str, key: &str) -> Option<Vec<Value>> {
+        self.get(path).await.ok()?[key].as_array().cloned()
     }
 
     /// The statements of one account or pocket since the month of `since`.
@@ -355,10 +361,14 @@ impl PostboxSource for C24Postbox {
     }
 
     async fn list(&mut self, since: &str) -> Option<Vec<Value>> {
-        let accounts = self.get("/user/me/accounts/internal/").await.ok()?;
-        let pockets = self.get("/v3/pockets/").await.ok()?;
-        let accounts = accounts["accounts"].as_array()?;
-        let pockets = pockets["pockets"].as_array()?;
+        let accounts = self.items("/user/me/accounts/internal/", "accounts").await;
+        let pockets = self.items("/v3/pockets/", "pockets").await;
+        if accounts.is_none() && pockets.is_none() {
+            return None;
+        }
+        self.incomplete |= accounts.is_none() || pockets.is_none();
+        let accounts = &accounts.unwrap_or_default();
+        let pockets = &pockets.unwrap_or_default();
         let (accounts, pockets) = if self.all_accounts {
             (accounts.iter().collect(), pockets.iter().collect())
         } else {
@@ -435,10 +445,11 @@ impl PostboxSource for C24Postbox {
     }
 
     fn listing_incomplete(&self) -> bool {
-        self.incomplete
+        self.incomplete || self.partial_selection
     }
 
-    fn set_accounts(&mut self, accounts: &[&RemoteAccount]) {
+    fn set_accounts(&mut self, accounts: &[&RemoteAccount], complete: bool) {
+        self.partial_selection = !complete && !self.all_accounts;
         self.linked = accounts
             .iter()
             .flat_map(|a| [compact(&a.iban), compact(&a.account_number)])
@@ -507,6 +518,19 @@ mod tests {
         assert_eq!(numbers("DE01"), ["1", "11"]);
         assert_eq!(numbers("DE02"), ["2", "21"]);
         assert!(numbers("DE99").is_empty());
+    }
+
+    #[test]
+    fn a_partial_account_set_leaves_the_listing_incomplete() {
+        for (all, complete, incomplete) in [
+            (false, false, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let mut c24 = C24Postbox::new(HashSet::new(), all);
+            c24.set_accounts(&[], complete);
+            assert_eq!(c24.listing_incomplete(), incomplete);
+        }
     }
 
     #[test]

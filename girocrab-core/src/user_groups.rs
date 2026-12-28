@@ -1704,6 +1704,20 @@ pub(crate) fn set_account_archived_checked(
 ) -> CoreResult<()> {
     if !archived {
         crate::connectors::dab::check_archived_restore(conn, account_id)?;
+        let c24: Option<i64> = conn
+            .query_row(
+                "SELECT c.id FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+                 WHERE a.id = ?1 AND c.connector = ?2 AND a.archived_unix IS NOT NULL",
+                params![account_id, crate::connectors::c24_postbox::C24_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = c24 {
+            conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::connectors::postbox_last_key(id)],
+            )?;
+        }
     }
     if set_archived_inner(conn, account_id, archived)? == 0 {
         return Err(CoreError::NotFound {

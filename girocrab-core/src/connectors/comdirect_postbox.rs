@@ -69,8 +69,9 @@ pub(crate) trait PostboxSource: Send {
         false
     }
     async fn finish(&mut self, ctx: &ConnectContext);
-    /// The connection's active accounts, told before `list`.
-    fn set_accounts(&mut self, _accounts: &[&RemoteAccount]) {}
+    /// The connection's active accounts, told before `list`; `complete` =
+    /// the fetch read all of them.
+    fn set_accounts(&mut self, _accounts: &[&RemoteAccount], _complete: bool) {}
     /// Name of the document source in the app's steps ("Postbox", "Online-Archiv").
     fn label(&self) -> String {
         tr("Postbox").into()
@@ -421,7 +422,7 @@ impl BankConnector for FintsWithPostbox {
             .iter()
             .filter(|a| !ctx.skipped_accounts.contains(&a.external_ref))
             .collect();
-        self.rest.set_accounts(&accounts);
+        self.rest.set_accounts(&accounts, out.accounts_complete);
         let mut got = self.load_postbox(ctx).await;
         let mut matched = 0usize;
         for d in &mut got.docs {

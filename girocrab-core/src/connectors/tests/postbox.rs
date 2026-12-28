@@ -80,6 +80,46 @@ fn postbox_needs_comdirect_fints_and_api_credentials() {
 }
 
 #[test]
+fn reactivating_a_c24_account_fetches_everything_again() {
+    let (_dir, v) = vault("girocrab-c24-reactivate");
+    let c = connection(&v, "enablebanking:DE:C24");
+    let _ = store_fetch(
+        &v,
+        ConnectorKind::FinTsGeneric,
+        c,
+        FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "DE02200411550123456700".into(),
+                name: "Girokonto".into(),
+                owner: String::new(),
+                iban: "DE02200411550123456700".into(),
+                account_number: "123456700".into(),
+                currency: "EUR".into(),
+                kind: AccountKind::Checking,
+                balance_cents: 0,
+                balance_date: "2026-11-17".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    let account: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1",
+            [c],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.set_setting(postbox_last_key(c), "2026-11-01".into())
+        .unwrap();
+    v.set_account_archived(account, true).unwrap();
+    assert!(v.get_setting(postbox_last_key(c)).unwrap().is_some());
+    v.set_account_archived(account, false).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}
+
+#[test]
 fn switching_the_c24_account_selection_fetches_everything_again() {
     let (_dir, v) = vault("girocrab-c24-selection");
     let c = connection(&v, "c24");
