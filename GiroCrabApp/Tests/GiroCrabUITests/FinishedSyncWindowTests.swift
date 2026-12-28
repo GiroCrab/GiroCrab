@@ -174,7 +174,8 @@ final class FinishedSyncWindowTests: XCTestCase {
             XCTAssertNil(model.quietSyncConnectionID)
         }
 
-        // waiting for a TAN or an approval
+        // waiting for a TAN or an approval in the current vault
+        model.syncVaultRevision = model.vaultRevision
         model.handle(.needsChallenge(challenge: Challenge(kind: .decoupledPush, title: "Freigabe", message: "",
                                                           methodName: "App", redirectUrl: nil, image: nil,
                                                           expiresInSeconds: nil, pollIntervalSeconds: 60)),

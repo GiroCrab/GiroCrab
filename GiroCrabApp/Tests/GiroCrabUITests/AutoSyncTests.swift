@@ -308,6 +308,7 @@ final class ConnectionAutoSyncTests: XCTestCase {
 
         // A scheduled fetch of a connector that is no FinTS login stops at its
         // challenge too — but the approval back-off stays a FinTS matter (#1997).
+        model.syncVaultRevision = model.vaultRevision
         model.quietSyncConnectionID = id
         model.handle(.needsChallenge(challenge: challenge), connection: connection)
         XCTAssertFalse(AutoSync.scaBackOffActive(connectionID: id, defaults: AppDefaults.store, now: now))
