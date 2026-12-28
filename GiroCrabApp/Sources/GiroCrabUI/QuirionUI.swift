@@ -177,8 +177,9 @@ final class QuirionSession {
     /// Bookings stored so far: a retry for missing PDFs brings none and must not hide them.
     @ObservationIgnored private var imported = 0
     /// The vault is storing the bookings: ended now, the run would not count them.
-    @ObservationIgnored private var importing = false
-    @ObservationIgnored private var endWanted = false
+    @ObservationIgnored var importing = false
+    /// What the user asked for meanwhile (skip, close, "Alle abbrechen"), done right after.
+    @ObservationIgnored private var afterImport: (@MainActor (AppModel) -> Void)?
     /// Polls (one per second) without progress while hidden.
     @ObservationIgnored private var idlePolls = 0
 
@@ -205,9 +206,22 @@ final class QuirionSession {
     func show() { hidden = false }
 
     /// Skipped or cancelled while the bookings are being stored: ends right after. False otherwise.
-    func endAfterImport() -> Bool {
-        endWanted = importing
+    func endAfterImport(_ end: @escaping @MainActor (AppModel) -> Void = { $0.cancelWebLogin() }) -> Bool {
+        afterImport = importing ? end : nil
         return importing
+    }
+
+    /// Does what `endAfterImport` put off, unless another login took over. False if nothing was.
+    func endIfWanted() -> Bool {
+        guard let end = afterImport else { return false }
+        afterImport = nil
+        if let model, model.quirionSession === self { end(model) }
+        return true
+    }
+
+    /// "Schließen" / "Abbrechen".
+    func closeByUser() {
+        if !endAfterImport() { close() }
     }
 
     func start() {
@@ -232,7 +246,7 @@ final class QuirionSession {
         if !browser.loading, QuirionScripts.isLoggedOutPage(browser.currentURL) {
             loggedOutPolls += 1
             if loggedOutPolls == 2 { browser.webView.load(URLRequest(url: QuirionScripts.loginURL)) }
-        }
+        } else if !browser.loading { loggedOutPolls = 0 }
         if !ready, !loginFilled, !browser.loading, browser.onPortal, browser.onLoginPage {
             loginFilled = await PortalWebSheet.fillStoredLogin(
                 connection, model: model, browser: browser,
@@ -288,7 +302,7 @@ final class QuirionSession {
                 model.webLoginImportedInSyncRun(connectionId, imported: imported,
                                                 note: withDocuments ? String(localized: "PDF-Postbox nicht vollständig abgerufen") : nil)
                 importing = false
-                if endWanted { model.cancelWebLogin(); throw CancellationError() }
+                if endIfWanted() { throw CancellationError() }
                 var downloaded = 0
                 var failed = 0
                 if withDocuments {
@@ -324,7 +338,7 @@ final class QuirionSession {
                 else { notice = message + " " + String(localized: "\(failed) PDFs nicht abrufbar. Ein erneuter Abruf lädt nur fehlende Dokumente.") }
             } catch is CancellationError {
             } catch {
-                if endWanted { model.cancelWebLogin() } else { notice = describe(error) }
+                if !endIfWanted() { notice = describe(error) }
             }
             await pin.checkpoint()
             running = false
@@ -363,9 +377,7 @@ struct QuirionBackgroundModifier: ViewModifier {
                         ProgressView().controlSize(.small)
                         Text("quirion wird abgerufen …")
                         Button("Fenster zeigen") { session.show() }
-                        Button("Abbrechen", role: .cancel) {
-                            if !session.endAfterImport() { model.webLoginConnection = nil }
-                        }
+                        Button("Abbrechen", role: .cancel) { session.closeByUser() }
                     }.appFont(.caption).padding(10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding(8)
                 }
@@ -407,7 +419,7 @@ private struct QuirionSessionView: View {
             AdvanziaWebHost(browser: session.browser).macFrame(minWidth: 760, minHeight: 620)
             Divider()
             HStack {
-                Button("Schließen", role: .cancel) { model.webLoginConnection = nil }.keyboardShortcut(.cancelAction)
+                Button("Schließen", role: .cancel) { session.closeByUser() }.keyboardShortcut(.cancelAction)
                 Toggle("PDF-Postbox inkl. Archiv", isOn: $session.includeDocuments).disabled(session.running || !documentsOn)
                 Spacer()
                 Button("Depot und Konten abrufen") { session.fetch() }.buttonStyle(.borderedProminent)

@@ -433,6 +433,31 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(detail?.hasSuffix(" · PDFs fehlen"), true)
     }
 
+    /// The same for "Alle abbrechen"; bookings still being stored are waited for.
+    func testCancelAllKeepsWhatABrowserLoginImported() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2, "demo vault needs at least two logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+        model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))
+        var quirion = logins[0]
+        quirion.connector = .quirion
+        model.webLoginConnection = quirion
+        let session = QuirionSession(connection: quirion, model: model, dataStore: .nonPersistent())
+        defer { session.stop() }
+        model.quirionSession = session
+        session.importing = true
+        model.cancelAllSync()
+        XCTAssertNotNil(model.webLoginConnection, "ended while the bookings were being stored")
+        model.webLoginImportedInSyncRun(quirion.id, imported: 7)
+        session.importing = false
+        XCTAssertTrue(session.endIfWanted())
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertEqual(model.syncRun?.isFinished, true)
+        guard case .done(7, _)? = model.syncRun?.status(of: quirion.id) else { return XCTFail("browser import not counted") }
+        XCTAssertEqual(model.syncRun?.status(of: logins[1].id), .skipped(reason: AppModel.syncRunCancelled))
+    }
+
     /// Ids repeat across vaults: logins queued behind a quirion fetch are not fetched in the next one.
     func testAVaultSwitchDuringAQuirionFetchEndsTheRun() async throws {
         let logins = batch
@@ -475,11 +500,10 @@ final class SyncBatchTests: XCTestCase {
         model.requestSyncAll()
         try await waitForChallenge(of: logins[0])
         model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))
-        model.webLoginImportedInSyncRun(logins[0].id, imported: 7)
         model.cancelAllSync()
-        XCTAssertTrue(model.syncRunBrowserImports.isEmpty)
         try await waitUntil("run over") { model.syncRun?.isFinished == true && model.syncingConnectionID == nil }
 
+        model.syncRunBrowserImports[logins[0].id] = (7, nil)   // left over from that attempt
         model.retryInSyncRun(logins[0].id)
         try await waitForChallenge(of: logins[0])
         model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))

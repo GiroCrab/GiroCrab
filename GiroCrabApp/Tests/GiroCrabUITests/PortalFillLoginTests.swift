@@ -465,6 +465,35 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertNil(model.quirionSession)
     }
 
+    /// Closing waits for bookings being stored, and never ends a login that took over meanwhile.
+    func testClosingAQuirionFetchWaitsForItsImport() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .quirion, displayName: "Test", loginName: "demo")
+        let quirion = try XCTUnwrap(try vault.listBankConnections().first { $0.id == id })
+        func open() -> QuirionSession {
+            let session = QuirionSession(connection: quirion, model: model, dataStore: .nonPersistent())
+            model.webLoginConnection = quirion
+            model.quirionSession = session
+            return session
+        }
+        let first = open()
+        first.importing = true
+        first.closeByUser()
+        XCTAssertNotNil(model.webLoginConnection)
+        model.webLoginConnection = nil   // a lock or vault switch ends it at once
+        let second = open()
+        XCTAssertTrue(first.endIfWanted())
+        XCTAssertTrue(model.quirionSession === second, "the retired fetch closed the new one")
+        second.closeByUser()
+        XCTAssertNil(model.webLoginConnection)
+
+        _ = open()
+        model.resetQuirionSession(quirion)   // the stored e-mail changed
+        XCTAssertNil(model.quirionSession, "the former user's page stayed open")
+        XCTAssertNil(model.webLoginConnection)
+    }
+
     func testQuirionLoggedOutPage() {
         for (url, expected) in [("https://banking.quirion.de/logout/inactivity", true), ("https://banking.quirion.de/logout/", true),
                                 ("https://banking.quirion.de/login/", false), ("https://example.com/logout", false)] {

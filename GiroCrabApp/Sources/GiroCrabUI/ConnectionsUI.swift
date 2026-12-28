@@ -542,14 +542,20 @@ struct ConnectionEditSheet: View {
                     Section {
                         Button {
                             guard save() else { return }
-                            // a changed account selection first: the fetch may start by itself
+                            // quirion: a changed account selection first, the fetch may start by itself
                             let draft = selection, revision = model.vaultRevision
                             Task { @MainActor in
-                                if await draft.saveIfChanged(model: model, connectionId: connection.id) {
+                                var saved = true
+                                if connection.connector == .quirion {
+                                    saved = await draft.saveIfChanged(model: model, connectionId: connection.id)
+                                }
+                                if saved {
                                     dismiss()
                                     // locked or switched meanwhile: the login is not this vault's
                                     guard model.isUnlocked, model.vaultRevision == revision else { return }
                                     model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                                    // no view update sees the id change if save() just ended its fetch
+                                    model.updateQuirionSession()
                                 } else if let message = draft.error {
                                     model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
                                 }
@@ -1227,11 +1233,7 @@ struct ConnectionEditSheet: View {
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
                 }
-                if userChanged, connection.connector == .quirion {
-                    // the fetch starts by itself: never in the former user's session
-                    let store = model.portalStoreID(connection.id)
-                    model.quirionSessionReset = Task { await model.forgetPortalSession(connection, storeID: store) }
-                }
+                if userChanged, connection.connector == .quirion { model.resetQuirionSession(connection) }
                 AppDefaults.store.removeObject(forKey: disabledKey)
             }
         }

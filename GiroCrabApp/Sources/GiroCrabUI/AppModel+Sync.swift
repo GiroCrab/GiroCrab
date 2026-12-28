@@ -584,10 +584,20 @@ extension AppModel {
         }
     }
 
+    /// The stored user of a quirion login changed: ends its fetch and forgets its portal session,
+    /// which the next one (it starts by itself) waits for.
+    func resetQuirionSession(_ connection: BankConnection) {
+        if webLoginConnection?.id == connection.id, quirionSession?.endAfterImport() != true { webLoginConnection = nil }
+        let store = portalStoreID(connection.id)
+        quirionSessionReset = Task { await forgetPortalSession(connection, storeID: store) }
+    }
+
     /// "Alle abbrechen": ends the running sync and closes whichever prompt of
     /// the batch is open (PIN, setup, browser login, TAN). The sync window stays
     /// with every login not yet fetched as skipped.
     func cancelAllSync() {
+        // bookings being stored count: ends right after
+        if quirionSession?.endAfterImport({ $0.cancelAllSync() }) == true { return }
         advanziaWorkflow?.cancel()
         setupRequest = nil
         portalBatchConnectionID = nil  // closing the window below must not go on with the batch
@@ -1220,6 +1230,8 @@ extension AppModel {
         // "Alle abbrechen": the window stays and shows the rest as skipped
         syncQueue = []
         let inRun = syncRunActive
+        // bookings its browser login already stored count
+        if let id = syncRun?.running?.connectionID { _ = finishBrowserImport(id) }
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
         // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
