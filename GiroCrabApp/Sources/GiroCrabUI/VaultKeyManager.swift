@@ -117,6 +117,12 @@ public final class VaultKeyManager: @unchecked Sendable {
         !envFlag("GIROCRAB_DEMO_SEED") && shared.requireBiometrics
     }
 
+    /// Whether `unlock()` asks for Touch ID / Face ID: always, except in some bypass runs.
+    /// `requireBiometrics` does not matter here, `unlock()` authenticates before it is read.
+    static var unlockAsksForBiometry: Bool {
+        !keychainBypassed || biometricsPromptInBypass
+    }
+
     private static let devKey = Data(repeating: 0x42, count: 32)
 
     /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;
@@ -433,10 +439,12 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// Not `TransientType`: that would keep it off Universal Clipboard.
     /// False when the pasteboard did not take it; nothing of the key stays there then.
     @discardableResult
-    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general) -> Bool {
+    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general,
+                                                      lifetime: Duration = .seconds(keyClipboardLifetime)) -> Bool {
         let custom = NSPasteboard.PasteboardType(keyPasteboardType)
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         pb.clearContents()
+        // `setData` does not change this count; macOS refuses it once another app has taken over
         let count = pb.declareTypes([custom, concealed], owner: nil)
         guard pb.setData(Data(text.utf8), forType: custom), pb.setData(Data(), forType: concealed) else {
             if pb.changeCount == count { pb.clearContents() } // else another app has copied something meanwhile
@@ -447,7 +455,9 @@ public final class VaultKeyManager: @unchecked Sendable {
         let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             if board.changeCount == count { board.clearContents() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + keyClipboardLifetime) {
+        Task {
+            // this clock runs on while the Mac sleeps, like the countdown; `DispatchTime` stands still
+            try? await Task.sleep(for: lifetime, tolerance: .zero, clock: .continuous)
             NotificationCenter.default.removeObserver(quit)
             if pb.changeCount == count { pb.clearContents() }
         }

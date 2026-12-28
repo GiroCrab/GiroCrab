@@ -87,10 +87,101 @@ final class VaultKeyPasteboardTests: XCTestCase {
         XCTAssertEqual(pb.string(forType: .string), "später kopiert")
     }
 
+    private func holdsKey(_ pb: NSPasteboard) -> Bool {
+        pb.data(forType: NSPasteboard.PasteboardType(VaultKeyManager.keyPasteboardType)) != nil
+    }
+
+    /// The clean-up compares this count: writing the contents must not move it.
+    func testWritingTheKeyKeepsTheChangeCount() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+        let count = pb.declareTypes([.init(VaultKeyManager.keyPasteboardType)], owner: nil)
+        XCTAssertTrue(pb.setData(Data(key.utf8), forType: .init(VaultKeyManager.keyPasteboardType)))
+        XCTAssertEqual(pb.changeCount, count)
+    }
+
+    func testKeyIsClearedWhenItsTimeIsUp() async throws {
+        XCTAssertEqual(VaultKeyManager.keyClipboardLifetime, 60)
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        XCTAssertTrue(VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(100)))
+        XCTAssertTrue(holdsKey(pb))
+        for _ in 0..<250 where holdsKey(pb) { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(holdsKey(pb))
+    }
+
+    func testTimerKeepsWhatWasCopiedSince() async throws {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(100))
+        pb.clearContents()
+        pb.setString("später kopiert", forType: .string)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(pb.string(forType: .string), "später kopiert")
+    }
+
+    /// The timer of an earlier copy leaves the later one alone.
+    func testEarlierTimerKeepsALaterCopy() async throws {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(100))
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(holdsKey(pb), "the first timer has run out by now")
+    }
+
+    func testQuittingClearsARepeatedCopy() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertFalse(holdsKey(pb))
+    }
+
+    /// Refused after the key itself was written: neither this key nor an earlier one stays.
+    func testRefusedCopyLeavesNoKey() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb)
+        object_setClass(pb, RefusingPasteboard.self)
+        XCTAssertFalse(VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb))
+        XCTAssertFalse(holdsKey(pb))
+    }
+
+    /// Another app copies something while the key is being written.
+    func testRefusedCopyKeepsWhatAnotherAppCopied() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        object_setClass(pb, OvertakenPasteboard.self)
+        XCTAssertFalse(VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb))
+        XCTAssertFalse(holdsKey(pb))
+        XCTAssertEqual(pb.string(forType: .string), "von einer anderen App")
+    }
+
     func testNothingToReadFromAnEmptyPasteboard() {
         let pb = scratchPasteboard()
         defer { pb.releaseGlobally() }
         XCTAssertNil(VaultKeyManager.keyFromPasteboard(pb))
+    }
+}
+
+/// Takes the key, but not the marker written after it. No stored properties: tests turn
+/// an existing pasteboard into this class.
+private final class RefusingPasteboard: NSPasteboard {
+    override func setData(_ data: Data?, forType type: NSPasteboard.PasteboardType) -> Bool {
+        type.rawValue == "org.nspasteboard.ConcealedType" ? false : super.setData(data, forType: type)
+    }
+}
+
+/// Like macOS once another app owns the pasteboard: its contents stay, the write is refused.
+private final class OvertakenPasteboard: NSPasteboard {
+    override func setData(_ data: Data?, forType type: NSPasteboard.PasteboardType) -> Bool {
+        guard type.rawValue == "org.nspasteboard.ConcealedType" else { return super.setData(data, forType: type) }
+        clearContents()
+        setString("von einer anderen App", forType: .string)
+        return false
     }
 }
 #endif

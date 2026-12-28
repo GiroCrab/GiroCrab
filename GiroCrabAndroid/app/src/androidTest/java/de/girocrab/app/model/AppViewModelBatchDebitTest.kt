@@ -858,6 +858,18 @@ class AppViewModelBatchDebitTest {
             untaggedOnly: Boolean,
         ): List<CoreCategory> = emptyList()
 
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = 0L
+
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = Unit
         override fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress> = emptyList()
         override fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare> = emptyList()

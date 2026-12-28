@@ -855,6 +855,10 @@ public final class AppModel {
     var mandateError: String?
     var mandateNote: String?
     var mandatesVersion = 0 { didSet { refreshSidebarCounts() } }
+    /// Number of the last mandate load started and of the one shown: loads run side by side (page, sync),
+    /// and an older one that ends later must not bring back its list.
+    @ObservationIgnored var mandatesLoad = 0
+    @ObservationIgnored var mandatesShown = 0
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
@@ -1869,7 +1873,7 @@ public final class AppModel {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
         } catch {
             // refused before anything is touched: the own vault stays as it was
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
             return
         }
         if prepared == nil {
@@ -1913,7 +1917,7 @@ public final class AppModel {
             selectedBookingID = (bookings.first(where: { $0.flow == .consumption && $0.documentCount > 0 }) ?? bookings.first(where: { $0.flow == .consumption }))?.id
             #endif
         } catch {
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
         }
     }
 
@@ -2102,7 +2106,7 @@ public final class AppModel {
             action()
         } else {
             pendingOwnVaultAction = action
-            vaultState = .locked
+            leaveMainView(to: .locked)
             if let request = requestOwnVaultUnlock { request() } else { unlock() }
         }
     }
@@ -2138,7 +2142,7 @@ public final class AppModel {
                     self.keyAdoption = .idle
                     self.adoptSyncKey(text)
                 }
-                vaultState = .locked
+                leaveMainView(to: .locked)
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
             } else if isMissingKeyRecoveryAllowed {
                 adoptSyncKeyWhileLocked(pasted)
@@ -2523,7 +2527,7 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
         } else {
-            vaultState = .locked
+            leaveMainView(to: .locked)
             unlock()
         }
     }
@@ -2552,7 +2556,7 @@ public final class AppModel {
         guard demoActive, ownVault == nil, !Self.vaultMayHoldRealData else { return }
         lockPreview = true
         demoDismissedLock = true
-        vaultState = .locked
+        leaveMainView(to: .locked)
     }
 
     /// Leaves the lock-screen preview back to the demo (never offered with real data).
@@ -2571,6 +2575,16 @@ public final class AppModel {
         releaseVaultState()
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
+    }
+
+    /// Shows the lock screen in place of the main view without releasing a vault (leaving the demo,
+    /// or a demo that does not open).
+    /// `lock()` and the reset end the text editing in `releaseVaultState()`.
+    private func leaveMainView(to state: VaultState) {
+        #if os(macOS)
+        ToolbarSearch.endEditing()
+        #endif
+        vaultState = state
     }
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
