@@ -5,14 +5,37 @@
 set -euo pipefail
 label=macmini-ci
 pause=${PAUSE:-30}
-limit=${LIMIT:-20}   # checks in a row with the job waiting: 10 min
+limit=${LIMIT:-20}   # checks in a row with the job waiting and the Mac idle: 10 min
+polls=${POLLS:-200}  # over 100 min: the job may stand in line behind others
 waited=0
 failed=0
+other=""             # run whose job the Mac was last seen working on
 
 run_field() { gh api "repos/$REPO/actions/runs/$RUN_ID" --jq ".$1"; }
 swift_job() {
   gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
     --jq ".jobs[] | select(.name == \"swift\") | \"\(.status) \(.labels | join(\",\"))\""
+}
+running_on_mac() {
+  gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+    --jq ".jobs[] | select(.status == \"in_progress\" and (.labels | index(\"$label\"))) | .id"
+}
+# 0: the Mac works on another run's job (so it is alive), 1: it does not, 2: we could not look.
+mac_busy() {
+  local run runs jobs
+  if [ -n "$other" ]; then   # one call while the same job keeps running
+    jobs=$(running_on_mac "$other") || return 2
+    [ -z "$jobs" ] || return 0
+    other=""
+  fi
+  runs=$(gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+    -f status=in_progress -f per_page=50 --jq '.workflow_runs[].id') || return 2
+  for run in $runs; do
+    [ "$run" != "$RUN_ID" ] || continue
+    jobs=$(running_on_mac "$run") || return 2
+    [ -z "$jobs" ] || { other=$run; return 0; }
+  done
+  return 1
 }
 # A failed query must not look like a reason to stop: callers assign the result and check it.
 newest_run() {
@@ -21,12 +44,17 @@ newest_run() {
 }
 branch=$(run_field head_branch)
 
-# `changes` has to finish before the Swift job exists, hence more checks than the limit.
-for _ in $(seq 1 $((limit * 3))); do
+for _ in $(seq 1 "$polls"); do
   job=$(swift_job) || { failed=1; sleep "$pause"; continue; }
   failed=0
   case "$job" in
-    "queued $label") waited=$((waited + 1)) ;;
+    "queued $label")
+      busy=0; mac_busy || busy=$?
+      case "$busy" in
+        0) waited=0 ;;   # normal waiting in line
+        1) waited=$((waited + 1)) ;;
+        *) failed=1 ;;
+      esac ;;
     "") [ "$(run_field status)" != completed ] || exit 0 ;;
     *) exit 0 ;;   # running, done, or on GitHub's runner
   esac

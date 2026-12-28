@@ -7,6 +7,10 @@ cat > "$tmp/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
   "run "*) echo "$2" >> "$LOG"; [[ "$2 ${FAKE:-}" != "rerun refused" && "$2 ${FAKE:-}" != "rerun latepush" ]] ;;
+  */runs/1/jobs*)   # another run; FAKE=busy: the Mac works on it, FAKE=freed: for one check
+    echo . >> "$LOG.other"
+    if [ "${FAKE:-}" = busy ] || { [ "${FAKE:-}" = freed ] && [ "$(wc -l < "$LOG.other")" -le 1 ]; }; then echo 42; fi ;;
+  *status=in_progress*) [ "${FAKE:-}" != listfail ] || exit 1; echo 1 ;;
   */jobs*)   # FAKE=taken: the Mac takes the job after the two checks of the loop
     [ "${FAKE:-}" != blind ] || exit 1
     echo . >> "$LOG.jobs"
@@ -23,8 +27,8 @@ GH
 chmod +x "$tmp/gh"
 fail=0
 check() { # expected gh calls, swift job, newest run id, fake case, exit code
-  : > "$tmp/log"; : > "$tmp/log.jobs"; code=0
-  PATH="$tmp:$PATH" LOG="$tmp/log" JOB=$2 NEWEST=$3 PAUSE=0 LIMIT=2 REPO=o/r RUN_ID=7 FAKE=${4:-} "$here/watch.sh" >/dev/null || code=$?
+  : > "$tmp/log"; : > "$tmp/log.jobs"; : > "$tmp/log.other"; code=0
+  PATH="$tmp:$PATH" LOG="$tmp/log" JOB=$2 NEWEST=$3 PAUSE=0 LIMIT=2 POLLS=6 REPO=o/r RUN_ID=7 FAKE=${4:-} "$here/watch.sh" >/dev/null || code=$?
   got=$(echo $(cat "$tmp/log"))
   [ "$got $code" = "$1 ${5:-0}" ] || { echo "FAIL $*: got '$got', exit $code"; fail=1; }
 }
@@ -39,5 +43,8 @@ check "cancel rerun rerun rerun" "queued macmini-ci" 7 refused 1
 check "cancel"       "queued macmini-ci"      7 apifail 1
 check ""             "queued macmini-ci"      7 blind 1
 check "cancel rerun" "queued macmini-ci"      7 latepush
+check ""             "queued macmini-ci"      7 busy
+check "cancel rerun" "queued macmini-ci"      7 freed
+check ""             "queued macmini-ci"      7 listfail 1
 [ $fail = 0 ] && echo "watch.sh: ok"
 exit $fail
