@@ -82,7 +82,7 @@ final class CategoryAssignTests: XCTestCase {
             categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to, keyLength: r.keyLength)
     }
 
-    /// The bars above a category's bookings show an edit made in that list, and never disappear on the way.
+    /// The bars above a category's bookings show an edit made in that list.
     func testCategoryChartShowsTheEdit() async throws {
         let (refresh, _) = try editInCategoryView()
         let before = model.categoryHistory

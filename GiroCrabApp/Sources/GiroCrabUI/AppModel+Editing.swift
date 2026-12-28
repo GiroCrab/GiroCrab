@@ -244,7 +244,8 @@ extension AppModel {
                         self.selectionFlow = (r.flow.consumptionCents, r.flow.investedCents, r.flow.incomeCents)
                     }
                 }
-                // a view opened meanwhile publishes its own chart, or empties it, when it is shown: the version tells
+                // a view opened meanwhile has published its own chart or emptied the old one: the version tells
+                // (with nothing to empty it stays the same; then this chart is stored, but only category views show one)
                 if chart != nil, self.categoryChartVersion == chartVersion {
                     self.categoryHistory = r.history
                     self.categoryOtherCurrencies = r.otherCurrencies
