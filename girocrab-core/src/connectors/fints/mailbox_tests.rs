@@ -979,36 +979,6 @@ async fn without_a_usable_mailbox_the_cash_account_uses_hkekp() {
     }
 }
 
-#[test]
-fn hkekp_statements_are_compared_with_mailbox_documents_only() {
-    let l = login("http://127.0.0.1:1");
-    let (giro, joint) = (l.account(GIRO), l.account(JOINT));
-    let db = l.vault.db().unwrap();
-    let store = |account: i64, source: &str| {
-        let (kind, mime) = ("kontoauszug", "application/pdf");
-        crate::documents::insert_doc(
-            &db,
-            None,
-            Some(account),
-            "Alt",
-            kind,
-            mime,
-            "a.pdf",
-            &pdf("x"),
-            source,
-            "",
-        )
-        .unwrap();
-    };
-    store(giro, "fints:hkkaa:g:1");
-    store(joint, "fints:hkekp:j:1");
-    let known = |account, source| mailbox::stored_already(&db, account, source, &pdf("x")).unwrap();
-    assert!(known(giro, "fints:hkekp:g:2"));
-    assert!(!known(joint, "fints:hkekp:j:2"), "as without a mailbox");
-    assert!(known(joint, "fints:hkkaa:j:2"));
-    assert!(!known(giro, "other:1"));
-}
-
 #[tokio::test]
 async fn a_fetch_holds_a_limited_amount_of_data() {
     let (url, _) = bank(vec![settlements("a", DEPOT_A, 3)], all_documents());

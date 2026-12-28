@@ -1,0 +1,230 @@
+//! A fetched document whose content is already in the vault is not stored again (#4111),
+//! whatever way the copy came in.
+
+use crate::connectors::*;
+use crate::documents::RemoteDocument;
+use crate::models::{AccountKind, ConnectorKind};
+use crate::vault::Vault;
+
+fn vault(name: &str) -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
+    let dir = crate::test_support::TempDir::new(name);
+    let v = Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![7u8; 32],
+    )
+    .unwrap();
+    (dir, v)
+}
+
+fn connection(v: &Vault) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('ffb', 'Testbank', 'x')",
+        [],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+fn account(external_ref: &str) -> RemoteAccount {
+    RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-12-01".into(),
+    }
+}
+
+const PDF: &[u8] = b"%PDF-1.4 Kontoauszug 11/2026";
+
+fn fetched(account_ref: &str, source: &str) -> RemoteDocument {
+    RemoteDocument {
+        account_ref: account_ref.into(),
+        booking_external_id: None,
+        title: "Kontoauszug".into(),
+        doc_type: "kontoauszug".into(),
+        mime_type: "application/pdf".into(),
+        file_name: "auszug.pdf".into(),
+        bytes: PDF.to_vec(),
+        source_url: source.into(),
+        date: "2026-11-30".into(),
+        delivered: String::new(),
+    }
+}
+
+/// The copy a file import stored, with or without an account.
+fn imported(v: &Vault, account_id: Option<i64>, booking_id: Option<i64>) -> i64 {
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        booking_id,
+        account_id,
+        "Import",
+        "kontoauszug",
+        "application/pdf",
+        "import.pdf",
+        PDF,
+        "import:1",
+        "2026-11-30",
+    )
+    .unwrap()
+    .unwrap()
+}
+
+fn account_id(v: &Vault, external_ref: &str) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM accounts WHERE external_ref = ?1",
+            [external_ref],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// `(source_url, account_id)` of every stored document.
+fn stored(v: &Vault) -> Vec<(String, Option<i64>)> {
+    let db = v.db().unwrap();
+    let mut st = db
+        .prepare("SELECT source_url, account_id FROM booking_documents ORDER BY id")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn an_imported_document_with_the_same_content_is_not_stored_again() {
+    let (_dir, v) = vault("girocrab-dedup-import");
+    let c = connection(&v);
+    imported(&v, None, None);
+    let data = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![
+            fetched("giro", "ffb:postfach:1"),
+            fetched("", "ffb:postfach:2"),
+        ],
+        ..Default::default()
+    };
+    let s = store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(s.documents_imported, 0);
+    // one document, and the copy without an account got the one the bank named
+    assert_eq!(
+        stored(&v),
+        [("import:1".to_string(), Some(account_id(&v, "giro")))]
+    );
+}
+
+#[test]
+fn the_account_of_a_stored_copy_is_never_changed() {
+    let (_dir, v) = vault("girocrab-dedup-keep");
+    let c = connection(&v);
+    let first = FetchResult {
+        accounts: vec![account("giro"), account("tagesgeld")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, first).unwrap();
+    let giro = account_id(&v, "giro");
+    imported(&v, Some(giro), None);
+    let data = FetchResult {
+        documents: vec![fetched("tagesgeld", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v), [("import:1".to_string(), Some(giro))]);
+}
+
+#[test]
+fn a_guessed_account_is_not_given_to_a_stored_copy() {
+    let (_dir, v) = vault("girocrab-dedup-guess");
+    let c = connection(&v);
+    imported(&v, None, None);
+    // the bank names an account the fetch does not know
+    let data = FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![fetched("unbekannt", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v), [("import:1".to_string(), None)]);
+}
+
+#[test]
+fn the_same_receipt_at_another_booking_is_stored() {
+    // one receipt can belong to two bookings (#2803)
+    let (_dir, v) = vault("girocrab-dedup-booking");
+    let c = connection(&v);
+    let booking = |id: &str| RemoteTransaction {
+        account_ref: "giro".into(),
+        external_id: id.into(),
+        booking_date: "2026-11-30".into(),
+        value_date: "2026-11-30".into(),
+        amount_cents: -10_00,
+        currency: "EUR".into(),
+        purpose: format!("Rechnung {id}"),
+        ..Default::default()
+    };
+    let first = FetchResult {
+        accounts: vec![account("giro")],
+        transactions: vec![booking("a"), booking("b")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, first).unwrap();
+    let booking_a: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE external_id = 'a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    imported(&v, Some(account_id(&v, "giro")), Some(booking_a));
+    let at = |booking: &str, source: &str| RemoteDocument {
+        booking_external_id: Some(booking.into()),
+        ..fetched("giro", source)
+    };
+    let data = FetchResult {
+        documents: vec![at("a", "ffb:postfach:1"), at("b", "ffb:postfach:2")],
+        ..Default::default()
+    };
+    let s = store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(s.documents_imported, 1, "only the one at booking b");
+    let sources: Vec<String> = stored(&v).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(sources, ["import:1", "ffb:postfach:2"]);
+}
+
+#[test]
+fn a_deleted_document_comes_back_once() {
+    // #3020: the deleted copy is no longer in the vault, so its content is new again
+    let (_dir, v) = vault("girocrab-dedup-deleted");
+    let c = connection(&v);
+    let id = imported(&v, None, None);
+    v.delete_document(id).unwrap();
+    let data = || FetchResult {
+        accounts: vec![account("giro")],
+        documents: vec![
+            fetched("giro", "ffb:postfach:1"),
+            fetched("giro", "ffb:postfach:2"),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        store_fetch(&v, ConnectorKind::Ffb, c, data())
+            .unwrap()
+            .documents_imported,
+        1
+    );
+    assert_eq!(
+        store_fetch(&v, ConnectorKind::Ffb, c, data())
+            .unwrap()
+            .documents_imported,
+        0
+    );
+    assert_eq!(stored(&v).len(), 1);
+}

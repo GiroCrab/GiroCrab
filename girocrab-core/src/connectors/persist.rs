@@ -192,6 +192,21 @@ pub(crate) const ASSIGN_DOCUMENT_ACCOUNT_SQL: &str = "UPDATE booking_documents S
                               WHERE source_url = ?2 AND source_url != '' AND account_id IS NULL AND booking_id IS NULL
                               RETURNING id";
 
+/// A stored document with the same content (#4111), whatever way it came in (import, by hand,
+/// another bank or login). Found through `booking_documents_hash`, no file is read. A copy at
+/// another booking does not count (#2803: one receipt can belong to two bookings). A deleted
+/// document is no longer in the table, so it comes back once (#3020).
+pub(crate) const SAME_CONTENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM booking_documents
+                              INDEXED BY booking_documents_hash
+                              WHERE content_sha256 = ?1
+                                AND (?2 IS NULL OR booking_id IS NULL OR booking_id = ?2))";
+
+/// A copy of fetched content without an account gets the one the bank names; an account it
+/// has is never changed (#4111).
+pub(crate) const ASSIGN_COPY_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
+                              WHERE content_sha256 = ?2 AND account_id IS NULL AND booking_id IS NULL
+                              RETURNING id";
+
 /// Id prefix of camt entries with a bank reference (`fints/camt.rs`).
 const CAMT_ID_PREFIX: &str = "camt:";
 
@@ -3007,16 +3022,25 @@ fn store_fetch_inner(
                     params![booking_id, d.source_url, connection_id],
                 )?;
             }
-            let stored_already = match acc_id {
-                Some(id) => fints::mailbox::stored_already(&tx, id, &d.source_url, &d.bytes)?,
-                None => false,
-            };
+            let sha = crate::documents::sync::content_sha256(&d.bytes);
+            let stored_already = !d.bytes.is_empty()
+                && tx.query_row(SAME_CONTENT_SQL, params![sha, booking_id], |r| r.get(0))?;
             same_file += u32::from(stored_already);
             // the log's count: content already stored, but not under this name (#4111)
             if stored_already
                 && (d.source_url.is_empty() || !crate::documents::source_known(&tx, &d.source_url)?)
             {
                 duplicates += 1;
+            }
+            // the stored copy gets the account the bank names for it, never one guessed
+            if stored_already && let Some(acc) = acc_id {
+                let assigned: Vec<i64> = tx
+                    .prepare_cached(ASSIGN_COPY_ACCOUNT_SQL)?
+                    .query_map(params![acc, sha], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                if match_rules.is_some() {
+                    changed_document_ids.extend(assigned);
+                }
             }
             // without bytes (download failed) only a stored copy gets its account
             let added = if d.bytes.is_empty() || stored_already {
