@@ -24,6 +24,7 @@ final class SidebarHiddenSelectionTests: XCTestCase {
     private var model: AppModel!
     private var window: KeyWindow!
     private var systemInterval: IMP?
+    private var interval: TimeInterval = 0
     private var table: NSTableView!
     private var first: SidebarItem!, second: SidebarItem!, hidden: SidebarItem!
     private var both: SidebarItem!
@@ -31,16 +32,14 @@ final class SidebarHiddenSelectionTests: XCTestCase {
 
     /// Two accounts of one group and one of another group further down.
     override func setUp() async throws {
-        // no half second of waiting per click
-        let short: @convention(block) (AnyObject) -> TimeInterval = { _ in 0.1 }
-        systemInterval = method_setImplementation(try Self.doubleClickInterval, imp_implementationWithBlock(short))
+        setInterval(0.1) // no half second of waiting per click
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.collapsedUserGroups = []
         window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 1100),
                            styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
-        window.contentView = NSHostingView(rootView: SidebarView().environment(model))
+        window.contentView = NSHostingView(rootView: SidebarView().environment(model).defaultAppStorage(AppDefaults.store))
         window.makeKeyAndOrderFront(nil)
         wait("sidebar") { (self.window.contentView.flatMap(Self.table)?.numberOfRows ?? 0) > 5 }
         table = try XCTUnwrap(window.contentView.flatMap(Self.table))
@@ -77,7 +76,22 @@ final class SidebarHiddenSelectionTests: XCTestCase {
     }
 
     /// Long enough for a click that counts to have counted.
-    private func settle() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3)) }
+    private func settle() { RunLoop.main.run(until: Date(timeIntervalSinceNow: interval + 0.2)) }
+
+    private func setInterval(_ seconds: TimeInterval) {
+        interval = seconds
+        let block: @convention(block) (AnyObject) -> TimeInterval = { _ in seconds }
+        guard let method = try? Self.doubleClickInterval else { return XCTFail("no double-click interval") }
+        let old = method_setImplementation(method, imp_implementationWithBlock(block))
+        systemInterval = systemInterval ?? old
+    }
+
+    /// A click on the first account that still waits for a second one, long enough for a busy CI Mac.
+    private func startWaitingClick() throws {
+        setInterval(1)
+        try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
+        XCTAssertEqual(model.sidebarSelection, both, "precondition: the click is still waiting")
+    }
 
     /// The accounts the table itself shows as selected.
     private var selectedRows: [SidebarItem] {
@@ -191,8 +205,7 @@ final class SidebarHiddenSelectionTests: XCTestCase {
     /// A quick click on something else, whose mouse up the monitor sees, does not take the first one back.
     func test_quick_click_elsewhere_keeps_the_first_click() throws {
         selectBothAndFoldSecondGroup()
-        try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
-        XCTAssertEqual(model.sidebarSelection, both, "precondition: the click is still waiting")
+        try startWaitingClick()
         window.holdsBackClicks = true
         try click(NSPoint(x: 160, y: 1))
         XCTAssertEqual(model.sidebarSelection, first)
@@ -200,8 +213,7 @@ final class SidebarHiddenSelectionTests: XCTestCase {
 
     func test_quick_double_click_elsewhere_keeps_the_first_click() throws {
         selectBothAndFoldSecondGroup()
-        try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
-        XCTAssertEqual(model.sidebarSelection, both, "precondition: the click is still waiting")
+        try startWaitingClick()
         window.holdsBackClicks = true
         let elsewhere = NSPoint(x: 160, y: 1)
         try send([(.leftMouseDown, elsewhere), (.leftMouseUp, elsewhere),
@@ -210,10 +222,21 @@ final class SidebarHiddenSelectionTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, first)
     }
 
+    /// The model outlives a closed window; a click that still waited there no longer counts.
+    func test_waiting_click_ends_with_its_window() throws {
+        selectBothAndFoldSecondGroup()
+        try startWaitingClick()
+        window.holdsBackClicks = true
+        try send([(.leftMouseDown, NSPoint(x: 160, y: 1)), (.leftMouseUp, NSPoint(x: 160, y: 1))])
+        window.close()
+        XCTAssertEqual(model.sidebarSelection, both, "precondition: closed in time")
+        settle()
+        XCTAssertEqual(model.sidebarSelection, both)
+    }
+
     func test_other_selection_within_double_click_interval_wins() throws {
         selectBothAndFoldSecondGroup()
-        try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
-        XCTAssertEqual(model.sidebarSelection, both, "precondition: the click is still waiting")
+        try startWaitingClick()
         model.selectFromSidebar(second)
         settle()
         XCTAssertEqual(model.sidebarSelection, second)

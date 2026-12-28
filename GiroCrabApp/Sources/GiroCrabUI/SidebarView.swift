@@ -71,7 +71,6 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         func remove() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
-            pendingClick?.cancel()
         }
 
         deinit { remove() }
@@ -119,7 +118,10 @@ private struct SidebarInputMonitor: NSViewRepresentable {
                   let item = SidebarHighlightOverride.item(in: rowView),
                   let completeClick = onOnlySelectedRow(item) else { return }
             let drags = NSPasteboard(name: .drag).changeCount
-            let click = DispatchWorkItem(block: completeClick)
+            let click = DispatchWorkItem { [weak self] in
+                // the model outlives a window closed meanwhile
+                if self?.hostView?.window?.isVisible == true { completeClick() }
+            }
             latestClick = click
             RunLoop.main.perform(inModes: [.default]) { [weak self] in
                 guard let self, !click.isCancelled, NSEvent.pressedMouseButtons & 1 == 0,
