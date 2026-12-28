@@ -115,12 +115,19 @@ public final class AppModel {
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
-    var categories: [GiroCrabCore.Category] = [] {
+    private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
+    }
+    /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
+    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String) = ([], "EUR")
+    /// Sets the sidebar's rows and the pie's parts from one load.
+    func publish(_ sums: CategorySums) {
+        categories = sums.rows
+        categoryShares = (sums.base, sumCurrency(forAccounts: sums.baseAccounts))
     }
     /// What `categories` were loaded for: a column without a booking list reloads them only
     /// when it needs other sums (#1413).
@@ -2622,7 +2629,7 @@ public final class AppModel {
         resetSubscriptionState()
         resetNavigationHistory()
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
         historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]

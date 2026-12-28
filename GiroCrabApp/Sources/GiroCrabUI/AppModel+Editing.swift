@@ -233,14 +233,14 @@ extension AppModel {
                 }
                 // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
                 if nowFrom == from, nowTo == to, nowSums == sums {
-                    self.categories = r.categories
+                    self.publish(r.categories)
                     let currentCountFilter = self.uncategorizedCountFilter(nowSums)
                     if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
                        currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
                         self.uncategorizedFilteredCount = r.uncategorized
                     }
                     if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
-                    self.categoryTree = Self.buildTree(r.categories)
+                    self.categoryTree = Self.buildTree(r.categories.rows)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
                 }
@@ -257,7 +257,7 @@ extension AppModel {
         let page: BookingPage
         let held: HeldRead
         let flow: SelectionFlow
-        let categories: [GiroCrabCore.Category]
+        let categories: CategorySums
         let uncategorized: Int?
         let pill: (filter: BookingFilter, count: Int)?
         let groups: [AccountGroup]

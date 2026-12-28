@@ -171,6 +171,32 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), money(123_45, "USD"), not: "€")
     }
 
+    /// A pinned subcategory keeps its own account filter (#1469): its row in the sidebar counts euros, the slice under
+    /// its main category counts what the main category's filter shows.
+    func testCategoryPieCountsAPinnedSubcategoryByTheShownFilter() async throws {
+        let pinKeys = [AppModel.pinnedCategoryKeysKey, AppModel.categorySetsKey]
+        defer { pinKeys.forEach(AppDefaults.store.removeObject) }
+        defaults.set(BalanceChartStyle.pie.rawValue, forKey: BalanceChartStyle.defaultsKey)
+        defaults.set(PieValueMode.amount.rawValue, forKey: PieValueMode.headerPieKey)
+        let vault = try XCTUnwrap(model.vault)
+        let main = category
+        category = try vault.createCategory(name: "Flug", parentId: main, sfSymbol: "airplane", colorHex: "#336699")
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id
+        try book(-20_02, "Airline", on: usd)
+        try book(-80_08, "Reisebüro", on: cash)
+        model.reloadCategories()
+        model.sidebarSelection = .category(category)
+        model.categoryAccountFilter = [cash]
+        model.toggleCategoryPin()
+        model.sidebarSelection = .category(main)
+        model.categoryAccountFilter = [usd]
+        XCTAssertEqual(model.categories.first { $0.id == category }?.totalCents, -80_08, "the sidebar row keeps its own filter")
+        XCTAssertEqual(model.categories.first { $0.id == main }?.totalCents, -143_47)
+        let pie = show(StreamHeaderCard(part: .diagram), height: 260)
+        try await assertDrawn(pie, money(20_02, "USD"), not: Money.plain(80_08))
+        try await assertDrawn(pie, money(123_45, "USD"), not: "€")
+    }
+
     func testTagSumsShowTheAccountCurrency() async throws {
         let vault = try XCTUnwrap(model.vault)
         model.reloadTags()

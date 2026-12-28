@@ -339,9 +339,9 @@ struct StreamHeaderCard: View {
             Group {
                 if case .category(let id) = model.shownSelection {
                     HeaderPieChart(
-                        slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categories), limit: HeaderPieSlices.limit),
+                        slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categoryShares.rows), limit: HeaderPieSlices.limit),
                         emptyText: "Keine Buchungen im Zeitraum",
-                        currency: model.categoryHistoryCurrency
+                        currency: model.categoryShares.currency
                     ) { slice in
                         if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
                     }

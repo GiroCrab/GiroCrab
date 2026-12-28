@@ -111,10 +111,10 @@ extension AppModel {
         // `categories` are the rows the individual queries name; they are read for the request first
         let request = categorySumsRequest
         runCore {
-            categories = try vault.categorySums(request)
+            publish(try vault.categorySums(request))
             // the first load of a launch or vault knows no categories, so no pinned query: with them, load once more
             let known = categorySumsRequest
-            if known != request { categories = try vault.categorySums(known) }
+            if known != request { publish(try vault.categorySums(known)) }
             categoryTree = Self.buildTree(categories)
             // also clears a set left from another scope or vault
             loadScopeCategories()

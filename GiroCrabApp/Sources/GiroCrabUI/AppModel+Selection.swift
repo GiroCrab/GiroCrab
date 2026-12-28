@@ -486,14 +486,14 @@ extension AppModel {
                 // The set depends on the scope only, not on period or accounts: a plain selection
                 // change (other amounts, same categories) skips the full scan; only a changed set of
                 // categories reloads it. Edits reload it themselves.
-                let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
-                self.categories = loaded.categories
+                let categoriesChanged = self.categories.map(\.id) != loaded.categories.rows.map(\.id)
+                self.publish(loaded.categories)
                 // archived accounts hidden or shown meanwhile: `reloadUncategorizedCount` counts by the new query (#2431)
                 if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
                     self.uncategorizedFilteredCount = loaded.uncategorized
                 }
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
-                self.categoryTree = Self.buildTree(loaded.categories)
+                self.categoryTree = Self.buildTree(loaded.categories.rows)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
                 self.categoryHistory = loaded.categoryHistory
