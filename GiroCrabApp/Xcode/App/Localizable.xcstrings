@@ -69,6 +69,17 @@
         }
       }
     },
+    "%@ (einziges Jahr mit Ausschüttungen)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (the only year with distributions)"
+          }
+        }
+      }
+    },
     "%@ (gleiche IBAN)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -275,6 +286,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Set Up %@"
+          }
+        }
+      }
+    },
+    "%@ gesamt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ total"
           }
         }
       }
@@ -502,6 +524,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ on the same period last year"
+          }
+        }
+      }
+    },
+    "%@ zum Vorjahreszeitraum (1.1. bis %@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ against the same period last year (Jan 1 to %2$@)"
           }
         }
       }
@@ -3296,6 +3329,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(rule)"
+          }
+        }
+      }
+    },
+    "(kein Vorjahr vorhanden)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "(no previous year available)"
           }
         }
       }
@@ -7608,6 +7652,17 @@
         }
       }
     },
+    "Auf ganze Beträge gerundet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rounded to whole amounts."
+          }
+        }
+      }
+    },
     "Auf welche Buchungen soll die Regel angewendet werden?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8407,6 +8462,17 @@
         }
       }
     },
+    "Ausschüttungen je Monat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Distributions per month"
+          }
+        }
+      }
+    },
     "Ausschüttungen je Monat, ein Balken je Jahr" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8469,6 +8535,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choosing accounts …"
+          }
+        }
+      }
+    },
+    "Auswahl des Monats aufheben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear the selected month"
           }
         }
       }
@@ -23698,6 +23775,17 @@
         }
       }
     },
+    "Höchstens vier Jahre gleichzeitig. Erst ein anderes ausschalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Four years at most at the same time. Switch another one off first."
+          }
+        }
+      }
+    },
     "Höchster Gesamtbetrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25148,6 +25236,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Years"
+          }
+        }
+      }
+    },
+    "Jahre im Vergleich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Years compared"
+          }
+        }
+      }
+    },
+    "Jahreskalender" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Year calendar"
           }
         }
       }
@@ -30748,6 +30858,17 @@
         }
       }
     },
+    "Mit Vorjahr vergleichen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compare with previous year"
+          }
+        }
+      }
+    },
     "Mit einer Erstattung verknüpft" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30981,6 +31102,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Monthly budgets"
+          }
+        }
+      }
+    },
+    "Monatsübersicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Monthly overview"
           }
         }
       }
@@ -31773,6 +31905,28 @@
         }
       }
     },
+    "Netto in %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in %@."
+          }
+        }
+      }
+    },
+    "Netto in %@. Jahre an- und ausschalten; das wirkt nur auf dieses Diagramm." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in %@. Switch years on and off; this affects only this chart."
+          }
+        }
+      }
+    },
     "Netto in %@. Je kräftiger die Farbe, desto höher der Betrag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31780,6 +31934,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net in %@. The stronger the colour, the higher the amount."
+          }
+        }
+      }
+    },
+    "Netto in %@. Je kräftiger die Farbe, desto höher der Betrag. Ein Klick zeigt die Zahlungen des Monats." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in %@. The stronger the color, the higher the amount. A click shows the payments of the month."
+          }
+        }
+      }
+    },
+    "Netto in %@. Je kräftiger die Farbe, desto höher der Betrag. Tippen zeigt die Zahlungen des Monats." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in %@. The stronger the color, the higher the amount. A tap shows the payments of the month."
+          }
+        }
+      }
+    },
+    "Netto in %@. Mehrere Jahre nebeneinander: oben „Alle Jahre“ wählen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in %@. Several years side by side: choose “All years” above."
           }
         }
       }
@@ -37002,6 +37189,50 @@
         }
       }
     },
+    "Rendite der letzten 12 Monate %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield of the last 12 months %@"
+          }
+        }
+      }
+    },
+    "Rendite der letzten 12 Monate %@ · auf den Einstand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield of the last 12 months %1$@ · on cost %2$@"
+          }
+        }
+      }
+    },
+    "Rendite der letzten 12 Monate auf den Einstand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield on cost of the last 12 months %@"
+          }
+        }
+      }
+    },
+    "Rendite: Brutto-Ausschüttungen der letzten zwölf Monate geteilt durch den Wert zum Bezugstag (heute oder Stichtag) bzw. den Einstandswert der Positionen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield: gross distributions of the last twelve months divided by the value on the reference day (today or the chosen date) or by the cost of the positions."
+          }
+        }
+      }
+    },
     "Rente" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39480,6 +39711,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Status: %@"
+          }
+        }
+      }
+    },
+    "Stellt das Vorjahr neben das gewählte Jahr" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puts the year before next to the chosen year"
           }
         }
       }
@@ -43479,6 +43721,17 @@
         }
       }
     },
+    "Veränderung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change"
+          }
+        }
+      }
+    },
     "Veränderung seit Beginn des Zeitraums in Prozent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43937,6 +44190,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Previous account"
+          }
+        }
+      }
+    },
+    "Vorjahr bis %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous year up to %@"
           }
         }
       }
@@ -44527,6 +44791,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "More filters"
+          }
+        }
+      }
+    },
+    "Weitere Jahre" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More years"
           }
         }
       }
@@ -45677,6 +45952,17 @@
         }
       }
     },
+    "Zahlungen im %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Payments in %@"
+          }
+        }
+      }
+    },
     "Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45886,6 +46172,17 @@
         }
       }
     },
+    "Zeigt unter jedem Jahr die Veränderung zum Vorjahr" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the change against the year before under each year"
+          }
+        }
+      }
+    },
     "Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45981,6 +46278,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Period of the price page"
+          }
+        }
+      }
+    },
+    "Zeitraum der ganzen Seite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Period of the whole page"
           }
         }
       }
@@ -47727,6 +48035,17 @@
         }
       }
     },
+    "noch offen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "still open"
+          }
+        }
+      }
+    },
     "nächste am %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48756,6 +49075,17 @@
         }
       }
     },
+    "Ø Monat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ø month"
+          }
+        }
+      }
+    },
     "Ø Saldo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48763,6 +49093,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Avg. balance"
+          }
+        }
+      }
+    },
+    "Ø: netto geteilt durch die begonnenen Monate des Zeitraums." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ø: net divided by the months begun in the period."
           }
         }
       }

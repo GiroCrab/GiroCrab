@@ -46,8 +46,6 @@ enum ViewLayout {
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
-    /// „Tabelle: Jahre und Monate“ of the distributions opened or closed.
-    static let distributionTableKey = "distributions.table"
     /// „Zusammensetzung“ folded or not: depot, Sachwerte account and the tabs of „Vermögen“.
     static let depotCompositionKey = "depotAnalysisExpanded"
     static let tangibleCompositionKey = "tangibleAnalysisExpanded"
