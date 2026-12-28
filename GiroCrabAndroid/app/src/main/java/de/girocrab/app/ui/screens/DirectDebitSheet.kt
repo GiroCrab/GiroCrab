@@ -175,8 +175,8 @@ fun CollectionSheet(
 ) {
     val accounts = remember(state.data.accounts) { debitAccounts(state.data.accounts) }
     val account = accounts.firstOrNull { it.id == state.collectionAccountId }
-    val sourceLines = remember(state.collectionAccountId, state.data.mandates, account?.id) {
-        account?.let { collectionLines(state.data.mandates, it.id) } ?: emptyList()
+    val sourceLines = remember(state.collectionAccountId, state.data.mandates, account?.id, today) {
+        account?.let { collectionLines(state.data.mandates, it.id, today) } ?: emptyList()
     }
     // An unknown bank outcome must not fall back to these default lines: they would come back
     // selected with valid default amounts and could resend mandates the bank may have accepted.

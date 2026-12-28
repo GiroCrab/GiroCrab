@@ -10,6 +10,8 @@ import de.girocrab.app.security.TransferStep
 import de.girocrab.app.ui.screens.collectionLines
 import de.girocrab.app.ui.screens.dateFmt
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -24,7 +26,7 @@ import org.junit.Test
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DebitApprovalExpiryTest {
 
-    private val today = LocalDate.parse("2026-12-27")
+    private val today = LocalDate.now()
     private val due = today.plusDays(5)
     private val item = CollectionItem(mandateId = 11L, amountCents = 1_250, purpose = "Beitrag", lastCollection = false)
     private val file = DebitFile("pain008.xml", MandateScheme.Core, "FRST", 1, 1_250, "<pain/>", listOf(11L))
@@ -105,7 +107,7 @@ class DebitApprovalExpiryTest {
         val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
         vm.adoptOwnVault(vault.current, vault)
         vault.current = snapshot(unclearDue = due, mandateIds = listOf("11", "12", "13"))
-        submit(vm, vault, files = files)
+        submit(vm, vault, items = items, files = files)
 
         awaitUntil { vault.debitBegins.size >= 2 }
         vm.lastTransfer?.let { awaitUntil { it.isCompleted } }
@@ -113,6 +115,7 @@ class DebitApprovalExpiryTest {
 
         val st = vm.state.value
         assertEquals("file 3 must never be sent", 2, vault.debitBegins.size)
+        assertEquals(listOf(12L), vault.debitBegins[1].items.map { it.mandateId })
         assertEquals(1, vault.cancels)
         assertFalse(st.collectionOpen)
         assertTrue(st.collectionFiles.isEmpty())
@@ -415,6 +418,52 @@ class DebitApprovalExpiryTest {
         assertTrue("warning is surfaced: ${st.collectionError}",
             st.collectionError!!.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt"))
         assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+    }
+
+    @Test
+    fun staleDebitReloadAfterVaultReplacementDoesNotLockTheReplacementVault() {
+        val enteredSnapshot = CountDownLatch(1)
+        val releaseSnapshot = CountDownLatch(1)
+        val saveWarning = "GiroCrab konnte sich diesen Einzug nicht merken: " +
+            "„Einzug vorbereiten“ warnt vor diesen Mandaten nicht."
+        val oldVault = object : FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = null) },
+            cancelOutcome = TransferCancel.Unknown("$unclearReason $saveWarning"),
+        ) {
+            override fun snapshot(): VaultSnapshot {
+                enteredSnapshot.countDown()
+                releaseSnapshot.await(3, TimeUnit.SECONDS)
+                return super.snapshot()
+            }
+        }
+        val replacementSnapshot = snapshot()
+        val replacementVault = FakeDebitVault(current = replacementSnapshot)
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(oldVault.current, oldVault)
+
+        val worker = Thread {
+            submit(vm, oldVault)
+            awaitUntil { vm.state.value.transferChallenge != null }
+            vm.cancelTransfer()
+        }
+        worker.start()
+        try {
+            assertTrue("old reload reached snapshot()", enteredSnapshot.await(3, TimeUnit.SECONDS))
+            // Replace the vault while the old reload is paused inside its snapshot read.
+            vm.adoptOwnVault(replacementSnapshot, replacementVault)
+        } finally {
+            releaseSnapshot.countDown()
+        }
+        worker.join(3_000)
+        assertFalse("old reload finished", worker.isAlive)
+
+        val st = vm.state.value
+        assertTrue("replacement snapshot intact", st.data === replacementSnapshot)
+        assertTrue("no old account lock: ${st.collectionUncertainAccountIds}",
+            st.collectionUncertainAccountIds.isEmpty())
+        assertNull("no old collection error: ${st.collectionError}", st.collectionError)
     }
 
     @Test

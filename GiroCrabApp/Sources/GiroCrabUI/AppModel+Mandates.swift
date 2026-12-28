@@ -51,7 +51,10 @@ extension AppModel {
             if let m = current[collectionLines[i].id] {
                 let previousHint = collectionLines[i].mandate.openCollectionHint
                 collectionLines[i].mandate = m
-                if previousHint == nil && m.openCollectionHint != nil { collectionLines[i].included = false }
+                if previousHint == nil && m.openCollectionHint != nil, collectionLines[i].included {
+                    collectionLines[i].included = false
+                    collectionFiles = []
+                }
             }
         }
     }

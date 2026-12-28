@@ -3281,6 +3281,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
         }
+        "Der Einzug wurde an die Bank gesendet. Ob sie ihn ausgeführt hat, ist unklar; bitte am Konto prüfen." => {
+            "The collection was sent to the bank. Whether it executed it is unclear; please check the account."
+        }
         "bunq meldet den Status „{0}“." => "bunq reports the status \"{0}\".",
         "Das Quellkonto wurde bei bunq nicht gefunden." => {
             "The source account was not found at bunq."

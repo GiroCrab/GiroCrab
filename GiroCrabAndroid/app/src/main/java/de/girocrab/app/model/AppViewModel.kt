@@ -6793,20 +6793,31 @@ class AppViewModel(
         saveWarning: Boolean = false,
         expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
     ) {
+        val gen = collectionGen
         val outcome = runWrite("Lastschriften laden", vault) { }
         val reloadFailed = outcome == WriteOutcome.Failed || outcome == WriteOutcome.WrittenStaleSnapshot
-        val markerLost = expectedUnclear != null && ownSnapshot?.let {
-            debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
-        } == true
-        if ((saveWarning || reloadFailed || markerLost) && accountId != null) {
-            _state.update {
-                it.copy(
-                    collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
-                    collectionError = listOfNotNull(
-                        it.collectionError,
-                        collectionUncertainMessage(),
-                    ).joinToString(" "),
-                )
+        if (accountId == null) return
+        // A stale reload from a replaced vault must neither read the new vault's snapshot
+        // nor write the old account lock into the new vault's state (#4098 review). Holding
+        // `recipientLock` across the ownership check and `_state.update` keeps an adoption
+        // from intervening in between.
+        synchronized(recipientLock) {
+            if (cleared || ownVault !== vault || collectionGen != gen ||
+                _state.value.vaultState != VaultState.Own
+            ) return
+            val markerLost = expectedUnclear != null && ownSnapshot?.let {
+                debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
+            } == true
+            if (saveWarning || reloadFailed || markerLost) {
+                _state.update {
+                    it.copy(
+                        collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
+                        collectionError = listOfNotNull(
+                            it.collectionError,
+                            collectionUncertainMessage(),
+                        ).joinToString(" "),
+                    )
+                }
             }
         }
     }

@@ -24,7 +24,7 @@ import uniffi.girocrab_core.Rule as CoreRule
  * Synthetic OwnVault for JVM tests of the collection flow (#4080). Only the payment and snapshot
  * paths are implemented; the rest fails loudly so an unexpected call cannot pass silently.
  */
-internal class FakeDebitVault(
+internal open class FakeDebitVault(
     var current: VaultSnapshot,
     var buildResult: List<DebitFile> = emptyList(),
     private val startStep: (Int) -> TransferStep = {
