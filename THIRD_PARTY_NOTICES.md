@@ -46,7 +46,7 @@ It uses the same `tokio` as the core and `windows-sys` for named pipe access con
 | **`sha2`** | `0.11.3` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`simpleicons-rs`** | `16.41.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
 | **`thiserror`** | `2.0.21` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
-| **`tokio`** | `1.54.2` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
+| **`tokio`** | `1.55.0` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
 | **`windows-sys`** | `0.101.0` | `MIT OR Apache-2.0` | [https://github.com/microsoft/windows-rs](https://github.com/microsoft/windows-rs) |
 | **`tokio-tungstenite`** | `0.30.0` | `MIT` | [https://github.com/snapview/tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
 | **`uniffi`** | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
@@ -392,7 +392,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `time-macros` | `0.2.32` | `MIT OR Apache-2.0` | [Repo](https://github.com/time-rs/time) (Jacob Pratt <open-source@jhpratt.dev>, Time contributors) |
 | `tinystr` | `0.8.5` | `Unicode-3.0` | [Repo](https://github.com/unicode-org/icu4x) (The ICU4X Project Developers) |
 | `tinyvec` | `1.13.3` | `Zlib OR Apache-2.0 OR MIT` | [Repo](https://github.com/Lokathor/tinyvec) (Lokathor <zefria@gmail.com>) |
-| `tokio` | `1.54.2` | `MIT` | [Repo](https://github.com/tokio-rs/tokio) (Tokio Contributors <team@tokio.rs>) |
+| `tokio` | `1.55.0` | `MIT` | [Repo](https://github.com/tokio-rs/tokio) (Tokio Contributors <team@tokio.rs>) |
 | `tokio-macros` | `2.7.2` | `MIT` | [Repo](https://github.com/tokio-rs/tokio) (Tokio Contributors <team@tokio.rs>) |
 | `tokio-rustls` | `0.26.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/rustls/tokio-rustls) |
 | `tokio-tungstenite` | `0.30.0` | `MIT` | [Repo](https://github.com/snapview/tokio-tungstenite) (Daniel Abramov <dabramov@snapview.de>, Alexey Galakhov <agal) |
