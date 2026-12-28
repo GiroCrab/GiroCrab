@@ -182,6 +182,22 @@ To avoid two people building the same thing (it has happened, e.g. account group
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 
+### Draft bis zum abgeschlossenen CodeRabbit-Review / Draft until CodeRabbit review is complete
+
+**DE**
+- **Alle** Pull Requests — mit oder ohne KI-Unterstützung, eigene oder fremde — bleiben im **Draft**, bis der Autor auf dem **aktuellen Kopf** ein CodeRabbit-Review ausgelöst und **alle** Befunde eingearbeitet hat. Erst danach auf „Ready for review“ setzen.
+- Das Review löst der Autor aus, solange der PR noch Draft ist; der Maintainer ruft vorhandene Drafts nicht einzeln nach. Nicht vorzeitig auf „Ready for review“ setzen, nur um den Bot zu starten.
+- Ein Hinweis „Draft PR not reviewed“, `rate limited`, ein leerer Review-Body oder ein Review auf einem älteren Commit gilt **nicht** als abgeschlossenes Review. Nach inhaltlichen Änderungen ist erneut zu prüfen; ein reines Nachziehen von `main` braucht kein neues Review.
+- Vor dem Merge müssen Review und Bearbeitung der Befunde für den aktuellen Kopf belegt sein. Das Review ist eine Hilfe und ersetzt keine Freigabe.
+- Für KI-Agenten und Automatisierung gilt dasselbe: kein „Ready for review“, kein Merge-Request und kein „fertig“-Bericht, solange Review-Status und eingearbeitete Befunde nicht für den aktuellen Kopf belegt sind.
+
+**EN**
+- **Every** pull request — with or without AI help, your own or someone else's — stays in **Draft** until its author has triggered a CodeRabbit review of the **current head** and addressed **all** findings. Only then mark it ready for review.
+- The author triggers the review while the PR is still in draft; maintainers do not trigger existing drafts one by one. Do not mark it ready merely to start the bot.
+- A “Draft PR not reviewed” note, `rate limited`, an empty review body, or a review of an older commit does **not** count as a completed review. Substantive changes require another review; a plain `main` rebase does not.
+- Before merging, the review and the incorporated findings must be verifiable for the current head. The review is an aid and does not replace an approval.
+- The same rule applies to AI agents and automation: no “ready for review”, no merge request, and no “done” report until the review status and the incorporated findings are verified for the current head.
+
 ### Pull-Request-Checkliste: Security, Performance & Qualität / PR Checklist: Security, Performance & Quality
 
 Security and performance are **mandatory** for every PR, with or without AI help. The checklist is
@@ -215,7 +231,7 @@ fehlende Angabe mit ⚠️.
 - [ ] **iOS:** with `#if os(macOS)` or other platform-specific APIs, the iOS target still builds (`xcodebuild -quiet`, iOS scheme).
 - [ ] **Schema:** a new table or column is a new entry at the end of `STEPS` in `girocrab-core/src/schema.rs`, plus the fixture (`cargo run -q -p girocrab-core --example make_fixture_vault`). Describe the step in the module comment of `schema.rs` and in the table of `docs/ARCHITECTURE.md` (checked by `scripts/lint-schema-docs.sh`). Check what `vault/merge.rs` (iCloud merge) does with it. Never edit an existing step.
 - [ ] **Strings:** `scripts/xcstrings.py check` passes.
-- [ ] **Swift tests and `UserDefaults`:** tests that use `UserDefaults.standard` carry `// test: serial-defaults` (run serially after the parallel phase, `scripts/swift-test-split.sh`); own suites always with `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
+- [ ] **Swift tests and `UserDefaults`:** tests that use `UserDefaults.standard` carry `// test: serial-defaults` (run serially after the parallel phase, `scripts/swift-test-split.sh`). Other classes run in parallel; one that needs a machine that is not busy says so: `// test: serial-defaults (timing: <why>)`; own suites always with `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
 - [ ] **Before pushing:** `cargo fmt --all`, `cargo clippy -q --workspace --all-targets -- -D warnings`, `scripts/lint-appmodel-internals.sh`.
 
 #### 🤖 AI Provenance & Process Reflection

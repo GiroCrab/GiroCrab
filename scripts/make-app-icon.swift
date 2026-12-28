@@ -19,7 +19,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 let canvas = 1024
-let plateRGB: [CGFloat] = [42 / 255, 54 / 255, 75 / 255]  // #2A364B, the master's plate colour
+let plateRGB: [CGFloat] = [42 / 255, 54 / 255, 75 / 255]  // #2A364B, DESIGN.md colors.icon-plate (shared with GiroCrabAndroid/app/src/main/res/values/colors.xml)
 let artScale: CGFloat = 0.80
 
 func fail(_ msg: String) -> Never {

@@ -2260,6 +2260,7 @@ fn extract_documents(
                 bytes: data,
                 source_url,
                 date: row.date.clone(),
+                delivered: String::new(),
             }],
             covered,
         ));
@@ -2350,6 +2351,7 @@ fn extract_documents(
             bytes: data,
             source_url,
             date,
+            delivered: String::new(),
         });
     }
     Ok((out, covered))

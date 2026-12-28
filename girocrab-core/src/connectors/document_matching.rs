@@ -70,7 +70,7 @@ pub(crate) fn rules_for_connection(
 }
 
 /// Whether the connection is a FinTS login at comdirect (its connector key carries a comdirect BLZ).
-fn is_comdirect_login(conn: &Connection, connection_id: i64) -> CoreResult<bool> {
+pub(super) fn is_comdirect_login(conn: &Connection, connection_id: i64) -> CoreResult<bool> {
     let key: Option<String> = conn
         .query_row(
             "SELECT connector FROM bank_connections WHERE id = ?1",
@@ -452,7 +452,8 @@ fn accounts_named_in(text: &str, accounts: &[(i64, String, String)]) -> Option<V
     )
 }
 
-const CURRENCIES: &str = "EUR|USD|GBP|CHF|JPY|CAD|AUD|SEK|NOK|DKK|PLN|CZK|HUF|\u{20ac}|\\$";
+pub(super) const CURRENCIES: &str =
+    "EUR|USD|GBP|CHF|JPY|CAD|AUD|SEK|NOK|DKK|PLN|CZK|HUF|\u{20ac}|\\$";
 
 /// The amounts of a text together with the currency written next to them ("25,00 EUR", "EUR 25,00",
 /// "25,00- EUR", "25,00 €"): (cents, ISO code). An amount without a currency beside it is not listed.

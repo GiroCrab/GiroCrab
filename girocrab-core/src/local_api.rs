@@ -183,7 +183,7 @@ pub struct ApiTransaction {
     pub tags: Vec<String>,
     /// Recognised merchant ("" = none).
     pub merchant: String,
-    /// `consumption`, `income`, `investment`, `perk`, `transfer`, `loan`; `split` for a
+    /// `consumption`, `income`, `investment`, `transfer`, `loan`; `split` for a
     /// split booking, whose parts each carry their own (#1662).
     pub flow: String,
     pub payment_method: String,
@@ -203,6 +203,10 @@ pub struct ApiTransaction {
     /// missing for other bookings (#1662).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<ApiPart>,
+    /// What the split looks like now; opaque, only on split bookings. `set_splits` needs it as
+    /// `expected_split_state` to change or remove the split (#4049).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_state: Option<String>,
 }
 
 /// One part of a split booking: it counts by its own category and flow (#1662).
@@ -443,6 +447,8 @@ pub enum ApiErrorCode {
     UnknownMethod,
     InvalidParams,
     NotShared,
+    /// The edit is based on an outdated state; nothing was changed.
+    Conflict,
     /// A write method while the user has not allowed edits.
     ReadOnly,
     Internal,
@@ -459,6 +465,7 @@ impl ApiErrorCode {
             ApiErrorCode::UnknownMethod => "unknown_method",
             ApiErrorCode::InvalidParams => "invalid_params",
             ApiErrorCode::NotShared => "not_shared",
+            ApiErrorCode::Conflict => "conflict",
             ApiErrorCode::ReadOnly => "read_only",
             ApiErrorCode::Internal => "internal",
         }
@@ -812,10 +819,16 @@ impl Vault {
             None
         };
         let flows = self.entry_flows(&db, &rows, Some(&shared))?;
+        let split: Vec<i64> = rows
+            .iter()
+            .filter(|t| !t.parts.is_empty())
+            .map(|t| t.id)
+            .collect();
+        let mut states = crate::planning::split_state::load(&db, &split)?;
         Ok(ApiTransactionPage {
             transactions: rows
                 .iter()
-                .map(|t| api_transaction(scope, t, flows.get(&t.id)))
+                .map(|t| api_transaction(scope, t, flows.get(&t.id), states.remove(&t.id)))
                 .collect(),
             next_cursor,
         })
@@ -1024,7 +1037,6 @@ fn flow_str(flow: FlowKind) -> &'static str {
         FlowKind::Consumption => "consumption",
         FlowKind::Income => "income",
         FlowKind::Investment => "investment",
-        FlowKind::Perk => "perk",
         FlowKind::Transfer => "transfer",
         FlowKind::Loan => "loan",
     }
@@ -1117,6 +1129,7 @@ fn api_transaction(
     scope: &ShareScope,
     t: &Booking,
     part_flows: Option<&Vec<(Option<String>, FlowKind, i64)>>,
+    split_state: Option<String>,
 ) -> ApiTransaction {
     let part_flow = |uuid: &str| {
         let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u.as_deref() == Some(uuid)));
@@ -1175,6 +1188,7 @@ fn api_transaction(
                 note: shared_text(scope, scope.share_notes, &p.note).filter(|n| !n.is_empty()),
             })
             .collect(),
+        split_state,
     }
 }
 

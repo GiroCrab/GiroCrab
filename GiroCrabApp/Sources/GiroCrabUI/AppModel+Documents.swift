@@ -480,6 +480,55 @@ extension AppModel {
         return true
     }
 
+    /// An address GiroCrab links as a receipt: `http` or `https`, nothing else (#590).
+    nonisolated static func isWebLink(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// Links a receipt that stays in the user's own archive to `booking` (#590): only its
+    /// address, a title (empty: derived from the address) and the booking's date are stored,
+    /// and GiroCrab never loads the address. False when the core refused it (shown as error).
+    @discardableResult
+    func attachLink(_ address: String, title: String = "", to booking: Booking) -> Bool {
+        guard let vault else { return false }
+        var linked = false
+        runCore {
+            _ = try vault.attachDocumentLink(bookingId: booking.id, url: address.trimmingCharacters(in: .whitespacesAndNewlines), title: title)
+            linked = true
+        }
+        guard linked else { return false }
+        showToast(String(localized: "Link an „\(booking.merchantName)“ angehängt"), hiding: [booking.merchantName])
+        documentsChanged()
+        return true
+    }
+
+    /// The address of a linked receipt, nil for a stored file (or an address that is not `http(s)`).
+    func linkURL(_ doc: DocumentInfo) -> URL? {
+        guard !doc.linkUrl.isEmpty, let url = URL(string: doc.linkUrl), Self.isWebLink(url) else { return nil }
+        return url
+    }
+
+    /// Opens a linked receipt in the default browser.
+    func openLink(_ doc: DocumentInfo) {
+        guard let url = linkURL(doc) else { return }
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        UIApplication.shared.open(url)
+        #endif
+    }
+
+    func copyLink(_ doc: DocumentInfo) {
+        guard let url = linkURL(doc) else { return }
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        #else
+        UIPasteboard.general.url = url
+        #endif
+        showToast(String(localized: "Link kopiert"))
+    }
+
     func deleteDocument(_ doc: DocumentInfo) {
         guard let vault else { return }
         runCore { try vault.deleteDocument(docId: doc.id) }
@@ -548,8 +597,10 @@ extension AppModel {
         return done
     }
 
-    /// Writes the document to a temp file and shows it in QuickLook.
+    /// Writes the document to a temp file and shows it in QuickLook; a linked receipt
+    /// opens in the browser instead (it has no file).
     func quickLook(_ doc: DocumentInfo) {
+        if linkURL(doc) != nil { return openLink(doc) }
         guard let url = writeTemporaryFile(for: doc) else { return }
         quickLookURL = url
     }

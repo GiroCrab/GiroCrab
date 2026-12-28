@@ -67,6 +67,9 @@ struct InspectorView: View {
                                         #endif
                                     }
                                 }
+                                if !editingLayout && booking.externalId.hasPrefix("advanzia-post-") {
+                                    AdvanziaDelayedHoldAction(bookingID: booking.id)
+                                }
                             } else {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Label("Keine Buchung ausgewählt", systemImage: "doc.text.magnifyingglass")
@@ -96,6 +99,9 @@ struct InspectorView: View {
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
                 .onChange(of: detailValue) { _, _ in editingLayout = false }
+                #if os(macOS)
+                .onChange(of: model.inspectorLayoutRequest) { _, _ in editingLayout = detail == .advanced }
+                #endif
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }
@@ -275,7 +281,7 @@ struct ReceiptCard: View {
                 }
                 Text(Money.signed(booking.amountCents, currency: booking.currency))
                     .sensitive(.amounts)
-                    .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                    .appFont(.largeTitle, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(Money.ink(booking.amountCents))
                 HStack(spacing: 6) {
                     Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
@@ -538,7 +544,7 @@ struct MerchantDomainRow: View {
             HStack(spacing: 4) {
                 Image(systemName: "globe").appFont(.caption2)
                 Text(merchant.domain.isEmpty ? (merchant.isPerson ? String(localized: "Privatperson – kein Logo") : String(localized: "Domain festlegen")) : merchant.domain)
-                    .appFont(.caption, design: .monospaced)
+                    .appFont(.caption)
                     // a guessed domain spells out the (redacted) counterparty; dictionary brands show their logo anyway
                     .sensitive(merchant.domain.isEmpty || merchant.domainSource == "dictionary" ? [] : .personal)
                 if !merchant.domain.isEmpty {
@@ -636,7 +642,7 @@ struct FlowBadge: View {
     private var color: Color {
         if split { return Theme.secondary }
         return switch flow {
-        case .investment, .perk: Theme.invest
+        case .investment: Theme.invest
         case .income: Theme.inflow
         case .loan: Theme.loan
         case .transfer: Theme.secondary
@@ -870,7 +876,7 @@ struct CategoryGridCard: View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
             InspectorValueRow("Kategorie") { currentValue }
-            Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+            Text("Taste C").appFont(.caption2).foregroundStyle(Theme.tertiary)
             #if !os(macOS)
             suggestionBox
             #endif
@@ -908,7 +914,7 @@ struct CategoryGridCard: View {
         .onChange(of: booking.id) { _, _ in openPath = nil; query = ""; showAll = false }
     }
 
-    /// The assigned category with its symbol, or the empty state.
+    /// The assigned category with its symbol, the split, or the empty state.
     @ViewBuilder private var currentValue: some View {
         if let c = current {
             HStack(spacing: 5) {
@@ -917,6 +923,9 @@ struct CategoryGridCard: View {
                     .accessibilityHidden(true)
                 Text(c.path).sensitive(.labels)
             }
+        } else if booking.splitCount > 0 {
+            // the parts have the categories, listed below (#1662)
+            Text("Aufgeteilt in \(Int(booking.splitCount)) Teile").foregroundStyle(Theme.secondary)
         } else {
             Text("Ohne Kategorie").foregroundStyle(Theme.secondary)
         }
@@ -998,7 +1007,7 @@ struct CategoryGridCard: View {
     }
 
     @ViewBuilder private var suggestionBox: some View {
-        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id,
+        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id, booking.categoryId == nil,
            let category = model.categories.first(where: { $0.id == suggestion.categoryId }) {
             CategorySuggestionBox(booking: booking, suggestion: suggestion, category: category)
         }
@@ -1325,7 +1334,7 @@ struct ReceiptControls: View {
                         Text("Geprüft").appFont(.callout, weight: .medium)
                         #if os(macOS)
                         // keyboard shortcut hint: only meaningful on the Mac
-                        Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+                        Text(verbatim: "⇧⌘U").appFont(.caption2).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
                         pendingBadge
                         #else

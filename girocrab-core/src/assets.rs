@@ -765,6 +765,80 @@ pub(crate) fn value_series(
     end: Date,
     apply_archive_cutoff: bool,
 ) -> CoreResult<Option<Vec<i64>>> {
+    value_series_of(conn, account_ids, None, start, end, apply_archive_cutoff)
+}
+
+/// [`value_series`] of single items (`item_ids`) in the Sachwerte accounts among `account_ids`,
+/// with the same archive rule (`Vault::asset_items_history`, #3728).
+pub(crate) fn item_value_series(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+    start: Date,
+    end: Date,
+    apply_archive_cutoff: bool,
+) -> CoreResult<Option<Vec<i64>>> {
+    let items: HashSet<i64> = item_ids.iter().copied().collect();
+    value_series_of(
+        conn,
+        account_ids,
+        Some(&items),
+        start,
+        end,
+        apply_archive_cutoff,
+    )
+}
+
+/// The live items among `item_ids` in the accounts `account_ids` (the same items
+/// [`items_first_day`] and [`item_value_series`] look at).
+pub(crate) fn live_item_ids(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+) -> CoreResult<Vec<i64>> {
+    if account_ids.is_empty() || item_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut st = conn.prepare(
+        "SELECT id, account_id FROM asset_items
+          WHERE deleted_ms IS NULL
+            AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
+          ORDER BY id",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, account) = row?;
+        if item_ids.contains(&id) && account_ids.contains(&account) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The first purchase date of the live items among `item_ids` in the accounts `account_ids`
+/// (`days == 0` of the histories).
+pub(crate) fn items_first_day(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+) -> CoreResult<Option<Date>> {
+    Ok(load_items(conn, None, None)?
+        .iter()
+        .filter(|i| account_ids.contains(&i.account_id) && item_ids.contains(&i.id))
+        .filter_map(|i| parse_iso(&i.purchase_date))
+        .min())
+}
+
+/// [`value_series`] over all items (`None`) or only `item_ids`.
+fn value_series_of(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: Option<&HashSet<i64>>,
+    start: Date,
+    end: Date,
+    apply_archive_cutoff: bool,
+) -> CoreResult<Option<Vec<i64>>> {
     let tangible: HashSet<i64> = tangible_account_ids(conn)?.into_iter().collect();
     let mut wanted: HashSet<i64> = account_ids
         .iter()
@@ -803,7 +877,7 @@ pub(crate) fn value_series(
     let prices = Prices::load(conn)?;
     let items: Vec<Loaded> = load_items(conn, None, None)?
         .into_iter()
-        .filter(|i| wanted.contains(&i.account_id))
+        .filter(|i| wanted.contains(&i.account_id) && item_ids.is_none_or(|s| s.contains(&i.id)))
         .collect();
     let mut out = Vec::new();
     let mut day = start;

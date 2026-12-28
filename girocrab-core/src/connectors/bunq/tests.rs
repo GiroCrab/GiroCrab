@@ -1731,3 +1731,195 @@ async fn already_approved_draft_cannot_be_cancelled() {
         TransferResult::Executed { instant: false }
     );
 }
+
+/// The bunq connector without its login, which would go to the real bunq.
+struct LoggedIn(BunqConnector);
+
+#[async_trait]
+impl BankConnector for LoggedIn {
+    async fn begin(&mut self, _: &ConnectContext) -> CoreResult<Phase> {
+        Ok(Phase::Ready)
+    }
+    async fn respond(&mut self, c: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        self.0.respond(c, r).await
+    }
+    async fn fetch(&mut self, c: &ConnectContext) -> CoreResult<FetchResult> {
+        self.0.fetch(c).await
+    }
+    async fn finish(&mut self, c: &ConnectContext) {
+        self.0.finish(c).await;
+    }
+    async fn cancel_transfer(&mut self, c: &ConnectContext) -> CancelOutcome {
+        self.0.cancel_transfer(c).await
+    }
+    async fn send_transfer(&mut self, _: &ConnectContext, _: &TransferJob) -> CoreResult<Phase> {
+        // the draft exists already (`connector_with_draft`)
+        Ok(Phase::Challenge(self.0.draft.clone().unwrap().challenge))
+    }
+    fn transfer_result(&self) -> TransferResult {
+        self.0.transfer_result()
+    }
+    fn order_submitted(&self) -> bool {
+        self.0.order_submitted()
+    }
+    fn has_open_order(&self) -> bool {
+        self.0.has_open_order()
+    }
+}
+
+/// Sends a transfer, polls `polls` times, cancels four times and names the answers. Once
+/// `replies` are used up, a further question to bunq would end as "unknown".
+async fn cancel_answers(
+    replies: Vec<Option<(u16, &'static str)>>,
+    polls: usize,
+) -> [&'static str; 4] {
+    let (base, _) = scripted_server(replies).await;
+    let dir = crate::test_support::TempDir::new("girocrab-bunq-cancel");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let job = TransferJob {
+        source_iban: "DE02120300000000202051".into(),
+        source_owner: "A".into(),
+        recipient_name: "B".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        recipient_bic: None,
+        amount_cents: 100,
+        purpose: "x".into(),
+        instant: false,
+        execution_date: None,
+        end_to_end_id: "GC1".into(),
+    };
+    let s = crate::connectors::TransferSession::new(
+        crate::vault::Vault::open(path, vec![7u8; 32]).unwrap(),
+        Box::new(LoggedIn(connector_with_draft(base))),
+        ConnectContext::default(),
+        crate::connectors::OrderKind::Single(job),
+        1,
+    );
+    s.start().await.unwrap();
+    for _ in 0..polls {
+        s.poll().await.unwrap();
+    }
+    let mut answers = [""; 4];
+    for a in &mut answers {
+        *a = match s.cancel().await {
+            CancelOutcome::Cancelled => "cancelled",
+            CancelOutcome::CancellationPending { .. } => "pending",
+            CancelOutcome::CancellationUnknown { .. } => "unknown",
+            CancelOutcome::CancellationFailed { .. } => "failed",
+        };
+    }
+    answers
+}
+
+const REFUSED: Option<(u16, &str)> = Some((400, HTTP_ERR));
+
+#[tokio::test]
+async fn cancelling_an_approved_order_always_fails() {
+    let answers = cancel_answers(vec![REFUSED, Some((200, ACCEPTED))], 0).await;
+    assert_eq!(answers, ["failed"; 4]);
+}
+
+#[tokio::test]
+async fn cancelling_fails_for_good_once_the_approval_shows_after_a_disturbance() {
+    let replies = vec![None, None, REFUSED, Some((200, ACCEPTED))];
+    let answers = cancel_answers(replies, 0).await;
+    assert_eq!(answers, ["unknown", "failed", "failed", "failed"]);
+}
+
+#[tokio::test]
+async fn cancelling_an_unclear_order_fails_for_good_once_the_approval_shows() {
+    // three polls without an answer, then `finish` cannot withdraw it either
+    let mut replies = vec![None; 5];
+    replies.extend([REFUSED, Some((200, ACCEPTED))]);
+    assert_eq!(cancel_answers(replies, 3).await, ["failed"; 4]);
+}
+
+#[tokio::test]
+async fn cancelling_a_still_open_order_can_succeed_after_a_refusal() {
+    let (open, withdrawn) = (Some((200, PENDING)), Some((200, REJECTED)));
+    let answers = cancel_answers(vec![REFUSED, open, REFUSED, withdrawn], 0).await;
+    assert_eq!(answers, ["failed", "cancelled", "cancelled", "cancelled"]);
+}
+
+// ---- When a login registers a new device at bunq (#1060) ----
+
+/// Logs in with a stored installation and session. `check` and `session`
+/// answer the session check and the opening of a new session.
+async fn login(check: u16, session: u16) -> (CoreResult<()>, usize) {
+    let opened = json!({"Response": [
+        {"Token": {"token": "new"}},
+        {"UserPerson": {"id": 1}},
+    ]});
+    let (mut c, mock) = fetch_tests::serve(vec![
+        ("GET /v1/user/1 ", check, "{}".into()),
+        ("/session-server", session, opened.to_string()),
+    ])
+    .await;
+    c.state.installation_token = "i".to_string().into();
+    c.state.device_registered = true;
+    c.state.session_token = "old".to_string().into();
+    let result = c.login("key").await;
+    (result, mock.count("/installation"))
+}
+
+#[tokio::test]
+async fn a_disturbance_at_bunq_registers_no_new_device() {
+    for (check, session) in [(503, 200), (408, 200), (409, 200), (401, 503), (401, 409)] {
+        let (result, installations) = login(check, session).await;
+        assert!(result.is_err(), "{check} {session}");
+        assert_eq!(installations, 0, "{check} {session}");
+    }
+}
+
+#[tokio::test]
+async fn an_expired_session_is_renewed_on_the_same_device() {
+    let (result, installations) = login(401, 200).await;
+    result.unwrap();
+    assert_eq!(installations, 0);
+}
+
+#[tokio::test]
+async fn a_refused_device_starts_over() {
+    let (_, installations) = login(401, 401).await;
+    assert_eq!(installations, 1);
+}
+
+/// Sends a transfer; `reply` answers the order (`None`: the connection drops).
+async fn send(reply: Option<(u16, &'static str)>) -> (CoreError, bool, usize) {
+    const ACCOUNTS: &str = r#"{"Response":[{"MonetaryAccountBank":{"id":5,"status":"ACTIVE","currency":"EUR","description":"t","balance":{"value":"1.00","currency":"EUR"},"alias":[{"type":"IBAN","value":"NL02ABNA0123456789","name":"t"}]}}]}"#;
+    let (base, seen) = scripted_server(vec![Some((200, ACCOUNTS)), reply, reply]).await;
+    let mut c = BunqConnector::new();
+    c.client = Some(crate::connectors::http_client().unwrap());
+    c.base = base;
+    c.state.user_id = 1;
+    let job = TransferJob {
+        source_iban: "NL02ABNA0123456789".into(),
+        source_owner: "t".into(),
+        recipient_name: "t".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        recipient_bic: None,
+        amount_cents: 1,
+        purpose: "t".into(),
+        instant: false,
+        execution_date: None,
+        end_to_end_id: "T".into(),
+    };
+    let error = c
+        .send_transfer(&ConnectContext::default(), &job)
+        .await
+        .unwrap_err();
+    let seen = seen.lock().unwrap();
+    let orders = seen.iter().filter(|l| l.starts_with("POST ")).count();
+    (error, c.order_submitted(), orders)
+}
+
+#[tokio::test]
+async fn an_order_without_an_answer_stays_open_and_is_never_sent_again() {
+    let (error, open, orders) = send(None).await;
+    assert!(crate::connectors::transfer_session::error_leaves_outcome_unknown(&error));
+    assert!(matches!(error, CoreError::Network { .. }), "{error:?}");
+    assert_eq!((open, orders), (true, 1));
+    // An answer with an error: bunq created nothing.
+    let (_, open, orders) = send(Some((400, HTTP_ERR))).await;
+    assert_eq!((open, orders), (false, 1));
+}

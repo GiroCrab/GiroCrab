@@ -12,7 +12,7 @@ It uses the same `tokio` as the core and `windows-sys` for named pipe access con
 |---|---|---|---|
 | **`aes`** | `0.9.4` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/block-ciphers](https://github.com/RustCrypto/block-ciphers) |
 | **`async-trait`** | `0.1.92` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/async-trait](https://github.com/dtolnay/async-trait) |
-| **`aws-lc-rs`** | `1.19.0` | `ISC AND (Apache-2.0 OR ISC)` | [https://github.com/aws/aws-lc-rs](https://github.com/aws/aws-lc-rs) |
+| **`aws-lc-rs`** | `1.20.0` | `ISC AND (Apache-2.0 OR ISC)` | [https://github.com/aws/aws-lc-rs](https://github.com/aws/aws-lc-rs) |
 | **`base64`** | `0.23.1` | `MIT OR Apache-2.0` | [https://github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
 | **`cbc`** | `0.2.1` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/block-modes](https://github.com/RustCrypto/block-modes) |
 | **`jiff`** | `1.1.1` | `Unlicense OR MIT` | [https://github.com/BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
@@ -44,10 +44,10 @@ It uses the same `tokio` as the core and `windows-sys` for named pipe access con
 | **`sha1`** | `0.11.0` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | **`roxmltree`** (also the independent XML parser of the payment invariant tests, #947) | `0.21.3` | `MIT OR Apache-2.0` | [https://github.com/RazrFalcon/roxmltree](https://github.com/RazrFalcon/roxmltree) |
 | **`sha2`** | `0.11.3` | `MIT OR Apache-2.0` | [https://github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
-| **`simpleicons-rs`** | `16.40.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
+| **`simpleicons-rs`** | `16.41.0` | `MIT AND CC0-1.0` | [https://github.com/cscnk52/simpleicons-rs](https://github.com/cscnk52/simpleicons-rs) |
 | **`thiserror`** | `2.0.21` | `MIT OR Apache-2.0` | [https://github.com/dtolnay/thiserror](https://github.com/dtolnay/thiserror) |
 | **`tokio`** | `1.54.2` | `MIT` | [https://github.com/tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
-| **`windows-sys`** | `0.61.2` | `MIT OR Apache-2.0` | [https://github.com/microsoft/windows-rs](https://github.com/microsoft/windows-rs) |
+| **`windows-sys`** | `0.101.0` | `MIT OR Apache-2.0` | [https://github.com/microsoft/windows-rs](https://github.com/microsoft/windows-rs) |
 | **`tokio-tungstenite`** | `0.30.0` | `MIT` | [https://github.com/snapview/tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
 | **`uniffi`** | `0.33.0` | `MPL-2.0` | [https://github.com/mozilla/uniffi-rs](https://github.com/mozilla/uniffi-rs) |
 | **`url`** | `2.5.9` | `MIT OR Apache-2.0` | [https://github.com/servo/rust-url](https://github.com/servo/rust-url) |
@@ -119,7 +119,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | **SQLCipher 4.21.0 / SQLite 3.54.1** (via `rusqlite` feature `bundled-sqlcipher-vendored-openssl`, crate `sqlcipher-src`) | BSD-style (Zetetic LLC), SQLite public domain | Encrypted vault storage |
 | **OpenSSL** (crate `openssl-src`) | Apache-2.0 | Crypto backend for SQLCipher |
 | **Simple Icons** (via `simpleicons-rs`) | CC0-1.0 (icon data); brand logos remain trademarks of their owners | Merchant/bank icons |
-| **GraphQL query texts in `girocrab-core/src/connectors/scalable.rs`** (4 of 10 identical up to whitespace, the others adapted) | Apache-2.0 | Taken from `ScalableCapital/scalable-cli` v1.3.0 ([https://github.com/ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli); LICENSE there: "Copyright 2025 OpenAI"). Used for the Scalable Capital connector; changed and extended by GiroCrab. |
+| **GraphQL query texts in `girocrab-core/src/connectors/scalable.rs`** (4 of 12 identical up to whitespace, the others adapted) | Apache-2.0 | Taken from `ScalableCapital/scalable-cli` v1.3.0, the Wealth queries from v1.4.0 ([https://github.com/ScalableCapital/scalable-cli](https://github.com/ScalableCapital/scalable-cli); LICENSE there: "Copyright 2025 OpenAI"). Used for the Scalable Capital connector; changed and extended by GiroCrab. |
 | **Wikidata** (`girocrab-core/data/securities.tsv`) | CC0-1.0 | Website domain per ISIN for depot position logos; copied into the table once, the app never contacts Wikidata |
 | **ESMA Registers** (FIRDS reference data, FITRS transparency results; `girocrab-core/data/securities.tsv`) | Reproduction authorised with the source acknowledged ([legal notice](https://registers.esma.europa.eu/publication/legalNoticePage)) | Only the selection of ISINs is taken (shares with a German venue, by trading activity), stated in the file header as selected and transformed; copied into the table once, the app never contacts ESMA |
 | **Bundesbank Bankleitzahlendatei** (`tools/gen-bic-directory`) | Public data of Deutsche Bundesbank | BLZ → BIC and bank name table |
@@ -147,8 +147,8 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `async-trait` | `0.1.92` | `MIT OR Apache-2.0` | [Repo](https://github.com/dtolnay/async-trait) (David Tolnay <dtolnay@gmail.com>) |
 | `atomic-waker` | `1.1.2` | `Apache-2.0 OR MIT` | [Repo](https://github.com/smol-rs/atomic-waker) (Stjepan Glavina <stjepang@gmail.com>, Contributors to future) |
 | `autocfg` | `1.5.2` | `Apache-2.0 OR MIT` | [Repo](https://github.com/cuviper/autocfg) (Josh Stone <cuviper@gmail.com>) |
-| `aws-lc-rs` | `1.19.0` | `ISC AND (Apache-2.0 OR ISC)` | [Repo](https://github.com/aws/aws-lc-rs) (AWS-LibCrypto) |
-| `aws-lc-sys` | `0.47.0` | `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)` | [Repo](https://github.com/aws/aws-lc-rs) (AWS-LC) |
+| `aws-lc-rs` | `1.20.0` | `ISC AND (Apache-2.0 OR ISC)` | [Repo](https://github.com/aws/aws-lc-rs) (AWS-LibCrypto) |
+| `aws-lc-sys` | `0.48.0` | `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)` | [Repo](https://github.com/aws/aws-lc-rs) (AWS-LC) |
 | `base16ct` | `1.0.0` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
 | `base64` | `0.23.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/marshallpierce/rust-base64) (Marshall Pierce <marshall@mpierce.org>) |
 | `base64ct` | `1.8.3` | `Apache-2.0 OR MIT` | [Repo](https://github.com/RustCrypto/formats) (RustCrypto Developers) |
@@ -211,7 +211,6 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `foldhash` | `0.2.0` | `Zlib` | [Repo](https://github.com/orlp/foldhash) (Orson Peters <orsonpeters@gmail.com>) |
 | `form_urlencoded` | `1.2.3` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/rust-url) (The rust-url developers) |
 | `fs-err` | `3.3.2` | `MIT OR Apache-2.0` | [Repo](https://github.com/andrewhickman/fs-err) (Andrew Hickman <andrew.hickman1@sky.com>) |
-| `fs_extra` | `1.3.0` | `MIT` | [Repo](https://github.com/webdesus/fs_extra) (Denis Kurilenko <webdesus@gmail.com>) |
 | `futures-channel` | `0.3.34` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/futures-rs) |
 | `futures-core` | `0.3.34` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/futures-rs) |
 | `futures-io` | `0.3.34` | `MIT OR Apache-2.0` | [Repo](https://github.com/rust-lang/futures-rs) |
@@ -365,7 +364,7 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `simd_cesu8` | `1.2.1` | `Apache-2.0 OR MIT` | [Repo](https://github.com/seancroach/simd_cesu8) (Sean C. Roach <me@seancroach.dev>) |
 | `simdutf8` | `0.1.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/rusticstuff/simdutf8) (Hans Kratz <hans@appfour.com>) |
 | `simple_asn1` | `0.6.4` | `ISC` | [Repo](https://github.com/acw/simple_asn1) (Adam Wick <awick@uhsure.com>) |
-| `simpleicons-rs` | `16.40.0` | `MIT AND CC0-1.0` | [Repo](https://github.com/cscnk52/simpleicons-rs) |
+| `simpleicons-rs` | `16.41.0` | `MIT AND CC0-1.0` | [Repo](https://github.com/cscnk52/simpleicons-rs) |
 | `siphasher` | `1.0.5` | `MIT OR Apache-2.0` | [Repo](https://github.com/jedisct1/rust-siphash) (Frank Denis <github@pureftpd.org>) |
 | `slab` | `0.4.12` | `MIT` | [Repo](https://github.com/tokio-rs/slab) (Carl Lerche <me@carllerche.com>) |
 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/servo/rust-smallvec) (The Servo Project Developers) |
@@ -445,8 +444,10 @@ Own Cargo workspace. Shares `girocrab-core`, `serde`, `serde_json`, `base64`, `j
 | `weedle2` | `5.0.0` | `MIT` | [Repo](https://github.com/mozilla/uniffi-rs) (Sharad Chand <sharad.d.chand@gmail.com>, Jan-Erik Rediger <j) |
 | `winapi-util` | `0.1.11` | `Unlicense OR MIT` | [Repo](https://github.com/BurntSushi/winapi-util) (Andrew Gallant <jamslam@gmail.com>) |
 | `windows-link` | `0.2.1` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
+| `windows-link` | `0.101.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
 | `windows-sys` | `0.52.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |
 | `windows-sys` | `0.61.2` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
+| `windows-sys` | `0.101.0` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) |
 | `windows-targets` | `0.52.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |
 | `windows_aarch64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |
 | `windows_aarch64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | [Repo](https://github.com/microsoft/windows-rs) (Microsoft) |

@@ -175,7 +175,10 @@ const TOOLS: &[Tool] = &[
             category_id on a part to inherit the booking's category before splitting, or pass \
             null for uncategorized; omit note on a retained part to preserve its existing note, \
             or pass null to clear it. Bookings with a manually set category require \
-            overwrite_manual: true. Returns the updated booking in list_transactions format.",
+            overwrite_manual: true. A booking that is already split needs expected_split_state: \
+            its split_state from list_transactions. On a conflict error nothing was changed: \
+            read the booking again and check the edit against its current parts before \
+            repeating it. Returns the updated booking in list_transactions format.",
         schema: set_splits_schema,
         access: Access::EditNonIdempotent,
     },
@@ -200,7 +203,9 @@ const TOOLS: &[Tool] = &[
             (account_ids is required). Only works while the user allows creating rules in \
             GiroCrab, only on text fields the user shares, and only while account numbers \
             are shared too. The rule runs after all \
-            existing rules and on every later bank sync. With apply uncategorized it also \
+            existing rules, except a transfer rule (counter_booking) at the end of the list, \
+            and on later bank syncs on new bookings; on stored ones only in exceptions, for \
+            example when the bank completes them later. With apply uncategorized it also \
             categorises (and tags) the matching bookings that have no category yet and \
             reports how many changed (changed_transactions); categories already set stay. \
             Check the pattern with list_transactions first and create a rule only when the \
@@ -326,6 +331,10 @@ fn set_splits_schema() -> Value {
                             "type": ["integer", "null"],
                             "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
                         },
+                        "tags": {
+                            "type": "array", "items": {"type": "string"},
+                            "description": "Replace this part's tags by existing names (requires allows_edits too). [] clears, omit to retain or inherit."
+                        },
                         "note": {
                             "type": ["string", "null"],
                             "description": "Optional note for this part; omit on a retained uuid to preserve its existing note, pass null to clear"
@@ -334,6 +343,10 @@ fn set_splits_schema() -> Value {
                     "required": ["amount_cents"],
                     "additionalProperties": false
                 }
+            },
+            "expected_split_state": {
+                "type": ["string", "null"],
+                "description": "split_state of the booking from list_transactions; required when it is already split"
             },
             "overwrite_manual": {
                 "type": "boolean",

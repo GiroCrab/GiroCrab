@@ -144,7 +144,8 @@ fn a_payment_several_loans_match_stays_open() {
     let id = offline(&v);
     // the manual loan took them first: a new expression leaves its links
     v.set_loan_match_expr(id, "Autobank".into()).unwrap();
-    assert!(links(&v).iter().all(|l| l.1 == manual));
+    let manual_links: Vec<_> = rates.iter().map(|r| (*r, manual, true)).collect();
+    assert_eq!(links(&v), manual_links);
 
     // re-derived, they match both and stay open, also for the manual loan
     v.update_manual_loan(manual, setup("2026-07-01", 8_400_00, None, "Kreditvertrag"))

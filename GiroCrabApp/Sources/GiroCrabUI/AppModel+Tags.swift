@@ -159,10 +159,15 @@ extension AppModel {
             .map { ($0, count[$0.id] == bookings.count) }
     }
 
-    /// Adds the tag named `name` (created if new) to `bookings`.
+    /// Adds the tag named `name` (created if new) to `bookings`. The core creates a new tag only
+    /// when one of them can carry it (#2773).
     func addTag(named name: String, to bookings: [Booking]) {
-        guard let t = tag(named: name) else { return }
-        addTag(t.id, to: bookings.map(\.id))
+        let trimmed = Self.cleanTagName(name)
+        guard !trimmed.isEmpty else { return }
+        let color = Self.tagPalette[tags.count % Self.tagPalette.count]
+        applyTagChange(on: bookings.map(\.id), adding: true) { vault, ids in
+            try vault.addTagNamedToBookings(bookingIds: ids, name: trimmed, colorHex: color)
+        }
     }
 
     func addTag(_ tagID: Int64, to bookingIDs: [Int64]) {
@@ -190,26 +195,37 @@ extension AppModel {
         pendingTagFocus = booking.id
     }
 
-    /// The write is one small transaction; the rows show the change at once
-    /// (no list reload), the tag counts follow from `reloadTags`. Undo reverts
-    /// exactly the bookings that changed.
     private func changeTag(_ tagID: Int64, on bookingIDs: [Int64], adding: Bool) {
+        applyTagChange(on: bookingIDs, adding: adding) { vault, ids in
+            adding
+                ? try vault.addTagToBookings(bookingIds: ids, tagId: tagID)
+                : try vault.removeTagFromBookings(bookingIds: ids, tagId: tagID)
+        }
+    }
+
+    /// The write is one small transaction; the rows show the change at once
+    /// (no list reload), the tag counts follow from `reloadTags`. The core leaves split
+    /// bookings out and names them (#2773), the toast says so. Undo reverts exactly the
+    /// bookings that changed.
+    private func applyTagChange(on bookingIDs: [Int64], adding: Bool,
+                                _ write: (Vault, [Int64]) throws -> TagChange) {
         guard let vault, !bookingIDs.isEmpty else { return }
-        let changed: [Int64]
+        let change: TagChange
         do {
-            changed = try rereadingHeld {
-                adding
-                    ? try vault.addTagToBookings(bookingIds: bookingIDs, tagId: tagID).changed
-                    : try vault.removeTagFromBookings(bookingIds: bookingIDs, tagId: tagID).changed
-            }
+            change = try rereadingHeld { try write(vault, bookingIDs) }
         } catch {
             errorMessage = describe(error)
             reloadBookings(); reloadTags()
             return
         }
-        guard !changed.isEmpty else { return }
-        showTag(tagID, on: Set(changed), adding: adding)
+        if !change.skippedSplit.isEmpty {
+            showToast(Self.splitSkippedNotice(skipped: change.skippedSplit.count, total: bookingIDs.count), notice: true)
+        }
+        let changed = change.changed
+        guard let tagID = change.tagId, !changed.isEmpty else { return }
+        // a tag the change created is in the list before the rows show it
         reloadTags()
+        showTag(tagID, on: Set(changed), adding: adding)
         if let um = windowUndoManager {
             um.registerUndo(withTarget: self) { m in m.changeTag(tagID, on: changed, adding: !adding) }
             um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
@@ -229,6 +245,86 @@ extension AppModel {
             }
         }
         patchLoadedRows(ids, patch)
+    }
+
+    // MARK: Split bookings (#2773): a split booking carries its tags on its parts
+
+    /// The tags part `uuid` of booking `bookingID` has now (`set_part_tags` replaces them all):
+    /// from the inspector's held copy, else the row, else the vault (undo after the list changed).
+    private func currentTagIDs(ofPart uuid: String, in bookingID: Int64, _ vault: Vault) throws -> [Int64]? {
+        func tags(_ b: Booking?) -> [Int64]? { b?.parts.first { $0.uuid == uuid }?.tags.map(\.id) }
+        return try tags(heldBookings[bookingID]) ?? tags(booking(withID: bookingID))
+            ?? tags(vault.listBookingsByIds(ids: [bookingID]).first)
+    }
+
+    /// The toast when a change for whole bookings left `skipped` of `total` split bookings out.
+    static func splitSkippedNotice(skipped: Int, total: Int) -> String {
+        if total == 1 {
+            return String(localized: "Nicht geändert: Bei Splitbuchungen gehören Tags an die Teile.")
+        }
+        if skipped == 1 { return String(localized: "1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags.") }
+        return String(localized: "\(skipped) aufgeteilte Buchungen übersprungen: Ihre Teile haben eigene Tags.")
+    }
+
+    /// Adds the tag named `name` (created if new) to part `part` of `booking`.
+    func addPartTag(named name: String, to part: BookingPart, of booking: Booking) {
+        guard let t = tag(named: name) else { return }
+        changePartTag(t.id, part: part.uuid, of: booking.id, adding: true)
+    }
+
+    func removePartTag(_ tagID: Int64, from part: BookingPart, of booking: Booking) {
+        changePartTag(tagID, part: part.uuid, of: booking.id, adding: false)
+    }
+
+    /// Undo reverses this one tag, like `changeTag`: other tags the part got or lost since
+    /// (a merge in „Tags verwalten“, a sync) stay as they are.
+    private func changePartTag(_ tagID: Int64, part uuid: String, of bookingID: Int64, adding: Bool) {
+        guard let vault else { return }
+        let tagIDs: [Int64]
+        do {
+            let ids = try currentTagIDs(ofPart: uuid, in: bookingID, vault) ?? []
+            guard ids.contains(tagID) != adding else { return }
+            tagIDs = adding ? ids + [tagID] : ids.filter { $0 != tagID }
+            try rereadingHeld { try vault.setPartTags(bookingId: bookingID, partUuid: uuid, tagIds: tagIDs) }
+        } catch {
+            errorMessage = describe(error)
+            reloadBookings(); reloadTags()
+            return
+        }
+        showPartTags(tagIDs, part: uuid, of: bookingID)
+        reloadTags()
+        if let um = windowUndoManager {
+            um.registerUndo(withTarget: self) { m in m.changePartTag(tagID, part: uuid, of: bookingID, adding: !adding) }
+            um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
+        }
+    }
+
+    /// Optimistic update of the part in the loaded rows and the inspector's booking, and of the
+    /// booking's tags (those of all its parts), taken from a copy that lists every part: the
+    /// held one (the inspector edits it) or the row. A row under a category filter lists only
+    /// some parts; without a complete copy, or with a tag the list doesn't know yet, the list
+    /// is read again instead.
+    private func showPartTags(_ tagIDs: [Int64], part uuid: String, of bookingID: Int64) {
+        let named = Dictionary(tags.map { ($0.id, BookingTag(id: $0.id, name: $0.name, colorHex: $0.colorHex)) },
+                               uniquingKeysWith: { a, _ in a })
+        let partTags = tagIDs.compactMap { named[$0] }.sorted { tagRank($0) < tagRank($1) }
+        guard partTags.count == tagIDs.count,
+              var whole = heldBookings[bookingID] ?? booking(withID: bookingID),
+              whole.parts.count >= Int(whole.splitCount),
+              let i = whole.parts.firstIndex(where: { $0.uuid == uuid })
+        else {
+            reloadBookings()
+            return
+        }
+        whole.parts[i].tags = partTags
+        var seen = Set<Int64>()
+        let union = whole.parts.flatMap(\.tags)
+            .filter { seen.insert($0.id).inserted }
+            .sorted { tagRank($0) < tagRank($1) }
+        patchLoadedRows([bookingID]) { b in
+            if let j = b.parts.firstIndex(where: { $0.uuid == uuid }) { b.parts[j].tags = partTags }
+            b.tags = union
+        }
     }
 
     // MARK: Tag management window (#228, part 2b)

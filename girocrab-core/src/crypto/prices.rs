@@ -4,6 +4,7 @@
 //! automatic refresh: the app asks on the user's request ("Kurse aktualisieren")
 //! and after a position was added or changed.
 
+use jiff::civil::Date;
 use rusqlite::{Connection, params};
 
 use std::collections::HashSet;
@@ -30,7 +31,7 @@ pub struct CryptoPriceRefresh {
 }
 
 /// One ticker's spot price, or that the source does not know the ticker.
-pub(super) enum Spot {
+pub(crate) enum Spot {
     Price(f64),
     Unknown,
 }
@@ -57,6 +58,43 @@ async fn fetch_spot(client: &reqwest::Client, symbol: &str) -> CoreResult<Spot> 
     fetch_spot_at(client, symbol, None).await
 }
 
+/// Where the prices of the vault's coins come from. The coins of the demo depot have the prices of its value
+/// history: next to real ones the chart would jump. Everything else is asked for online.
+pub(crate) struct PriceSource {
+    client: reqwest::Client,
+    base: String,
+    demo: Option<crate::demo::CoinPrices>,
+}
+
+impl PriceSource {
+    pub(crate) fn new(vault: &Vault) -> CoreResult<Self> {
+        Ok(Self {
+            client: client()?,
+            base: SPOT_URL.into(),
+            demo: crate::demo::CoinPrices::of(&*vault.db()?)?,
+        })
+    }
+
+    /// A server of a test instead of the price source.
+    #[cfg(test)]
+    pub(crate) fn at(base: String) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            base,
+            demo: None,
+        }
+    }
+
+    /// The price of `symbol` on `day` (today's when `None`).
+    pub(crate) async fn price(&self, symbol: &str, day: Option<Date>) -> CoreResult<Spot> {
+        if let Some(eur) = self.demo.as_ref().and_then(|d| d.price(symbol, day)) {
+            return Ok(Spot::Price(eur));
+        }
+        let day = day.map(crate::dates::iso);
+        fetch_spot_from(&self.client, &self.base, symbol, day.as_deref()).await
+    }
+}
+
 /// The spot price of `symbol` on `date` (`YYYY-MM-DD`; today's when `None`). The request names
 /// only the ticker and the day.
 pub(super) async fn fetch_spot_at(
@@ -64,9 +102,18 @@ pub(super) async fn fetch_spot_at(
     symbol: &str,
     date: Option<&str>,
 ) -> CoreResult<Spot> {
+    fetch_spot_from(client, SPOT_URL, symbol, date).await
+}
+
+async fn fetch_spot_from(
+    client: &reqwest::Client,
+    base: &str,
+    symbol: &str,
+    date: Option<&str>,
+) -> CoreResult<Spot> {
     let url = match date {
-        Some(d) => format!("{SPOT_URL}/{symbol}-EUR/spot?date={d}"),
-        None => format!("{SPOT_URL}/{symbol}-EUR/spot"),
+        Some(d) => format!("{base}/{symbol}-EUR/spot?date={d}"),
+        None => format!("{base}/{symbol}-EUR/spot"),
     };
     let resp = client.get(url).send().await?;
     match resp.status().as_u16() {
@@ -145,10 +192,10 @@ impl Vault {
         if symbols.is_empty() {
             return Ok(out);
         }
-        let client = client()?;
+        let source = PriceSource::new(self)?;
         let mut prices = Vec::new();
         for symbol in symbols {
-            match fetch_spot(&client, &symbol).await {
+            match source.price(&symbol, None).await {
                 Ok(Spot::Price(p)) => prices.push((symbol, p, now_ms())),
                 Ok(Spot::Unknown) => out.unknown.push(symbol),
                 Err(e) => {
@@ -198,12 +245,12 @@ impl Vault {
 impl Vault {
     /// A price fetch in the Abrufprotokoll (no bank connection). Logging never
     /// fails the fetch: a log that cannot be written is left out.
-    pub(super) fn log_price_fetch(&self, outcome: SyncLogOutcome, message: String, imported: u32) {
+    pub(crate) fn log_price_fetch(&self, outcome: SyncLogOutcome, message: String, imported: u32) {
         let _ = self.log_sync(None, SyncLogSource::Manual, outcome, message, imported);
     }
 
     async fn fetch_and_store(&self, symbol: String) -> CoreResult<f64> {
-        let spot = fetch_spot(&client()?, &symbol).await?;
+        let spot = PriceSource::new(self)?.price(&symbol, None).await?;
         // stamped on receipt, not after waiting for the vault (see `store_prices`)
         let received_ms = now_ms();
         let price = match spot {

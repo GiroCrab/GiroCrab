@@ -26,6 +26,7 @@ colors:
   invest-dark: "#5EC79F"
   loan: "#5A697E"
   loan-dark: "#94A3B8"
+  icon-plate: "#2A364B"
 typography:
   large-title:
     fontFamily: "SF Pro Rounded, system-ui"
@@ -111,12 +112,17 @@ für jede Variante. Ein neues Text-Token gehört in `Theme.textSpecs`, sonst pr�
 ### Primary
 
 Akzent: das App-Blau aus dem Asset-Katalog (`AccentColor`). Wählt jemand in den Systemeinstellungen einen
-anderen Akzent, gilt dieser. Auswahlflächen (`Theme.selection`) sind der Akzent mit geringer Deckkraft;
-auf dem Mac verwenden Buchungsliste und Hauptseitenleiste gemeinsam `ListSelectionPalette`.
+anderen Akzent, gilt dieser. `Theme.selection` zeigt diesen Akzent mit geringer Deckkraft.
+Auf dem Mac verwenden dauerhaft ausgewählte Zeilen wie in Buchungsliste, Hauptseitenleiste,
+„Geplant“ und Mandatsliste die gemeinsame `ListSelectionPalette` mit `ListSelectionFill`.
+Die Zeile liest die Palette aus `@Environment(\.listSelectionPalette)`. Damit folgt sie dem
+aktuellen Farbstil, dem Hell- oder Dunkelmodus und „Kontrast erhöhen“ unabhängig von der Zeilendichte.
 Bei „Akzent“ übernimmt die Auswahl das Kopfband, bei „Dezent“ wird dessen Farbe in Richtung
 der Schriftfarbe abgestuft. Ein schmaler Streifen links kennzeichnet die Auswahl zusätzlich.
 Die Schrift richtet sich nach der tatsächlichen Auswahlfläche. Das gilt auch für Summen,
-Symbole und hinterlegte Beschriftungen.
+Symbole und hinterlegte Beschriftungen. Für einen neuen Farbstil werden Kontraste zentral an
+der Palette geprüft. Verwende für Statusfarben auf der Auswahl `readable(hex:)` und erhalte
+die Bedeutung zusätzlich durch Text oder Symbol.
 
 ### Neutral
 
@@ -155,14 +161,17 @@ Systemschrift (SF Pro), gesetzt über `.appFont`, damit sie der Schriftgröße f
 
 ### Hierarchy
 
-| Stil | macOS-Größe | Verwendung |
+Auf dem Mac vier Stufen der nativen Skala und zwei Stärken (regulär, halbfett); `TextSize.swift` bildet
+alle Textstile darauf ab, `medium` wird regulär, `bold` halbfett. iOS behält die System-Stile.
+
+| Stufe (Mac) | Stile | Verwendung |
 |---|---|---|
-| `largeTitle` | 26 pt | Betrag einer Buchung im Inspektor |
-| `title3` semibold | 15 pt | Händler-/Kontoname im Kopf |
-| `headline` / `body` | 13 pt | Listeninhalte, Überschriften von Hinweisen |
-| `callout` | 12 pt | Verwendungszweck, Erklärtexte |
-| `subheadline` | 11 pt | Salden in der Seitenleiste, Kartentitel |
-| `caption` | 10 pt | Datum, Metadaten, kleine Aktionen |
+| 22 pt halbfett | `largeTitle`, `title` | Große Beträge und Salden |
+| 15 pt halbfett | `title2`, `title3` | Händler-/Kontoname im Kopf |
+| 13 pt | `headline` (halbfett), `body`, `callout` | Zeilen, Seitenleiste, Inspektor, Erklärtexte |
+| 11 pt | `subheadline`, `footnote`, `caption`, `caption2` | Datum, Metadaten, Summen, kleine Aktionen |
+
+Festbreitenschrift nur, wo man Zeichen vergleicht (IBAN, TAN, Schlüssel, Muster, Rohdaten); keine runde Variante.
 
 ### Named Rules
 
@@ -250,8 +259,15 @@ Nur noch in Ansichten außerhalb der Hauptspalten. `.card()` (`Formatting.swift`
 
 Seitenleiste: Zeilen mindestens `34 * scale` hoch; Salden rechts in `subheadline` mit
 `monospacedDigit`, Name kürzt sich. Gruppen- und Bereichssummen in derselben Spalte.
+Mac, Dichte „Kompakt“: Kontozeilen ohne Symbol (Bank-Logos bleiben, wenn eingeschaltet), Name in normaler
+Stärke, positive Salden in `secondary`; negative und Kreditsalden behalten ihre Farbe. „Großzügig“ zeigt die Symbole.
 Konten stehen in jeder Gruppierung („Gruppen“, „Banken“, „Kontoart“) eine Stufe (`DisclosureChevron.indentStep`,
 12 pt) rechts vom Symbol ihres Ordners, wie Untergruppen unter ihrer Gruppe; die Ordnerzeilen selbst bleiben links.
+Ausnahme Mac „Kompakt“: Ohne Symbol beginnen die Konten auf der Symbolachse ihres Ordners.
+
+Mac: Die Fußzeile trägt rechts „Seitenleiste anpassen“ (`switch.2`) und „+“ in gleicher Größe und Farbe,
+iPhone und iPad nur „Seitenleiste anpassen“ (Tippfläche 44 × 44 pt). Das Zahnrad
+steht für App- und Kontoeinstellungen, die Regler (`slider.horizontal.3`) für das Bearbeiten von Kategorien und Gruppen.
 
 ### Sensible Inhalte
 

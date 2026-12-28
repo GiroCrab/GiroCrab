@@ -102,6 +102,11 @@ struct DocumentPreview: View {
         Group {
             if doc.mimeType == "application/pdf" {
                 PDFPreview(data: data)
+                    #if os(iOS)
+                    // A new view per document: a view that had text selected keeps a PDFKit thread
+                    // busy for good once its document is replaced and the iPad is turned.
+                    .id(doc.id)
+                    #endif
             } else if let img = AppModel.image(from: data) {
                 img.resizable().scaledToFit()
             } else {
@@ -114,6 +119,7 @@ struct DocumentPreview: View {
 }
 
 func docSymbol(_ doc: DocumentInfo) -> String {
+    if !doc.linkUrl.isEmpty { return "link" } // only linked, no file (#590)
     switch doc.docType {
     case "abrechnung": return "chart.line.uptrend.xyaxis.circle"
     case "kontoauszug": return "list.bullet.rectangle"
@@ -125,20 +131,34 @@ func docSymbol(_ doc: DocumentInfo) -> String {
 
 // MARK: - Inspector card
 
+/// The first attachment can be visible in the preview without being selected.
+struct InspectorDocumentSelection {
+    var selectedID: Int64?
+
+    mutating func toggle(_ id: Int64) {
+        selectedID = selectedID == id ? nil : id
+    }
+
+    func previewID(first: Int64?) -> Int64? { selectedID ?? first }
+}
+
 /// "Belege & Abrechnungen": attached PDFs with inline preview, drop zone,
 /// QuickLook and export for the tax return.
 struct DocumentsCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
-    @State private var selected: Int64?
+    @State private var selection = InspectorDocumentSelection()
+    @Environment(\.listSelectionPalette) private var palette
     @State private var targeted = false
     @State private var exporting = false
     /// iOS: the file picker behind "Beleg hinzufügen …" (an iPhone has no drag & drop from Files, #2668).
     @State private var importing = false
     @State private var docToDelete: DocumentInfo?
+    /// "Link hinzufügen …": a receipt that stays in the user's own archive (#590).
+    @State private var addingLink = false
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
-    /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
+    /// Privacy mode or a locked vault: no decrypted copy or link leaves the app (Finder, pasteboard).
     private var fileActionsOff: Bool { privacyMode || !model.isUnlocked }
 
     var body: some View {
@@ -153,24 +173,51 @@ struct DocumentsCard: View {
             }
             ForEach(Array(docs.enumerated()), id: \.element.id) { index, d in
                 if index > 0 { InspectorRowDivider() }
+                let selected = selection.selectedID == d.id
+                #if os(macOS)
+                let ink = selected ? palette : nil
+                #else
+                let ink: ListSelectionPalette? = nil
+                #endif
                 HStack(spacing: 8) {
-                    Image(systemName: docSymbol(d)).foregroundStyle(Theme.accent).frame(width: 18)
+                    Image(systemName: docSymbol(d)).foregroundStyle(ink?.primary ?? Theme.accent).frame(width: 18)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(d.title).appFont(.callout).lineLimit(1).sensitive()
-                        Text("\(DateText.medium(d.docDate)) · \(ByteCountFormatter.string(fromByteCount: Int64(d.sizeBytes), countStyle: .file))")
-                            .appFont(.caption2).foregroundStyle(Theme.secondary)
+                        if let link = model.linkURL(d) {
+                            // the host tells where the receipt lives; it can name a person or a firm
+                            Text("\(DateText.medium(d.docDate)) · \(link.host() ?? link.absoluteString)")
+                                .appFont(.caption2).foregroundStyle(ink?.secondary ?? Theme.secondary).lineLimit(1).sensitive()
+                        } else {
+                            Text("\(DateText.medium(d.docDate)) · \(ByteCountFormatter.string(fromByteCount: Int64(d.sizeBytes), countStyle: .file))")
+                                .appFont(.caption2).foregroundStyle(ink?.secondary ?? Theme.secondary)
+                        }
                     }
+                    #if os(macOS)
+                    .foregroundStyle(ink?.primary ?? Color.primary)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    #endif
                     Spacer()
-                    Button { model.quickLook(d) } label: { Image(systemName: "eye") }
-                        .buttonStyle(.borderless).help("Vorschau (Leertaste)")
-                        .accessibilityLabel("Vorschau")
+                    if model.linkURL(d) != nil {
+                        Button { model.openLink(d) } label: { Image(systemName: "arrow.up.forward.square") }
+                            .buttonStyle(.borderless).help("Im Browser öffnen (Leertaste)")
+                            .accessibilityLabel("Im Browser öffnen")
+                    } else {
+                        Button { model.quickLook(d) } label: { Image(systemName: "eye") }
+                            .buttonStyle(.borderless).help("Vorschau (Leertaste)")
+                            .accessibilityLabel("Vorschau")
+                    }
                     Menu {
-                        #if os(macOS)
-                        Button("Im Finder anzeigen") { model.showInFinder(d) }
-                            .disabled(fileActionsOff)
-                        Button("Pfad kopieren") { model.copyDocumentPath(d) }
-                            .disabled(fileActionsOff)
-                        #endif
+                        if model.linkURL(d) != nil {
+                            Button("Link kopieren") { model.copyLink(d) }
+                                .disabled(fileActionsOff)
+                        } else {
+                            #if os(macOS)
+                            Button("Im Finder anzeigen") { model.showInFinder(d) }
+                                .disabled(fileActionsOff)
+                            Button("Pfad kopieren") { model.copyDocumentPath(d) }
+                                .disabled(fileActionsOff)
+                            #endif
+                        }
                         Button("Zuordnung aufheben") { model.linkDocument(d, to: nil) }
                             .disabled(d.bookingId == nil)
                         Divider()
@@ -180,11 +227,21 @@ struct DocumentsCard: View {
                         .help("Aktionen")
                 }
                 .padding(6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(selected == d.id ? Theme.selection : Color.clear))
+                #if os(macOS)
+                .tint(ink?.primary)
+                .background {
+                    if let ink {
+                        ListSelectionFill(palette: ink).clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                #else
+                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Theme.selection : Color.clear))
+                #endif
                 .contentShape(Rectangle())
-                .onTapGesture { selected = (selected == d.id ? nil : d.id) }
+                .onTapGesture { selection.toggle(d.id) }
             }
-            if let id = selected ?? docs.first?.id, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
+            if let id = selection.previewID(first: docs.first?.id), let d = docs.first(where: { $0.id == id }),
+               model.linkURL(d) == nil, let data = model.documentData(d) {
                 DocumentPreview(doc: d, data: data)
                     .frame(height: 300)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -215,6 +272,12 @@ struct DocumentsCard: View {
                 model.attach(urls, to: booking)
             } isTargeted: { targeted = $0 }
             #endif
+            Button { addingLink = true } label: {
+                Label("Link hinzufügen …", systemImage: "link.badge.plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!model.isUnlocked)
+            .help("Einen Beleg verlinken, der im eigenen Archiv bleibt")
             Button {
                 chooseExportFolder(model: model, fallback: $exporting)
             } label: {
@@ -247,7 +310,72 @@ struct DocumentsCard: View {
         } message: { d in
             Text("„\(d.title)“ wird unwiderruflich gelöscht.")
         }
-        .onChange(of: booking.id) { _, _ in selected = nil }
+        .capturableSheet(isPresented: $addingLink) { DocumentLinkSheet(booking: booking) }
+        .onChange(of: booking.id) { _, _ in selection = InspectorDocumentSelection() }
+    }
+}
+
+/// What "Belege & Postbox" shows instead of a preview when a linked receipt is selected (#590).
+private struct LinkedDocumentView: View {
+    @Environment(AppModel.self) private var model
+    let doc: DocumentInfo
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Verlinkter Beleg", systemImage: "link")
+        } description: {
+            Text("Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser.")
+        } actions: {
+            Button("Im Browser öffnen") { model.openLink(doc) }
+        }
+    }
+}
+
+/// "Link hinzufügen …" in the inspector (#590): a receipt that stays in the user's own archive is
+/// only linked, GiroCrab stores its address and title. Rules: `docs/BELEGE_UND_POSTBOX_UI.md` (Verlinkte Belege).
+struct DocumentLinkSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.textScale) private var textScale
+    let booking: Booking
+    @State private var address = ""
+    @State private var title = ""
+
+    private var valid: Bool {
+        URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)).map(AppModel.isWebLink) ?? false
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Adresse", text: $address, prompt: Text(verbatim: "https://"))
+                        #if os(iOS)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        #endif
+                        .sensitive()
+                    TextField("Titel (optional)", text: $title)
+                        .sensitive()
+                } footer: {
+                    Text("GiroCrab speichert nur die Adresse und den Titel, nicht das Dokument, und ruft die Adresse nie selbst ab. Sie öffnet sich im Browser.")
+                        .appFont(.caption).foregroundStyle(Theme.secondary).leadingFooter()
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Link hinzufügen")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Hinzufügen") {
+                        if model.attachLink(address, title: title, to: booking) { dismiss() }
+                    }
+                    .disabled(!valid || !model.isUnlocked)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 460 * textScale)
+        #endif
     }
 }
 
@@ -522,6 +650,8 @@ struct DocumentsView: View {
             Group {
                 if selected.count == 1, let id = selected.first, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
                     DocumentPreview(doc: d, data: data)
+                } else if selected.count == 1, let d = docs.first(where: { selected.contains($0.id) }), model.linkURL(d) != nil {
+                    LinkedDocumentView(doc: d)
                 } else if selected.count > 1 {
                     ContentUnavailableView("\(selected.count) Dokumente ausgewählt", systemImage: "doc.on.doc", description: Text("Die Vorschau zeigt ein einzelnes Dokument."))
                 } else {
@@ -539,6 +669,7 @@ struct DocumentsView: View {
             NavigationStack {
                 Group {
                     if let data = model.documentData(d) { DocumentPreview(doc: d, data: data) }
+                    else if model.linkURL(d) != nil { LinkedDocumentView(doc: d) }
                     else { ContentUnavailableView("Beleg nicht verfügbar", systemImage: "doc") }
                 }
                 .navigationTitle(redaction.masking(d.title))
@@ -639,18 +770,24 @@ struct DocumentsView: View {
             let single = chosen.count == 1 ? chosen.first : nil
             let linked = chosen.filter { $0.bookingId != nil }.map(\.id)
             let ids = chosen.map(\.id)
-            Button("Vorschau") { if let single { model.quickLook(single) } }
+            let link = single.flatMap { model.linkURL($0) } != nil
+            Button(link ? "Im Browser öffnen" : "Vorschau") { if let single { model.quickLook(single) } }
                 .disabled(single == nil)
             Button(single?.seen == false ? "Als gelesen markieren" : "Als ungelesen markieren") {
                 if let single { model.markDocumentsSeen([single.id], seen: !single.seen) }
             }
             .disabled(single == nil)
-            #if os(macOS)
-            Button("Im Finder anzeigen") { if let single { model.showInFinder(single) } }
-                .disabled(single == nil || fileActionsOff)
-            Button("Pfad kopieren") { if let single { model.copyDocumentPath(single) } }
-                .disabled(single == nil || fileActionsOff)
-            #endif
+            if link {
+                Button("Link kopieren") { if let single { model.copyLink(single) } }
+                    .disabled(fileActionsOff)
+            } else {
+                #if os(macOS)
+                Button("Im Finder anzeigen") { if let single { model.showInFinder(single) } }
+                    .disabled(single == nil || fileActionsOff)
+                Button("Pfad kopieren") { if let single { model.copyDocumentPath(single) } }
+                    .disabled(single == nil || fileActionsOff)
+                #endif
+            }
             Button("Zuordnung aufheben") { Task { await model.unlinkDocuments(linked) } }
                 .disabled(linked.isEmpty)
             Menu("Konto zuordnen") {

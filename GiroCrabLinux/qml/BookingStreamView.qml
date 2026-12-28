@@ -408,13 +408,13 @@ Rectangle {
                     visible: stream.emptyVault
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Perks"
+                // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Investitionen"
                 MerchantLogoTip {
                     id: logoTip
                     visible: MerchantLogos.tipEligible && !stream.emptyVault && AppModel.scope !== "Investments"
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // Built only in "Sparpläne & Perks" (it is hidden everywhere else).
+                // Built only in "Sparpläne & Investitionen" (it is hidden everywhere else).
                 Loader {
                     id: investments
                     active: AppModel.scope === "Investments" && AppModel.dashboard !== null
@@ -1559,7 +1559,7 @@ Rectangle {
             SFIcon { symbol: cl.none ? "questionmark.folder" : (cl.booking.category_symbol || "tag.fill"); size: 11; color: cl.tint }
             Text { text: cl.none ? SidebarModel.uncategorizedLabel : cl.booking.category_name; font.pixelSize: Theme.callout + 1; font.weight: Font.Medium; color: cl.tint; elide: Text.ElideRight
                    font.underline: trigger.activeFocus   // where the keyboard focus is
-                   Sensitive { labels: true } }   // also a custom „Ohne Kategorie“ label (#597)
+                   Sensitive { categoryName: true } }   // also a custom „Ohne Kategorie“ label (#597)
             SFIcon { symbol: "chevron.down"; size: 9; color: cl.tint }
         }
         // BookingListView.swift › BookingSuggestionHint (#664): the history's suggestion behind
@@ -1569,10 +1569,10 @@ Rectangle {
             visible: parent.suggested !== null
             Layout.leftMargin: 4
             spacing: 3
-            Accessible.name: parent.suggested ? qsTr("Vorschlag: %1").arg(AppModel.masking(parent.suggested.name, AppModel.redactLabels)) : ""
+            Accessible.name: parent.suggested ? qsTr("Vorschlag: %1").arg(AppModel.masking(parent.suggested.name, AppModel.redactCategoryNames)) : ""
             SFIcon { symbol: "clock.arrow.circlepath"; size: 11; color: Theme.secondary }
             Text { text: parent.parent.suggested ? parent.parent.suggested.name : ""; font.pixelSize: Theme.callout + 1; color: Theme.secondary; elide: Text.ElideRight
-                   Sensitive { labels: true } }
+                   Sensitive { categoryName: true } }
         }
     }
 

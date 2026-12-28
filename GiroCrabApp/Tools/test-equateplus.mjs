@@ -21,6 +21,7 @@ function portal(host='www.equateplus.com', options={}) {
       calls.push({u,init});
       if (options.postUnsupported && u.pathname.endsWith('planSummary/get') && init.method === 'POST')
         return new Response('',{status:405});
+      if (options.details && u.pathname.endsWith('planDetails/get')) return new Response(options.details);
       if (options.expired && u.pathname.endsWith('planDetails/get')) return new Response('',{status:401});
       if (u.pathname.endsWith('/download') && options.download) return options.download(u,calls.filter(x => x.u.pathname.endsWith('/download')).length);
       let data;
@@ -67,6 +68,24 @@ for (const host of ['www.equateplus.com','www.emea.equateplus.com','www.na.equat
   assert.equal(JSON.parse(request.init.body).id,'test-plan');
   assert.equal(request.init.redirect,'error');
 }
+// GIROCRAB_DEPOT_DEBUG=1: the original rows are added with every value blanked.
+{
+  const details = JSON.stringify({planModuleId:'test-module',totals:[],'geheim 7777':1,entries:[{vehicle:'geheim',marketPrice:{amount:7777,unit:{code:'geheim'}},entries:[
+    {TEST_QTY:{amount:7777,unit:{geheim:null}},TEST_TEXT:'geheim',TEST_NULL:{amount:null},QUANTITY:{amount:'7777'},DE0077770000:{name:'geheim'}}]}]});
+  const {context:c,document} = portal('www.equateplus.com',{details});
+  document.scripts = [{textContent:'csrfRegisterAjax("csrfpId", "bootstrap-csrf");'}];
+  await c.__gcEquatePlus.probe();
+  const plain = await c.__gcEquatePlus.collect(false);
+  assert.equal(await c.__gcEquatePlus.collect(),plain);
+  assert(!plain.includes('shape') && !plain.includes('TEST_'));
+  const shapes = [];
+  const traced = JSON.parse(await c.__gcEquatePlus.collect(true),(key,value) => { if (key !== 'shape') return value; shapes.push(value); });
+  assert.deepEqual(traced,JSON.parse(plain),'nothing but the shapes is added');
+  assert.deepEqual(shapes,[
+    {'?TEST_QTY':{amount:0,unit:{'?geheim':null}},'?TEST_TEXT':'','?TEST_NULL':{amount:null},QUANTITY:{amount:''},'?<id>':{name:''}},
+    {vehicle:'',marketPrice:{amount:0,unit:{code:''}},entries:[]},
+    {'?planModuleId':'',totals:[],'?<id>':0,entries:[]}]);
+}
 for (const options of [{postUnsupported:true},{expired:true}]) {
   const {context:c,calls} = portal('www.equateplus.com',options);
   const xhr = new c.XMLHttpRequest();
@@ -75,7 +94,7 @@ for (const options of [{postUnsupported:true},{expired:true}]) {
   xhr.status = 200; xhr.responseText = JSON.stringify(profile); xhr.load();
   assert.equal(c.__gcEquatePlus.ready(),true,'XHR authentication response enables import');
   if (options.expired) {
-    await assert.rejects(c.__gcEquatePlus.collect());
+    assert.equal(await c.__gcEquatePlus.collect(),'failure:http-401');
     assert.equal(c.__gcEquatePlus.ready(),false,'expired session disables import');
   } else {
     await c.__gcEquatePlus.collect();
@@ -108,6 +127,13 @@ for (const options of [{postUnsupported:true},{expired:true}]) {
   assert.equal(c.__gcEquatePlus.ready(),false);
   await c.__gcEquatePlus.probe();
   assert.equal(calls.length,1,'unsuccessful session probes are throttled');
+}
+// Only fixed codes leave the page: the text of an exception can quote the response.
+for (const [details,code] of [['HTTP 123 anmelden Programmdetails geheim','unknown'],['{"$type":"TestError","text":"geheim"}','response'],['{"text":"geheim"}','details']]) {
+  const {context:c,document} = portal('www.equateplus.com',{details});
+  document.scripts = [{textContent:'csrfRegisterAjax("csrfpId", "bootstrap-csrf");'}];
+  await c.__gcEquatePlus.probe();
+  assert.equal(await c.__gcEquatePlus.collect(),'failure:' + code);
 }
 // Optional PDF import: list and download only through the portal's two download services.
 {

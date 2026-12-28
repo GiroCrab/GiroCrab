@@ -53,7 +53,7 @@ Item {
             color: chip.partial ? Theme.secondary : Theme.text
             wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
             Layout.fillWidth: true; Layout.maximumWidth: Math.ceil(implicitWidth)
-            Sensitive {}
+            Sensitive { tagName: true }
         }
         Text {
             id: removeMark

@@ -38,9 +38,9 @@
           "counterparty": "COMDIRECT",
           "purpose": "Summe Monatsabrechnung Visa-Karte 7 61677ukelzd5759 Tev Pogefoka Piwu-K B: 4289031586047791 End-to-End-Ref.: DO-151842915102354194 CORE / Mandatsref.: UBBRHMMMYG9574XJAYKH9DTKS1DU2XVD Gläubiger-ID: DE65ZZZ00690899535",
           "purpose_code": "",
-          "category": "",
+          "category": "Umbuchungen",
           "flow": "Transfer",
-          "transfer_reason": "CardSettlement",
+          "transfer_reason": "NeutralCategory",
           "is_salary": false,
           "is_pending": false
         },
@@ -68,9 +68,9 @@
           "counterparty": "Visa-Kartenabrechnung",
           "purpose": "",
           "purpose_code": "",
-          "category": "",
+          "category": "Umbuchungen",
           "flow": "Transfer",
-          "transfer_reason": "CardSettlement",
+          "transfer_reason": "NeutralCategory",
           "is_salary": false,
           "is_pending": false
         }

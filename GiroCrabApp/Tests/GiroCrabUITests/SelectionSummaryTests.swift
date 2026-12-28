@@ -60,25 +60,31 @@ final class SelectionSummaryTests: XCTestCase {
         XCTAssertEqual(CategorizerAmounts([usd, refund]).amounts, [Money.format(-200, currency: "USD")])
     }
 
-    func testCategorizerWrapsAndMasksAmountsAtLargeTextSize() throws {
-        let row = try XCTUnwrap(model.visibleBookings.first)
-        func picture(_ cents: Int64, width: CGFloat, redaction: ReportRedaction = []) throws -> CGImage {
-            var a = row
-            a.id = 1; a.currency = "EUR"; a.amountCents = cents
-            var b = a
-            b.id = 2; b.currency = "USD"
-            let renderer = ImageRenderer(content: CategorizerAmounts([a, b])
-                .frame(width: width).environment(\.textScale, AppTextSize.larger.scale).environment(\.reportRedaction, redaction))
-            return try XCTUnwrap(renderer.cgImage)
+    func testCategorizerWrapsAmountsAtLargeTextSize() throws {
+        let view = try categorizerAmounts(-123_456_789)
+        func height(width: CGFloat) throws -> Int {
+            try XCTUnwrap(ImageRenderer(content: view.frame(width: width)
+                .environment(\.textScale, AppTextSize.larger.scale)).cgImage).height
         }
-        let large: Int64 = -123_456_789
-        let narrow = try picture(large, width: 150)
-        XCTAssertGreaterThan(narrow.height, try picture(large, width: 520).height)
+        XCTAssertGreaterThan(try height(width: 150), try height(width: 520))
+    }
+
+    /// Texts of equal length for every amount; that `.sensitive()` hides them: `PrivacyModeTests`.
+    func testCategorizerHiddenAmountsAreAllAlike() throws {
+        let small = try categorizerAmounts(1), large = try categorizerAmounts(-123_456_789)
+        XCTAssertNotEqual(small.shown([]), large.shown([]))
         for mode: ReportRedaction in [.amounts, .personal] {
-            let a = try picture(1, width: 150, redaction: mode)
-            let b = try picture(large, width: 150, redaction: mode)
-            XCTAssertEqual(try XCTUnwrap(a.dataProvider?.data as Data?), try XCTUnwrap(b.dataProvider?.data as Data?))
+            XCTAssertEqual(small.shown(mode), [ReportRedaction.placeholder, ReportRedaction.placeholder])
+            XCTAssertEqual(large.shown(mode), small.shown(mode))
         }
+    }
+
+    private func categorizerAmounts(_ cents: Int64) throws -> CategorizerAmounts {
+        var a = try XCTUnwrap(model.visibleBookings.first)
+        a.id = 1; a.currency = "EUR"; a.amountCents = cents
+        var b = a
+        b.id = 2; b.currency = "USD"
+        return CategorizerAmounts([a, b])
     }
 
     func testCoreFlowsAndBalanceStaySeparateByCurrency() throws {

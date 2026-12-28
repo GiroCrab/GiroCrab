@@ -176,7 +176,7 @@ Item {
                                            Sensitive { labels: true } }
                                     Text { textFormat: Text.PlainText; visible: ruleRow.modelData.tags.length > 0; text: ruleRow.modelData.tags.map(t => "#" + t).join(" ")
                                            font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
-                                           Sensitive {} }
+                                           Sensitive { tagName: true } }
                                     Text { textFormat: Text.PlainText; visible: text !== ""
                                            text: ruleRow.modelData.problem !== null ? qsTr("Wird übersprungen: %1").arg(ruleRow.modelData.problem)
                                                  : (ruleRow.modelData.note || "")
@@ -217,9 +217,8 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 1
-                                    // tag names are always covered in a report (#228)
                                     Text { textFormat: Text.PlainText; text: "#" + tagRow.modelData.name; font.pixelSize: Theme.body; color: Theme.text
-                                           wrapMode: Text.WordWrap; Layout.fillWidth: true; Sensitive {} }
+                                           wrapMode: Text.WordWrap; Layout.fillWidth: true; Sensitive { tagName: true } }
                                     Text { textFormat: Text.PlainText; text: tagRow.modelData.problem !== null ? qsTr("Wird übersprungen: %1").arg(tagRow.modelData.problem)
                                                  : tagRow.locked ? qsTr("von einer ausgewählten Regel verwendet")
                                                  : tagRow.modelData.exists ? qsTr("bereits vorhanden, wird übernommen") : qsTr("neu")

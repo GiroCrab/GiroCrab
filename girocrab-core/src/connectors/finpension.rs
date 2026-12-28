@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use super::{
     BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, ContentIds,
     FetchResult, Phase, RemoteAccount, RemoteHolding, RemoteTransaction, SyncSummary,
-    http_client_same_host, persist::store_fetch, read_json_or_null,
+    http_client_same_host, read_json_or_null,
 };
 use crate::{
     error::{CoreError, CoreResult},
@@ -819,21 +819,18 @@ impl Vault {
         connection_id: i64,
         bytes: Vec<u8>,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, name) = self.portal_connection(connection_id)?;
-        if kind != ConnectorKind::Finpension {
-            return Err(invalid(tr("Die Verbindung gehört nicht zu Finpension.")));
-        }
-        let text = crate::text::decode_bank_bytes(&bytes);
-        let export = parse_export(&text)?;
-        if export.holdings.is_empty() && export.transactions.is_empty() {
-            return Err(invalid(tr("Keine Positionen oder Buchungen erkannt.")));
-        }
-        store_fetch(
-            &self,
-            kind,
-            connection_id,
-            to_fetch(connection_id, &name, export),
-        )
+        self.logged_import(connection_id, |run| {
+            let (kind, name) = self.portal_connection(connection_id)?;
+            if kind != ConnectorKind::Finpension {
+                return Err(invalid(tr("Die Verbindung gehört nicht zu Finpension.")));
+            }
+            let text = crate::text::decode_bank_bytes(&bytes);
+            let export = parse_export(&text)?;
+            if export.holdings.is_empty() && export.transactions.is_empty() {
+                return Err(invalid(tr("Keine Positionen oder Buchungen erkannt.")));
+            }
+            run.store(kind, to_fetch(connection_id, &name, export))
+        })
     }
 }
 
@@ -1477,6 +1474,51 @@ IE0000000022;Synthetic Bond Fund;3;49.99;149.97;EUR\n";
                 .import_finpension_export(conn, b"x".to_vec())
                 .is_err()
         );
+        // each of the three left one entry, the latest first (#3740)
+        use crate::sync_log::SyncLogOutcome::{Error, Ok as Done};
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(
+            log.iter()
+                .map(|e| (e.connection_id, e.outcome, e.imported))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some(conn), Error, 0),
+                (Some(conn), Done, 0),
+                (Some(conn), Done, 1)
+            ]
+        );
+        assert!(!log[0].message.is_empty());
+
+        // a step after storing fails: the entry still counts the stored booking
+        let later = json.replace("2026-03-15", "2026-04-15").replace("R1", "R2");
+        let failed = v.logged_import(conn, |run| {
+            let export = parse_export(&later)?;
+            run.store(ConnectorKind::Finpension, to_fetch(conn, "3a", export))?;
+            Err(invalid("later step"))
+        });
+        assert!(failed.is_err());
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Partial);
+        assert_eq!(log[0].imported, 1);
+        assert!(log[0].message.contains("later step"));
+
+        // clearing the document catch-up after the commit fails: the import is stored and says so
+        v.db()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO settings (key, value) VALUES ('documents.fetch.catchup.{conn}', '2026-01-01');
+                 CREATE TEMP TRIGGER keep_catchup BEFORE DELETE ON settings
+                 BEGIN SELECT RAISE(ABORT, 'locked'); END;"
+            ))
+            .unwrap();
+        let third = json.replace("2026-03-15", "2026-05-15").replace("R1", "R3");
+        let stored = v
+            .clone()
+            .import_finpension_export(conn, third.into_bytes())
+            .unwrap();
+        assert_eq!(stored.transactions_imported, 1);
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!((log[0].outcome, log[0].imported), (Done, 1));
     }
 
     #[test]

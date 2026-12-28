@@ -181,7 +181,7 @@ ApplicationWindow {
             // TagManagerView.swift (#228): while the sheet is up it takes Strg+N („Neuer Tag …“)
             Action { text: qsTr("Tags verwalten …"); shortcut: "Ctrl+Shift+T"; enabled: AppModel.isUnlocked; onTriggered: TagManager.open() }
             Action { text: qsTr("Wiederkehrende Buchungen …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.showRecurringSheet = true }
-            Action { text: qsTr("Mögliche Doppel …"); enabled: AppModel.isUnlocked; onTriggered: Duplicates.open() }
+            Action { text: qsTr("Mögliche Duplikate …"); enabled: AppModel.isUnlocked; onTriggered: Duplicates.open() }
         }
         AppMenu {
             title: qsTr("B&uchung")
@@ -246,7 +246,7 @@ ApplicationWindow {
             // AccountPresentation.menuTitle: booking scopes, the depot tabs (#564) or nothing for Sachwerte
             Action { text: DepotState.menuTitle(0, qsTr("Alle Buchungen")); shortcut: "Ctrl+1"; onTriggered: DepotState.applyScopeShortcut(0, "All") }
             Action { text: DepotState.menuTitle(1, qsTr("Alltag && Konsum")); shortcut: "Ctrl+2"; onTriggered: DepotState.applyScopeShortcut(1, "Everyday") }
-            Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Perks")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
+            Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Investitionen")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
             Action { text: DepotState.menuTitle(3, "–"); enabled: DepotState.presentation === "securities"; shortcut: "Ctrl+4"; onTriggered: DepotState.applyScopeShortcut(3, "") }
             // MARK: manual loans – LoanAssignMenu(model:booking: model.selectedBooking)
             AppMenuSeparator {}

@@ -1,6 +1,48 @@
 import SwiftUI
 import GiroCrabCore
 
+extension EnvironmentValues {
+    @Entry var selectedPositionPalette: ListSelectionPalette? = nil
+}
+
+/// Held and sold Sachwerte share the same selection, including expanded details.
+struct PositionSelection: ViewModifier {
+    @Environment(\.listSelectionPalette) private var palette
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .environment(\.selectedPositionPalette, selected ? palette : nil)
+            .background { if selected { ListSelectionFill(palette: palette) } }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        #else
+        content.background(selected ? Theme.selection : Color.clear)
+        #endif
+    }
+}
+
+enum PositionInk: ShapeStyle {
+    case text, figure, secondary, tertiary, warning, positive, negative
+
+    static func gain(_ cents: Int64) -> Self {
+        cents > 0 ? .positive : (cents < 0 ? .negative : .text)
+    }
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        let selection = environment.selectedPositionPalette
+        switch self {
+        case .text: return selection?.primary ?? Theme.text
+        case .figure: return selection?.primary ?? .primary
+        case .secondary: return selection?.secondary ?? Theme.secondary
+        case .tertiary: return selection?.secondary ?? Theme.tertiary
+        case .warning: return selection?.readable(hex: Theme.warningSpec.light) ?? Theme.warning
+        case .positive: return selection?.positive ?? Theme.inflow
+        case .negative: return selection?.readable(hex: Theme.negativeSpec.light) ?? Theme.negative
+        }
+    }
+}
+
 /// A card with a header and rows, styled like the booking list's day cards.
 struct PositionCard<Item, Header: View, Row: View>: View {
     let items: [Item]
@@ -59,10 +101,10 @@ struct PositionRow: View {
                 Text(name)
                     .sensitive(nameRedaction)
                     .appFont(.body, weight: .semibold)
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(PositionInk.text)
                     .lineLimit(1)
                 HStack(spacing: 3) {
-                    if warning { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning) }
+                    if warning { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(PositionInk.warning) }
                     if let classification {
                         Text(classification.compactTitle)
                             .help(classification.sourceDescription)
@@ -73,7 +115,7 @@ struct PositionRow: View {
                 }
                 .sensitive()
                 .appFont(.callout)
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(PositionInk.secondary)
                 .lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -82,12 +124,12 @@ struct PositionRow: View {
                     Text(Money.format(valueCents))
                         .sensitive(.amounts)
                         .appFont(.body, weight: .medium, monospacedDigit: true)
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(PositionInk.text)
                     if let gain {
                         Text("GuV (berechnet): \(Money.format(gain.cents)) (\(gain.percent.formatted(.number.precision(.fractionLength(2)))) %)")
                             .sensitive(.amounts)
                             .appFont(.caption, monospacedDigit: true)
-                            .foregroundStyle(gain.cents < 0 ? Theme.negative : Theme.inflow)
+                            .foregroundStyle(gain.cents < 0 ? PositionInk.negative : .positive)
                     }
                 }
                 .lineLimit(1)
@@ -97,8 +139,12 @@ struct PositionRow: View {
         .frame(minHeight: 44)
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
+        #if os(macOS)
+        .opacity(dimmed && !selected ? 0.6 : 1)
+        #else
         .opacity(dimmed ? 0.6 : 1)
-        .background(selected ? Theme.selection : Color.clear)
+        #endif
+        .modifier(PositionSelection(selected: selected))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

@@ -6,7 +6,7 @@ import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.ui.screens.SequenceType
 import de.girocrab.app.ui.screens.buildPain008
-import de.girocrab.app.ui.screens.collectableFrom
+import de.girocrab.app.model.collectableFrom
 import java.io.File
 import java.time.LocalDate
 import uniffi.girocrab_core.AssetInterpolation
@@ -368,7 +368,6 @@ class VaultSnapshotMapperTest {
         expenseCents = 0,
         consumptionCents = 0,
         investmentCents = 0,
-        perkCents = 0,
         flow = CoreFlow(consumptionCents = 0, investedCents = 0, incomeCents = 0),
     )
 

@@ -13,7 +13,7 @@ MCP-Client (KI-Assistent)
 girocrab-mcp  (eigener Prozess, ohne Core, ohne Tresorzugriff)
    │  je Tool-Aufruf eine neue Verbindung, eine Anfrage {"v":1,"token":…,"method":…,"params":…}
    ▼
-~/Library/Application Support/GiroCrab/local-api/girocrab.sock   (Unix-Socket, 0600, Ordner 0700)
+Unix-Domain-Socket (macOS, Linux) oder lokale Named Pipe (Windows)
    ▼
 LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_request  →  Tresor
 ```
@@ -28,7 +28,7 @@ LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_req
   Konten und Felder.
   Jeder neue Schreibbereich bekommt nach #2886 (Entscheidung 2) einen eigenen `ShareScope::allow_*`-Schalter
   (standardmäßig `false`), eine eigene `WriteArea`-Zuordnung in `ApiMethod::access` (`local_api.rs`),
-  das Gegenstück `allows_*` in `ApiInfo`, einen Schalter auf macOS und Linux sowie einen Eintrag in
+  das Gegenstück `allows_*` in `ApiInfo`, einen Schalter auf macOS, Linux und Windows sowie einen Eintrag in
   `docs/local-api.md` (geprüft durch `scripts/lint-local-api-permissions.sh`, den Kern-Isolationstest
   `every_core_write_method_has_an_isolated_toggle` und `mcp_read_only_hints_match_core_write_gates`).
 - **Socket-Server** (`girocrab-core/src/local_api/server.rs`): `LocalApiServer` mit Lock-Datei
@@ -36,19 +36,23 @@ LocalApiServer im Core (läuft im App-Prozess)  →  Vault::local_api_socket_req
   Takt. Hält den Tresor nur `Weak`; nach `stop()` geht keine Antwort mehr raus. Hat eine Anfrage Buchungen
   geändert, meldet er das nach der Bearbeitung an den `LocalApiListener` der App, auch wenn die Antwort nach einem
   `stop()` zurückgehalten wird (übergeben beim Start, damit keine frühe Änderung verloren geht; `set_listener` tauscht ihn).
-- **App** (`GiroCrabApp/Sources/GiroCrabUI/AppModel+LocalApi.swift`): startet und stoppt den Server.
+- **Windows** (`girocrab-core/src/local_api/server/windows.rs`): `girocrab-pipe` beschränkt die Pipe
+  beim Anlegen auf die eigene Benutzer-SID und weist Verbindungen von anderen Rechnern ab. Der Adapter
+  prüft die SID des Serverprozesses vor dem ersten Schreiben. `GiroCrabWindows/src/analysis_server.rs`
+  steuert den Server. „Verbindung testen“ in `analysis_ui.rs` nutzt `Adapter::check` direkt im App-Prozess.
+- **macOS-App** (`GiroCrabApp/Sources/GiroCrabUI/AppModel+LocalApi.swift`): startet und stoppt den Server.
   `localApiTarget` legt fest, wann er laufen darf: eigener Tresor, entsperrt, angezeigt, nur macOS.
   Ausgelöst durch die `didSet` von `ownVault`, `demoActive` und `vaultState` (`reconcileLocalApiServer`).
   Meldet der Server Änderungen (`LocalApiChangeListener` in `AppModelTypes.swift`), lädt
   `localApiChangedBookings` je Tresor höchstens einmal je 300 ms neu (`reloadAllInBackground`). Alle
   Einstellungs- und Schlüsselaufrufe laufen über eine Warteschlange (`localApiJob`). Oberfläche:
   `ExternalAccessSettings.swift` (Einstellungen › Analyse).
-- **MCP-Adapter** (`girocrab-mcp/`): eigenes Crate, hängt zur Laufzeit nur von `serde_json` ab (der Core ist
-  nur Dev-Abhängigkeit für Tests).
-  - `src/lib.rs`: Protokoll (`initialize`, `ping`, `tools/list`, `tools/call`), die acht Tools mit
-    Eingabeschemas (`TOOLS`), Fehlerarten (`Problem`), Verbindung zum Socket (`exchange`, Wiederholung bei
-    `busy` und abgebrochener Verbindung).
-  - `src/main.rs`: stdio-Schleife, Argumente, Schlüssel aus `GIROCRAB_API_TOKEN` oder `--token-file`, `--check`.
+- **MCP-Adapter** (`girocrab-mcp/`): eigenes Crate mit `serde_json`, unter Windows zusätzlich
+  `girocrab-pipe` und `tokio`. Der Core ist nur Dev-Abhängigkeit für Tests.
+  - `src/lib.rs`: Protokoll (`initialize`, `ping`, `tools/list`, `tools/call`), Tools mit
+    Eingabeschemas (`TOOLS`), Fehlerarten (`Problem`), Verbindung zu Socket oder Pipe (`exchange`).
+    Nach einem Verbindungsabbruch unter Windows werden nur Leseanfragen wiederholt.
+  - `src/main.rs`: stdio-Schleife, Argumente, Schlüssel aus `GIROCRAB_API_TOKEN` oder `--token-file` (nur Unix), `--check`.
 
 | Tool | Socket-Methode |
 |---|---|
@@ -78,13 +82,18 @@ angepasst ist.
 `girocrab-mcp --help`). Mit `--json` druckt er eine Zeile `{"problem": …, "message": …}`; die Namen kommen aus
 `Problem::name` in `lib.rs`. Ohne Schlüssel fragt er ohne Schlüssel an und meldet nur die Erreichbarkeit.
 
-Die Schaltfläche „Verbindung testen“ startet das mitgelieferte Hilfsprogramm mit `--check --json`, so wie es ein
-Client tut. Sie nutzt den Standard-Socket-Pfad des Hilfsprogramms und, solange er angezeigt wird, den gerade
+Auf dem Mac startet die Schaltfläche „Verbindung testen“ das mitgelieferte Hilfsprogramm mit `--check --json`.
+Sie nutzt den Standard-Socket-Pfad des Hilfsprogramms und, solange er angezeigt wird, den gerade
 erzeugten Schlüssel. Die App liest den Namen (`checkLocalApiConnection` → `LocalApiCheck`); ein unbekannter
 Name zeigt die Meldung des Hilfsprogramms. Ein Abbruch (neuer Schlüssel, Einstellungen geschlossen) beendet den
 Prozess.
 
 ## Bündelung
+
+Unter Windows baut [`scripts/package-windows.ps1`](../scripts/package-windows.ps1) den Adapter
+und legt `girocrab-mcp.exe` im Installer und in der portablen ZIP neben `girocrab.exe`
+([Bauanleitung](windows.md#pakete-selbst-bauen)). Die Paketversion steht in `VERSION.txt`.
+`girocrab-mcp.exe --version` nennt die Version des Rust-Workspace, auch bei Nightlies.
 
 `package-macos-app.sh` baut das Hilfsprogramm und legt es nach `GiroCrab.app/Contents/Helpers/girocrab-mcp`:
 
@@ -123,6 +132,11 @@ cargo test -q -p girocrab-core --lib local_api # Methoden, Maskierung, Socket-Se
 cd GiroCrabApp && swift test -q --filter LocalApiServerTests
 ```
 
+- Windows: `cargo test -p girocrab-mcp --test windows` startet den Adapter über stdio und prüft
+  Freigaben, Widerruf und Sperre über die echte Named Pipe mit einem synthetischen Tresor.
+  GiroCrab vorher schließen, da nur eine Instanz pro Windows-Konto die Pipe bereitstellen kann.
+  `cargo test -p girocrab-pipe` prüft die Zugriffsliste und den abgewiesenen Zugriff mit einer
+  anonymen Windows-SID.
 - `girocrab-mcp/tests/protocol.rs`: der Adapter gegen eine Ersatz-App und das gebaute Programm über stdio
   (ungültiges UTF-8, unlesbare Schlüsseldatei).
 - `girocrab-mcp/tests/against_the_app.rs`: gegen den echten `LocalApiServer` mit einem Demo-Tresor, inklusive

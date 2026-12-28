@@ -44,6 +44,10 @@ Die Logos aus dem Internet (Anbieter und „Logo-Cache leeren“) stehen nicht i
 Darstellung › Logos** (`LOGOS_UI.md`): dieselbe Einstellung steuert auch die Logos der Banken und hängt nicht an der
 Händlererkennung.
 
+Auf dem Mac stehen beide Listen in einer `List` unter der fest stehenden `Form` mit Hauptschalter und Suchfeld: Die `Form`
+baute alle knapp 300 Zeilen auf einmal, die `List` nur die sichtbaren. `CardRowBackground` zeichnet je Zeile ihr Stück der
+Karte. Tab geht in die Liste, Pfeiltasten wählen eine Zeile, Tab geht weiter zu ihren Knöpfen und ihrem Schalter.
+
 Die beiden Listen sind ausgegraut, solange die Erkennung aus ist. Ein Schalter steht sofort in der neuen Stellung; die
 Änderung läuft im Hintergrund, nach den Änderungen davor (`settingsWriteTask`). Danach lädt alles, was Händlernamen
 zeigt, im Hintergrund neu (`AppModel.changeMerchants`: Liste, Inspektor mit Händler-Historie, Dashboard); bei mehreren

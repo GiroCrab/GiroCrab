@@ -49,7 +49,7 @@ final class DistributionRedactionTests: XCTestCase {
         }
         // chart per year and table open, whatever this Mac remembers
         let defaults = try XCTUnwrap(UserDefaults(suiteName: testDefaultsSuite("redaction")))
-        let view = DistributionsView(depots: [depot], assets: [], state: state, wide: true, yearPick: .constant(2026))
+        let view = DistributionsView(page: .account(depot.id), depots: [depot], assets: [], state: state, wide: true, yearPick: .constant(2026))
             .environment(model).environment(\.reportRedaction, redaction).defaultAppStorage(defaults)
         // the page loads from the demo vault first; its figures are then replaced by these
         return try await pixels(view, width: 1100, height: 1500) {

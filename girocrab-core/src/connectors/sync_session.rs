@@ -109,6 +109,8 @@ struct Fetching {
     open: Option<oneshot::Sender<PromptAnswer>>,
     connection_id: i64,
     only_account: Option<String>,
+    /// See [`FetchResult::tan_medium_entered`].
+    tan_medium_entered: bool,
 }
 
 enum State {
@@ -260,6 +262,9 @@ impl SyncSession {
             ctx.prompt = Some(prompt);
         }
         let (connection_id, only_account) = (ctx.connection_id, ctx.only_account.clone());
+        let tan_medium_entered = ctx
+            .settings
+            .contains_key(&fints::tan_medium_key(connection_id));
         let kind = self.kind;
         let run: FetchRun = Box::pin(async move {
             crate::depot_debug::log(&format!("sync advance: Ready, calling fetch for {kind:?}"));
@@ -278,6 +283,7 @@ impl SyncSession {
             open: None,
             connection_id,
             only_account,
+            tan_medium_entered,
         }
     }
 
@@ -322,8 +328,15 @@ impl SyncSession {
                         Err(e) => {
                             // the sync failed, what the connector learned about the bank on the
                             // way stays (#1828); best effort, the failure is what gets reported
-                            if let Some(state) = kept_state
+                            if let Some(mut state) = kept_state
                                 && let Ok(db) = self.vault.db()
+                                && fints::drop_tan_medium_emptied_meanwhile(
+                                    &db,
+                                    f.connection_id,
+                                    f.tan_medium_entered,
+                                    &mut state,
+                                )
+                                .is_ok()
                             {
                                 // not into a login deleted meanwhile: deleting it dropped its
                                 // bank session, adding it again revives the row
@@ -339,6 +352,7 @@ impl SyncSession {
                     if let Some(only) = &f.only_account {
                         data.keep_only(only);
                     }
+                    data.tan_medium_entered = f.tan_medium_entered;
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,

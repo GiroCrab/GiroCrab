@@ -83,7 +83,7 @@ impl Vault {
     }
 
     /// Stores the search expression of a bank or offline loan account; "" clears it. A manual
-    /// loan's is part of its setup. Unchanged values write nothing.
+    /// loan's is part of its setup. Unchanged values write nothing; the links are derived anew either way.
     pub fn set_loan_match_expr(
         &self,
         account_id: i64,
@@ -100,15 +100,16 @@ impl Vault {
             )));
         }
         let old = stored(&tx, account_id)?;
-        if old.as_ref().map_or(expr.is_empty(), |o| o.0 == expr) {
-            return Ok(());
+        // an unchanged value writes nothing, but its links are derived anew (a link made under an
+        // earlier matching rule goes)
+        if !old.as_ref().map_or(expr.is_empty(), |o| o.0 == expr) {
+            let stamp = old.map_or(0, |o| o.1 + 1).max(crate::dates::now_ms());
+            tx.execute(
+                "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id) DO UPDATE SET match_expr = ?2, updated_ms = ?3",
+                params![account_id, expr, stamp],
+            )?;
         }
-        let stamp = old.map_or(0, |o| o.1 + 1).max(crate::dates::now_ms());
-        tx.execute(
-            "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(account_id) DO UPDATE SET match_expr = ?2, updated_ms = ?3",
-            params![account_id, expr, stamp],
-        )?;
         // the expression changed: re-derive this loan's rule links
         tx.execute(
             "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'",
