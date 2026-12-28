@@ -497,6 +497,7 @@ extension AppModel {
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
                 self.categoryHistory = loaded.categoryHistory
+                self.categoryHistoryCurrency = self.sumCurrency(forAccounts: categoryChart?.accounts ?? [])
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
                 // Same selection, changed data (sync, merge): the selected booking's

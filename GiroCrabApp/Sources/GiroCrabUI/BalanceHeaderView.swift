@@ -351,7 +351,7 @@ struct StreamHeaderCard: View {
             .contextMenu { ChartStyleInlinePicker() }
             .frame(height: headerChartHeight)
         } else if case .category = model.shownSelection {
-            CategorySumChart(sums: model.categoryHistory, style: chartStyle)
+            CategorySumChart(sums: model.categoryHistory, currency: model.categoryHistoryCurrency, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
             BalanceChart(points: model.displayHistory(showUsedCredit: usedCreditIDs), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,

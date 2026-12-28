@@ -202,6 +202,8 @@ public final class AppModel {
     var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
     var categoryHistory: [CategoryPeriodSum] = []
+    /// Currency of `categoryHistory`, set with it: that of the one account the category is narrowed to, else EUR.
+    var categoryHistoryCurrency = "EUR"
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
     var categoryOtherCurrencies: [CurrencyAmount] = []
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).

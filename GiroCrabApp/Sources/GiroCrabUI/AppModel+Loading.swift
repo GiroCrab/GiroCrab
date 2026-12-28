@@ -1307,6 +1307,7 @@ extension AppModel {
         }
         runCore {
             categoryHistory = try vault.categoryHistoryByUnit(categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to, keyLength: r.keyLength)
+            categoryHistoryCurrency = sumCurrency(forAccounts: r.accounts)
             categoryOtherCurrencies = try vault.categoryOtherCurrencies(categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to)
         }
     }
