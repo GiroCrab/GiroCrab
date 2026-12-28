@@ -48,7 +48,7 @@ def swift_scripts():
         "hook": dedent(hook.group(1), 4),
         "probe": plain(re.search(r'static let probe = "([^"\n]*)"', src), "probe"),
         "guard": dedent(guard.group(1), 8),
-        "collect": plain(re.search(r'callAsyncJavaScript\(\n\s*"([^"\n]*collect\(\);)"', src), "collect"),
+        "collect": plain(re.search(r'callAsyncJavaScript\(\n\s*"([^"\n]*collect\(debug\);)"', src), "collect"),
     }
 
 

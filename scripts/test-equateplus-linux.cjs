@@ -20,7 +20,7 @@ test('the Linux flow runs exactly the scripts of the Swift file', () => {
   const hook = swift.match(/static let hook = #"""\n([\s\S]*?)\n    """#/)[1];
   const guard = swift.match(/let guardScript = """\n([\s\S]*?)\n        """/)[1];
   const probe = swift.match(/static let probe = "([^"\n]*)"/)[1];
-  const collect = swift.match(/callAsyncJavaScript\(\n\s*"([^"\n]*collect\(\);)"/)[1];
+  const collect = swift.match(/callAsyncJavaScript\(\n\s*"([^"\n]*collect\(debug\);)"/)[1];
   assert.deepEqual(Object.keys(linux).sort(), ['collect', 'guard', 'hook', 'probe']);
   const expected = {hook: dedent(hook, 4), guard: dedent(guard, 8), probe, collect};
   for (const name of Object.keys(expected))
@@ -66,7 +66,9 @@ test('probe, holdings and documents as the Linux flow calls them', async () => {
   assert.equal(calls.length, 0);
   document.login = false;
   assert.equal(await runAsync(linux.probe), true);
-  const snapshot = await runAsync(linux.collect);
+  const snapshot = await runAsync(linux.collect, {debug: false});
+  assert(!snapshot.includes('"shape"'));
+  assert((await runAsync(linux.collect, {debug: true})).includes('"shape":{"VEHICLE":"","LOCKED_QTY":{"amount":0}}'));
   assert.equal(typeof snapshot, 'string');
   assert(!snapshot.includes('do not export') && !snapshot.includes('bootstrap-csrf'));
   assert.equal(JSON.parse(snapshot).plans[0].details.entries[0].entries[0].LOCKED_QTY.amount, 1.25);
@@ -78,7 +80,7 @@ test('probe, holdings and documents as the Linux flow calls them', async () => {
 test('the guard refuses a page that is not signed in', async () => {
   const {runAsync} = portal();
   await assert.rejects(runAsync(linux.guard + 'return "x";'), /EquatePlus: Bitte erneut anmelden\./);
-  assert.equal(await runAsync(linux.collect), 'failure:signed-out');
+  assert.equal(await runAsync(linux.collect, {debug: false}), 'failure:signed-out');
 });
 
 test('the hook stays out of foreign hosts', async () => {
@@ -104,7 +106,7 @@ test('a failed fetch names the reason of the core or a fixed cause, never raw te
 function flow(result, AppModel = {}) {
   const functions = qml.match(/\n    function (?:importNotice|portalNotice|start|startDocuments|endRun)\([\s\S]*?\n    }/g).join('');
   const calls = [];
-  Object.assign(AppModel, {vaultGeneration: 1, syncLogVersion: 0, core() {}, reloadAll() {}, checkPendingAccountSelection() {},
+  Object.assign(AppModel, {vaultGeneration: 1, depotDebug: () => false, syncLogVersion: 0, core() {}, reloadAll() {}, checkPendingAccountSelection() {},
     parseCoreError: e => e, logSync: (...a) => calls.push(['log', ...a]),
     coreAsync: (method, args, done, failed) => { calls.push([method]); failed({code: 'EQUATEPLUS_STORE', message: 'Testgrund'}); }});
   const connection = {id: 7};

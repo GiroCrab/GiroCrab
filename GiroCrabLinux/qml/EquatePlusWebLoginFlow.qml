@@ -134,10 +134,16 @@ WebLoginFlow {
   const keys = ['totals','type','quantity','value','vehicle','productType','archived','entries','name','displayValue','canTrade','marketPrice','amount','unit','code','currency',
     'VEHICLE','VEHICLE_DESCRIPTION','SECURITY','VEHICLE_NAME','QUANTITY','AVAIL_QTY','AVAILABLE_UNITS',
     'LOCKED_QTY','LOCKED_PERF_QTY','TOTAL_UNITS','NET_UNITS','UNITS','SELL_PURCHASE_PRICE','COST_BASIS','PURCHASE_PRICE'];
-  const clean = value => {
-    if (Array.isArray(value)) return value.map(clean);
-    if (value && typeof value === 'object') return Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k,clean(value[k])]));
-    return value;
+  // GIROCRAB_DEPOT_DEBUG=1 only: a row's field names ('?' = not in \`keys\`) with every value blanked.
+  const blank = v => Array.isArray(v) ? [] : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v).map(([k,x]) =>
+        [(keys.includes(k) ? '' : '?') + (/^[A-Za-z_]{1,39}[0-9]?$/.test(k) ? k : '<id>'), blank(x)]))
+    : {number:0,string:'',boolean:false}[typeof v] ?? null;
+  const clean = (value, debug) => {
+    if (Array.isArray(value)) return value.map(v => clean(v,debug));
+    if (!value || typeof value !== 'object') return value;
+    const known = Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k,clean(value[k],debug && k === 'entries')]));
+    return debug ? {...known,shape:blank(value)} : known;
   };
   // The portal can bootstrap its user in the HTML instead of issuing an
   // observable user/get request. Verify that session explicitly; passive
@@ -212,8 +218,8 @@ WebLoginFlow {
     },
     pdf: download,
     lastAttempts: () => String(stats.attempts),
-    collect: () => window.__gcEquatePlus.snapshot().catch(error => 'failure:' + (error?.failure || 'unknown')),
-    snapshot: async () => {
+    collect: debug => window.__gcEquatePlus.snapshot(debug === true).catch(error => 'failure:' + (error?.failure || 'unknown')),
+    snapshot: async debug => {
       const user = await get('user/get');
       let summary;
       try { summary = await get('planSummary/get',{$type:'Object'}); }
@@ -235,7 +241,7 @@ WebLoginFlow {
         if (!['string','number'].includes(typeof module) || !String(module).trim() ||
             !['string','number'].includes(typeof details.planModuleId) || String(module) !== String(details.planModuleId))
           throw failure('plan-id');
-        plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details)});
+        plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details,debug)});
       }
       const now = new Date();
       return JSON.stringify({version:2,date:new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10),
@@ -247,7 +253,7 @@ WebLoginFlow {
     readonly property string guard: `if (location.protocol !== 'https:' || !['www.equateplus.com','www.emea.equateplus.com','www.na.equateplus.com'].includes(location.hostname)
     || !window.__gcEquatePlus?.ready()) throw new Error('EquatePlus: Bitte erneut anmelden.');
 `
-    readonly property string collect: `if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect();`
+    readonly property string collect: `if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect(debug);`
     // END generated
 
     /// EquatePlusWebSheet.task: the session is checked every second (the page script throttles
@@ -354,7 +360,7 @@ WebLoginFlow {
         const vault = app.vaultGeneration
         const refresh = () => { try { app.core("checkpoint") } catch (e) {} app.reloadAll(); app.checkPendingAccountSelection() }
         let stage = "portal"
-        run("try {\n" + guard + "\n} catch (e) { return 'failure:signed-out'; }\n" + collect, {}, gen)
+        run("try {\n" + guard + "\n} catch (e) { return 'failure:signed-out'; }\n" + collect, { debug: AppModel.depotDebug() }, gen)
             .then(snapshot => {
                 // the login belongs to the vault it was started in (own data ↔ demo)
                 if (snapshot.startsWith("failure:") || vault !== app.vaultGeneration) throw { failure: snapshot }

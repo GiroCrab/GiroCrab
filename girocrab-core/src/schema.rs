@@ -158,6 +158,8 @@
 //! - 80: identify inherited Advanzia categories and record explicit clears on holds (#3355).
 //! - 81: no change to the tables: marks vaults that can hold counter-booking rules (#3510). An
 //!   older build would read one as a keyword rule, so it must not open or merge them.
+//! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
+//!   booking's `transactions.tags_ms`.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -255,6 +257,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::connectors::advanzia::matches::add_transfer_provenance), // 79 (#3355)
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
+    Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -1757,7 +1760,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 81);
+        assert_eq!(SCHEMA_VERSION, 82);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
