@@ -79,9 +79,10 @@ struct PinSheet: View {
                     Button {
                         guard model.canRequestBrowserLogin(currentConnection) else { return }
                         saveLoginIfChanged()
-                        guard model.requestBrowserLogin(currentConnection) else { return }
-                        model.pendingLogin = nil
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         if !inSyncRunWindow { dismiss() }
+                        model.pendingLogin = nil
+                        model.requestBrowserLogin(currentConnection)
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -97,9 +98,10 @@ struct PinSheet: View {
                     Button {
                         guard model.canRequestBrowserLogin(currentConnection) else { return }
                         saveLoginIfChanged()
-                        guard model.requestBrowserLogin(currentConnection) else { return }
-                        model.pendingLogin = nil
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         if !inSyncRunWindow { dismiss() }
+                        model.pendingLogin = nil
+                        model.requestBrowserLogin(currentConnection)
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -496,8 +498,10 @@ struct ConnectionEditSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
                             guard model.canRequestBrowserLogin(connection), save() else { return }
-                            guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
+                            let current = model.connections.first { $0.id == connection.id } ?? connection
+                            guard model.canRequestBrowserLogin(current) else { return }
                             dismiss()
+                            model.requestBrowserLogin(current)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         Button { importingStatement = true } label: { Label("CSV- oder PDF-Kontoauszug importieren …", systemImage: "doc.badge.plus") }
@@ -547,8 +551,10 @@ struct ConnectionEditSheet: View {
                     Section {
                         Button {
                             guard model.canRequestBrowserLogin(connection), save() else { return }
-                            guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
+                            let current = model.connections.first { $0.id == connection.id } ?? connection
+                            guard model.canRequestBrowserLogin(current) else { return }
                             dismiss()
+                            model.requestBrowserLogin(current)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         if savesPortalLogin {
@@ -768,8 +774,10 @@ struct ConnectionEditSheet: View {
                     if isTR {
                         Button {
                             guard model.canRequestBrowserLogin(connection), save() else { return }
-                            guard model.requestBrowserLogin(model.connections.first { $0.id == connection.id } ?? connection) else { return }
+                            let current = model.connections.first { $0.id == connection.id } ?? connection
+                            guard model.canRequestBrowserLogin(current) else { return }
                             dismiss()
+                            model.requestBrowserLogin(current)
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }
                     }
                     Button {

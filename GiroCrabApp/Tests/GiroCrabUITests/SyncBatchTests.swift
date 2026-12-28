@@ -412,6 +412,30 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertTrue(model.syncQueue.isEmpty, "Explicit close advances the paused queue only once")
     }
 
+    func testDABPausedQueueSurvivesCompetingBrowserClose() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        let first = logins[0], next = logins[1]
+        model.syncRun = SyncRun(logins: [(first.id, first.displayName), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.webLoginConnection = dab
+        model.requestSync(first)
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, dabID)
+        model.webLoginConnection = nil
+        // The scheduled continuation must not advance over another browser.
+        model.webLoginConnection = first
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.syncQueue.map(\.id), [next.id])
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, dabID)
+        model.webLoginConnection = nil
+        try await waitUntil("paused queue resumed") { model.syncQueue.isEmpty }
+        XCTAssertNil(model.dabConflictPausedByBrowserID)
+    }
+
     func testDirectDABBrowserDoesNotTakeOverWaitingBatch() throws {
         let other = try XCTUnwrap(batch.first)
         let vault = try XCTUnwrap(model.vault)

@@ -152,6 +152,10 @@ Zugangsarten, Stärken/Einschränkungen und bankzentrierte Funktionsmatrix: [doc
 
 Neue Bank anbinden: [`connectors/template.rs`](girocrab-core/src/connectors/template.rs) und [CONTRIBUTING.md](CONTRIBUTING.md).
 
+### Bankpatenschaften
+
+Hilf als freiwilliger [Bank-Tester oder Adapter-Maintainer](docs/bank-community.md) mit – auch ohne Programmierkenntnisse. Die [Betreuungsübersicht](docs/bank-coverage.md) zeigt, wo Unterstützung gesucht wird.
+
 ### 🔗 Zusammenspiel mit anderen Apps
 
 - **Buchungen in andere Apps ziehen (macOS):** Eine oder mehrere Buchungen lassen sich aus der Liste in andere Programme ziehen; sie tragen alle Angaben der Buchung als JSON mit, dazu die Belege, die an ihr hängen (Format: [docs/booking-drag.md](docs/booking-drag.md)). Die Belegverwaltung [Receipts Space](https://receipts-app.com/) legt daraus Einträge an, mit Beleg oder als Platzhalter, dem nur noch der Beleg fehlt.
@@ -310,6 +314,10 @@ Access types, trade-offs and bank-centric feature matrix: [docs/connectors.md](d
 <!-- sync:connectors:end -->
 
 Adding a bank: [`connectors/template.rs`](girocrab-core/src/connectors/template.rs) and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Bank Community
+
+Volunteer as a [bank tester or connector maintainer](docs/bank-community.md) – no coding required for testers. See the [community coverage](docs/bank-coverage.md) for open roles.
 
 ### 🔗 Working with other apps
 
