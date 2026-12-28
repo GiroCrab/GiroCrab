@@ -14,18 +14,18 @@ final class ToolbarDensityTests: XCTestCase {
 
     func testSwitchesBecomePopUpMenusWhereTheLineIsNarrow() {
         let wide = toolbar(width: 1800)
-        let narrow = toolbar(width: 900)
+        let narrow = toolbar(width: 1000)
         XCTAssertEqual(narrow.segmented, 0)
         // every button stays in the line (the search field is a button here)
         XCTAssertEqual(narrow.buttons, wide.buttons + 1)
-        XCTAssertLessThanOrEqual(narrow.rightEdge, 900)
+        XCTAssertLessThanOrEqual(narrow.rightEdge, 1000)
     }
 
     func testButtonsMoveIntoAMenuWhereEvenThatIsTooWide() {
-        let narrow = toolbar(width: 520)
+        let narrow = toolbar(width: 640)
         XCTAssertEqual(narrow.segmented, 0)
-        XCTAssertEqual(narrow.buttons, 3) // sidebar, search, menu
-        XCTAssertLessThanOrEqual(narrow.rightEdge, 520)
+        XCTAssertEqual(narrow.buttons, 5) // sidebar, view switch, „Ansicht anpassen“, search, menu
+        XCTAssertLessThanOrEqual(narrow.rightEdge, 640)
     }
 
     /// The menu entries are built like any view: they find the model.
@@ -60,7 +60,7 @@ final class ToolbarDensityTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(wide))
         settle()
 
-        window.setContentSize(NSSize(width: 1100, height: 40))
+        window.setContentSize(NSSize(width: 1200, height: 40))
         settle()
 
         XCTAssertEqual(all(host).filter { $0 is NSSegmentedControl && !$0.isHiddenOrHasHiddenAncestor }.count, 0)
