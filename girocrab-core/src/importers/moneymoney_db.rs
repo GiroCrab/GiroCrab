@@ -4208,8 +4208,12 @@ fn import_document(
             })?,
         )
     };
-    // already there: don't read the file again
-    if !d.digest.is_empty() && exists(&d.digest)? {
+    // already there, also fetched from the bank or stored by hand (#4111): don't read the file
+    // again; a copy without an account gets this one
+    if !d.digest.is_empty()
+        && (exists(&d.digest)?
+            || crate::documents::adopt_copy(conn, &d.digest, None, Some(account_id))?.is_some())
+    {
         res.documents_existing += 1;
         return Ok(());
     }
@@ -4228,6 +4232,13 @@ fn import_document(
     let digest = sha256_hex(&bytes);
     if !bytes.starts_with(b"%PDF") || (!d.digest.is_empty() && d.digest != digest) {
         res.documents_mismatched += 1;
+        return Ok(());
+    }
+    // without a digest in the database the content is known only now
+    if d.digest.is_empty()
+        && crate::documents::adopt_copy(conn, &digest, None, Some(account_id))?.is_some()
+    {
+        res.documents_existing += 1;
         return Ok(());
     }
     let date = d.created_ts.and_then(unix_to_date).unwrap_or_default();

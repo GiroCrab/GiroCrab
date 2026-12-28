@@ -71,6 +71,61 @@ CREATE TABLE IF NOT EXISTS document_sources (
 );
 CREATE INDEX IF NOT EXISTS document_sources_document ON document_sources(document_id);";
 
+/// A stored document with the same content (#4111), whatever way it came in (import, by hand,
+/// another bank or login). Found through `booking_documents_hash`, no file is read. A copy at
+/// another booking does not count (#2803: one receipt can belong to two bookings). A deleted
+/// document is no longer in the table, so it comes back once (#3020).
+const SAME_CONTENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM booking_documents
+                              INDEXED BY booking_documents_hash
+                              WHERE content_sha256 = ?1
+                                AND (?2 IS NULL OR booking_id IS NULL OR booking_id = ?2))";
+
+/// A copy of fetched content without an account gets the one the bank names; an account it
+/// has is never changed (#4111).
+const ASSIGN_COPY_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id = ?1
+                              WHERE content_sha256 = ?2 AND account_id IS NULL AND booking_id IS NULL
+                              RETURNING id";
+
+/// A copy of fetched content without a booking gets the booking the bank names for it, unless
+/// the user unlinked it (#4111). One copy only: a second would be the same receipt twice.
+const LINK_COPY_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
+                              WHERE id = (SELECT d.id FROM booking_documents d
+                                            INDEXED BY booking_documents_hash
+                                           WHERE d.content_sha256 = ?2 AND d.booking_id IS NULL
+                                             AND NOT EXISTS (SELECT 1 FROM settings
+                                                   WHERE key = 'doc.unlinked.' || d.id)
+                                           ORDER BY d.id LIMIT 1)
+                                AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                              RETURNING id";
+
+/// The stored copy of content `sha` (#4111), if there is one (see `SAME_CONTENT_SQL`): then
+/// nothing is to be stored, and the copy gets `account_id` if it has no account and the booking
+/// if it has none. Returns the ids of the copies that got the account.
+pub(crate) fn adopt_copy(
+    conn: &Connection,
+    sha: &str,
+    booking_id: Option<i64>,
+    account_id: Option<i64>,
+) -> CoreResult<Option<Vec<i64>>> {
+    let found: bool = conn.query_row(SAME_CONTENT_SQL, params![sha, booking_id], |r| r.get(0))?;
+    if !found {
+        return Ok(None);
+    }
+    let assigned = match account_id {
+        Some(acc) => conn
+            .prepare_cached(ASSIGN_COPY_ACCOUNT_SQL)?
+            .query_map(params![acc, sha], |r| r.get(0))?
+            .collect::<Result<_, _>>()?,
+        None => Vec::new(),
+    };
+    // after the account: a copy with a booking no longer takes one
+    if let Some(booking_id) = booking_id {
+        conn.query_row(LINK_COPY_BOOKING_SQL, params![booking_id, sha], |_| Ok(()))
+            .optional()?;
+    }
+    Ok(Some(assigned))
+}
+
 /// Is a document stored under `source_url`?
 pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
     Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [source_url], |r| r.get(0))?)

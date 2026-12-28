@@ -4671,6 +4671,60 @@ fn statements_are_imported_from_the_moneymoney_folder() {
 }
 
 #[test]
+fn a_statement_already_fetched_from_the_bank_is_not_imported_again() {
+    // #4111: the same PDF came in through a bank fetch, without an account
+    let folder = temp("mm-folder-fetched");
+    let bank = folder.join("Statements").join("Musterbank");
+    std::fs::create_dir_all(&bank).unwrap();
+    std::fs::create_dir_all(folder.join("Database")).unwrap();
+    std::fs::rename(
+        statements_db(),
+        folder.join("Database").join("MoneyMoney.sqlite"),
+    )
+    .unwrap();
+    std::fs::write(bank.join("Kontoauszug_2026_001.pdf"), pdf("A")).unwrap();
+    std::fs::write(bank.join("Vertragsinformationen.pdf"), pdf("D")).unwrap();
+    let path = folder.to_string_lossy().to_string();
+
+    let v = vault();
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        None,
+        "Kontoauszug",
+        "kontoauszug",
+        "application/pdf",
+        "auszug.pdf",
+        &pdf("A"),
+        "bank:postbox:1",
+        "2026-01-01",
+    )
+    .unwrap()
+    .unwrap();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let r = v
+        .import_moneymoney_database(path, PW.into(), options_from(&p, false))
+        .unwrap();
+    assert_eq!((r.documents_imported, r.documents_existing), (1, 1));
+    let all = v
+        .list_all_documents(crate::documents::DocumentFilter::default())
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    let fetched = all
+        .iter()
+        .find(|d| d.source_url == "bank:postbox:1")
+        .unwrap();
+    assert_eq!(
+        fetched.account_id,
+        Some(account_by_name(&v, "Girokonto").id),
+        "the copy gets the account of the import"
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
 fn statements_of_a_backup_come_from_a_separately_saved_folder() {
     // a single database file somewhere: documents are listed, but no files
     let path = statements_db();
