@@ -747,14 +747,15 @@ extension AppModel {
     /// asked for (`askedAt`, a `syncGeneration`). It is fetched after that one; a PIN typed
     /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
     /// last asked for: the browser window of a login outside the run does not go on with the queue.
+    /// A run that began since then takes no login from outside: twice in its queue, one would stop it.
     private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets, askedAt: Int? = nil) -> Bool {
+        let overtaken = (askedAt ?? syncGeneration) != syncGeneration
         guard let current = syncingConnectionID,
-              quietSyncConnectionID == current || activeSession == nil || (askedAt ?? syncGeneration) != syncGeneration
-        else { return false }
+              quietSyncConnectionID == current || activeSession == nil || overtaken else { return false }
         if !syncRunActive {
             syncQueue = [connection]
             queuedSyncTargets = targets
-        } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
+        } else if !overtaken, let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
                   !syncQueue.contains(where: { $0.id == connection.id }) {
             syncQueue.insert(connection, at: 0)
         }

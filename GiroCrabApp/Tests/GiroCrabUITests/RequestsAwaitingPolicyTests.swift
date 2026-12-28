@@ -288,6 +288,25 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
     }
 
+    /// "Alle Konten abrufen" began while the click waited and fetches the same login: the run goes on
+    /// with its next login.
+    func testARunGoesOnWhenAClickForItsLoginWaited() async throws {
+        let fetcher = try holdThePolicy()
+        model.requestSyncAccount(account)
+        try await waitUntil("policy download") { fetcher.calls == 1 }
+        var run = SyncRun(logins: [(login.id, ""), (scheduled.id, "")])
+        run.start(login.id)
+        (model.syncRun, model.syncQueue) = (run, [scheduled])
+        model.startSync(login, secret: "12345")
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        fetcher.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(model.syncQueue.map(\.id), [scheduled.id])
+
+        end()
+        try await waitUntil("next login of the run") { model.syncingConnectionID == scheduled.id }
+    }
+
     /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
     /// the running fetch was asked for: that one still reports its statements. On iOS the click
     /// closes the settings first.
