@@ -486,7 +486,7 @@ final class DABImportTests: XCTestCase {
         const body=element(),form=element(body),qr=element(form),field=element(form),submit=element(form);
         body.innerText="SecurePlus";
         form.method="post";form.action=location.href;form.contains=el=>el.parentElement===form;
-        form.querySelectorAll=()=>[submit];
+        form.querySelectorAll=()=>[submit];form.elements=[field,submit];
         qr.complete=true;qr.naturalWidth=300;
         field.type="password";field.name="securePlusTan";field.form=form;
         submit.innerText="Weiter";submit.tagName="BUTTON";
@@ -535,6 +535,17 @@ final class DABImportTests: XCTestCase {
         checkNotice("warning=false;body.innerText='Ihre Sitzung ist abgelaufen.'","Q01a")
         checkNotice("body.innerText='Auftrag freigeben'","Q01a")
         checkLayout("body.innerText='SecurePlus';warning=false",true)
+        checkLayout("body.textContent='Zahlung freigeben'",false)
+        checkNotice("","Q01a")
+        checkLayout("body.textContent='SecurePlus';submit.innerText='Freigeben'",false)
+        checkNotice("","Q04")
+        checkLayout("submit.innerText='Weiter';form.elements=[field,submit,{type:'hidden',name:'amount'}]",false)
+        checkNotice("","Q03")
+        checkLayout("form.elements=[field,submit,{type:'hidden',name:'javax.faces.ViewState'}]",true)
+        // Synchronous hidden-field changes must not wait for observer delivery.
+        layoutContext.evaluateScript("let hiddenPrevented=false;form.elements.push({type:'hidden',name:'payee'});form.listeners.submit({preventDefault(){hiddenPrevented=true},stopImmediatePropagation(){}})")
+        XCTAssertTrue(layoutContext.evaluateScript("hiddenPrevented && !field.mark && !body.mark")!.toBool())
+        checkLayout("delete globalThis.gcSecureLayoutInvalidated;form.elements=[field,submit]",true)
         checkLayout("body.textContent='Ungewöhnliche Anmeldung erkannt'",false)
         checkNotice("","Q01a")
         checkLayout("body.textContent='SecurePlus';body.innerText='SecurePlus'",true)
@@ -595,13 +606,16 @@ final class DABImportTests: XCTestCase {
         let resetLogin = "auth=false;globalThis.dabLoginSent=false;fields.forEach(f=>f.value='');"
         stage19(resetLogin+"button.innerText='Login »';button.disabled=true;fields[1].dispatchEvent=()=>button.disabled=false","sent")
         stage19(resetLogin+"controls=[{...button,tagName:'INPUT',type:'button',innerText:'',getAttribute:k=>k==='value'?'Log-in':null}]","sent")
-        stage19(resetLogin+"controls=[button,button]","click")
+        stage19(resetLogin+"let inputEvents=0;fields[0].dispatchEvent=()=>inputEvents++;controls=[button,button]","click")
+        XCTAssertTrue(js19.evaluateScript("inputEvents===0")!.toBool())
         XCTAssertTrue(js19.evaluateScript("fields.every(f=>f.value==='') && !globalThis.dabLoginSent")!.toBool())
         stage19("submit=false","ready")
         stage19("submit=true;controls=[button]","sent")
         stage19("","pending")
-        stage19(resetLogin+"controls=[]","click")
+        stage19(resetLogin+"inputEvents=0;controls=[]","click")
+        XCTAssertTrue(js19.evaluateScript("inputEvents===0")!.toBool())
         stage19(resetLogin+"controls=[{...button,getAttribute:()=> 'https://invalid.example'}]","click")
+        XCTAssertTrue(js19.evaluateScript("inputEvents===0")!.toBool())
         stage19(resetLogin+"controls=[{...button,innerText:'Login vergessen'}]","click")
         stage19(resetLogin+"controls=[button];fields[0].dispatchEvent=()=>{fields[0].value='changed'}","click")
         XCTAssertTrue(js19.evaluateScript("sent")!.toInt32()==4)

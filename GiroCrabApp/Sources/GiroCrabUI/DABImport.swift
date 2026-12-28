@@ -19,6 +19,9 @@ enum DABLogin {
       };
       if (!compact || document.readyState !== "complete" || globalThis.gcSecureLayoutInvalidated) return restore();
       const shown = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+      const codes = Array.from(document.querySelectorAll("img#strongLogin_confirm_def_auth_securePlusCodeImage"))
+        .filter(el => shown(el) && el.complete && el.naturalWidth > 0);
+      if (codes.length !== 1) return restore();
       const warning = '[role=alert], [aria-invalid=true], .error, .errorMessage, .warning, [role=dialog]';
       // An alert role can also be the bank's ordinary SecurePlus instructions.
       // Keep those notices in the bank view. Only report fixed local codes to Swift.
@@ -27,16 +30,21 @@ enum DABLogin {
       const riskNotice = text => (text || "").split(/[.!?\n]+/).some(line =>
         !/^\s*(?:wenn|falls|sollte|sofern|was tun|hilfe bei)\b/i.test(line) &&
         /Sicherheitswarnung|(?:ungewöhnlich|verdächtig|unbekannt)\w*\s+(?:Anmeldung|Aktivität|Zugriff|Gerät)|(?:Anmeldung|Zugriff)\s+(?:war|ist)\s+(?:ungewöhnlich|verdächtig)/i.test(line));
+      // Never compact a payment or order approval into a login prompt.
+      const transactionContext = text => /(?:Auftrag|Order|Überweisung|Zahlung|Transaktion|Wertpapierauftrag|Lastschrift)\s+(?:(?:jetzt|hiermit)\s+)?(?:freigeben|bestätigen|autorisieren)|(?:Zahlung|Überweisung|Auftrag|Order)\s*(?:freigabe|bestätigung)|(?:Zahlungsbetrag|Zahlungsempfänger|Empfänger-IBAN|Ordervolumen)/i.test(text || "");
       const problem = text => (text || "").split(/[.!?\n]+/).some(line => {
-        if (/Auftrag freigeben|Order bestätigen|Überweisung freigeben|Fehlversuch|Zugang gesperrt/i.test(line)) return true;
+        if (transactionContext(line) || /Fehlversuch|Zugang gesperrt/i.test(line)) return true;
         if (/^\s*(?:wenn|falls|sollte|sofern|was tun|hilfe bei)\b/i.test(line)) return false;
         if (riskNotice(line)) return true;
         return /(?:\bTAN\b|SecurePlusTAN|QR[ -]?Code|Sitzung|Anmeldung|Freigabe|Login|Gültigkeitsdauer|Zeitlimit|Zugang)[^.!?]{0,55}\b(?:ungültig|abgelaufen|fehlgeschlagen|falsch|inkorrekt|gesperrt|nicht (?:mehr )?(?:gültig|korrekt|erfolgreich))\b|(?:ungültige|falsche|abgelaufene) (?:TAN|Sitzung)|Fehler bei (?:der )?(?:Anmeldung|TAN-Eingabe)/i.test(line);
       });
       // The compact CSS can hide a newly inserted, unmarked warning.
       // Inspect its text even while the bank's full page is not visible.
-      const hiddenWarning = () => riskNotice(document.body.textContent || document.body.innerText);
-      const critical = hiddenWarning() || messages.some(el => invalid(el) || problem(el.innerText));
+      const hiddenWarning = () => {
+        const text = document.body.textContent || document.body.innerText;
+        return riskNotice(text) || transactionContext(text);
+      };
+      const critical = () => hiddenWarning() || messages.some(el => invalid(el) || problem(el.innerText));
       // Notice identity is not proof of unchanged, safe instructions.
       const noticeIssue = (el, code) => {
         if (!el.innerText?.trim() || el.contains(code)) return null;
@@ -52,15 +60,12 @@ enum DABLogin {
           globalThis.gcSecureLayoutInvalidated = true;
           return restore();
         }
-        if (!critical && previous.validNotices() &&
+        if (previous.nodes[0] === codes[0] && previous.validNotices() &&
             previous.nodes.every(n => n.isConnected && shown(n))) return true;
         return restore();
       }
-      const codes = Array.from(document.querySelectorAll("img#strongLogin_confirm_def_auth_securePlusCodeImage"))
-        .filter(el => shown(el) && el.complete && el.naturalWidth > 0);
-      if (codes.length !== 1) return false;
       const fail = code => { restore(); return code; };
-      if (critical || problem(document.body.innerText)) return fail("Q01a");
+      if (critical() || problem(document.body.innerText)) return fail("Q01a");
       const notices = messages.filter(el => el.innerText?.trim() && !el.contains(codes[0]));
       for (const el of notices) {
         const issue = noticeIssue(el, codes[0]);
@@ -79,17 +84,27 @@ enum DABLogin {
       const field = candidates[0], form = field.form;
       if (!form || form.method.toLowerCase() !== "post" || (form.target && form.target !== "_self") ||
           fields.some(el => el !== field && el.form === form && el.type === "password")) return fail("Q03");
+      // Unknown hidden data may describe a financial transaction. Allow only
+      // known framework/session field names; never inspect hidden values.
+      const hiddenFieldsSafe = () => Array.from(form.elements).every(el => {
+        if (el.type !== "hidden") return true;
+        const name = el.name || "";
+        return /^(?:(?:javax|jakarta)\.faces\.(?:ViewState|ClientWindow)|_?csrf(?:Token)?|_?xsrf(?:Token)?|sessionId|jsessionid|conversationId)$/i.test(name) ||
+          (!!name && (name === form.name || name === form.id));
+      });
+      if (!hiddenFieldsSafe()) return fail("Q03");
       const action = new URL(form.action, location.href);
       if (action.origin !== location.origin || !action.pathname.startsWith("/Tradingcenter/") ||
           action.username || action.password) return fail("Q03");
+      const approvalLabel = el => (el.innerText?.trim() || el.alt || el.getAttribute("aria-label") || el.title ||
+            (el.tagName === "INPUT" ? el.getAttribute("value") : "") || "").trim();
+      const loginApproval = el => /^(?:(?:SecurePlus[- ]?)?TAN\s+)?(?:weiter|ok|log[ -]?in|anmelden|bestätigen|senden|absenden|prüfen|einloggen|abschicken|übernehmen|fortfahren|authentifizieren|zur anmeldung|anmeldung bestätigen|anmeldung abschließen)[\s›»>→❯❱▶]*$/i.test(approvalLabel(el));
       const buttons = Array.from(form.querySelectorAll("button,a,input[type=button],input[type=submit],input[type=image],[role=button]"))
         .filter(el => {
           if (!shown(el) || (el.target && el.target !== "_self") || el.hasAttribute("formaction") ||
               el.hasAttribute("formtarget") || el.hasAttribute("formmethod") ||
               (el.form && el.form !== form)) return false;
-          const label = (el.innerText?.trim() || el.alt || el.getAttribute("aria-label") || el.title ||
-            (el.tagName === "INPUT" ? el.getAttribute("value") : "") || "").trim();
-          return /^(?:(?:SecurePlus[- ]?)?TAN\s+)?(?:weiter|ok|log[ -]?in|anmelden|bestätigen|senden|absenden|prüfen|freigeben|einloggen|abschicken|übernehmen|fortfahren|authentifizieren|freigabe|zur anmeldung|anmeldung bestätigen|anmeldung abschließen)[\s›»>→❯❱▶]*$/i.test(label);
+          return loginApproval(el);
         });
       if (buttons.length !== 1) return fail("Q04");
       const notes = notices.filter(el => !notices.some(parent => parent !== el && parent.contains(el)));
@@ -134,7 +149,7 @@ enum DABLogin {
       // Return to the unmodified bank page for the remainder of this document.
       const originalAction = form.action;
       const button = buttons[0];
-      const validSubmission = () => form.isConnected && field.form === form &&
+      const validSubmission = () => form.isConnected && field.form === form && hiddenFieldsSafe() && loginApproval(button) &&
         form.action === originalAction && form.method.toLowerCase() === "post" &&
         (!form.target || form.target === "_self") && button.isConnected &&
         (!button.form || button.form === form) &&
@@ -226,18 +241,13 @@ enum DABLogin {
       if (!submit) return "ready";
       if (!(user.value === '' && secret.value === '')) return "manual";
       const originalAction = form.action;
-      user.value = access;
-      secret.value = identifier;
-      for (const field of inputs) {
-        field.dispatchEvent(new Event("input",{bubbles:true}));
-        field.dispatchEvent(new Event("change",{bubbles:true}));
-      }
-      // Some forms only enable or render Login after the input events.
+      // A unique login control may be disabled until input events enable it.
+      // Do not expose credentials if the initial target is ambiguous.
       const loginLabel = text => /^(?:log[ -]?in|anmelden)(?: *[›»>→❯❱▶]+)?$/i.test(
         clean(text).replace(/[\u200B-\u200D\uFEFF]/g,""));
-      const buttons = Array.from(form.querySelectorAll("button,a,input[type=submit],input[type=image],input[type=button]"))
+      const loginButtons = (requireEnabled) => Array.from(form.querySelectorAll("button,a,input[type=submit],input[type=image],input[type=button]"))
         .filter(el => {
-          if (!visible(el) || el.disabled || el.getAttribute("aria-disabled") === "true" ||
+          if (!visible(el) || (requireEnabled && (el.disabled || el.getAttribute("aria-disabled") === "true")) ||
               el.hasAttribute("formaction") || el.hasAttribute("formtarget") || el.hasAttribute("formmethod") ||
               (el.target && el.target !== "_self") || (el.form && el.form !== form)) return false;
           if (el.tagName === "A") {
@@ -249,7 +259,16 @@ enum DABLogin {
             (el.type === "button" || el.type === "submit" ? clean(el.getAttribute("value")) : "");
           return loginLabel(title || el.alt || el.getAttribute("aria-label") || el.title);
         });
-      if (buttons.length !== 1 || !form.isConnected || form.method.toLowerCase() !== "post" ||
+      const priorButtons = loginButtons(false);
+      if (priorButtons.length !== 1) return "click";
+      user.value = access;
+      secret.value = identifier;
+      for (const field of inputs) {
+        field.dispatchEvent(new Event("input",{bubbles:true}));
+        field.dispatchEvent(new Event("change",{bubbles:true}));
+      }
+      const buttons = loginButtons(true);
+      if (buttons.length !== 1 || buttons[0] !== priorButtons[0] || !form.isConnected || form.method.toLowerCase() !== "post" ||
           form.action !== originalAction || user.form !== form || secret.form !== form ||
           user.value !== access || secret.value !== identifier ||
           (form.target && form.target !== "_self")) {
@@ -1810,18 +1829,25 @@ struct DABImportSheet: View {
             let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
             try Task.checkCancellation()
             let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, incarnation: incarnation, snapshotJson: json) }
-            await pin.checkpoint()
-            guard model.isCurrent(pin), session.permitted else { return .incomplete }
             let partial = !summary.warnings.isEmpty || summary.historyIncomplete || summary.approvalSkipped
+            let kind = payload["product"] as? String ?? "cash"
+            let currency = payload["currency"] as? String ?? "EUR"
+            let outcome: DABCaptureOutcome = partial ? .incomplete
+                : summary.accountsUpdated > 0 ? .stored(currency == "EUR" ? "\(kind):\(number)" : "cash:\(currency):\(number)")
+                : summary.accountsExcluded > 0 ? .excluded : .incomplete
+            // The import transaction already committed. Keep that outcome even
+            // if permission changes during the checkpoint; never publish to a new vault.
+            if summary.accountsUpdated > 0 { imported += Int(summary.transactionsImported) }
+            await pin.checkpoint()
+            guard model.isCurrent(pin), session.permitted else { return outcome }
             if expected == nil || partial || summary.accountsUpdated == 0 {
                 model.reloadAll()
                 model.checkPendingAccountSelection()
             }
             guard summary.accountsUpdated > 0 else {
                 notice = String(localized: "DAB: Konto oder Depot übersprungen.")
-                return !partial && summary.accountsExcluded > 0 ? .excluded : .incomplete
+                return outcome
             }
-            imported += Int(summary.transactionsImported)
             guard !partial else {
                 notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
                 return .incomplete
@@ -1831,9 +1857,7 @@ struct DABImportSheet: View {
                 emptyPeriods += 1
                 notice += String(localized: " · Keine Umsätze im Zeitraum")
             }
-            let kind = payload["product"] as? String ?? "cash"
-            let currency = payload["currency"] as? String ?? "EUR"
-            return .stored(currency == "EUR" ? "\(kind):\(number)" : "cash:\(currency):\(number)")
+            return outcome
         } catch {
             guard model.isCurrent(pin), session.permitted else { return .incomplete }
             notice = String(localized: "N03 · Übernahme nicht bestätigt. Bitte Konto, Datumsformat und Salden prüfen.")

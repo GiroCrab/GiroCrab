@@ -6,7 +6,8 @@
 //! is never taken back (a collection does not touch `updated_ms`, so it never
 //! overrides someone else's edit). A deleted mandate leaves a mark in `mandate_deletions`
 //! and stays deleted unless it was edited again after that. Creditor IDs: the
-//! newest value wins (a removed ID is an empty value with a stamp).
+//! newest value wins (a removed ID is an empty value with a stamp). Unclear
+//! collections: see `unclear`.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -231,5 +232,5 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             )?;
         }
     }
-    Ok(())
+    super::unclear::merge(conn, acc_map)
 }

@@ -13,7 +13,10 @@ Alternativ kann die Anmeldung direkt auf der Bankseite erfolgen.
 Der Schnellabruf zeigt den Anmeldefortschritt und die SecurePlus-Freigabe in einer
 kompakten Ansicht der Original-Bankseite. Bei nicht eindeutig erkannten
 Bedienelementen oder nicht eindeutig beschrifteten Anmeldefeldern fällt der
-Schnellabruf auf die vollständige Bankseite zurück. Manuell korrigierte oder
+Schnellabruf auf die vollständige Bankseite zurück. Das gilt auch für Hinweise
+auf Zahlungs- oder Auftragsfreigaben, unbekannte versteckte Formularfelder
+oder eine nicht eindeutige Anmelde-Schaltfläche. Zugangsdaten werden erst
+nach Prüfung der Anmelde-Schaltfläche in das Formular eingesetzt. Manuell korrigierte oder
 nicht nachweislich automatisch abgesendete Zugangsdaten werden nicht für
 den nächsten Schnellabruf gespeichert. Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
 

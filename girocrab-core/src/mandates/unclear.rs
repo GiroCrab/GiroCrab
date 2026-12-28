@@ -1,0 +1,180 @@
+//! Collections of which nobody knows whether the bank accepted them: the connection dropped after
+//! sending, or the bank executed them and the vault could not store it.
+//!
+//! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
+//! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>`, with an
+//! entry per due date: `<due date> <stamp ms> open|settled`, joined by `,`. The mandate's next certain
+//! collection settles the entries this device knew when that order began. One it learns of later from
+//! another device stays open: that is another collection, and the user has not been told.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, HashMap};
+
+use crate::connectors::DebitSubmission;
+use crate::dates::{days, iso, now_ms, today, today_iso};
+use crate::error::CoreResult;
+use crate::vault::Vault;
+
+/// The marker of a row of `mandates`, for [`due`].
+pub(super) const MARKER_COLUMN: &str = "(SELECT value FROM settings
+      WHERE key = 'mandate.unclear.' || mandates.id)";
+
+/// The latest due date that is unclear and has not passed.
+pub(super) fn due(marker: &str, last_collected: Option<&str>) -> Option<String> {
+    let today = today_iso();
+    parse(marker)
+        .into_iter()
+        .filter(|(due, (_, open))| *open && *due >= today && Some(due.as_str()) != last_collected)
+        .map(|(due, _)| due)
+        .next_back()
+}
+
+/// By due date: when this was noted, and whether it is still open.
+type Marker = BTreeMap<String, (i64, bool)>;
+
+fn parse(value: &str) -> Marker {
+    let entry = |entry: &str| {
+        let mut parts = entry.split(' ');
+        let (due, stamp, state) = (parts.next()?, parts.next()?, parts.next()?);
+        Some((due.to_string(), (stamp.parse().ok()?, state == "open")))
+    };
+    value.split(',').filter_map(entry).collect()
+}
+
+fn read(db: &Connection, mandate_id: i64) -> CoreResult<Marker> {
+    let value: Option<String> = db
+        .query_row(
+            "SELECT value FROM main.settings WHERE key = 'mandate.unclear.' || ?1",
+            [mandate_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(value.as_deref().map(parse).unwrap_or_default())
+}
+
+fn write(db: &Connection, mandate_id: i64, marker: &Marker) -> CoreResult<()> {
+    let entries: Vec<String> = marker
+        .iter()
+        .map(|(due, (stamp, open))| {
+            format!("{due} {stamp} {}", if *open { "open" } else { "settled" })
+        })
+        .collect();
+    db.execute(
+        "INSERT INTO main.settings(key, value) VALUES ('mandate.unclear.' || ?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![mandate_id, entries.join(",")],
+    )?;
+    Ok(())
+}
+
+/// A stamp newer than the stored ones, even if they came from a clock that ran ahead.
+fn next_stamp(marker: &Marker) -> i64 {
+    let newest = marker.values().map(|(stamp, _)| *stamp).max().unwrap_or(0);
+    now_ms().max(newest.saturating_add(1))
+}
+
+/// What is known of the collections of one mandate.
+pub(crate) struct CollectionStatus {
+    /// The entries that are open.
+    open: Marker,
+}
+
+impl Vault {
+    pub(crate) fn collection_status(
+        &self,
+        mandate_ids: impl IntoIterator<Item = i64>,
+    ) -> CoreResult<HashMap<i64, CollectionStatus>> {
+        let db = self.db()?;
+        let mut known = HashMap::new();
+        for id in mandate_ids {
+            let mut open = read(&db, id)?;
+            open.retain(|_, (_, open)| *open);
+            known.insert(id, CollectionStatus { open });
+        }
+        Ok(known)
+    }
+
+    /// Remembers the mandates of `d` as unclear.
+    pub(crate) fn record_unclear_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        for id in &d.mandate_ids {
+            let mut marker = read(&tx, *id)?;
+            // What is long over needs no entry any more. Not right after the due date: the clock may be
+            // days ahead, and the entry of a collection still due would be gone for good.
+            let oldest = iso(today() + days(-30));
+            marker.retain(|due, _| *due >= oldest);
+            let stamp = next_stamp(&marker);
+            marker.insert(d.job.collection_date.clone(), (stamp, true));
+            write(&tx, *id, &marker)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// The mandate was collected for certain with the due date `collected`: settles that date, which the
+/// session itself may have noted before a late answer, and what was `known` to be unclear when the order
+/// began and has not been noted anew since. Marked by hand (`None`), only the date of that file.
+pub(crate) fn settle(
+    db: &Connection,
+    mandate_id: i64,
+    collected: &str,
+    known: Option<&CollectionStatus>,
+) -> CoreResult<()> {
+    let settles = |due: &String, entry: &(i64, bool)| {
+        due == collected || known.is_some_and(|k| k.open.get(due) == Some(entry))
+    };
+    let mut marker = read(db, mandate_id)?;
+    let stamp = next_stamp(&marker);
+    let mut changed = false;
+    for (due, entry) in &mut marker {
+        if entry.1 && settles(due, entry) {
+            *entry = (stamp, false);
+            changed = true;
+        }
+    }
+    if changed {
+        write(db, mandate_id, &marker)?;
+    }
+    Ok(())
+}
+
+/// Per due date the newer entry, on an equal stamp the open one: a warning too many does no harm.
+fn merged(mut a: Marker, b: Marker) -> Marker {
+    for (due, theirs) in b {
+        let mine = a.entry(due).or_insert(theirs);
+        *mine = (*mine).max(theirs);
+    }
+    a
+}
+
+/// Vault merge, after the mandates themselves.
+pub(super) fn merge(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
+    let rows: Vec<(i64, String, String)> = conn
+        .prepare(
+            "SELECT m.account_id, m.reference, s.value FROM other.mandates m
+             JOIN other.settings s ON s.key = 'mandate.unclear.' || m.id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (account, reference, value) in rows {
+        let Some(account) = acc_map.get(&account) else {
+            continue;
+        };
+        let id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM main.mandates WHERE account_id = ?1 AND reference = ?2",
+                params![account, reference],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { continue };
+        let mine = read(conn, id)?;
+        let new = merged(mine.clone(), parse(&value));
+        if new != mine {
+            write(conn, id, &new)?;
+        }
+    }
+    Ok(())
+}
