@@ -902,6 +902,44 @@ async fn a_known_unclear_collection_is_settled_even_if_its_stamp_lies_ahead() {
     assert_eq!([unclear(&a, "M-1"), unclear(&b, "M-1")], [None, None]);
 }
 
+/// b submitted the due date once more, and a did not know when it settled the entry both had.
+#[tokio::test]
+async fn a_resubmission_the_settling_device_did_not_know_stays_open() {
+    let now = crate::dates::now_ms();
+    // the entry is old, or from a clock ten minutes ahead
+    for noted in [1, now + 600_000] {
+        for (resubmitted, a_first) in [(false, true), (false, false), (true, true), (true, false)] {
+            let (a, _da) = vault();
+            let (b, _db) = vault();
+            let note = |v: &Vault, stamp: i64| {
+                let key = format!("mandate.unclear.{}", mandate(v, "M-1").id);
+                v.set_setting(key, format!("{} {stamp} open", day(20)))
+                    .unwrap();
+            };
+            note(&a, noted);
+            note(&b, noted);
+            if resubmitted {
+                // the lowest stamp a later note can get
+                note(&b, noted + 1);
+            } else {
+                // both settle the same entry
+                submit(&b, "M-1", &day(5), Bank::Accepts).await.unwrap();
+            }
+            submit(&a, "M-1", &day(5), Bank::Accepts).await.unwrap();
+            assert_eq!(unclear(&a, "M-1"), None, "control: a settled what it knew");
+            let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+            for (into, from) in [(first, second), (second, first)] {
+                into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                    .unwrap();
+            }
+            let left = resubmitted.then(|| day(20));
+            let what = format!("noted: {noted}, again: {resubmitted}, a first: {a_first}");
+            assert_eq!(unclear(&a, "M-1"), left, "{what}");
+            assert_eq!(unclear(&b, "M-1"), left, "{what}");
+        }
+    }
+}
+
 /// The next unclear collection drops what is long over, but not what only a clock a few days ahead
 /// takes for over.
 #[tokio::test]

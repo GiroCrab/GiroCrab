@@ -252,6 +252,13 @@ pub(crate) fn settle(
     let mut changed = false;
     for (due, entry) in &mut marker {
         if entry.1 && settles(due, entry) {
+            // Another due date: just above the entry this device knew, so that one another device
+            // noted since, unknown here, wins the merge.
+            let stamp = if due == collected {
+                stamp
+            } else {
+                entry.0.saturating_add(1)
+            };
             *entry = (stamp, false);
             changed = true;
         }
