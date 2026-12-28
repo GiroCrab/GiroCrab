@@ -16,15 +16,12 @@ struct InspectorSectionCard: View {
         case .receipt:
             #if os(macOS)
             if standardLayout {
-                // A fixed area keeps the cards below in place from booking to booking (#492). Long
-                // purposes and wrapped names scroll inside it; „Geprüft“ and the actions stay below
-                // that area, never scrolled away.
+                // A common minimum keeps the cards below in place from booking to booking (#492).
+                // A longer card grows and the sidebar scrolls as a whole (#4156). 330 pt holds an
+                // IBAN and a one-line purpose; with larger text 300 pt × the factor is above that.
                 VStack(spacing: 0) {
-                    ViewThatFits(in: .vertical) {
-                        ReceiptCard(booking: booking, includesControls: false).fixedSize(horizontal: false, vertical: true)
-                        ScrollView { ReceiptCard(booking: booking, includesControls: false) }.id(booking.id)
-                    }
-                    .frame(height: 300 * textScale, alignment: .top)
+                    ReceiptCard(booking: booking, includesControls: false)
+                        .frame(minHeight: max(330, 300 * textScale), alignment: .top)
                     ReceiptControls(booking: booking)
                 }
             } else {

@@ -171,7 +171,7 @@ struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let booking: Booking
-    /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
+    /// The standard Mac inspector shows `ReceiptControls` below the receipt's minimum height.
     var includesControls = true
 
     /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`

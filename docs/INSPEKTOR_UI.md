@@ -4,7 +4,7 @@ Der Inspektor zeigt die Details der ausgewählten Buchung. Auf dem Mac und in br
 
 ## Aufbau
 
-Im macOS-Standardlayout folgen auf den Buchungskopf die kompakte Händler-Historie, Tags und das Kategorieraster. Lange Buchungstexte lassen sich im Buchungskopf scrollen. Der Kategorievorschlag steht direkt unter der Auswahl. Kennzahlen zum einzelnen Konto und Wertpapierangaben stehen bei Bedarf unter dem Kategorieabschnitt. In einer selbst angepassten Reihenfolge enthält die Händler-Historie alle Details.
+Im macOS-Standardlayout folgen auf den Buchungskopf die kompakte Händler-Historie, Tags und das Kategorieraster. Bei langen Buchungstexten wächst der Buchungskopf und die Infospalte scrollt als Ganzes. Der Kategorievorschlag steht direkt unter der Auswahl. Kennzahlen zum einzelnen Konto und Wertpapierangaben stehen bei Bedarf unter dem Kategorieabschnitt. In einer selbst angepassten Reihenfolge enthält die Händler-Historie alle Details.
 
 | Abschnitt | Inhalt und Aktionen |
 |---|---|
@@ -29,7 +29,7 @@ Auf dem Mac öffnet ein Klick auf die Kategorie in der Buchungszeile eine scroll
 ## Darstellung und Prüfung
 
 - Jeder Abschnitt steht in einer abgerundeten Gruppe (`.inspectorGroup()`, `InspectorGroups.swift`): auf dem Mac wie in den Systemeinstellungen auf einer leicht abgedunkelten Grundfläche, auf iPhone und iPad mit den Farben gruppierter Listen. Im Anpassen-Modus bleiben die Abschnitte flach, damit sie nicht doppelt gerahmt sind. Hervorhebungen kennzeichnen eine Auswahl oder einen Vorschlag.
-- Der Buchungskopf zeigt Händler, Betrag, Datum und Flussart. Konto, Zahlungsart, Gegenkonto und Verwendungszweck stehen darunter als Label/Wert-Zeilen. „Geprüft“ ist ein Schalter, „Aufteilen …“ und „Regel erstellen“ behalten ihre Symbole. Auf dem Mac haben Kopf und Zeilen eine feste Höhe (300 pt × Schriftfaktor) und scrollen bei langen Texten darin, damit die Abschnitte darunter beim Wechsel der Buchung nicht springen; „Geprüft“ und die Aktionen stehen darunter.
+- Der Buchungskopf zeigt Händler, Betrag, Datum und Flussart. Konto, Zahlungsart, Gegenkonto und Verwendungszweck stehen darunter als Label/Wert-Zeilen. „Geprüft“ ist ein Schalter, „Aufteilen …“ und „Regel erstellen“ behalten ihre Symbole. Auf dem Mac haben Kopf und Zeilen im Standardlayout eine Mindesthöhe (330 pt, mindestens 300 pt × Schriftfaktor), damit die Abschnitte darunter beim Wechsel der Buchung in der Regel nicht springen (#492). Was nicht hineinpasst, macht den Bereich höher: Er hat keinen eigenen Scrollbereich, die Infospalte scrollt als Ganzes (#4156). „Geprüft“ und die Aktionen stehen direkt darunter.
 - Händler-Historie (Buchungen, Summe, Ø Betrag, Zeitraum, Anlage, ISIN, WKN) und aufgeklappte Rohdaten stehen wie der Buchungskopf als Label/Wert-Zeilen (`InspectorValueRow`); lange Rohtexte stehen unter ihrem Label. Mehrere Belege trennt eine Haarlinie. Das Notizfeld hat eine eigene, etwas abgesetzte Fläche, damit es sich von der Gruppe abhebt.
 - Bei „Belege & Abrechnungen“ auf dem Mac markiert ein Klick die Zeile passend zum Kopfband mit einem Streifen links. Ein zweiter Klick hebt die Auswahl auf. Der erweiterte Inspektor zeigt die Vorschau des ausgewählten Belegs, ohne Auswahl die des ersten. Bei verlinkten Belegen entfällt die Vorschau. Die Zeile zeigt den Host anstelle der Dateigröße.
 - IBANs sind gleichbreit gesetzt. Bei einem eigenen Gegenkonto bleibt dessen Name proportional gesetzt.
