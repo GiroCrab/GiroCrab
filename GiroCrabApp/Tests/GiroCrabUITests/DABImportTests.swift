@@ -358,6 +358,9 @@ final class DABImportTests: XCTestCase {
         checkNotice("warning=false;body.innerText='Ihre Sitzung ist abgelaufen.'","Q01a")
         checkNotice("body.innerText='Auftrag freigeben'","Q01a")
         checkLayout("body.innerText='SecurePlus';warning=false",true)
+        checkLayout("body.textContent='Ungewöhnliche Anmeldung erkannt'",false)
+        checkNotice("","Q01a")
+        checkLayout("body.textContent='SecurePlus';body.innerText='SecurePlus'",true)
         checkLayout("compact=false",false)
         XCTAssertTrue(layoutContext.evaluateScript("!field.mark && !qr.mark && !body.mark")!.toBool())
         checkLayout("compact=true",true)
@@ -384,7 +387,7 @@ final class DABImportTests: XCTestCase {
         let submit=false,access="test-number",identifier="test-id",sent=0,challenge=false,auth=false;
         const getComputedStyle=()=>({visibility:"visible"});
         const form={isConnected:true,method:"post",action:location.href,innerText:"Kunden-Login Zugangsnummer Identifier"};
-        const input=(type,id)=>({type,id,name:id,form,value:"",labels:[],getClientRects:()=>[1],dispatchEvent:()=>{}});
+        const input=(type,id)=>({type,id,name:id,form,value:"",labels:[],getAttribute:()=>null,getClientRects:()=>[1],dispatchEvent:()=>{}});
         const fields=[input("text","access"),input("password","identifier")];
         const button={tagName:"A",innerText:"Login",getClientRects:()=>[1],getAttribute:k=>k==="href"?"#":null,hasAttribute:()=>false,click:()=>sent++};
         let controls=[button]; form.querySelectorAll=s=>s==="input"?fields:controls;
@@ -394,7 +397,10 @@ final class DABImportTests: XCTestCase {
             js19.evaluateScript(change)
             XCTAssertTrue(js19.evaluateScript(DABLogin.script)!.toString()==result,result)
         }
-        stage19("","ready")
+        stage19("","manual")
+        stage19("fields[0].labels=[{textContent:'Zugangsnummer'}];fields[1].labels=[{textContent:'Identifier'}]","ready")
+        stage19("fields.reverse()","manual")
+        stage19("fields.reverse()","ready")
         stage19("location.origin='https://invalid.example';submit=true","blocked")
         stage19("location.origin='https://b2b.dab-bank.de';form.action='https://invalid.example/Tradingcenter/'","form")
         stage19("form.action=location.href;challenge=true","challenge")
@@ -413,6 +419,7 @@ final class DABImportTests: XCTestCase {
         stage19(resetLogin+"controls=[]","click")
         stage19(resetLogin+"controls=[{...button,getAttribute:()=> 'https://invalid.example'}]","click")
         stage19(resetLogin+"controls=[{...button,innerText:'Login vergessen'}]","click")
+        stage19(resetLogin+"controls=[button];fields[0].dispatchEvent=()=>{fields[0].value='changed'}","click")
         XCTAssertTrue(js19.evaluateScript("sent")!.toInt32()==3)
 
     }
