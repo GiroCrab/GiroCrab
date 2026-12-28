@@ -176,9 +176,10 @@ extension AppModel {
     /// - the account counters ("ohne Kategorie"), published always.
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
+        // The refresh of an earlier edit may have read the sums before this one.
+        categoryRefreshTask?.cancel()
         // A selection still loading publishes everything itself.
         if selectionLoadTask != nil { settlePendingSelectionLoad(); reloadAccounts(); return }
-        categoryRefreshTask?.cancel()
         // An older list load in flight would publish rows without the new category.
         scopeLoadTask?.cancel()
         dropPendingPage()

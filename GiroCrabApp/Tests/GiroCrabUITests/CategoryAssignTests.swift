@@ -106,6 +106,30 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(model.categoryHistory, try expectedChart())
     }
 
+    /// An edit in "Alle Konten", a click on an account, and an edit before its list is in: the refresh of the first
+    /// edit has read the category sums without the second one and must not put them over the newer ones.
+    func testSecondEditDuringALoadKeepsItsCategorySums() async throws {
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        let category = try XCTUnwrap(model.categories.first { $0.depth > 0 })
+        let bookings = model.bookings.filter {
+            $0.splitCount == 0 && !$0.isPending && $0.amountCents < 0 && $0.categoryId != category.id && $0.flow == .consumption
+        }
+        let (one, two) = (try XCTUnwrap(bookings.first), try XCTUnwrap(bookings.last))
+        XCTAssertNotEqual(one.id, two.id)
+        model.setCategory(category.id, for: one)
+        let first = try XCTUnwrap(model.categoryRefreshTask)
+        await Task.yield() // the first refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let read = try expected()
+        model.interactiveSidebarSelection = .account(account.id)
+        XCTAssertNotNil(model.selectionLoadTask)
+        model.setCategory(category.id, for: two)
+        await first.value
+        XCTAssertNotEqual(try expected().totals, read.totals, "the second edit moves the sums")
+        XCTAssertEqual(derived(), try expected())
+        XCTAssertEqual(model.categoryTree, AppModel.buildTree(model.categories))
+    }
+
     /// Opens the category that spent most, gives one of its bookings another category and returns the refresh
     /// under way (it cannot publish before the next `await`) with a category whose tiles show other figures.
     private func editInCategoryView() throws -> (refresh: Task<Void, Never>, other: GiroCrabCore.Category) {
