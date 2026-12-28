@@ -18999,6 +18999,17 @@
         }
       }
     },
+    "Einmalmandat, bereits eingezogen am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One-off mandate, already collected on %@"
+          }
+        }
+      }
+    },
     "Einnahme" : {
       "extractionState" : "manual",
       "localizations" : {

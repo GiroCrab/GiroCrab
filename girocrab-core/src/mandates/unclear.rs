@@ -1,11 +1,16 @@
 //! Collections of which nobody knows whether the bank accepted them: the connection dropped after
-//! sending, or the bank executed them and the vault could not store it.
+//! sending, the bank executed them and the vault could not store it, or they are in an imported file
+//! that is not due yet.
 //!
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>`, with an
 //! entry per due date: `<due date> <stamp ms> open|settled`, joined by `,`. The mandate's next certain
 //! collection settles the entries this device knew when that order began. One it learns of later from
 //! another device stays open: that is another collection, and the user has not been told.
+//!
+//! While a collection is at the bank and its answer is missing, `mandate.sending.<id>` = `<due date>`
+//! says so. No front end sees it and the vault merge leaves it alone. If the app ends before the answer,
+//! the next `Vault::open` makes it an unclear collection: the vault lock rules out a session still running.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
@@ -73,6 +78,61 @@ fn next_stamp(marker: &Marker) -> i64 {
     now_ms().max(newest.saturating_add(1))
 }
 
+fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
+    add_unclear(db, mandate_id, due)?;
+    forget_sending(db, mandate_id)
+}
+
+fn add_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
+    let mut marker = read(db, mandate_id)?;
+    // What is long over needs no entry any more. Not right after the due date: the clock may be
+    // days ahead, and the entry of a collection still due would be gone for good.
+    let oldest = iso(today() + days(-30));
+    marker.retain(|due, _| *due >= oldest);
+    let stamp = next_stamp(&marker);
+    marker.insert(due, (stamp, true));
+    write(db, mandate_id, &marker)
+}
+
+/// The mandate is in an imported file due on `due`, unless that collection is known to be certain.
+/// Another collection of the mandate may be at the bank right now: its note stays.
+pub(super) fn mark_imported(db: &Connection, mandate_id: i64, due: &str) -> CoreResult<()> {
+    let certain: bool = db.query_row(
+        "SELECT COALESCE(last_collected >= ?2, 0) FROM main.mandates WHERE id = ?1",
+        params![mandate_id, due],
+        |r| r.get(0),
+    )?;
+    if certain {
+        return Ok(());
+    }
+    add_unclear(db, mandate_id, due.into())
+}
+
+fn forget_sending(db: &Connection, mandate_id: i64) -> CoreResult<()> {
+    db.execute(
+        "DELETE FROM main.settings WHERE key = 'mandate.sending.' || ?1",
+        [mandate_id],
+    )?;
+    Ok(())
+}
+
+/// On opening the vault: the app ended before it knew what became of these collections.
+pub(crate) fn recover_sending(db: &Connection) -> CoreResult<()> {
+    let tx = db.unchecked_transaction()?;
+    let rows: Vec<(i64, String)> = tx
+        .prepare(
+            "SELECT CAST(substr(key, length('mandate.sending.') + 1) AS INTEGER), value
+             FROM main.settings WHERE key GLOB 'mandate.sending.*'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, due) in rows {
+        mark_unclear(&tx, id, due)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// What is known of the collections of one mandate.
 pub(crate) struct CollectionStatus {
     /// The entries that are open.
@@ -94,19 +154,37 @@ impl Vault {
         Ok(known)
     }
 
+    /// Before `d`, or its TAN, leaves for the bank.
+    pub(crate) fn record_sending_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        for id in &d.mandate_ids {
+            tx.execute(
+                "INSERT OR REPLACE INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)",
+                params![id, d.job.collection_date],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The bank certainly did not take `d`. An older unclear collection stays as it is.
+    pub(crate) fn withdraw_sending_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        for id in &d.mandate_ids {
+            forget_sending(&tx, *id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Remembers the mandates of `d` as unclear.
     pub(crate) fn record_unclear_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
-            let mut marker = read(&tx, *id)?;
-            // What is long over needs no entry any more. Not right after the due date: the clock may be
-            // days ahead, and the entry of a collection still due would be gone for good.
-            let oldest = iso(today() + days(-30));
-            marker.retain(|due, _| *due >= oldest);
-            let stamp = next_stamp(&marker);
-            marker.insert(d.job.collection_date.clone(), (stamp, true));
-            write(&tx, *id, &marker)?;
+            mark_unclear(&tx, *id, d.job.collection_date.clone())?;
         }
         tx.commit()?;
         Ok(())
@@ -125,6 +203,7 @@ pub(crate) fn settle(
     let settles = |due: &String, entry: &(i64, bool)| {
         due == collected || known.is_some_and(|k| k.open.get(due) == Some(entry))
     };
+    forget_sending(db, mandate_id)?;
     let mut marker = read(db, mandate_id)?;
     let stamp = next_stamp(&marker);
     let mut changed = false;

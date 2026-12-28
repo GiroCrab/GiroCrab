@@ -747,7 +747,7 @@ enum DABSecrets {
             throw Failure.unavailable
         }
         let cleanup = client.delete(key(profile, false))
-        guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
+        guard [errSecSuccess,errSecItemNotFound].contains(cleanup) else {
             throw Failure.cleanupRequired
         }
     }
@@ -755,10 +755,14 @@ enum DABSecrets {
     static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
         attemptLock.lock()
         defer { attemptLock.unlock() }
+        // An entitlement error does not prove a protected item is absent.
+        // Attempt both stores before reporting whether cleanup is complete.
+        var incomplete = false
         for protected in [true,false] {
             let status = client.delete(key(profile,protected))
-            if ![errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(status) { throw Failure.unavailable }
+            if ![errSecSuccess,errSecItemNotFound].contains(status) { incomplete = true }
         }
+        if incomplete { throw Failure.cleanupRequired }
     }
 
     enum Failure: Error { case unavailable, cleanupRequired }
@@ -1681,8 +1685,9 @@ struct DABImportSheet: View {
                     if allExcluded {
                         accountProgress.finishBatch(success: true)
                         completed = true
-                        if !manualLogin && !Task.isCancelled { await saveAfterLogin(pin, manualLogin: false) }
-                        guard model.isCurrent(pin), session.permitted else { return }
+                        // Excluded products are an intentional skip, not proof
+                        // of a completed account fetch or credential confirmation.
+                        pendingAccess = nil
                         notice = String(localized: "DAB: Alle Produkte bewusst übersprungen.")
                         return
                     }

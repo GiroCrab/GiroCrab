@@ -681,6 +681,26 @@ final class DABImportTests: XCTestCase {
         try DABSecrets.delete(testID,using:fake)
         XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))
         XCTAssertTrue(fakeStore.isEmpty)
+        // A build without the protected-store entitlement cannot prove that
+        // a credential written by another build has gone. Still clean legacy.
+        try DABSecrets.save(first, testID, using: fake)
+        fakeStore[testID.uuidString + ":false"] = try JSONEncoder().encode(first)
+        var denied = fake
+        var deletionAttempts: [Bool] = []
+        denied.delete = { query in
+            let protected = query[kSecUseDataProtectionKeychain as String] as? Bool == true
+            deletionAttempts.append(protected)
+            if protected { return errSecMissingEntitlement }
+            return fake.delete(query)
+        }
+        XCTAssertThrowsError(try DABSecrets.delete(testID, using: denied)) {
+            guard case .cleanupRequired? = $0 as? DABSecrets.Failure else { return XCTFail("Expected pending cleanup") }
+        }
+        XCTAssertEqual(deletionAttempts, [true, false])
+        XCTAssertNotNil(fakeStore[testID.uuidString + ":true"])
+        XCTAssertNil(fakeStore[testID.uuidString + ":false"])
+        try DABSecrets.delete(testID, using: fake)
+        XCTAssertTrue(fakeStore.isEmpty)
         // Both add and update must report cleanup failure rather than pretend
         // the alternate protection class was removed successfully.
         var cannotClean = fake
