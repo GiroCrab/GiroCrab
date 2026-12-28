@@ -5,8 +5,8 @@
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>`, with an
 //! entry per due date: `<due date> <stamp ms> open|settled`, joined by `,`. The mandate's next certain
-//! collection settles the entries this device knew when that order began. One it learns of later from
-//! another device stays open: that is another collection, and the user has not been told.
+//! collection settles the entries this device knew when that order began. One that another device
+//! noted after the entry known here stays open: that is another collection, and the user has not been told.
 //!
 //! While a collection is at the bank and its answer is missing, `mandate.sending.<id>` = `<due date>`
 //! says so. No front end sees it and the vault merge leaves it alone. If the app ends before the answer,
