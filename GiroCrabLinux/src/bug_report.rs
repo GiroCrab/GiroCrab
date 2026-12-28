@@ -400,6 +400,13 @@ pub fn issue_body(diagnostics: &str, with_screenshot: bool) -> String {
         ),
         String::new(),
     ];
+    // Explicit, optional field in the GitHub preview; do not infer from diagnostics.
+    parts.extend([
+        "### Bank / Konnektor".into(),
+        String::new(),
+        "<!-- Optional: exact bank name | adapter ID, or public route ID. Lookup / Verzeichnis: https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup. No account data. / Keine Kontodaten. -->".into(),
+        String::new(),
+    ]);
     if with_screenshot {
         parts.extend([
             format!("### {}", tr("Screenshot")),

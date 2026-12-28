@@ -15,6 +15,7 @@ use crate::vault::bookings::{SumsScope, sums_over_totals};
 pub(crate) mod entry_sql;
 pub(crate) mod parts;
 mod split_ids;
+pub(crate) mod split_state;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
 pub(crate) const PLANNING_SCHEMA: &str = "
@@ -157,8 +158,8 @@ impl Vault {
         }
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE categories SET budget_cents = ?1, budget_ms = ?3 WHERE id = ?2",
-            params![budget_cents, category_id, crate::dates::now_ms()],
+            "UPDATE categories SET budget_cents = ?1, budget_ms = next_version_stamp(budget_ms) WHERE id = ?2",
+            params![budget_cents, category_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -251,6 +252,50 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let mut db = self.db()?;
         set_transaction_splits_on(&mut db, transaction_id, &splits, Vec::new())
+    }
+
+    /// Read draft defaults together so opening the editor never writes tags.
+    pub fn split_editor_state(&self, transaction_id: i64) -> Result<SplitEditorState, CoreError> {
+        let db = self.db()?;
+        let amount_cents = split_booking_amount(&db, transaction_id)?;
+        let parts = read_transaction_splits(&db, transaction_id)?;
+        let tags_by_uuid = crate::tags::part_tags_for_bookings(&db, &[transaction_id])?
+            .into_iter()
+            .map(|((_, uuid), tags)| (uuid, tags.into_iter().map(|t| t.id).collect()))
+            .collect();
+        Ok(SplitEditorState {
+            amount_cents,
+            parts,
+            tags_by_uuid,
+            common_tag_ids: crate::tags::common_tags(&db, transaction_id)?,
+            split_state: split_state::of(&db, transaction_id)?,
+        })
+    }
+
+    /// Save draft tags and amounts in one transaction, even for parts without a UUID.
+    /// `expected_split_state`: the `SplitEditorState::split_state` the draft started from; when
+    /// the stored split differs by now, nothing is saved (#4049).
+    pub fn save_tagged_splits(
+        &self,
+        transaction_id: i64,
+        rows: Vec<TaggedSplitInput>,
+        expected_split_state: String,
+    ) -> Result<(), CoreError> {
+        let mut parts = Vec::with_capacity(rows.len());
+        let mut edits = Vec::new();
+        for (i, row) in rows.into_iter().enumerate() {
+            parts.push(row.part);
+            if let Some(tags) = row.tag_ids {
+                edits.push((i, tags));
+            }
+        }
+        let mut db = self.db()?;
+        if split_state::of(&db, transaction_id)? != expected_split_state {
+            return Err(CoreError::invalid(tr(
+                "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert.",
+            )));
+        }
+        set_transaction_splits_on(&mut db, transaction_id, &parts, edits)
     }
 
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
@@ -615,18 +660,6 @@ pub(crate) fn cashflow_for(
             }
         })
         .collect())
-}
-
-impl Vault {
-    /// Read the exact booking amount and its stored splits for the split editor.
-    pub fn split_editor_data(
-        &self,
-        transaction_id: i64,
-    ) -> Result<(i64, Vec<TransactionSplit>), CoreError> {
-        let db = self.db()?;
-        let amount = split_booking_amount(&db, transaction_id)?;
-        Ok((amount, read_transaction_splits(&db, transaction_id)?))
-    }
 }
 
 fn split_booking_amount(db: &rusqlite::Connection, transaction_id: i64) -> Result<i64, CoreError> {
@@ -1275,11 +1308,11 @@ mod tests {
             )
             .unwrap();
         }
-        let (amount, parts) = v.split_editor_data(id).unwrap();
-        assert_eq!(amount, i64::MIN);
+        let state = v.split_editor_state(id).unwrap();
+        assert_eq!(state.amount_cents, i64::MIN);
         assert!(split_amounts_match(
-            amount,
-            parts.iter().map(|part| part.amount_cents)
+            state.amount_cents,
+            state.parts.iter().map(|part| part.amount_cents)
         ));
         drop(v);
         let _ = std::fs::remove_dir_all(dir);

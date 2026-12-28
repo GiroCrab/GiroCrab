@@ -13,6 +13,8 @@ Das ⋯-Menü „Mehr“ enthält die Einträge der App und steht in jeder Navig
 
 In der Buchungsliste und im Vermögenskonto stehen darüber, durch eine Trennlinie abgesetzt, die Aktionen der Buchungen (Überweisen, Neue Buchung, Export, Drucken, Regeln). Sie gehören dort zur Ansicht und stehen nicht in den anderen Ansichten.
 
+Auf dem iPad im Hochformat teilen sich Tabs und Knöpfe die Navigationsleiste. Unter 1000 pt Breite stehen „Überweisen“ und „Neue Buchung …“ deshalb nur im ⋯-Menü statt unter „Neu“, „Abrufen“ ebenso unter 800 pt oder neben dem Knopf „Informationen ausblenden“ (`toolbarActionSlots`). So bleibt „Mehr“ sichtbar und das System legt kein zweites ⋯-Menü („Weitere“) an.
+
 Alle Einträge kommen aus einer Quelle (`AppMenuItems`), damit sie sich nicht auseinanderentwickeln.
 
 ## iPad
