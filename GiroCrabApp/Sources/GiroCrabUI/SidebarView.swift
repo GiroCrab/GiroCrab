@@ -77,7 +77,8 @@ private struct SidebarInputMonitor: NSViewRepresentable {
         deinit { remove() }
 
         private func handle(_ event: NSEvent) {
-            if event.clickCount > 1 { pendingClick?.cancel() }
+            // a double-click takes back its own first click, not an earlier click on another row
+            if event.clickCount > 1 { pendingClick?.cancel() } else { pendingClick = nil }
             guard event.clickCount <= 2,
                   let host = hostView,
                   let window = host.window,

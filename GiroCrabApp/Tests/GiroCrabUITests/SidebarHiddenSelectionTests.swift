@@ -198,6 +198,18 @@ final class SidebarHiddenSelectionTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, first)
     }
 
+    func test_quick_double_click_elsewhere_keeps_the_first_click() throws {
+        selectBothAndFoldSecondGroup()
+        try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
+        XCTAssertEqual(model.sidebarSelection, both, "precondition: the click is still waiting")
+        window.holdsBackClicks = true
+        let elsewhere = NSPoint(x: 160, y: 1)
+        try send([(.leftMouseDown, elsewhere), (.leftMouseUp, elsewhere),
+                  (.leftMouseDown, elsewhere), (.leftMouseUp, elsewhere)], double: true)
+        settle()
+        XCTAssertEqual(model.sidebarSelection, first)
+    }
+
     func test_other_selection_within_double_click_interval_wins() throws {
         selectBothAndFoldSecondGroup()
         try send([(.leftMouseDown, firstPoint), (.leftMouseUp, firstPoint)])
