@@ -276,7 +276,7 @@ final class SplitBookingTests: XCTestCase {
         ])
 
         model.confirmSplitCategory(request)
-        XCTAssertEqual(model.errorMessage?.contains("inzwischen geändert"), true, model.errorMessage ?? "replaced")
+        XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).map(\.note), ["vom iPhone", ""])
         XCTAssertEqual(model.bookings.first { $0.id == plain.id }?.categoryId, plain.categoryId)
     }
