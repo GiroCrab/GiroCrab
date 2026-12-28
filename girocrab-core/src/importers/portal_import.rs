@@ -557,12 +557,43 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit, Option<i64>)
     }
 }
 
+/// Authorizations of the newest transaction list. A capture keeps the lists of
+/// earlier page loads too, and a charge released or posted since is still open
+/// there: fine for the bookings, but no evidence for the current balance.
+#[derive(Default)]
+struct OpenbankHolds {
+    rows: Vec<Parsed>,
+    /// The last list page named a next one.
+    continues: bool,
+}
+
+impl OpenbankHolds {
+    /// `listed`: the body held bookings, `pending` are its authorizations.
+    fn add(&mut self, body: &Value, listed: bool, pending: &[Parsed]) {
+        // The first page of a list carries this flag, also when it is empty.
+        let first_page = body.get("hasMultipleCards").is_some();
+        if !listed && !first_page {
+            return;
+        }
+        if first_page || !self.continues {
+            self.rows.clear();
+        }
+        self.rows.extend_from_slice(pending);
+        self.continues = body
+            .pointer("/metadata/nextCursor")
+            .and_then(Value::as_str)
+            .is_some_and(|cursor| !cursor.is_empty());
+    }
+}
+
 /// Open Bank's booked balance with GiroCrab's sign. The portal sends an open
 /// amount as a negative or as a positive number (#3916), so only the amount is
 /// taken from it. Used credit minus the listed authorizations is the booked debt
 /// or, negative, the credit. If neither matches the amount (authorizations
 /// missing), the card is in credit only when no credit is used. Anything else,
 /// missing figures included, counts as owed rather than raising net worth.
+/// Unlisted authorizations can mislead both ways: a credit below them counts as
+/// owed, a debt below an unlisted refund counts as a credit.
 fn openbank_signed_balance(balance: i64, used: Option<i64>, pending: &[Parsed]) -> i64 {
     let amount = balance.saturating_abs();
     let held = pending
@@ -773,6 +804,7 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut c = Capture::default();
     let mut cards = HashMap::new();
     let mut openbank_used = None;
+    let mut openbank_holds = OpenbankHolds::default();
     // Edenred: the card list names the employer that top-ups come from.
     let employer = (kind == ConnectorKind::Edenred)
         .then(|| {
@@ -800,11 +832,14 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
             }
             _ => v,
         };
+        let (posted, pending) = (c.posted.len(), c.pending.len());
         walk(&v, kind, false, &mut c);
         card_directory(&v, &mut cards);
         // Open Bank reloads the card overview while the portal is open: keep
         // the latest usable position, with its own credit metadata.
         if kind == ConnectorKind::AmazonVisa {
+            let listed = (c.posted.len(), c.pending.len()) != (posted, pending);
+            openbank_holds.add(&v, listed, &c.pending[pending..]);
             if let Some((Some(balance), credit, used)) = openbank_position(&v) {
                 c.balance = Some(("currentbalance".into(), balance));
                 c.credit = credit;
@@ -835,14 +870,17 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut seen = std::collections::HashSet::new();
     c.posted
         .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
-    c.pending
-        .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
-    // Only now: the authorizations of all responses, each once.
     if kind == ConnectorKind::AmazonVisa
         && let Some((_, balance)) = &mut c.balance
     {
-        *balance = openbank_signed_balance(*balance, openbank_used, &c.pending);
+        let mut seen = seen.clone();
+        openbank_holds
+            .rows
+            .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
+        *balance = openbank_signed_balance(*balance, openbank_used, &openbank_holds.rows);
     }
+    c.pending
+        .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     c
 }
 
@@ -5158,6 +5196,51 @@ mod tests {
         }
         let paid = visa_position("0", Some("20"), Some("980"));
         assert_eq!(balance(&[paid]), Some(0));
+    }
+
+    #[test]
+    fn openbank_credit_evidence_comes_from_the_newest_list() {
+        let balance = |bodies: &[&str]| {
+            let bodies: Vec<String> = bodies.iter().map(|b| b.to_string()).collect();
+            parse_json_bodies(&bodies, ConnectorKind::AmazonVisa).1
+        };
+        let row = |id: &str, amount: &str, status: &str| {
+            format!(
+                r#"{{"id":"{id}","date":"2025-04-04","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":{amount}}}],"transactionStatusCode":"{status}"}}"#
+            )
+        };
+        let first = |rows: &str, next: &str| {
+            format!(
+                r#"{{"elements":[{rows}],"hasMultipleCards":false,"metadata":{{"nextCursor":{next}}}}}"#
+            )
+        };
+        let more =
+            |rows: &str| format!(r#"{{"elements":[{rows}],"metadata":{{"nextCursor":null}}}}"#);
+        let hold = row("H1", "-20", "AUTHORIZED");
+        let posted = row("T1", "-10", "LIQUIDATED");
+        for sent in ["10", "-10"] {
+            // 10 used - 20 pending = -10: a credit, but only while the 20 are pending.
+            let position = visa_position(sent, Some("10"), Some("990"));
+            let position = position.as_str();
+            for next in ["null", r#""c1""#] {
+                let old = first(&hold, next);
+                assert_eq!(balance(&[&old, position]), Some(1000));
+                // Released or posted under another id: the reloaded list lacks it.
+                for rows in [posted.as_str(), ""] {
+                    let new = first(rows, "null");
+                    assert_eq!(balance(&[&old, position, &new, position]), Some(-1000));
+                }
+            }
+            // All pages of one list count, a row repeated by the next page once.
+            let part = row("H1", "-15", "AUTHORIZED");
+            let rest = format!("{part},{}", row("H2", "-5", "AUTHORIZED"));
+            let (page1, page2) = (first(&part, r#""c1""#), more(&rest));
+            assert_eq!(balance(&[&page1, &page2, position]), Some(1000));
+            // The statement list in between is not a transaction list.
+            let statements =
+                r#"{"elements":[{"statementDate":"2025-03-24","statementStatus":"PAID"}]}"#;
+            assert_eq!(balance(&[&page1, statements, &page2, position]), Some(1000));
+        }
     }
 
     #[test]
