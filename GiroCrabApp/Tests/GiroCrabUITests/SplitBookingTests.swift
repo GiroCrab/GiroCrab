@@ -2,6 +2,14 @@ import XCTest
 @testable import GiroCrabUI
 import GiroCrabCore
 
+extension AppModel {
+    /// Saves over whatever is stored now, as an editor opened just before does.
+    func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking) -> String? {
+        guard let state = try? vault?.splitEditorState(transactionId: booking.id).splitState else { return "locked" }
+        return saveSplits(parts, for: booking, basedOn: state)
+    }
+}
+
 /// #383: the split flow behind „Umsatz aufteilen (Splitbuchung)“ saves and reads back.
 @MainActor
 final class SplitBookingTests: XCTestCase {
@@ -35,6 +43,30 @@ final class SplitBookingTests: XCTestCase {
         let stored = await model.splits(for: booking)
         XCTAssertEqual(stored?.count, 2)
         XCTAssertEqual(stored?.reduce(0) { $0 + $1.amountCents }, booking.amountCents)
+    }
+
+    /// #4049: a split changed since the sheet was opened (here past the model, as a sync does it) stays.
+    func testAnOutdatedEditorSavesNothing() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && $0.splitCount == 0 })
+        let half = booking.amountCents / 2
+        func parts(_ note: String) -> [TransactionSplitInput] {
+            [TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: half, note: note),
+             TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: booking.amountCents - half, note: "")]
+        }
+        let unsplit = await model.splitEditorState(for: booking)
+        try vault.setTransactionSplits(transactionId: booking.id, splits: parts("vom iPhone"))
+
+        let message = model.saveSplits(parts("hier"), for: booking, basedOn: try XCTUnwrap(unsplit).splitState)
+        XCTAssertEqual(message?.contains("inzwischen geändert"), true, message ?? "saved")
+        XCTAssertNotNil(model.saveSplits([], for: booking, basedOn: ""), "removing the split neither")
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).map(\.note), ["vom iPhone", ""])
+
+        // loaded again, the edit goes through
+        let now = await model.splitEditorState(for: booking)
+        XCTAssertNil(model.saveSplits([], for: booking, basedOn: try XCTUnwrap(now).splitState))
+        XCTAssertTrue(try vault.listTransactionSplits(transactionId: booking.id).isEmpty)
     }
 
     /// #427: +59 EUR split into +200 EUR and a counter part of -141 EUR.

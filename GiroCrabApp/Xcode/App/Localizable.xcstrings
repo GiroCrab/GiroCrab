@@ -7751,6 +7751,17 @@
         }
       }
     },
+    "Aufteilung neu laden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reload Split"
+          }
+        }
+      }
+    },
     "Aufteilungen ändern erlauben" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9673,6 +9684,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Require %@ on Unlock"
+          }
+        }
+      }
+    },
+    "Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reloading discards what you entered in this window."
           }
         }
       }

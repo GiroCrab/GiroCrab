@@ -65,9 +65,20 @@ extension AppModel {
         splitBooking = booking
     }
 
-    func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking) -> String? {
+    /// The stored split with its state, for an edit; `nil`: could not be read.
+    func splitEditorState(for booking: Booking) async -> SplitEditorState? {
+        let id = booking.id
+        return try? await vaultOffMain { try $0.splitEditorState(transactionId: id) }
+    }
+
+    /// Error text, or `nil` on success. `splitState`: the one of the `splitEditorState` the edit is
+    /// based on; when the stored split is another one by now, the core saves nothing (#4049).
+    func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking, basedOn splitState: String) -> String? {
         guard let vault else { return nil }
-        do { try vault.setTransactionSplits(transactionId: booking.id, splits: parts) } catch { return "\(error)" }
+        do {
+            try vault.saveTaggedSplits(transactionId: booking.id, rows: parts.map { TaggedSplitInput(part: $0, tagIds: nil) },
+                                       expectedSplitState: splitState)
+        } catch { return describe(error) }
         invalidateTotals()
         reloadBookings(); reloadCategories(); reloadAccounts()
         // splitting drops a loan link a rule made (#1662)
@@ -1082,6 +1093,10 @@ struct SplitSheet: View {
     /// The stored split was read (an empty result counts). Until then, and after a failed read,
     /// nothing can be added, picked or saved: a draft must never replace a split it has not seen.
     @State private var loaded = false
+    /// What the stored split looked like when it was read; the core saves only while it still does.
+    @State private var splitState = ""
+    /// Saving was refused because the stored split is another one by now (#4049, e.g. after a sync).
+    @State private var outdated = false
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
     /// first part shows the rest instead of what was stored (#1663), so the sheet says so.
     @State private var storedPartsDiffer = false
@@ -1100,6 +1115,9 @@ struct SplitSheet: View {
 
     /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
     private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
+
+    /// Nothing is saved for a booking that is gone or over a split this sheet has not shown.
+    private var canWrite: Bool { !gone && !outdated }
 
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
@@ -1236,6 +1254,16 @@ struct SplitSheet: View {
                 Text("Die Buchung ist nicht mehr vorhanden.").appFont(.callout).foregroundStyle(Theme.negative)
             } else if let error {
                 Text(error).appFont(.callout).foregroundStyle(Theme.negative)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if outdated, !gone {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren.")
+                        .appFont(.callout).foregroundStyle(BandText.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Aufteilung neu laden", systemImage: "arrow.clockwise") { Task { await load() } }
+                        .disabled(!loaded)
+                }
             }
             HStack {
                 if hasSplits {
@@ -1243,33 +1271,30 @@ struct SplitSheet: View {
                         if hasPartLoanLinks {
                             confirmRemoveSplit = true
                         } else {
-                            error = model.saveSplits([], for: booking)
-                            if error == nil { dismiss() }
+                            store([])
                         }
                     }
-                    .disabled(gone)
+                    .disabled(!canWrite)
                 }
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 let toSave = draft.amountsToSave
                 Button("Speichern") {
-                    guard loaded, !gone, let toSave else { return }
+                    guard loaded, canWrite, let toSave else { return }
                     let inputs = zip(parts, toSave).map { part, cents in
                         TransactionSplitInput(uuid: part.uuid, categoryId: part.categoryID, amountCents: cents, note: part.note)
                     }
-                    error = model.saveSplits(inputs, for: booking)
-                    if error == nil { dismiss() }
+                    store(inputs)
                 }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || gone)
+                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || !canWrite)
             }
         }
         .padding(22)
         .macFrame(width: 600)
         .alert("Aufteilung entfernen?", isPresented: $confirmRemoveSplit) {
             Button("Aufteilung aufheben", role: .destructive) {
-                guard !gone else { return }
-                error = model.saveSplits([], for: booking)
-                if error == nil { dismiss() }
+                guard canWrite else { return }
+                store([])
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
@@ -1280,23 +1305,41 @@ struct SplitSheet: View {
             if let old { settle(old) }
             if let new { pickTarget = new }
         }
-        .task {
-            guard let existing = await model.splits(for: booking) else {
-                // never offer a fresh split over one that could not be read
-                error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
-                return
-            }
-            hasSplits = !existing.isEmpty
-            let opening = SplitMath.opening(bookingCents: booking.amountCents, stored: existing.map(\.amountCents), presetPercent: presetPercent)
-            storedPartsDiffer = opening.storedPartsDiffer
-            ignoredShare = opening.ignoredShare
-            if existing.isEmpty {
-                parts = [Part(categoryID: booking.categoryId), Part(amount: opening.amounts[1])]
-                focusedPart = parts.last?.id
-            } else {
-                parts = zip(existing, opening.amounts).map { Part(uuid: $0.uuid, categoryID: $0.categoryId, amount: $1, note: $0.note) }
-            }
-            loaded = true
+        .task { await load() }
+    }
+
+    /// Reads the stored split into the sheet; also the way on after another edit won (#4049).
+    private func load() async {
+        loaded = false
+        guard let state = await model.splitEditorState(for: booking) else {
+            // never offer a fresh split over one that could not be read
+            error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+            return
+        }
+        let existing = state.parts
+        error = nil
+        outdated = false
+        splitState = state.splitState
+        hasSplits = !existing.isEmpty
+        let opening = SplitMath.opening(bookingCents: booking.amountCents, stored: existing.map(\.amountCents), presetPercent: presetPercent)
+        storedPartsDiffer = opening.storedPartsDiffer
+        ignoredShare = opening.ignoredShare
+        if existing.isEmpty {
+            parts = [Part(categoryID: booking.categoryId), Part(amount: opening.amounts[1])]
+            focusedPart = parts.last?.id
+        } else {
+            parts = zip(existing, opening.amounts).map { Part(uuid: $0.uuid, categoryID: $0.categoryId, amount: $1, note: $0.note) }
+        }
+        loaded = true
+    }
+
+    private func store(_ inputs: [TransactionSplitInput]) {
+        error = model.saveSplits(inputs, for: booking, basedOn: splitState)
+        guard error != nil else { return dismiss() }
+        // refused because of another edit: only loading again helps
+        Task {
+            guard let now = await model.splitEditorState(for: booking) else { return }
+            outdated = now.splitState != splitState
         }
     }
 
