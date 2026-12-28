@@ -87,6 +87,22 @@ fn sends_order(reply: &BankReply) -> bool {
     reply.sent.values().any(|id| !rest.contains(&id.as_str()))
 }
 
+/// A code about the whole message speaks for the order: not when a name check went along (it does
+/// not say which part it means) or the message only asked for the result of one (no HKTAN).
+fn message_is_the_order(reply: &BankReply) -> bool {
+    let sent = |id: &str| reply.sent.values().any(|s| s == id);
+    sent("HKTAN") && !sent("HKVPP")
+}
+
+/// "Executed", said of the whole message.
+fn message_executed(reply: &BankReply) -> bool {
+    message_is_the_order(reply)
+        && reply
+            .codes
+            .iter()
+            .any(|c| c.1.is_none() && is_executed(&c.0))
+}
+
 /// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, 0020
 /// executed, 0021 changed and approved. Other 0xxx codes do not speak of the order (0025 name check,
 /// 0100 dialog, 0900 TAN) or not of its acceptance (0030 approval wanted, 0031 withdrawn). 3045: the
@@ -94,7 +110,6 @@ fn sends_order(reply: &BankReply) -> bool {
 /// A warning that the order is still open or came to nothing outweighs the confirmation: 3042
 /// recipient's bank silent, money back; 3918 further TAN; 3945 approval void; 3955-3957 approval open.
 fn confirms_order(reply: &BankReply, instant: bool) -> bool {
-    let sent = |id: &str| reply.sent.values().any(|s| s == id);
     let confirmed = reply.codes.iter().any(|c| {
         let confirms =
             matches!(c.0.as_str(), "0010" | "0020" | "0021") || (instant && c.0 == "3045");
@@ -103,8 +118,7 @@ fn confirms_order(reply: &BankReply, instant: bool) -> bool {
                 Some("HKVPP") => false,
                 // HKVPA has the order executed, but next to the order only the order counts
                 Some("HKVPA") => is_executed(&c.0) && !sends_order(reply),
-                // about the message: next to a name check it does not say which part it means
-                _ if c.1.is_none() => sent("HKTAN") && !sent("HKVPP"),
+                _ if c.1.is_none() => message_is_the_order(reply),
                 _ => true,
             }
     });
@@ -186,7 +200,7 @@ pub(super) fn classify_submit_reply_for(
         .codes
         .iter()
         .any(|c| c.0.starts_with('0') && c.1 == Some(order_seg));
-    if order_confirmed || reply.has(STATUS_INDIFFERENT) {
+    if order_confirmed || message_executed(reply) || reply.has(STATUS_INDIFFERENT) {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
@@ -230,7 +244,7 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
         let about = c.1.map(|n| reply.sent.get(&n).map(String::as_str));
         is_executed(&c.0) && about.is_some_and(|id| id != Some("HKVPA"))
     });
-    if executed || reply.has(STATUS_INDIFFERENT) {
+    if executed || message_executed(reply) || reply.has(STATUS_INDIFFERENT) {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
@@ -815,6 +829,15 @@ impl FinTsConnector {
             })
     }
 
+    /// The bank executed the order it got with the name check.
+    fn order_executed(&self, reply: &BankReply) -> bool {
+        let order = Some(self.order_seg_no);
+        reply
+            .codes
+            .iter()
+            .any(|c| is_executed(&c.0) && c.1 == order)
+    }
+
     /// HKVPP + order, then the user's confirmation or the approval.
     async fn submit_with_name_check(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         let (reply, polled) = self.check_payee(ctx).await?;
@@ -825,13 +848,7 @@ impl FinTsConnector {
             return Ok(early);
         }
         // executed already: confirming the name would send the order a second time
-        let order_seg = Some(self.order_seg_no);
-        if !polled
-            && reply
-                .codes
-                .iter()
-                .any(|c| is_executed(&c.0) && c.1 == order_seg)
-        {
+        if !polled && self.order_executed(&reply) {
             return self.finish_submit(&reply);
         }
         let Some(check) = self.evaluate_payee(&reply) else {
@@ -1034,6 +1051,8 @@ impl FinTsConnector {
             let code = vop_result_code(h);
             let polling = h.binary(3).map(|b| b.to_vec());
             if !reply.errors().is_empty()
+                // nothing left to check, and the next reply would hide it
+                || (!polled && self.order_executed(&reply))
                 || !(code.is_empty() || code == "PDNG" || vop_pending(h))
                 || polling.is_none()
             {

@@ -55,6 +55,9 @@ const INDIFFERENT: &str =
 /// Confirmed and refused at once.
 const CONTRADICTORY: &str =
     "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.+9210::Auftrag abgelehnt.'";
+/// The same, with "executed" said of the whole message.
+const CONTRADICTORY_MESSAGE: &str =
+    "HIRMG:2:2+0020::Auftrag ausgefuehrt.+9050::Fehler.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
 
 fn message(segments: &str) -> &'static str {
     format!("HNHBK:1:3+000000000000+300+DIALOG1+1'{segments}").leak()
@@ -290,6 +293,7 @@ async fn an_order_counts_as_accepted_only_if_the_bank_says_so() {
                 Unclear,
             ),
             (CONTRADICTORY, Unclear),
+            (CONTRADICTORY_MESSAGE, Unclear),
         ],
     )
     .await;
@@ -321,6 +325,7 @@ async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
                 Unclear,
             ),
             (CONTRADICTORY, Unclear),
+            (CONTRADICTORY_MESSAGE, Unclear),
         ],
     )
     .await;
@@ -344,6 +349,7 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
             (NO_CODES, Waiting),
             (INDIFFERENT, Unclear),
             (CONTRADICTORY, Unclear),
+            (CONTRADICTORY_MESSAGE, Unclear),
             // no HITAN
             (
                 "HIRMG:2:2+0010::ok'HIRMS:3:2:3+3955::Sicherheitsfreigabe erfolgt ueber anderen Kanal.'",
@@ -425,17 +431,24 @@ async fn an_order_the_bank_may_have_taken_is_not_sent_again_for_the_name_check()
     }
 }
 
-/// Executed although the name could not be checked: asking the user to confirm the name would send
-/// the order a second time.
+/// Executed although the name could not be checked, or while the check still runs: asking the user to
+/// confirm the name would send the order a second time.
 #[tokio::test]
 async fn an_order_executed_with_the_name_check_needs_no_confirmation() {
-    let answer = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3091::VOP-Ausfuehrungsauftrag nicht benoetigt.'HIRMS:4:2:4+0020::Auftrag ausgefuehrt.'HIVPP:5:1:3+@4@ABCD+++++DE89370400440532013000::::RVNA'";
-    let (url, seen) = mock_bank(vec![message(answer)]);
-    let mut c = name_checking(url, true);
-    let phase = c.submit_order(&test_ctx(), "HKCCS").await;
-    assert!(matches!(phase, Ok(Phase::Ready)), "{phase:?}");
-    assert!(!is_unclear(&c));
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    let failed = "HIVPP:5:1:3+@4@ABCD+++++DE89370400440532013000::::RVNA'";
+    let running = "HIVPP:5:1:3+@4@ABCD++@4@POLL+++DE89370400440532013000::::PDNG++1'";
+    for check in [failed, running] {
+        let answer = format!(
+            "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3091::VOP-Ausfuehrungsauftrag nicht benoetigt.'HIRMS:4:2:4+0020::Auftrag ausgefuehrt.'{check}"
+        );
+        let polled = format!("HIRMG:2:2+3060::Hinweise.'{failed}");
+        let (url, seen) = mock_bank(vec![message(&answer), message(&polled)]);
+        let mut c = name_checking(url, true);
+        let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+        assert!(matches!(phase, Ok(Phase::Ready)), "{check}: {phase:?}");
+        assert!(!is_unclear(&c), "{check}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "{check}");
+    }
 }
 
 /// What the bank says about the name check, or about a message with one, does not confirm the order.
