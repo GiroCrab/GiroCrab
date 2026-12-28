@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -134,16 +133,14 @@ class UpdateNoticeVersions(unittest.TestCase):
                          (["3.0.0", "2.0.0"], ["syn 2.0.0 (Cargo.lock: 3.0.0)"]))
 
     def test_license_lookup(self):
-        def look_up(version, **answer):
-            with mock.patch.object(unv.urllib.request, "urlopen", **answer) as urlopen:
-                return unv.crates_io_license("openssl-src", version), urlopen
-        reply = mock.MagicMock()
-        reply.__enter__.return_value.read.return_value = b'{"version": {"license": "MIT/Apache-2.0"}}'
-        found, urlopen = look_up("400.1.0+4.1.0", return_value=reply)
-        self.assertEqual(found, "MIT/Apache-2.0")
-        self.assertTrue(urlopen.call_args[0][0].full_url.endswith("/openssl-src/400.1.0%2B4.1.0"))
-        with mock.patch("sys.stderr"):
-            self.assertIsNone(look_up("1.0.0", side_effect=urllib.error.URLError("offline"))[0])
+        with mock.patch.object(unv.subprocess, "run") as run, mock.patch("sys.stderr"):
+            run.return_value.stdout = b'{"version": {"license": "MIT/Apache-2.0"}}'
+            self.assertEqual(unv.crates_io_license("openssl-src", "400.1.0+4.1.0"), "MIT/Apache-2.0")
+            self.assertTrue(run.call_args[0][0][-1].endswith("/openssl-src/400.1.0%2B4.1.0"))
+            run.return_value.stdout = b'{"errors": [{"detail": "not found"}]}'
+            self.assertIsNone(unv.crates_io_license("openssl-src", "0.0.1"))
+            run.side_effect = subprocess.CalledProcessError(22, "curl")
+            self.assertIsNone(unv.crates_io_license("openssl-src", "0.0.2"))
 
     def test_sections_without_a_lock_file_stay_untouched(self):
         text, _, _ = self.run_update()

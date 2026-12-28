@@ -36,8 +36,7 @@ jobs:
       changed: ${{ steps.derive.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.ref }}
+        with: # no `ref`: the default for pull_request_target is main
           persist-credentials: false
           sparse-checkout: |
             scripts/update-notice-versions.py

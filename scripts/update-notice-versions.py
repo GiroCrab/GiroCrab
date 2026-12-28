@@ -12,12 +12,11 @@ Usage: scripts/update-notice-versions.py [--check] [ROOT]   (default: the reposi
 """
 
 import functools
-import http.client
 import json
 import re
+import subprocess
 import sys
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
@@ -90,11 +89,11 @@ def successor(old: str, available: set[str]) -> str | None:
 @functools.cache
 def crates_io_license(name: str, version: str) -> str | None:
     url = f"https://crates.io/api/v1/crates/{name}/{urllib.parse.quote(version, safe='')}"
-    request = urllib.request.Request(url, headers={"User-Agent": "update-notice-versions"})
+    curl = ["curl", "-sSf", "--proto", "=https", "--max-time", "20", "-A", "update-notice-versions", url]
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return json.load(response)["version"]["license"]
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as e:
+        reply = subprocess.run(curl, stdout=subprocess.PIPE, check=True).stdout
+        return json.loads(reply)["version"]["license"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
         print(f"license of {name} {version} unknown: {e}", file=sys.stderr)
         return None
 
