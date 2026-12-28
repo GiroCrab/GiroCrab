@@ -25,8 +25,8 @@ def job(job_id, name, conclusion="failure"):
 class Api:
     """Answers the GitHub calls of one command and records what it changes."""
 
-    def __init__(self, runs, jobs=None, refuse=False):
-        self.runs, self.jobs, self.refuse = runs, jobs or {}, refuse
+    def __init__(self, runs, jobs=None, refuse=None):
+        self.runs, self.jobs, self.refuse = runs, jobs or {}, refuse or {}
         self.reruns, self.comments, self.reactions = [], [], []
 
     def __call__(self, method, path, payload=None):
@@ -36,11 +36,12 @@ class Api:
                 return PR
             if path.startswith("actions/runs?"):
                 assert "head_sha=abc" in path and "event=pull_request&" in path
-                return {"workflow_runs": self.runs}
+                page = int(path.rsplit("&page=", 1)[1])
+                return {"workflow_runs": self.runs[(page - 1) * pr_rerun.PAGE_SIZE:page * pr_rerun.PAGE_SIZE]}
             return {"jobs": self.jobs[int(path.split("/")[2])]}
         if path.startswith("actions/"):
-            if self.refuse:
-                raise urllib.error.HTTPError(path, 403, "refused", {}, io.BytesIO())
+            if error := self.refuse.get(path.split("/")[2]):
+                raise error
             self.reruns.append(path.removeprefix("actions/"))
         elif path.endswith("/reactions"):
             self.reactions.append(payload["content"])
@@ -115,10 +116,23 @@ class RerunTests(unittest.TestCase):
         self.assertEqual(api.reruns, [])
         self.assertIn("kein weiterer Neustart", api.comments[0])
 
-    def test_a_refusal_by_github_is_reported(self):
-        api = self.command("/rerun swift", self.ci(refuse=True))
-        self.assertEqual(api.reactions, [])
-        self.assertIn("abgelehnt", api.comments[0])
+    def test_a_refusal_is_reported_in_githubs_words(self):
+        for body, shown in ((b'{"message": "This workflow is already running"}', "`This workflow is already running`"),
+                            (b"", "`HTTP 403`")):
+            error = urllib.error.HTTPError("", 403, "refused", {}, io.BytesIO(body))
+            api = self.command("/rerun swift", self.ci(refuse={"11": error}))
+            self.assertEqual(api.reactions, [])
+            self.assertIn(shown, api.comments[0])
+
+    def test_a_lost_connection_does_not_stop_the_other_reruns(self):
+        api = self.command("/rerun", self.ci(refuse={"1": urllib.error.URLError("timed out")}))
+        self.assertEqual((api.reruns, api.reactions), (["runs/2/rerun-failed-jobs"], ["rocket"]))
+        self.assertIn("Neu gestartet: `Fix-Proof`", api.comments[0])
+        self.assertIn("timed out", api.comments[0])
+
+    def test_a_failed_run_behind_many_newer_ones_is_found(self):
+        edits = [run(1000 - i, "Fix-Proof", "success") for i in range(pr_rerun.PAGE_SIZE)]
+        self.assertEqual(self.command("/rerun", Api([*edits, run(1, "CI")])).reruns, ["runs/1/rerun-failed-jobs"])
 
     def test_job_names_of_the_pr_cannot_mention_anyone(self):
         api = self.command("/rerun x", Api([run(1, "CI")], {1: [job(11, "a` @someone\n# b")]}))

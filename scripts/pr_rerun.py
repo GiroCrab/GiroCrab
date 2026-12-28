@@ -4,12 +4,14 @@
 /rerun           all failed or cancelled jobs of the PR's current commit
 /rerun <name>    only the failed job (or workflow) with this name; a unique part of it is enough
 
-Who may do this is decided by the workflow. Only `pull_request` runs of the current commit count:
-never runs with secrets (`pull_request_target`) and never runs that wait for a maintainer's approval.
+Who may do this is decided by the workflow. Only `pull_request` runs of the current commit count, never
+`pull_request_target` and never runs that wait for a maintainer's approval. A re-run has the rights of the
+original run: none to secrets for a fork's PR; a branch in this repository (author with write access) keeps its own.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -21,6 +23,7 @@ from coderabbit_flow import gh_api  # noqa: E402
 FAILED = {"failure", "cancelled", "timed_out"}
 # GitHub allows 50; the automatic retries of ci-rerun.yml count too.
 MAX_ATTEMPTS = 10
+PAGE_SIZE = 100
 
 
 def parse_command(body: str) -> str | None:
@@ -38,9 +41,15 @@ def code(name: str) -> str:
 def latest_runs(repo: str, pr: dict) -> list[dict]:
     """The newest `pull_request` run of each workflow for the PR's current commit."""
     head = pr["head"]
-    found = gh_api("GET", f"/repos/{repo}/actions/runs?head_sha={head['sha']}&event=pull_request&per_page=100")
+    runs: list[dict] = []
+    for page in range(1, 11):  # GitHub lists at most 1000 runs; each edit of the PR text adds some
+        found = gh_api("GET", f"/repos/{repo}/actions/runs?head_sha={head['sha']}&event=pull_request"
+                              f"&per_page={PAGE_SIZE}&page={page}")["workflow_runs"]
+        runs += found
+        if len(found) < PAGE_SIZE:
+            break
     newest: dict[int, dict] = {}
-    for run in found["workflow_runs"]:
+    for run in runs:
         same_pr = run["head_branch"] == head["ref"] and (run["head_repository"] or {}).get("id") == (head["repo"] or {}).get("id")
         if same_pr and run["id"] > newest.get(run["workflow_id"], {"id": 0})["id"]:
             newest[run["workflow_id"]] = run
@@ -62,6 +71,17 @@ def select(name: str, runs: list[dict], jobs: dict[int, list[dict]]) -> list[tup
             if found := [target for target in targets if matches(target[0].casefold(), wanted)]:
                 return found
     return []
+
+
+def refusal(error: OSError) -> str:
+    """GitHub's own words, e.g. that the workflow is already running or the run is too old."""
+    if isinstance(error, urllib.error.HTTPError):
+        try:
+            with error:
+                return str(json.loads(error.read())["message"])
+        except (ValueError, KeyError, TypeError, OSError):
+            return f"HTTP {error.code}"
+    return str(error) or type(error).__name__
 
 
 def handle(repo: str, pr: dict, name: str) -> tuple[list[str], list[str]]:
@@ -93,9 +113,11 @@ def handle(repo: str, pr: dict, name: str) -> tuple[list[str], list[str]]:
         try:
             gh_api("POST", f"/repos/{repo}/actions/{path}")
             started.append(label)
-        except urllib.error.HTTPError as error:
-            print(f"::warning::Re-run of {path} refused: HTTP {error.code}")
-            notes.append(f"GitHub hat den Neustart von {code(label)} abgelehnt (möglich nur bis 30 Tage nach dem ersten Lauf).")
+        except OSError as error:  # HTTPError, no connection, timeout: report it and go on with the rest
+            reason = code(refusal(error))
+            print(f"::warning::Re-run of {path} failed: {reason}")
+            notes.append(f"Der Neustart von {code(label)} hat nicht geklappt: {reason}. Läuft der Workflow schon wieder, "
+                         "warte, bis er fertig ist. Neu starten geht nur bis 30 Tage nach dem ersten Lauf.")
     if running and not (name and started):
         notes.append(f"Läuft noch: {', '.join(map(code, running))}. GitHub kann Jobs erst neu starten, wenn ihr "
                      "Workflow ganz fertig ist; kommentiere dann noch einmal.")
@@ -113,12 +135,12 @@ def main() -> int:
         return 0
     started, notes = handle(repo, gh_api("GET", f"/repos/{repo}/pulls/{number}"), name)
     print(f"Re-run: {started or 'nothing'}")
-    if started:
-        gh_api("POST", f"/repos/{repo}/issues/comments/{int(os.environ['COMMENT_ID'])}/reactions", {"content": "rocket"})
     if notes:
         if started:
             notes.insert(0, f"Neu gestartet: {', '.join(map(code, started))}.")
         gh_api("POST", f"/repos/{repo}/issues/{number}/comments", {"body": "\n".join(f"- {note}" for note in notes)})
+    if started:  # last: if this fails, the answer is already there
+        gh_api("POST", f"/repos/{repo}/issues/comments/{int(os.environ['COMMENT_ID'])}/reactions", {"content": "rocket"})
     return 0
 
 
