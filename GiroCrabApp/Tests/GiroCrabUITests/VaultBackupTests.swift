@@ -33,10 +33,68 @@ final class VaultBackupTests: XCTestCase {
         return (url, try other.accountCount())
     }
 
+    /// Restores what the dialog would show right now.
+    private func restore(_ url: URL, _ password: String) async -> Bool {
+        guard let preview = await model.restorePreview() else { return false }
+        return await model.restoreBackup(from: url, password: password, confirmed: preview) == .restored
+    }
+
+    func testAnEmptyVaultIsRestoredWithoutAQuestion() async throws {
+        let preview = await model.restorePreview()
+        XCTAssertEqual(preview?.needsConfirmation, false)
+        XCTAssertEqual(preview?.lines, [])
+    }
+
+    /// #4049: only accounts used to be asked about.
+    func testAVaultWithoutAccountsAsksToo() async throws {
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        let result = await model.restorePreview()
+        let preview = try XCTUnwrap(result)
+        XCTAssertTrue(preview.needsConfirmation)
+        XCTAssertEqual(preview.accounts, 0)
+        XCTAssertEqual(preview.lines, ["Tags: 1"])
+    }
+
+    /// #4049: the demo hides the own vault, which the backup replaces all the same.
+    func testTheOwnVaultIsAskedAboutWhileTheDemoIsShown() async throws {
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        model.showDemo()
+        XCTAssertTrue(model.demoActive)
+        let preview = await model.restorePreview()
+        XCTAssertEqual(preview?.lines, ["Tags: 1"])
+    }
+
+    func testDataAddedAfterTheQuestionIsNotReplaced() async throws {
+        let (url, accounts) = try demoBackup()
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        let shown = await model.restorePreview()
+        XCTAssertNotNil(model.createTag(named: "Urlaub"))
+        let outcome = await model.restoreBackup(from: url, password: password, confirmed: try XCTUnwrap(shown))
+        guard case .changed(let now) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(now.lines, ["Tags: 2"])
+        XCTAssertEqual(model.tags.count, 2)
+        XCTAssertTrue(model.allAccounts.isEmpty)
+        // confirmed again, it goes through
+        let again = await model.restoreBackup(from: url, password: password, confirmed: now)
+        XCTAssertEqual(again, .restored)
+        XCTAssertEqual(model.allAccounts.count, Int(accounts))
+    }
+
+    /// A wrong password is no change: the reason shows, the question does not come again.
+    func testAWrongPasswordForAVaultWithDataFails() async throws {
+        let (url, _) = try demoBackup()
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        let shown = await model.restorePreview()
+        let outcome = await model.restoreBackup(from: url, password: "falsch", confirmed: try XCTUnwrap(shown))
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertNotNil(model.toast)
+        XCTAssertEqual(model.tags.count, 1)
+    }
+
     func testRestoreShowsTheBackedUpAccounts() async throws {
         let (url, accounts) = try demoBackup()
         XCTAssertGreaterThan(accounts, 0)
-        let ok = await model.restoreBackup(from: url, password: password)
+        let ok = await restore(url, password)
         XCTAssertTrue(ok, model.toast ?? "")
         XCTAssertEqual(model.allAccounts.count, Int(accounts))
         XCTAssertFalse(model.bookings.isEmpty)
@@ -46,7 +104,7 @@ final class VaultBackupTests: XCTestCase {
     func testWrongPasswordChangesNothing() async throws {
         let (url, _) = try demoBackup()
         let before = model.allAccounts.count
-        let ok = await model.restoreBackup(from: url, password: "falsch")
+        let ok = await restore(url, "falsch")
         XCTAssertFalse(ok)
         XCTAssertNotNil(model.toast)
         XCTAssertEqual(model.allAccounts.count, before)
@@ -54,7 +112,7 @@ final class VaultBackupTests: XCTestCase {
 
     func testOwnBackupOpensOnAnotherDevice() async throws {
         let (url, _) = try demoBackup()
-        _ = await model.restoreBackup(from: url, password: password)
+        _ = await restore(url, password)
         let data = await model.makeBackup(password: password)
         let file = temp("own")
         try XCTUnwrap(data).write(to: file)
