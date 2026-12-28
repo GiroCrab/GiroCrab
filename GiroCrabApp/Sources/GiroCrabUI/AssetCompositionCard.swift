@@ -80,6 +80,8 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
     @AppStorage private var displayRaw: String
     /// "Alle anzeigen": the "Weitere (n)" slice is unfolded into its positions.
     @State private var showAll = false
+    /// Sharing the picture is an export: not in privacy mode or with a locked vault.
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
@@ -180,8 +182,11 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
             let drawing = CompositionDrawing(display: display.wrappedValue, all: all, total: total, currency: currency,
                                              foldsRing: foldsRing, showAll: showAll)
             let (scheme, scale, redaction) = (colorScheme, textScale, redaction)
+            let model = model
             ShareLink(item: CompositionSnapshot(render: {
-                CompositionSnapshot.png(of: drawing, scheme: scheme, textScale: scale, redaction: redaction)
+                // checked again here: privacy mode may have started while the share sheet was open
+                guard model?.exportAllowed == true else { return nil }
+                return CompositionSnapshot.png(of: drawing, scheme: scheme, textScale: scale, redaction: redaction)
             }), preview: SharePreview("Zusammensetzung")) {
                 Image(systemName: "square.and.arrow.up")
                     #if os(iOS)
@@ -189,6 +194,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                     #endif
             }
             .buttonStyle(.borderless)
+            .disabled(model?.exportAllowed != true)
             .help("Grafik als Bild teilen")
             .accessibilityLabel("Grafik als Bild teilen")
         }

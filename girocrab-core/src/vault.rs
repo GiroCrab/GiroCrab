@@ -199,10 +199,12 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
+    /// Serialize incoming DAB snapshots and the replay of approved snapshots.
+    pub(crate) dab_capture_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
         std::collections::HashMap<
             i64,
-            (crate::models::ConnectorKind, crate::connectors::FetchResult),
+            Vec<crate::connectors::account_selection::DeferredAccountFetch>,
         >,
     >,
     /// EquatePlus PDF import: the stored slots a download of the current run has already matched
@@ -557,6 +559,8 @@ impl Vault {
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
         // depot activity in bookings an older version stored
         let _ = crate::connectors::derive_stored_activities(conn);
+        // direct debits the app was handing to the bank when it ended (#4044)
+        let _ = crate::mandates::recover_sending(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
@@ -897,8 +901,10 @@ impl Vault {
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
+        crate::dates::register_next_version_stamp(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
+            dab_capture_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
             path,

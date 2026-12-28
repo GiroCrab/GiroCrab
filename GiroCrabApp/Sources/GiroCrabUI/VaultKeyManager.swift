@@ -117,6 +117,12 @@ public final class VaultKeyManager: @unchecked Sendable {
         !envFlag("GIROCRAB_DEMO_SEED") && shared.requireBiometrics
     }
 
+    /// Whether `unlock()` asks for Touch ID / Face ID: always, except in some bypass runs.
+    /// `requireBiometrics` does not matter here, `unlock()` authenticates before it is read.
+    static var unlockAsksForBiometry: Bool {
+        !keychainBypassed || biometricsPromptInBypass
+    }
+
     private static let devKey = Data(repeating: 0x42, count: 32)
 
     /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;

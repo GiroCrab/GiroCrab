@@ -12,10 +12,28 @@ use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ZonedDateTime};
 use regex::Regex;
+use rusqlite::{Connection, functions::FunctionFlags};
 
 /// The current time as a change stamp: Unix milliseconds, UTC.
 pub(crate) fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
+}
+
+/// The stamp of an edit that replaces a value stamped `replaced`: now, but always after it.
+///
+/// A merge keeps the value with the later stamp, so these stamps say which edit came last. They
+/// are not a reliable time of day: after an edit from a device whose clock is ahead, the next one
+/// is only a millisecond later than that. With the plain time it would count as the older one,
+/// and the next merge would bring back the value it replaced.
+pub(crate) fn next_version_stamp(replaced: i64) -> i64 {
+    now_ms().max(replaced.saturating_add(1))
+}
+
+/// [`next_version_stamp`] for SQL: `SET note = ?1, note_ms = next_version_stamp(note_ms)`.
+pub(crate) fn register_next_version_stamp(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function("next_version_stamp", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
+        Ok(next_version_stamp(ctx.get(0)?))
+    })
 }
 
 /// Today's date in the system time zone.
