@@ -198,7 +198,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
     }
 
     /// While a slow load runs and after a failed one, the slices of the view before must not stand under the new title.
-    /// Neither when a search then loads the list alone.
+    /// Neither after a search, which loads the list alone.
     func testCategoryPieShowsNoOldSlicesWhileItsFiguresAreMissing() async throws {
         let pinKeys = [AppModel.pinnedCategoryKeysKey, AppModel.categorySetsKey]
         defer { pinKeys.forEach(AppDefaults.store.removeObject) }
@@ -226,8 +226,9 @@ final class AccountCurrencyInChartsTests: XCTestCase {
             guard failing else { continue }
             model.searchText = "Reise"
             try await waitUntil { !self.model.selectionFiguresMissing }
+            model.searchText = "" // no diagram while searching
+            try await waitUntil { self.model.hasDiagram && !self.model.selectionFiguresMissing }
             try assertEmptyPie("search after a failed load")
-            model.searchText = ""
         }
     }
 
