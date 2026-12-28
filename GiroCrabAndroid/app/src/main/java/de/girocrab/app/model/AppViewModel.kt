@@ -5284,6 +5284,7 @@ class AppViewModel(
         val batchBooking: Boolean,
         val b2bConfirmed: Boolean,
         val pin: String,
+        var saveFailed: Boolean = false,
     )
 
     private var debitRun: PendingDebitRun? = null
@@ -6559,6 +6560,7 @@ class AppViewModel(
         val remaining = run.remaining.drop(1)
         val done = run.total - remaining.size
         if (outcome.recordError != null) {
+            run.saveFailed = true
             _state.update {
                 it.copy(transferSentNotBooked = "Ausgeführt, aber nicht gespeichert: ${outcome.recordError}")
             }
@@ -6573,7 +6575,7 @@ class AppViewModel(
                     debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
                     collectionDue = null, collectionError = null,
                     collectionLines = null, collectionDraftDue = null,
-                    transferDone = if (outcome.recordError == null && it.transferSentNotBooked == null) {
+                    transferDone = if (!run.saveFailed && it.transferSentNotBooked == null) {
                         "Lastschriften eingereicht und unter „Geplant“ vorgemerkt"
                     } else null,
                     transferDoneKind = null,
@@ -6583,7 +6585,7 @@ class AppViewModel(
                 reloadDebitMandates(
                     vault,
                     run.accountId.toString(),
-                    saveWarning = outcome.recordError != null,
+                    saveWarning = run.saveFailed,
                 )
             }
             return null
