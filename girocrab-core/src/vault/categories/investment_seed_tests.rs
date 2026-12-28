@@ -240,6 +240,25 @@ fn deep_sub_category_keeps_its_role() {
     assert_eq!(flows(&v)[&fee], FlowKind::Consumption);
 }
 
+/// A role further up than the lookup reaches (33 levels) is not inherited.
+#[test]
+fn sub_category_out_of_reach_of_a_role_gets_its_own() {
+    let dir = TempDir::new("invest-reach");
+    let v = vault(&dir);
+    let root = cat(&v, "Ebene 0", None);
+    automatic(&v, root, "investment");
+    let mut path = vec![root];
+    for level in 1..34 {
+        path.push(cat(&v, &format!("Ebene {level}"), path.last().copied()));
+    }
+    let near = tx(&v, -100_00, "Sparplan", Some(path[32]));
+    let far = tx(&v, -100_00, "Sparplan", Some(path[33]));
+
+    let v = upgrade(v, &dir);
+    assert_eq!(flows(&v)[&near], FlowKind::Investment);
+    assert_eq!(flows(&v)[&far], FlowKind::Investment);
+}
+
 /// An upgraded vault with the default categories, a linked refund and savings plans: the
 /// default roles, the link and every figure stay, also when the step runs again.
 #[test]

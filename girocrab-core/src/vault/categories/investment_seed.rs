@@ -63,10 +63,16 @@ impl Vault {
             children.entry(parent).or_default().push(id);
         }
 
-        // From the roots down, each with the role it inherits by now. Every category has one
+        // From the roots down, each with the role it inherits by now and how many levels up
+        // that role is set: `category_roles` looks no further than 32. Every category has one
         // parent, so each is seen once at most and a malformed cycle is never reached.
-        let mut open = vec![(None, CategoryRole::Consumption)];
-        while let Some((parent, inherited)) = open.pop() {
+        let mut open = vec![(None, CategoryRole::Consumption, 0)];
+        while let Some((parent, inherited, up)) = open.pop() {
+            let inherited = if up > 32 {
+                CategoryRole::Consumption
+            } else {
+                inherited
+            };
             for &id in children.get(&parent).into_iter().flatten() {
                 let (own, stamp) = explicit.get(&id).copied().unwrap_or((None, 0));
                 let (before, chosen) = effective[&id];
@@ -85,14 +91,16 @@ impl Vault {
                     None => current,
                 };
                 let mut now = current;
+                let mut set_here = own.is_some();
                 if wanted != current && stamp == 0 && id > after {
                     conn.execute(
                         "UPDATE categories SET role = ?2 WHERE id = ?1 AND role_ms = 0",
                         rusqlite::params![id, wanted.as_str()],
                     )?;
                     now = wanted;
+                    set_here = true;
                 }
-                open.push((Some(id), now));
+                open.push((Some(id), now, if set_here { 1 } else { up + 1 }));
             }
         }
         Ok(())
