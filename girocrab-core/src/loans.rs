@@ -551,20 +551,21 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
 
 /// Links the unlinked candidates (`only`: of these bookings) to the loan whose search expression
 /// matches them (#3376: also bank and offline loans); the loans it linked to. A booking several
-/// manual loans match goes to the first (by id), as before. One that also matches a bank or
-/// offline loan stays open for the user to link by hand.
+/// loans match stays open for the user to link by hand (#4190), also after they unlinked it from
+/// one of them.
 fn link_by_rules(conn: &Connection, only: Option<&HashSet<i64>>) -> CoreResult<Vec<i64>> {
     let loans = rule_loans(conn)?;
     let mut linked = Vec::new();
-    if !loans.is_empty() {
+    // an archived loan takes no payments
+    if loans.iter().any(|(.., archived)| !archived) {
         for (c, excluded_from, currency) in candidates(conn, true, only)? {
             let hits = rule_hits(&loans, &c, &currency, excluded_from);
-            let loan = match hits.as_slice() {
-                [] => continue,
-                [(id, ..)] => id,
-                [(id, ..), ..] if !hits_a_bank_loan(&hits) => id,
-                _ => continue,
+            let [(loan, ..)] = hits.as_slice() else {
+                continue;
             };
+            if Some(*loan) == excluded_from {
+                continue;
+            }
             conn.execute(
                 "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
                 params![c.id, loan],
@@ -575,34 +576,35 @@ fn link_by_rules(conn: &Connection, only: Option<&HashSet<i64>>) -> CoreResult<V
     Ok(linked)
 }
 
-/// A loan with a search expression: id, expression, currency, manual (else bank or offline).
+/// A loan with a search expression: id, expression, currency, archived.
 type RuleLoan = (i64, SearchExpr, String, bool);
 
-/// The active loans with a search expression, by id.
+/// The loans with a search expression, archived ones included (see `rule_hits`).
 fn rule_loans(conn: &Connection) -> CoreResult<Vec<RuleLoan>> {
     Ok({
-        let active = "a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL";
+        let live = "a.kind = 'loan' AND a.deleted_ms IS NULL";
         let mut sql = format!(
-            "SELECT l.account_id, l.match_expr, a.currency, 1 FROM loan_terms l JOIN accounts a ON a.id = l.account_id
-              WHERE l.match_expr != '' AND {active}"
+            "SELECT l.account_id, l.match_expr, a.currency, a.archived_unix IS NOT NULL, 1 FROM loan_terms l JOIN accounts a ON a.id = l.account_id
+              WHERE l.match_expr != '' AND {live}"
         );
         if has_table(conn, "main", "loan_match_rules")? {
             sql += &format!(
                 " UNION ALL
-                 SELECT r.account_id, r.match_expr, a.currency, 0 FROM loan_match_rules r JOIN accounts a ON a.id = r.account_id
-                  WHERE r.match_expr != '' AND {active}
+                 SELECT r.account_id, r.match_expr, a.currency, a.archived_unix IS NOT NULL, 0 FROM loan_match_rules r JOIN accounts a ON a.id = r.account_id
+                  WHERE r.match_expr != '' AND {live}
                     AND r.account_id NOT IN (SELECT account_id FROM loan_terms)"
             );
         }
-        sql += " ORDER BY 1";
         let mut st = conn.prepare(&sql)?;
-        let rows: Vec<(i64, String, String, bool)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        let rows: Vec<(i64, String, String, bool, bool)> = st
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
             .collect::<Result<_, _>>()?;
         // A stored expression that no longer parses links nothing. In a bank or offline loan's, a
         // bare loan number matches as a whole number.
         rows.into_iter()
-            .filter_map(|(id, e, curr, manual)| {
+            .filter_map(|(id, e, curr, archived, manual)| {
                 let e = if manual {
                     e
                 } else {
@@ -611,13 +613,14 @@ fn rule_loans(conn: &Connection) -> CoreResult<Vec<RuleLoan>> {
                 compile_expr(&e)
                     .ok()
                     .flatten()
-                    .map(|x| (id, x, curr, manual))
+                    .map(|x| (id, x, curr, archived))
             })
             .collect()
     })
 }
 
-/// The loans whose expression matches the booking `c` (same currency, not excluded from it).
+/// The loans whose expression matches the booking `c` (same currency). The one the user unlinked
+/// it from (`excluded_from`) counts too, even archived; any other archived loan does not.
 fn rule_hits<'a>(
     loans: &'a [RuleLoan],
     c: &RuleRow,
@@ -626,16 +629,12 @@ fn rule_hits<'a>(
 ) -> Vec<&'a RuleLoan> {
     loans
         .iter()
-        .filter(|(id, e, curr, _)| {
-            Some(*id) != excluded_from && same_currency(currency, curr) && c.matches_expr(e)
+        .filter(|(id, e, curr, archived)| {
+            (!archived || Some(*id) == excluded_from)
+                && same_currency(currency, curr)
+                && c.matches_expr(e)
         })
         .collect()
-}
-
-/// A booking a bank or offline loan's expression matches as well as another loan's stays open
-/// for the user (#3376); the preview of a manual loan skips it too (#3662).
-fn hits_a_bank_loan(hits: &[&RuleLoan]) -> bool {
-    hits.iter().any(|h| !h.3)
 }
 
 /// Takes over loan conditions (`loan_conditions`), search expressions (`loan_match_rules`), manual loans and their hand-made links from an attached vault
@@ -965,7 +964,7 @@ impl Vault {
                 if (excluded_from.is_none() || excluded_from != account_id)
                     && same_currency(&currency, &loan_currency)
                     && c.matches_expr(expr)
-                    && !hits_a_bank_loan(&rule_hits(&others, &c, &currency, excluded_from))
+                    && rule_hits(&others, &c, &currency, excluded_from).is_empty()
                 {
                     ids.insert(c.id);
                 }
@@ -1236,7 +1235,7 @@ impl Vault {
                     )?;
                 }
                 if whole && previous.is_some() {
-                    // another loan's expression may claim it now
+                    // another loan's expression may claim it now, if this loan's does not match
                     apply_loan_rules(&tx)?;
                 }
             }

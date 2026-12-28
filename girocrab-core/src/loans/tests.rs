@@ -1036,6 +1036,24 @@ fn the_preview_skips_a_payment_a_bank_loan_matches_as_well() {
     assert_eq!(preview.status.remaining_cents, 8_400_00);
 }
 
+#[test]
+fn the_preview_skips_a_payment_another_manual_loan_matches_as_well() {
+    let (v, _d) = temp_vault();
+    seed(&v);
+    let s = setup("2026-07-01", 8_400_00, None, "Kreditvertrag");
+    let first = v.create_manual_loan(s.clone()).unwrap();
+    let other = setup("2026-07-01", 8_400_00, None, "Autobank");
+    v.create_manual_loan(other).unwrap();
+    let preview = v.preview_manual_loan(Some(first), s.clone(), 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+    assert_eq!(preview.status.remaining_cents, 8_400_00);
+    v.update_manual_loan(first, s.clone()).unwrap();
+    assert_eq!(balance(&v, first).0, -8_400_00);
+    // the payments are open now: a third loan would not get them either
+    let preview = v.preview_manual_loan(None, s, 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+}
+
 /// #4049: a loan or refund link added to a part changes the state an open edit is based on.
 #[test]
 fn links_of_a_part_belong_to_the_state_of_its_split() {
