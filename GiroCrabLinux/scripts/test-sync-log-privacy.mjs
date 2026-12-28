@@ -74,3 +74,11 @@ test("privacy mode off: search and copy as before", () => {
     ctx.copySelection();
     assert.deepEqual(copied, ["neue Konten: Tagesgeld Beispiel"]);
 });
+
+test("privacy mode: the log can be cleared while a cleared search reloads", () => {
+    const { ctx } = makeWindow(true, "", "Erika");
+    const enabled = qml.match(/symbol: "trash".*?enabled:\s*(.+)/)?.[1];
+    assert.ok(enabled, "missing clear button");
+    ctx.win = { sorted: ctx.sorted, filtered: false, searchHidden: ctx.searchHidden };
+    assert.equal(vm.runInContext(`(${enabled})`, ctx), true);
+});

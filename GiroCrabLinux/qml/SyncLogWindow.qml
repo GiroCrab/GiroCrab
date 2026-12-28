@@ -61,7 +61,7 @@ ApplicationWindow {
             const s = {}
             for (const e of loaded) if (selection[e.id]) s[e.id] = true
             selection = s
-        }, () => {})
+        })
     }
     function message(e) {
         if (e.message !== "") return e.message
@@ -124,7 +124,7 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
             IconButton { symbol: "square.and.arrow.up"; text: qsTr("Exportieren …"); enabled: AppModel.exportAllowed && win.sorted.length > 0
                          ToolTip.text: qsTr("Angezeigte Einträge als CSV exportieren"); onClicked: exportDialog.open() }
-            IconButton { symbol: "trash"; text: qsTr("Protokoll leeren …"); enabled: win.sorted.length > 0 || win.filtered
+            IconButton { symbol: "trash"; text: qsTr("Protokoll leeren …"); enabled: win.sorted.length > 0 || win.filtered || win.searchHidden
                          ToolTip.text: qsTr("Alle Einträge löschen"); onClicked: confirmClear.open() }
             TextField {
                 Layout.preferredWidth: 220

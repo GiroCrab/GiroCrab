@@ -1375,6 +1375,13 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
     );
 }
 
+/// A clear that ends after a lock must not outrank the load of the reopened vault.
+fn reload_after_clear(win: &MainWindow, cleared: &Arc<Vault>) {
+    if vault_now().is_some_and(|now| Arc::ptr_eq(&now, cleared)) {
+        load_log(win, cleared);
+    }
+}
+
 /// Numbers a new log load. A search hides the masked rows of the load before at once.
 fn begin_log_load(win: &MainWindow, searched: bool) -> u64 {
     if searched {
@@ -1429,7 +1436,7 @@ fn wire_log(win: &MainWindow) {
             &win,
             "Wird geleert …",
             move || v.clear_sync_log().map_err(|e| e.to_string()),
-            move |win, ()| load_log(win, &vault),
+            move |win, ()| reload_after_clear(win, &vault),
         );
     });
 
@@ -1798,6 +1805,20 @@ pub(super) mod tests {
         super::show_log(&win, unfiltered, false, vec![entry.clone(), entry]);
         assert_eq!(gs.get_log_masked().row_count(), 0);
         assert_eq!(gs.get_log().row_count(), 1);
+    }
+
+    #[test]
+    fn a_clear_of_a_locked_vault_does_not_supersede_a_newer_load() {
+        let win = test_window();
+        let path = std::env::temp_dir().join(format!("gc-stale-clear-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let old = std::sync::Arc::new(
+            girocrab_core::Vault::open(path.to_string_lossy().into_owned(), vec![7; 32]).unwrap(),
+        );
+        let newer = super::begin_log_load(&win, false);
+        super::reload_after_clear(&win, &old);
+        assert_eq!(super::with_ui(|u| u.log_load), newer);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
