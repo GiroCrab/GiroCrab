@@ -124,6 +124,10 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_scope_has_archived(false);
     gs.set_any_archived(false);
     gs.set_include_archived(true);
+    gs.set_log(rows(Vec::new()));
+    gs.set_log_summary(SharedString::new());
+    gs.set_log_masked(rows(Vec::new()));
+    gs.set_log_masked_summary(SharedString::new());
     if let Some(c) = with_ui(|u| u.cancel.clone()) {
         c.store(true, Ordering::SeqCst);
     }
@@ -1354,11 +1358,16 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
         limit: 500,
     };
     let v = v.clone();
+    let asked = v.clone();
     spawn(
         win,
         "Wird geladen …",
         move || v.list_sync_log(filter).map_err(|e| e.to_string()),
         move |win, list| {
+            // locked or switched meanwhile: nothing of that vault goes back into the dialog
+            if !vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
+                return;
+            }
             let gs = win.global::<SettingsImportState>();
             gs.set_log(rows(view::log_lines(&list)));
             let masked = view::masked_log_lines(&list, searched);
@@ -1740,6 +1749,26 @@ pub(super) mod tests {
             assert!(!gs.get_busy());
             assert_eq!(gs.get_status(), message);
         }
+    }
+
+    #[test]
+    fn lock_forgets_the_shown_log() {
+        use super::SettingsImportState;
+        use slint::{ComponentHandle, Model};
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let line = || super::Line {
+            title: "Musterbank".into(),
+            detail: "Tagesgeld Beispiel".into(),
+        };
+        gs.set_log(super::rows(vec![line()]));
+        gs.set_log_masked(super::rows(vec![line()]));
+        gs.set_log_masked_summary("1 Einträge".into());
+        super::on_lock(&win);
+        assert_eq!(gs.get_log().row_count(), 0);
+        assert_eq!(gs.get_log_masked().row_count(), 0);
+        assert!(gs.get_log_masked_summary().is_empty());
     }
 
     #[test]
