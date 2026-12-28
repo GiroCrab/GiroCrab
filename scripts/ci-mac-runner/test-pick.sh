@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Checks pick.sh against a fake `gh`. Run: scripts/ci-mac-runner/test-pick.sh
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/gh" <<'GH'
+#!/usr/bin/env bash
+[ "$FAKE" != error ] || exit 1
+case "$2" in
+  */workflows/*status=in_progress*) echo 1 ;;
+  */workflows/*) ;;
+  */runs/1/jobs*) [ "$FAKE" != busy ] || echo 42 ;;
+esac
+GH
+chmod +x "$tmp/gh"
+fail=0
+check() { # expected, fake state, MAC_RUNNER, event, association
+  got=$(PATH="$tmp:$PATH" FAKE=$2 MAC_RUNNER=$3 EVENT=$4 ASSOCIATION=$5 REPO=o/r "$here/pick.sh")
+  [ "$got" = "$1" ] || { echo "FAIL $*: got $got"; fail=1; }
+}
+check macmini-ci   free  on  pull_request COLLABORATOR
+check macmini-ci   free  on  merge_group  ""
+check macos-latest busy  on  pull_request MEMBER
+check macos-latest error on  pull_request MEMBER
+check macos-latest free  off pull_request OWNER
+check macos-latest free  on  pull_request CONTRIBUTOR
+[ $fail = 0 ] && echo "pick.sh: ok"
+exit $fail

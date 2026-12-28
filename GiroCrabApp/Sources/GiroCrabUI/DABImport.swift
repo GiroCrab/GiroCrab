@@ -264,14 +264,14 @@ enum DABTable {
         return "\(kind):\(number)"
     }
 
-    // Only a genuinely new access may bootstrap from a manually confirmed
-    // bank session. Existing but pending/unrecognized choices prove no scope.
-    static func manualKnownProducts(_ choices: [ConnectionAccountChoice]) -> Set<String>? {
+    // Only a genuinely new access may bootstrap from a confirmed bank
+    // session. Existing but pending/unrecognized choices prove no scope.
+    static func knownProducts(_ choices: [ConnectionAccountChoice]) -> Set<String>? {
         guard !choices.isEmpty else { return nil }
         return Set(choices.filter { !$0.pending }.compactMap { productRef($0.accountRef) })
     }
 
-    static func manualScopeAllows(_ known: Set<String>?, _ product: String, _ number: String) -> Bool {
+    static func scopeAllows(_ known: Set<String>?, _ product: String, _ number: String) -> Bool {
         known?.contains("\(product):\(number)") ?? true
     }
 
@@ -1486,18 +1486,17 @@ struct DABImportSheet: View {
                     if inline { details = true }
                     return
                 }
-                let manualKnown: Set<String>?
-                if manualLogin {
-                    let selection = try await pin.run { try $0.connectionAccountSelectionSnapshot(connectionId: id) }
-                    try checkSession(pin)
-                    guard selection.dabIncarnation == incarnation else { return }
-                    manualKnown = DABTable.manualKnownProducts(selection.choices)
-                } else { manualKnown = nil }
+                // Successful bank authentication alone does not identify the selected
+                // GiroCrab login. Both manual and quick sync use its known products.
+                let selection = try await pin.run { try $0.connectionAccountSelectionSnapshot(connectionId: id) }
+                try checkSession(pin)
+                guard selection.dabIncarnation == incarnation else { return }
+                let knownProducts = DABTable.knownProducts(selection.choices)
                 awaitingBank = false
                 phase = .running
                 navigating = true
-                await saveAfterLogin(pin, manualLogin: manualLogin)
-                try checkSession(pin)
+                // Do not confirm newly entered or reserved credentials until
+                // the selected login's products have actually been verified.
                 for product in ["cash","depot"] {
                     let label = product == "cash" ? String(localized: "Konto") : String(localized: "Depot")
                     notice = label + String(localized: " · Auswahlliste wird geladen …")
@@ -1519,7 +1518,7 @@ struct DABImportSheet: View {
                     for (index, number) in order.enumerated() {
                         try checkSession(pin)
                         let item = label + " …" + String(number.suffix(4))
-                        if let manualKnown, !DABTable.manualScopeAllows(manualKnown, product, number) {
+                        if let knownProducts, !DABTable.scopeAllows(knownProducts, product, number) {
                             failures.append(item + " N04")
                             continue
                         }
@@ -1552,7 +1551,7 @@ struct DABImportSheet: View {
                                 }
                             }
                             try checkSession(pin)
-                            let captured = await capture(connection.id, incarnation, pin, product, number, dates, manualKnown: manualKnown)
+                            let captured = await capture(connection.id, incarnation, pin, product, number, dates, knownProducts: knownProducts)
                             // A successful write remains committed even if cancellation arrives
                             // while its checkpoint is running.
                             switch captured {
@@ -1585,6 +1584,8 @@ struct DABImportSheet: View {
                     // Do not publish into a replaced/locked vault, but an ordinary
                     // stop cannot turn a successfully committed batch into a failure.
                     guard model.isCurrent(pin), session.permitted else { return }
+                    if !manualLogin && !Task.isCancelled { await saveAfterLogin(pin, manualLogin: false) }
+                    guard model.isCurrent(pin), session.permitted else { return }
                 }
                 if failures.isEmpty, done == 0, exclusions > 0 {
                     allExcluded = try await pin.run {
@@ -1594,6 +1595,8 @@ struct DABImportSheet: View {
                     if allExcluded {
                         accountProgress.finishBatch(success: true)
                         completed = true
+                        if !manualLogin && !Task.isCancelled { await saveAfterLogin(pin, manualLogin: false) }
+                        guard model.isCurrent(pin), session.permitted else { return }
                         notice = String(localized: "DAB: Alle Produkte bewusst übersprungen.")
                         return
                     }
@@ -1604,6 +1607,8 @@ struct DABImportSheet: View {
                 if emptyPeriods > 0 { notice += " · " + String(emptyPeriods) + String(localized: " ohne Umsätze im Zeitraum") }
                 if !failures.isEmpty { notice += String(localized: " · Bitte prüfen: ") + failures.joined(separator: ", ") }
                 if failures.contains(where: { $0.hasSuffix(" N04") }) {
+                    needsManualConfirmation = true
+                    if inline { details = true }
                     notice += "\n" + String(localized: "N04 · Neues Konto oder Depot bitte einzeln bestätigen.")
                 }
             } catch {
@@ -1685,7 +1690,7 @@ struct DABImportSheet: View {
         case stored(String), excluded, incomplete
     }
 
-    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = [], manualKnown: Set<String>? = nil, manualSelection: String? = nil) async -> DABCaptureOutcome {
+    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = [], knownProducts: Set<String>? = nil, manualSelection: String? = nil) async -> DABCaptureOutcome {
         let web = session.web
         let source = web.url
         do {
@@ -1726,7 +1731,7 @@ struct DABImportSheet: View {
                 notice = String(localized: "A09 · Auswahl geändert.")
                 return .incomplete
             }
-            if let manualKnown, !DABTable.manualScopeAllows(manualKnown, capturedProduct, number) {
+            if let knownProducts, !DABTable.scopeAllows(knownProducts, capturedProduct, number) {
                 notice = String(localized: "N04 · Neues Konto oder Depot bitte einzeln bestätigen.")
                 return .incomplete
             }
@@ -1957,7 +1962,9 @@ struct DABImportSheet: View {
                     }
                     Button("Abruf stoppen") { batch?.cancel() }
                 } else if phase == .result {
-                    Button("DAB-Seite anzeigen") { phase = .browser }
+                    if connection == nil || incarnation != nil {
+                        Button("DAB-Seite anzeigen") { phase = .browser }
+                    }
                 } else if browserVisible {
                 Button("Depotvorschau prüfen") { session.readDepot() }
                     .disabled(session.reading)
@@ -1971,10 +1978,12 @@ struct DABImportSheet: View {
                 Button("Sichtbare Umsätze prüfen") {
                     session.depotHint = nil
                     let web = session.web
-                    guard DABTable.allowed(web.url), !web.isLoading else { session.failed = true; return }
+                    guard session.permitted, DABTable.allowed(web.url), !web.isLoading else { session.failed = true; return }
+                    let source = web.url
                     session.reading = true
                     web.evaluateJavaScript(DABTable.script, in: nil, in: .defaultClient) { result in
                         session.reading = false
+                        guard session.permitted, web.url == source, !web.isLoading else { return }
                         guard case .success(let value) = result, let rows = value as? [[String]],
                               let currency = DABTable.cashCurrency(rows), let booked = DABTable.bookings(rows),
                               let data = DABTable.csv(booked, currency: currency) else { session.failed = true; return }

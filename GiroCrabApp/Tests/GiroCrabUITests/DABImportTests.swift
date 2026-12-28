@@ -8,7 +8,7 @@ import JavaScriptCore
 
 // Synthetic fixtures only. No account, network access or WebKit session required.
 final class DABImportTests: XCTestCase {
-    func testManualBatchRequiresKnownProductButSupportsInitialSetup() {
+    func testBatchRequiresKnownProductButSupportsInitialSetup() {
         let cash = DABTable.productRef("cash:000000001234")
         XCTAssertEqual(cash, DABTable.productRef("cash:USD:000000001234"))
         XCTAssertNil(DABTable.productRef("unrelated:000000001234"))
@@ -18,18 +18,22 @@ final class DABImportTests: XCTestCase {
         }
         let pending = [choice("cash:000000001234", pending: true)]
         let invalid = [choice("unknown", pending: false)]
-        XCTAssertNil(DABTable.manualKnownProducts([]))
-        XCTAssertEqual(DABTable.manualKnownProducts(pending), Set<String>())
-        XCTAssertEqual(DABTable.manualKnownProducts(invalid), Set<String>())
-        XCTAssertTrue(DABTable.manualScopeAllows(DABTable.manualKnownProducts([]), "cash", "000000005678"))
-        XCTAssertFalse(DABTable.manualScopeAllows(DABTable.manualKnownProducts(pending), "cash", "000000005678"))
-        XCTAssertFalse(DABTable.manualScopeAllows(DABTable.manualKnownProducts(pending), "cash", "000000001234"))
-        XCTAssertFalse(DABTable.manualScopeAllows(DABTable.manualKnownProducts(invalid), "cash", "000000005678"))
-        XCTAssertEqual(DABTable.manualKnownProducts(pending + [choice("depot:000000009876", pending: false)]), Set(["depot:000000009876"]))
-        XCTAssertTrue(DABTable.manualScopeAllows(known, "cash", "000000001234"))
-        XCTAssertTrue(DABTable.manualScopeAllows(known, "depot", "000000009876"))
-        XCTAssertFalse(DABTable.manualScopeAllows(known, "depot", "000000001234"))
-        XCTAssertFalse(DABTable.manualScopeAllows(known, "cash", "000000005678"))
+        XCTAssertNil(DABTable.knownProducts([]))
+        XCTAssertEqual(DABTable.knownProducts(pending), Set<String>())
+        XCTAssertEqual(DABTable.knownProducts(invalid), Set<String>())
+        XCTAssertTrue(DABTable.scopeAllows(DABTable.knownProducts([]), "cash", "000000005678"))
+        XCTAssertFalse(DABTable.scopeAllows(DABTable.knownProducts(pending), "cash", "000000005678"))
+        XCTAssertFalse(DABTable.scopeAllows(DABTable.knownProducts(pending), "cash", "000000001234"))
+        XCTAssertFalse(DABTable.scopeAllows(DABTable.knownProducts(invalid), "cash", "000000005678"))
+        XCTAssertEqual(DABTable.knownProducts(pending + [choice("depot:000000009876", pending: false)]), Set(["depot:000000009876"]))
+        XCTAssertTrue(DABTable.scopeAllows(known, "cash", "000000001234"))
+        XCTAssertTrue(DABTable.scopeAllows(known, "depot", "000000009876"))
+        XCTAssertFalse(DABTable.scopeAllows(known, "depot", "000000001234"))
+        XCTAssertFalse(DABTable.scopeAllows(known, "cash", "000000005678"))
+        // A successful quick login for a different bank access would expose
+        // only these unrelated products, neither of which may be captured.
+        XCTAssertFalse(DABTable.scopeAllows(known, "cash", "000000001111"))
+        XCTAssertFalse(DABTable.scopeAllows(known, "depot", "000000002222"))
     }
 
     func testSelectedRetryDoesNotClearBatchFailure() {

@@ -39,7 +39,8 @@ den nächsten Schnellabruf gespeichert. Die TAN wird im Bankformular eingegeben,
   bestätigten automatischen Versuch sind erneute Zugangsdaten oder die manuelle
   Anmeldung erforderlich. Beim manuellen Abruf werden zur Zuordnungsbestätigung
   die letzten vier Stellen einer gespeicherten Zugangsnummer angezeigt, sofern
-  die Nummer länger ist. Sind bereits DAB-Konten bekannt, übernimmt ein manuell
-  bestätigter Sammelabruf nur bekannte Konto- oder Depotnummern. Neue Produkte
+  die Nummer länger ist. Sind bereits DAB-Konten bekannt, übernimmt jeder
+  Sammelabruf nur bekannte Konto- oder Depotnummern. Schnellabruf-Zugangsdaten
+  werden erst nach einem vollständig bestätigten Kontoabruf gespeichert. Neue Produkte
   können einzeln nach Bestätigung ihrer angezeigten Endziffern zugeordnet werden;
   bei der Ersteinrichtung ohne bekannte Konten bleibt der Sammelabruf möglich.

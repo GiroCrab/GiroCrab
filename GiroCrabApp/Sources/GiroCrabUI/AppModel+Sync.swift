@@ -705,10 +705,10 @@ extension AppModel {
             syncRun?.fail(connection.id, message: failure)
         }
         else { syncRun?.skip(connection.id, reason: skipReason) }
-        // This terminalization owns advancement; the didSet must not
-        // schedule a competing resumption for the same closed prompt.
+        // The synchronous advancement below consumes the pause in syncNextInQueue.
+        // If a competing prompt is present, preserve the explicit pause until
+        // that prompt closes or its own continuation advances the queue.
         let pausedThisBrowser = dabConflictPausedByBrowserID == connection.id
-        if pausedThisBrowser { dabConflictPausedByBrowserID = nil }
         webLoginConnection = nil
         // An idle run may be waiting for another policy check. Only resume
         // it if this browser explicitly paused its dequeued entry.
@@ -808,17 +808,17 @@ extension AppModel {
     /// close leaves the login out.
     func webLoginClosedInSyncRun(_ connection: BankConnection) {
         guard syncRunActive else { return }
-        // A conflicting, unrelated browser prompt may have paused the queue
-        // after its dequeued entry was skipped. Resume only if the same next
-        // entry is still waiting when that prompt closes; an explicit DAB
-        // finish or sheet-dismiss continuation may already have advanced it.
-        let resumesPausedQueue = dabConflictPausedByBrowserID == connection.id
-        if resumesPausedQueue { dabConflictPausedByBrowserID = nil }
-        if resumesPausedQueue, syncRun?.running == nil, let next = syncQueue.first?.id, afterWebLoginDismiss == nil {
+        // Only an explicitly paused queue can resume here. A competing browser
+        // may open before the scheduled continuation runs; retain the pause so
+        // its later close can resume the same queue. Actual advancement/reset
+        // consumes the marker, never the mere scheduling of a continuation.
+        if let paused = dabConflictPausedByBrowserID, syncRun?.running == nil,
+           let next = syncQueue.first?.id, afterWebLoginDismiss == nil {
             let generation = syncGeneration
             let batchGeneration = syncBatchGeneration
             Task { @MainActor [weak self] in
                 guard let self, self.syncGeneration == generation, self.syncBatchGeneration == batchGeneration,
+                      self.dabConflictPausedByBrowserID == paused,
                       self.syncRunActive, self.syncRun?.running == nil, self.syncQueue.first?.id == next,
                       self.syncingConnectionID == nil, !self.syncRunPromptShown,
                       self.webLoginConnection == nil, self.afterWebLoginDismiss == nil else { return }
@@ -909,6 +909,7 @@ extension AppModel {
     }
 
     private func syncNextInQueue() {
+        dabConflictPausedByBrowserID = nil
         guard syncQueue.isEmpty else {
             requestSync(syncQueue.removeFirst())
             return
