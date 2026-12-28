@@ -7,7 +7,9 @@ Gilt für `GiroCrabUI/DABImport.swift` und den DAB-Zugang in
 
 Der DAB-Zugang öffnet den eigenen Abrufdialog. Beim ersten Schnellabruf werden
 Zugangsnummer und Identifier abgefragt; das Speichern im lokalen Schlüsselbund
-ist optional. Alternativ kann die Anmeldung direkt auf der Bankseite erfolgen.
+ist optional und erfordert den datenschutzgeschützten macOS-Schlüsselbund.
+Ist dieser nicht verfügbar, bleibt die manuelle Anmeldung ohne Speicherung möglich.
+Alternativ kann die Anmeldung direkt auf der Bankseite erfolgen.
 Der Schnellabruf zeigt den Anmeldefortschritt und die SecurePlus-Freigabe in einer
 kompakten Ansicht der Original-Bankseite. Bei nicht eindeutig erkannten
 Bedienelementen oder nicht eindeutig beschrifteten Anmeldefeldern fällt der

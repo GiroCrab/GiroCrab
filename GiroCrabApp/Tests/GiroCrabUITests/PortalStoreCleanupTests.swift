@@ -83,6 +83,34 @@ final class PortalStoreCleanupTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(left))
     }
 
+    func testRevisionChangeDuringMigrationDoesNotDropRequestedPass() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let legacy = UUID(), portal = AppModel.removedPortalStoresKey
+        try vault.setSetting(key: AppModel.migratedDABCleanupKey, value: "")
+        try vault.setSetting(key: portal, value: legacy.uuidString)
+        let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        var attempts: [UUID] = []
+        let pending = Task { @MainActor in
+            await model.removeDeletedPortalStores(removePortalStore: { id in
+                attempts.append(id); return true
+            }, migrateDABQueue: { v in
+                entered.signal()
+                guard resume.wait(timeout: .now() + 5) == .success else { throw CancellationError() }
+                try v.migrateDabCleanupQueue()
+            }, removeDABKeychain: { _ in true })
+        }
+        let started = await Task.detached { entered.wait(timeout: .now() + 5) == .success }.value
+        XCTAssertTrue(started)
+        model.useVault(vault, demo: true)
+        await model.removeDeletedPortalStores()
+        resume.signal()
+        resume.signal() // also release the queued pass
+        await pending.value
+        XCTAssertEqual(attempts, [legacy])
+        XCTAssertNil(try vault.getSetting(key: portal))
+    }
+
     func testLegacyCleanupPreservesPendingKeychainWork() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let legacy = UUID()

@@ -108,13 +108,21 @@ extension AppModel {
     }
 
     /// Direct browser buttons in settings must respect the same DAB interlock.
-    func requestBrowserLogin(_ connection: BankConnection) {
-        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return }
+    @discardableResult
+    func requestBrowserLogin(_ connection: BankConnection) -> Bool {
+        #if !os(macOS)
+        if connection.connector == .dab {
+            toast = String(localized: "Der DAB-Abruf ist in dieser Version nicht verfügbar.")
+            return false
+        }
+        #endif
+        if webLoginConnection?.connector == .dab, webLoginConnection?.id == connection.id { return true }
         guard !dabConflictsWithActiveSync(connection) else {
             refuseDABConflict(connection)
-            return
+            return false
         }
         webLoginConnection = connection
+        return webLoginConnection?.id == connection.id
     }
 
     private func refuseDABConflict(_ connection: BankConnection) {
@@ -136,6 +144,19 @@ extension AppModel {
             return
         }
         syncRun?.start(connection.id)
+        #if !os(macOS)
+        if connection.connector == .dab, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
+            let message = String(localized: "Der DAB-Abruf ist in dieser Version nicht verfügbar.")
+            if syncRunActive {
+                syncRun?.skip(connection.id, reason: message)
+                syncNextInQueue()
+            } else {
+                resetSyncBatch()
+                toast = message
+            }
+            return
+        }
+        #endif
         // a new attempt: an import an earlier browser window reported does not count for it
         syncRunBrowserImports[connection.id] = nil
         // Bitcoin Core on a Mac without a node (the vault came over iCloud): not fetched here,

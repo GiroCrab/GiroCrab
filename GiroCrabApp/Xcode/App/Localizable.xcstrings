@@ -14602,6 +14602,17 @@
         }
       }
     },
+    "Der DAB-Abruf ist in dieser Version nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB fetching is not available in this version."
+          }
+        }
+      }
+    },
     "Der Dauerauftrag wird bei der Bank gelöscht. Danach werden keine weiteren Zahlungen mehr ausgeführt." : {
       "extractionState" : "manual",
       "localizations" : {

@@ -353,6 +353,16 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncBatchProgress?.current, 2)
     }
 
+    #if os(iOS)
+    func testDABDoesNotOpenUnsupportedIOSBrowser() {
+        let dab = BankConnection(id: 891, connector: .dab, displayName: "DAB", loginName: "Test access",
+                                 bankCode: "70120400", sfSymbol: "banknote", lastSyncUnix: nil, allAccountsArchived: false)
+        XCTAssertFalse(model.usesPortal(dab))
+        XCTAssertFalse(model.requestBrowserLogin(dab))
+        XCTAssertNil(model.webLoginConnection)
+    }
+    #endif
+
     #if os(macOS)
     func testDABLoginRefusesAnotherBrowserOrBatch() throws {
         let other = try XCTUnwrap(batch.first)
@@ -363,11 +373,15 @@ final class SyncBatchTests: XCTestCase {
         model.webLoginConnection = dab
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
         model.toast = nil
-        model.requestBrowserLogin(dab)
+        XCTAssertTrue(model.requestBrowserLogin(dab))
         model.requestSync(dab)
         XCTAssertNil(model.toast, "same access is an idempotent request")
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
-        model.requestBrowserLogin(other)
+        let prompt = PendingLogin(connection: other)
+        model.pendingLogin = prompt
+        XCTAssertFalse(model.requestBrowserLogin(other))
+        XCTAssertEqual(model.pendingLogin?.id, prompt.id)
+        model.pendingLogin = nil
         model.requestSync(other)
         model.requestSyncAll()
         XCTAssertEqual(model.webLoginConnection?.id, dabID)
@@ -408,6 +422,24 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertNil(model.webLoginConnection)
         XCTAssertNil(model.portalBatchConnectionID)
         XCTAssertEqual(model.syncRun?.failedCount, 1)
+    }
+
+    func testDABVaultRevisionChangeClearsOldRun() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB")])
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.portalBatchConnectionID = dabID
+        model.afterWebLoginDismiss = { XCTFail("Old vault callback must not run") }
+        // Even a revision change retaining the same core object invalidates the sheet.
+        model.useVault(vault, demo: true)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.syncRun)
+        XCTAssertNil(model.portalBatchConnectionID)
+        XCTAssertNil(model.afterWebLoginDismiss)
     }
 
     func testDABFailureDoesNotAdvanceAnotherRunningLogin() throws {

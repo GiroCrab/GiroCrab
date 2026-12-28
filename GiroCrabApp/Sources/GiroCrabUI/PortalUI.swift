@@ -43,10 +43,17 @@ extension AppModel {
     /// Nil for cards whose route depends on their Enable Banking application.
     func portalWithoutAppLookup(_ c: BankConnection) -> Bool? {
         if Self.isMagicDemoLogin(c.loginName) { return false }
+        if c.connector == .dab {
+            #if os(macOS)
+            return !isDemo
+            #else
+            return false
+            #endif
+        }
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         return nil
     }
@@ -490,7 +497,7 @@ extension AppModel {
             catch { acknowledgePortal = false }
             // On migration failure still remove WebKit data, but keep the
             // legacy list until any DAB obligations can be classified safely.
-            guard vaultRevision == revision else { return }
+            guard vaultRevision == revision else { continue }
             await removeListedStores(dabKeychain: false, revision: revision, acknowledge: acknowledgePortal, remove: removePortalStore)
             #if os(macOS)
             // A Keychain failure retains only the Keychain obligation, never

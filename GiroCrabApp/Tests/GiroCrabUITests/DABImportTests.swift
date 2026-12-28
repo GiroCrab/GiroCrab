@@ -124,6 +124,18 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(model.syncRun?.doneCount, 0)
     }
 
+    func testSelectedProductRequiresRealPayload() {
+        let number = "000000001234"
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"cash":NSNull()]))
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"depot":NSNull()]))
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"depot":["error":"D01"]]))
+        let depot: [String:Any] = ["positions":[[String]](),"total":"0,00 EUR"]
+        XCTAssertEqual(DABTable.selectedProductRef(["number":number,"cash":NSNull(),"depot":depot]), "depot:" + number)
+        let cash = [["Saldo per 09.01.2026","12,34","EUR"],["Buchungssaldo per 01.01.2026","12,34","EUR"]]
+        XCTAssertEqual(DABTable.selectedProductRef(["number":number,"cash":cash,"depot":NSNull()]), "cash:" + number)
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"cash":cash,"depot":depot]))
+    }
+
     func testBalancesAndCurrencies() throws {
         let header = ["Buchungstag Valuta","Buchungstext Auftraggeber / Empfänger","Verwendungszweck","Betrag in EUR","Aktion"]
         let top = ["Saldo per 09.01.2026","1.124,56","EUR"]
@@ -154,6 +166,9 @@ final class DABImportTests: XCTestCase {
             for example in [[end,head,start],[end,head,["Keine Umsätze vorhanden."],start],[end,["Für den gewählten Zeitraum liegen keine Buchungen vor."],start],[end,start]] {
                 XCTAssertTrue(DABTable.bookings(example)?.isEmpty == true)
                 XCTAssertTrue(DABTable.cashCurrency(DABTable.cashTable(example)) == code)
+                let csv = try XCTUnwrap(DABTable.csv(try XCTUnwrap(DABTable.bookings(example)), currency: code))
+                XCTAssertEqual(String(decoding: csv, as: UTF8.self),
+                               "Buchungstag;Betrag;Verwendungszweck;Valuta;Name;Währung;Buchungstext\n")
             }
             XCTAssertTrue(DABTable.bookings([end,head,["Umsätze konnten nicht geladen werden"],start]) == nil)
             XCTAssertTrue(DABTable.bookings([end,head,["Buchungssaldo per 01.01.2026","12,33",code]]) == nil)
@@ -463,6 +478,14 @@ final class DABImportTests: XCTestCase {
             return errSecSuccess
         })
         let testID = UUID()
+        var noProtectedKeychain = fake
+        noProtectedKeychain.add = { query in
+            XCTAssertEqual(query[kSecUseDataProtectionKeychain as String] as? Bool, true,
+                           "A missing entitlement must not trigger a legacy write")
+            return errSecMissingEntitlement
+        }
+        XCTAssertThrowsError(try DABSecrets.save(DABAccess(access: "demo", identifier: "synthetic"), testID, using: noProtectedKeychain))
+        XCTAssertTrue(fakeStore.isEmpty)
         XCTAssertThrowsError(try DABSecrets.save(DABAccess(access: "demo", identifier: "synthetic"), testID, using: fake, whileMapped: { false }))
         XCTAssertTrue(fakeStore.isEmpty)
         try DABSecrets.save(DABAccess(access:"demo",identifier:"synthetic"),testID,using:fake)
