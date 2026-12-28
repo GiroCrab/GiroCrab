@@ -902,8 +902,13 @@ pub trait BankConnector: Send {
     fn order_submitted(&self) -> bool {
         false
     }
+    /// true if the bank refused a direct debit, but its answer leaves open whether it took the order.
+    fn refused_debit_may_be_open(&self) -> bool {
+        false
+    }
     /// true while the bank may still hold an order that could be paid
-    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry.
+    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry. false after
+    /// `CancellationFailed` means the bank had already accepted the order.
     fn has_open_order(&self) -> bool {
         false
     }

@@ -1377,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-core"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "aes 0.9.4",
  "async-trait",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-linux"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64 0.22.1",
  "cxx",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-pipe"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "tokio",
  "windows-sys 0.101.0",

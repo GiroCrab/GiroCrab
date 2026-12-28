@@ -318,6 +318,18 @@ private class LockVault(
         untaggedOnly: Boolean,
     ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
 
+    override fun uncategorizedFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): Long = unused("uncategorizedFilteredAmount")
+
     override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
 
     // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.

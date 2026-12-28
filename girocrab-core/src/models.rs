@@ -112,6 +112,7 @@ pub enum ConnectorKind {
     LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    Dab,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
@@ -135,6 +136,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders => "amazon-orders",
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
+            ConnectorKind::Dab => "dab",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
             ConnectorKind::AxaShareplan => "axashareplan",
@@ -215,6 +217,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders,
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
+            ConnectorKind::Dab,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
             ConnectorKind::AxaShareplan,
@@ -1676,6 +1679,27 @@ pub struct TransactionSplitInput {
     /// All parts must add up to the parent booking.
     pub amount_cents: i64,
     pub note: String,
+}
+
+/// A draft row. Unedited tags follow the usual UUID/inheritance rules.
+/// An explicit empty list removes all tags from this part.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TaggedSplitInput {
+    pub part: TransactionSplitInput,
+    pub tag_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitEditorState {
+    /// Exact booking amount the parts must add up to.
+    pub amount_cents: i64,
+    pub parts: Vec<TransactionSplit>,
+    pub tags_by_uuid: std::collections::HashMap<String, Vec<i64>>,
+    pub common_tag_ids: Vec<i64>,
+    /// Opaque; pass it to `save_tagged_splits`. Empty while the booking has no parts.
+    pub split_state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

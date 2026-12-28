@@ -138,6 +138,10 @@ pub struct ApiAccount {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_credit_cents: Option<i64>,
     pub archived: bool,
+    /// Takes bookings entered by hand, as in the app (`list_offline_account_ids`, #2771). Not every
+    /// account without a bank connection does: assets, wallets and loans not created as offline accounts do not. Also
+    /// `true` while `archived`, when the apps offer no new booking.
+    pub offline: bool,
     /// Last successful sync of the account (Unix seconds): the later of its bank
     /// connection's sync and its own single-account fetch (#1716).
     pub last_sync_unix: Option<i64>,
@@ -203,6 +207,10 @@ pub struct ApiTransaction {
     /// missing for other bookings (#1662).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<ApiPart>,
+    /// What the split looks like now; opaque, only on split bookings. `set_splits` needs it as
+    /// `expected_split_state` to change or remove the split (#4049).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_state: Option<String>,
 }
 
 /// One part of a split booking: it counts by its own category and flow (#1662).
@@ -307,6 +315,7 @@ enum ApiMethod {
     Categories,
     Tags,
     Rules,
+    AccountGroups,
     Transactions,
     Summary,
     SetCategory,
@@ -337,6 +346,7 @@ impl ApiMethod {
         Self::Categories,
         Self::Tags,
         Self::Rules,
+        Self::AccountGroups,
         Self::Transactions,
         Self::Summary,
         Self::SetCategory,
@@ -353,6 +363,7 @@ impl ApiMethod {
             Self::Categories => "categories",
             Self::Tags => "tags",
             Self::Rules => "rules",
+            Self::AccountGroups => "account_groups",
             Self::Transactions => "transactions",
             Self::Summary => "summary",
             Self::SetCategory => "set_category",
@@ -369,6 +380,7 @@ impl ApiMethod {
             "categories" => Ok(Self::Categories),
             "tags" => Ok(Self::Tags),
             "rules" => Ok(Self::Rules),
+            "account_groups" => Ok(Self::AccountGroups),
             "transactions" => Ok(Self::Transactions),
             "summary" => Ok(Self::Summary),
             "set_category" => Ok(Self::SetCategory),
@@ -389,6 +401,7 @@ impl ApiMethod {
             | Self::Categories
             | Self::Tags
             | Self::Rules
+            | Self::AccountGroups
             | Self::Transactions
             | Self::Summary => MethodAccess::Read,
             Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
@@ -443,6 +456,8 @@ pub enum ApiErrorCode {
     UnknownMethod,
     InvalidParams,
     NotShared,
+    /// The edit is based on an outdated state; nothing was changed.
+    Conflict,
     /// A write method while the user has not allowed edits.
     ReadOnly,
     Internal,
@@ -459,6 +474,7 @@ impl ApiErrorCode {
             ApiErrorCode::UnknownMethod => "unknown_method",
             ApiErrorCode::InvalidParams => "invalid_params",
             ApiErrorCode::NotShared => "not_shared",
+            ApiErrorCode::Conflict => "conflict",
             ApiErrorCode::ReadOnly => "read_only",
             ApiErrorCode::Internal => "internal",
         }
@@ -636,6 +652,7 @@ impl Vault {
             ApiMethod::Categories => to_value(self.api_categories()?),
             ApiMethod::Tags => to_value(self.api_tags(&scope)?),
             ApiMethod::Rules => to_value(self.api_rules(&scope)?),
+            ApiMethod::AccountGroups => to_value(self.api_account_groups(&scope)?),
             // a new rule changes the app's rule list even when it categorised nothing
             ApiMethod::CreateRule => {
                 return Ok((
@@ -674,6 +691,7 @@ impl Vault {
             .into_iter()
             .map(|c| (c.id, c.last_sync_unix))
             .collect();
+        let offline: HashSet<i64> = self.list_offline_account_ids()?.into_iter().collect();
         let numbers = |s: String| Some(s).filter(|s| scope.share_account_numbers && !s.is_empty());
         Ok(self
             .list_accounts()?
@@ -688,6 +706,7 @@ impl Vault {
                 credit_limit_cents: a.credit_limit_cents,
                 available_credit_cents: a.available_credit_cents,
                 archived: a.archived_unix.is_some(),
+                offline: offline.contains(&a.id),
                 last_sync_unix: a
                     .connection_id
                     .and_then(|c| last_sync.get(&c).copied().flatten())
@@ -812,10 +831,16 @@ impl Vault {
             None
         };
         let flows = self.entry_flows(&db, &rows, Some(&shared))?;
+        let split: Vec<i64> = rows
+            .iter()
+            .filter(|t| !t.parts.is_empty())
+            .map(|t| t.id)
+            .collect();
+        let mut states = crate::planning::split_state::load(&db, &split)?;
         Ok(ApiTransactionPage {
             transactions: rows
                 .iter()
-                .map(|t| api_transaction(scope, t, flows.get(&t.id)))
+                .map(|t| api_transaction(scope, t, flows.get(&t.id), states.remove(&t.id)))
                 .collect(),
             next_cursor,
         })
@@ -1116,6 +1141,7 @@ fn api_transaction(
     scope: &ShareScope,
     t: &Booking,
     part_flows: Option<&Vec<(Option<String>, FlowKind, i64)>>,
+    split_state: Option<String>,
 ) -> ApiTransaction {
     let part_flow = |uuid: &str| {
         let found = part_flows.and_then(|f| f.iter().find(|(u, _, _)| u.as_deref() == Some(uuid)));
@@ -1174,10 +1200,12 @@ fn api_transaction(
                 note: shared_text(scope, scope.share_notes, &p.note).filter(|n| !n.is_empty()),
             })
             .collect(),
+        split_state,
     }
 }
 
 mod edit;
+mod groups;
 mod rules;
 #[cfg(any(unix, windows))]
 pub mod server;
