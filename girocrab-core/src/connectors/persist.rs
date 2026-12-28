@@ -2652,11 +2652,40 @@ fn store_fetch_inner(
         if !data.security_transactions.is_empty() || !data.transactions.is_empty() {
             crate::security_transactions::link_cash_bookings(&tx)?;
         }
+        // An unclear order the bank now lists itself, by its reference, is certain: planned. Only
+        // if "Geplant" shows it (open, not past): otherwise the user would see neither.
+        let unclear_like = format!("%{}%", super::transfer_session::UNCLEAR_STATUS);
+        let current_day = today();
+        for o in &data.scheduled_transfers {
+            let Some(id) = resolve(&o.account_ref) else {
+                continue;
+            };
+            if o.end_to_end_id.is_empty() || o.execution_date < current_day {
+                continue;
+            }
+            tx.execute(
+                "UPDATE transactions SET deleted_ms = ?1
+                  WHERE account_id = ?2 AND external_id = 'pending-' || ?3
+                    AND booking_text LIKE ?4 AND deleted_ms IS NULL
+                    AND EXISTS (
+                        SELECT 1 FROM planned_transfers p WHERE p.account_id = ?2
+                          AND p.settled_ms IS NULL AND p.execution_date = ?5
+                          AND p.recipient_iban = ?6 AND p.amount_cents = ?7)",
+                params![
+                    crate::dates::now_ms(),
+                    id,
+                    o.end_to_end_id,
+                    unclear_like,
+                    o.execution_date,
+                    o.recipient_iban,
+                    o.amount_cents
+                ],
+            )?;
+        }
         // Drop optimistic transfer bookings once the bank's real booking arrived
         // (same account, amount and recipient IBAN; a batch: amount only) or after 14 days,
         // for a scheduled order of unclear status counted from its execution date. The bank may
-        // book such an order early: then its end-to-end id tells. The id in the bank's own list
-        // of scheduled transfers settles it, too: it is planned now.
+        // book such an order early: then its end-to-end id tells.
         // Connectors that report their complete open-hold list (`hold_prefix`) manage
         // those holds below (#1111) so same-amount payments or >14d holds are not dropped early.
         // FinTS holds also when this fetch's list is incomplete (a failed or cut camt
@@ -2679,9 +2708,6 @@ fn store_fetch_inner(
                  AND (booking_text NOT LIKE ?4
                       OR booking_date <= date('now', 'localtime', '-14 days')))
                 OR EXISTS (
-                    SELECT 1 FROM planned_transfers p WHERE p.account_id = transactions.account_id
-                      AND p.end_to_end_id = substr(transactions.external_id, 9))
-                OR EXISTS (
                     SELECT 1 FROM transactions r WHERE r.account_id = transactions.account_id
                       AND r.deleted_ms IS NULL
                       AND r.external_id NOT LIKE 'pending-%' AND r.external_id NOT LIKE 'advanzia-hold-%' AND r.amount_cents = transactions.amount_cents
@@ -2700,7 +2726,7 @@ fn store_fetch_inner(
                 crate::dates::now_ms(),
                 managed_hold_like,
                 fints_hold_like,
-                format!("%{}%", super::transfer_session::UNCLEAR_STATUS)
+                unclear_like
             ],
         )?;
         // the bank's FinTS hold for an order replaces its optimistic booking (#3056)

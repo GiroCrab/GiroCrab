@@ -212,6 +212,22 @@ fn booked(id: &str, date: String, e2e: &str) -> RemoteTransaction {
     }
 }
 
+/// The order of [`single`] in the bank's list.
+fn listed(e2e: &str, date: String) -> RemoteScheduledTransfer {
+    RemoteScheduledTransfer {
+        account_ref: "x".into(),
+        order_id: "4711".into(),
+        end_to_end_id: e2e.into(),
+        recipient_name: "Vermieter".into(),
+        recipient_iban: RECIPIENT.into(),
+        amount_cents: 50_000,
+        purpose: "Miete".into(),
+        execution_date: date,
+        can_change: true,
+        can_delete: true,
+    }
+}
+
 #[tokio::test]
 async fn an_unclear_scheduled_transfer_stays_until_14_days_after_its_execution_date() {
     let c = Case::new();
@@ -280,26 +296,48 @@ async fn a_booking_with_its_reference_settles_it_even_when_early() {
 /// Once the bank lists the order itself, it is certain: planned, not unclear as well.
 #[tokio::test]
 async fn the_bank_s_list_of_scheduled_transfers_clears_it_up() {
-    let listed = |e2e: &str| RemoteScheduledTransfer {
-        account_ref: "x".into(),
-        order_id: "4711".into(),
-        end_to_end_id: e2e.into(),
-        recipient_name: "Vermieter".into(),
-        recipient_iban: RECIPIENT.into(),
-        amount_cents: 50_000,
-        purpose: "Miete".into(),
-        execution_date: day(30),
-        can_change: true,
-        can_delete: true,
-    };
     let c = Case::new();
     c.send(single(Some(day(30)))).await;
     // an equal order with another reference may be a second one
-    c.fetch(vec![], vec![listed("OTHER")]);
+    c.fetch(vec![], vec![listed("OTHER", day(30))]);
     assert_eq!(c.unclear().len(), 1);
     let c = Case::new();
     c.send(single(Some(day(30)))).await;
-    c.fetch(vec![], vec![listed("GC1")]);
+    c.fetch(vec![], vec![listed("GC1", day(30))]);
     assert!(c.unclear().is_empty());
     assert_eq!(c.v.count_planned_payments().unwrap(), 1);
+}
+
+/// The bank may list the order without its reference first and name it only later.
+#[tokio::test]
+async fn a_reference_the_bank_lists_later_clears_it_up() {
+    let c = Case::new();
+    c.send(single(Some(day(30)))).await;
+    c.fetch(vec![], vec![listed("", day(30))]);
+    assert_eq!(c.unclear().len(), 1, "it may be another order");
+    c.fetch(vec![], vec![listed("GC1", day(30))]);
+    assert!(c.unclear().is_empty());
+    assert_eq!(c.v.count_planned_payments().unwrap(), 1);
+}
+
+/// "Geplant" does not show an order whose day is over: the warning is all the user sees.
+#[tokio::test]
+async fn an_order_listed_after_its_execution_date_leaves_it_unclear() {
+    let c = Case::new();
+    c.send(single(Some(day(1)))).await;
+    c.pass(3);
+    c.fetch(vec![], vec![listed("GC1", day(-2))]);
+    assert_eq!(c.unclear().len(), 1);
+    assert_eq!(c.v.count_planned_payments().unwrap(), 0);
+}
+
+/// An order that left the bank's list without a booking is settled, not shown as planned.
+#[tokio::test]
+async fn an_order_gone_from_the_bank_s_list_does_not_clear_it_up() {
+    let c = Case::new();
+    c.fetch(vec![], vec![listed("GC1", day(30))]);
+    c.send(single(Some(day(30)))).await;
+    c.fetch(vec![], vec![]);
+    assert_eq!(c.v.count_planned_payments().unwrap(), 0);
+    assert_eq!(c.unclear().len(), 1);
 }
