@@ -243,8 +243,20 @@ impl Vault {
     /// what it uses is no longer to be removed.
     pub(crate) fn keep_stores_in_use(db: &Connection) -> Result<(), CoreError> {
         let listed = Self::portal_store_removals_inner(db)?;
+        let left = Self::without_stores_in_use(db, &listed)?;
+        if left != listed {
+            Self::set_portal_store_removals(db, &left)?;
+        }
+        Ok(())
+    }
+
+    /// The entries of `listed` that no live login keeps its browser data or password under.
+    fn without_stores_in_use(
+        db: &Connection,
+        listed: &[PortalStoreRemoval],
+    ) -> CoreResult<Vec<PortalStoreRemoval>> {
         let mut left = Vec::new();
-        for removal in &listed {
+        for removal in listed {
             let store = removal.store_id.as_str();
             let own_store: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM settings
@@ -256,10 +268,7 @@ impl Vault {
                 left.push(removal.clone());
             }
         }
-        if left != listed {
-            Self::set_portal_store_removals(db, &left)?;
-        }
-        Ok(())
+        Ok(left)
     }
 
     /// Removes the device-local settings of deleted login `connection_id`: stored
@@ -448,8 +457,11 @@ impl Vault {
     }
 
     /// The browser data stores the app still has to remove, each with the order that listed it.
+    /// Leaves out what a live login uses, should it still be listed (`keep_stores_in_use` failed).
     pub fn portal_store_removals(&self) -> Result<Vec<PortalStoreRemoval>, CoreError> {
-        Self::portal_store_removals_inner(&*self.db()?)
+        let db = self.db()?;
+        let listed = Self::portal_store_removals_inner(&db)?;
+        Self::without_stores_in_use(&db, &listed)
     }
 
     /// Takes what the app removed off the list in one transaction. An entry listed anew

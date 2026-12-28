@@ -790,7 +790,30 @@ fn opening_the_vault_takes_a_live_login_off_the_list() {
     let listed = v.portal_store_removals().unwrap();
     drop(v);
     let v = Vault::open(path, vec![7; 32]).unwrap();
-    assert_eq!(v.portal_store_removals().unwrap(), listed[1..]);
+    assert_eq!(v.portal_store_removals().unwrap(), listed);
+    let key = crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    assert_eq!(
+        v.get_setting(key).unwrap().as_deref(),
+        Some("of-another-login")
+    );
+}
+
+/// Taking a live login off the list failed, so it is still on it: the clean-up is not told to
+/// remove its data. Once the login is deleted, it is.
+#[test]
+fn a_live_login_on_the_list_is_not_handed_to_the_clean_up() {
+    let (v, id, _dir) = setup();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    for store in [profile.clone(), "of-another-login".into()] {
+        v.queue_portal_store_removal(store).unwrap();
+    }
+    let stores = || -> Vec<String> {
+        let listed = v.portal_store_removals().unwrap();
+        listed.into_iter().map(|r| r.store_id).collect()
+    };
+    assert_eq!(stores(), ["of-another-login"]);
+    v.delete_bank_connection(id).unwrap();
+    assert_eq!(stores(), [profile, "of-another-login".into()]);
 }
 
 /// Entries of an app version without orders are kept, worked off and renewed like others, and
