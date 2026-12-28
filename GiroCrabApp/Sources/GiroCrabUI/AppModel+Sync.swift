@@ -761,7 +761,7 @@ extension AppModel {
         return true
     }
 
-    /// After a scheduled fetch: a login asked for while it ran is next. Without one nothing
+    /// After a scheduled or failed fetch: a login asked for while it ran is next. Without one nothing
     /// is left to do; the end of a finished run was announced already.
     private func resumeAfterScheduledSync() {
         if !syncQueue.isEmpty { syncNextInQueue() }
@@ -780,7 +780,9 @@ extension AppModel {
     /// waits for the policy sees it by `vaultRevision`. A running fetch still needs its targets for
     /// its result, and an open prompt for the fetch it starts.
     func dropWaitingSync() {
-        if syncingConnectionID == nil, pendingLogin == nil, setupRequest == nil { clearSyncTargets() }
+        if syncingConnectionID == nil, pendingLogin == nil, setupRequest == nil, webLoginConnection == nil {
+            clearSyncTargets()
+        }
         if !syncRunActive { syncQueue = [] }
     }
 
@@ -1338,7 +1340,10 @@ extension AppModel {
             syncNextInQueue()
             return
         }
+        // a request that waited for this one: fetched once the error is closed, or after its retry
+        let waiting = syncQueue
         resetSyncBatch()
+        syncQueue = waiting
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
             showError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
                 guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
@@ -1347,6 +1352,12 @@ extension AppModel {
             errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
         } else {
             showError(String(localized: "Abruf fehlgeschlagen"), describe(error))
+        }
+        if !waiting.isEmpty {
+            errorOnClose = { [weak self] in
+                // another one started meanwhile: its end goes on with the queue
+                if let self, self.syncingConnectionID == nil { self.resumeAfterScheduledSync() }
+            }
         }
     }
 }

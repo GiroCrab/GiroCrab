@@ -224,15 +224,48 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertEqual(runningFetch, running, "still needs it for its result")
     }
 
-    /// An open PIN prompt keeps to its account, also when the vault is replaced (a restored backup).
+    /// An open PIN prompt or browser login keeps to its account, also when the vault is replaced (a
+    /// restored backup).
     func testAPromptKeepsItsAccountInAReplacedVault() throws {
         XCTAssertTrue(model.setConnectionPin(login.id, nil))
-        model.requestSyncAccount(account)
-        XCTAssertNotNil(model.pendingLogin)
-        model.useVault(try XCTUnwrap(model.vault), demo: true)
-        model.demoActive = false
-        model.startSync(login, secret: "12345")  // what the prompt does
-        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+        for browser in [false, true] {
+            model.requestSyncAccount(account)
+            XCTAssertNotNil(model.pendingLogin)
+            if browser { (model.pendingLogin, model.webLoginConnection) = (nil, login) }
+            model.useVault(try XCTUnwrap(model.vault), demo: true)
+            model.demoActive = false
+            model.webLoginConnection = nil
+            model.startSync(login, secret: "12345")  // what the prompt does
+            XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id), "browser: \(browser)")
+            model.cancelAllSync()
+        }
+    }
+
+    /// The first of two clicks fails: the second is fetched once the error is closed, or after the
+    /// first was tried again.
+    func testAClickIsFetchedAfterTheOneBeforeItFailed() async throws {
+        let (first, second) = (clicks[0], clicks[1])
+        for retry in [false, true] {
+            try await whileThePolicyIsChecked([first.click, second.click])
+            let failed = try XCTUnwrap(runningFetch)
+            let waiting = failed == first.fetch ? second.fetch : first.fetch
+            model.finishSync(error: CoreError.Network(message: "offline"))
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertNil(model.syncingConnectionID, "not behind the alert")
+
+            // the buttons of the alert (`ModelErrorAlert`)
+            let again = model.errorRetry
+            if retry { model.errorOnClose = nil }
+            model.errorMessage = nil
+            if retry {
+                again?()
+                try await waitUntil("retry") { model.syncingConnectionID == failed.login }
+                end()
+            }
+            try await waitUntil("second click (retry: \(retry))") { model.syncingConnectionID == waiting.login }
+            XCTAssertEqual(runningFetch, waiting, "retry: \(retry)")
+            model.cancelAllSync()
+        }
     }
 
     /// Another fetch began while the click waited and is at the bank already: the click waits for its
