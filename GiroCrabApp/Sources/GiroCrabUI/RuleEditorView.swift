@@ -229,15 +229,19 @@ struct RuleEditorView: View {
                 Divider()
                 exchangeBar
             }
+            .disabled(isSaving)
             .navigationTitle("Regeln")
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
             .toolbar {
                 ToolbarItem {
                     Button { newRule() } label: { Label("Neue Regel", systemImage: "plus") }
+                        .disabled(isSaving)
                 }
                 #if os(iOS)
                 // iOS shows only the toolbars of the columns, not one on the split view.
-                ToolbarItem(placement: .secondaryAction) { applyAllButton }
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu { applyAllButton } label: { Label("Mehr", systemImage: "ellipsis") }
+                }
                 // side by side, the detail column's button is enough
                 if sizeClass == .compact {
                     ToolbarItem(placement: .confirmationAction) { doneButton }
@@ -254,6 +258,7 @@ struct RuleEditorView: View {
                     ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
                 }
             }
+            .disabled(isSaving)
             #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { doneButton }
@@ -263,7 +268,9 @@ struct RuleEditorView: View {
         .macFrame(minWidth: 860, minHeight: 600)
         // the detail column's toolbar background must not poke into the rule list (as in the main window, #1531)
         .sidebarDividerToTop()
-        .disabled(isSaving)
+        #if os(macOS)
+        .disabled(isSaving) // on iOS this would block „Fertig“ too, which stays usable while a rule is saved
+        #endif
         .overlay {
             if isSaving { ProgressView("Speichern & anwenden") }
         }

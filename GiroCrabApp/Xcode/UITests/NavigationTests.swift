@@ -113,7 +113,7 @@ final class NavigationTests: XCTestCase {
         let done = app.buttons.matching(NSPredicate(format: "label == 'Fertig'"))
         XCTAssertTrue(add.waitForExistence(timeout: 10), "Regelliste öffnet sich nicht")
         XCTAssertEqual(done.count, 1, "„Fertig“ auf der Liste")
-        app.navigationBars["Regeln"].buttons["Weitere"].tap()
+        app.navigationBars["Regeln"].buttons["Mehr"].tap()
         tapMenuEntry("Alle Regeln anwenden", in: app)
         let applied = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Regeln angewendet'")).firstMatch
         XCTAssertTrue(applied.waitForExistence(timeout: 5), "„Alle Regeln anwenden“ meldet kein Ergebnis")
