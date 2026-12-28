@@ -13,7 +13,19 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(cash, DABTable.productRef("cash:USD:000000001234"))
         XCTAssertNil(DABTable.productRef("unrelated:000000001234"))
         let known = Set([cash!, "depot:000000009876"])
-        XCTAssertTrue(DABTable.manualScopeAllows([], "cash", "000000005678"))
+        func choice(_ ref: String, pending: Bool) -> ConnectionAccountChoice {
+            ConnectionAccountChoice(accountRef: ref, name: ref, number: "", owner: "", enabled: true, pending: pending, existingConnection: "")
+        }
+        let pending = [choice("cash:000000001234", pending: true)]
+        let invalid = [choice("unknown", pending: false)]
+        XCTAssertNil(DABTable.manualKnownProducts([]))
+        XCTAssertEqual(DABTable.manualKnownProducts(pending), Set<String>())
+        XCTAssertEqual(DABTable.manualKnownProducts(invalid), Set<String>())
+        XCTAssertTrue(DABTable.manualScopeAllows(DABTable.manualKnownProducts([]), "cash", "000000005678"))
+        XCTAssertFalse(DABTable.manualScopeAllows(DABTable.manualKnownProducts(pending), "cash", "000000005678"))
+        XCTAssertFalse(DABTable.manualScopeAllows(DABTable.manualKnownProducts(pending), "cash", "000000001234"))
+        XCTAssertFalse(DABTable.manualScopeAllows(DABTable.manualKnownProducts(invalid), "cash", "000000005678"))
+        XCTAssertEqual(DABTable.manualKnownProducts(pending + [choice("depot:000000009876", pending: false)]), Set(["depot:000000009876"]))
         XCTAssertTrue(DABTable.manualScopeAllows(known, "cash", "000000001234"))
         XCTAssertTrue(DABTable.manualScopeAllows(known, "depot", "000000009876"))
         XCTAssertFalse(DABTable.manualScopeAllows(known, "depot", "000000001234"))
