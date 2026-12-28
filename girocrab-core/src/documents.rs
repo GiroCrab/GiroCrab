@@ -171,6 +171,32 @@ pub(crate) fn sources_with_prefix(conn: &Connection, prefix: &str) -> CoreResult
     rows.collect::<Result<_, _>>().map_err(Into::into)
 }
 
+/// [`insert_doc`] for a document a connector or an import brings in: a stored copy of the
+/// same content is the document (#4111), it gets the account if it has none and nothing is
+/// stored (`None`, as for a known `source_url`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_doc_once(
+    conn: &Connection,
+    booking_id: Option<i64>,
+    account_id: Option<i64>,
+    title: &str,
+    doc_type: &str,
+    mime: &str,
+    file_name: &str,
+    bytes: &[u8],
+    source_url: &str,
+    date: &str,
+) -> CoreResult<Option<i64>> {
+    if !bytes.is_empty()
+        && adopt_copy(conn, &sync::content_sha256(bytes), booking_id, account_id)?.is_some()
+    {
+        return Ok(None);
+    }
+    insert_doc(
+        conn, booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date,
+    )
+}
+
 /// Is a document stored under `source_url`?
 pub(crate) fn source_known(conn: &Connection, source_url: &str) -> CoreResult<bool> {
     Ok(conn.query_row(DOCUMENT_EXISTS_SQL, [source_url], |r| r.get(0))?)

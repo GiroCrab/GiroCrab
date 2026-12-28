@@ -473,7 +473,7 @@ pub(crate) fn store_statement_pdf(
     bytes: &[u8],
     source: &str,
 ) -> Result<bool, CoreError> {
-    Ok(crate::documents::insert_doc(
+    Ok(crate::documents::insert_doc_once(
         db,
         None,
         Some(account),
