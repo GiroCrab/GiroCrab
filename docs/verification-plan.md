@@ -13,6 +13,7 @@ not that the whole promise holds or that the app is free of vulnerabilities; the
 |---|---|
 | vor jedem Push (nach `git config core.hooksPath .githooks`) | `scripts/verify-fast.sh --lint-only`: alle `scripts/lint-*.sh`, Formatierung, Lizenzhinweise, Suche nach einer FinTS-Produkt-ID |
 | jeder Pull Request | [`ci.yml`](../.github/workflows/ci.yml): die Lint-Schritte immer; Clippy, Tests und die Builds der Plattformen nur, wenn die Änderung sie betreffen kann (Job `changes`) |
+| Pull Requests, die die iPhone-/iPad-App, den Bau des Frameworks oder den Start des Cores ändern | `ci.yml`, Job `ios-simulator`: baut die App und führt die Navigationstests mit Demo-Daten im iPhone-Simulator aus, bei Änderungen an der Navigation auch auf dem iPad. Nicht enthalten: Face ID, Touch ID und der echte Schlüsselbund (nur auf einem Gerät prüfbar) |
 | jeder Pull Request, jeder Push auf `main` und wöchentlich | `ci.yml`, Job `audit`: bekannte Meldungen der RustSec-Datenbank; der wöchentliche Lauf findet neue auch ohne Änderung im Repo |
 | geplant alle 6 Stunden | [`release-integrity.yml`](../.github/workflows/release-integrity.yml): `appcast.xml` mit den Dateien, auf die seine Einträge verweisen, und `banking-policy.json` mit Signatur. Nicht enthalten: Windows-, Linux- und Android-Pakete sowie die Mitteilungen. GitHub kann geplante Läufe verspäten oder auslassen |
 

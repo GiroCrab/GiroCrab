@@ -1,7 +1,7 @@
 name: macOS-Rust-Cache
 
-# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework, the compiled
-# Rust dependencies and the build folder of the Swift app. PRs only see caches of `main`, and
+# Fills the caches the `swift` and `ios-simulator` jobs of ci.yml read: the finished XCFrameworks,
+# the compiled Rust dependencies and the build folder of the Swift app. PRs only see caches of `main`, and
 # there the `swift` job rarely gets to save one: the next merge cancels it (26 of 30 runs,
 # December 2026). So this small job does it on its own and is never cancelled. While it runs,
 # GitHub keeps only the newest waiting push, which is the one PRs need.
@@ -15,6 +15,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - build-xcframework.sh
+      - scripts/rust-toolchain.sh
       - girocrab-core/**
       - uniffi-bindgen/**
       - .github/workflows/macos-rust-cache.yml
@@ -85,10 +86,46 @@ jobs:
           path: GiroCrabApp/.build
           key: ${{ steps.swift-build.outputs.key }}-${{ github.run_id }}
 
+  # The framework with the iOS slices for `ios-simulator`: without it every PR that touches the app
+  # would compile the core for three targets. Only the result is stored, no Rust dependencies: they
+  # would push other caches of main out.
+  fill-ios:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Name of this Xcode
+        id: xcode
+        run: echo "key=$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
+      # Path and key must match the restore step in ci.yml.
+      - name: Cache XCFramework with the iOS slices
+        id: xcf
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            generated/GiroCrabCorePackage
+            generated/.stamp
+          key: xcf-ios-nolto-${{ runner.arch }}-${{ steps.xcode.outputs.key }}-${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'scripts/rust-toolchain.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+      - if: steps.xcf.outputs.cache-hit != 'true'
+        run: rustup toolchain install  # version: rust-toolchain.toml
+      - if: steps.xcf.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: swift
+          save-if: false
+      - name: Build Rust core + UniFFI bindings (macOS, iOS, simulator)
+        if: steps.xcf.outputs.cache-hit != 'true'
+        run: ./build-xcframework.sh
+      - run: ./build-xcframework.sh --check --need-ios --need-sim
+
   # About 440 MB each, and the cache of the repository is always full: keep only the newest.
   # A job of its own, so the build above gets no token that may delete anything.
   drop-old:
-    needs: fill
+    needs: [fill, fill-ios]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -108,4 +145,18 @@ jobs:
             echo "Deleting $key"
             gh cache delete "$id" || failed=1
           done < old
+          exit "$failed"
+      - name: Delete older iOS frameworks of main
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref refs/heads/main --key xcf-ios- --limit 100 --json id,key,createdAt --jq '
+              sort_by(.createdAt) | .[:-1][] | "\(.id) \(.key)"' > old-ios
+          failed=0
+          while read -r id key; do
+            echo "Deleting $key"
+            gh cache delete "$id" || failed=1
+          done < old-ios
           exit "$failed"
