@@ -3032,7 +3032,7 @@ struct MacWindowToolbar: View {
     }
 }
 
-/// The fixed sidebar button stays outside the horizontal scroll area.
+/// The fixed sidebar button stays outside this row. Where the entries do not fit, they wrap.
 private struct MacMainToolbar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -3060,72 +3060,102 @@ private struct MacMainToolbar: View {
     var body: some View {
         let entries = entries
         if !entries.isEmpty {
-            GeometryReader { geometry in
-                ScrollViewReader { scroll in
-                    ScrollView(.horizontal) {
-                        ToolbarRowLayout(entries: entries, available: max(0, geometry.size.width - 12)) {
-                            ForEach(entries) { entry in
-                                Group {
-                                    if let item = entry.item {
-                                        MainToolbarItem(item: item)
-                                    } else {
-                                        Color.clear.frame(width: entry.space == .fixed ? 12 : 0, height: 1)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                                .id(entry.id)
-                            }
+            ToolbarRowLayout(entries: entries, rowHeight: max(38, 38 * textScale)) {
+                ForEach(entries) { entry in
+                    Group {
+                        if let item = entry.item {
+                            MainToolbarItem(item: item)
+                        } else {
+                            Color.clear.frame(width: entry.space == .fixed ? 12 : 0, height: 1)
+                                .accessibilityHidden(true)
                         }
-                        .padding(.trailing, 12)
-                        .frame(height: geometry.size.height)
                     }
-                    .scrollIndicators(.hidden, axes: .horizontal)
-                    .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
-                        scroll.scrollTo(ToolbarLayout.Item.search.rawValue)
-                    }
+                    .id(entry.id)
                 }
             }
-            .frame(height: max(38, 38 * textScale))
+            .padding(.trailing, 12)
         }
+    }
+}
+
+/// Which toolbar entries share a line: a new one starts where the next entry no longer fits.
+enum ToolbarRows {
+    static func split(widths: [CGFloat], gap: CGFloat, available: CGFloat) -> [Range<Int>] {
+        var rows: [Range<Int>] = []
+        var start = 0
+        var used: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            let next = index == start ? width : used + gap + width
+            if next > available, index > start {
+                rows.append(start..<index)
+                start = index
+                used = width
+            } else {
+                used = next
+            }
+        }
+        if start < widths.count { rows.append(start..<widths.count) }
+        return rows
     }
 }
 
 private struct ToolbarRowLayout: Layout {
     let entries: [ToolbarLayout.Entry]
-    let available: CGFloat
+    let rowHeight: CGFloat
     private let gap: CGFloat = 6
 
+    private func totalWidth(_ sizes: some Collection<CGSize>) -> CGFloat {
+        sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(max(0, sizes.count - 1))
+    }
+
+    private func lineHeight(_ sizes: some Collection<CGSize>) -> CGFloat {
+        max(rowHeight, sizes.map(\.height).max() ?? 0)
+    }
+
     /// Ideal sizes; where they overflow, the search field gives up the missing width.
-    private func sizes(of subviews: Subviews) -> [CGSize] {
+    /// If that is not enough, the entries wrap and the search field keeps what a line offers.
+    private func sizes(of subviews: Subviews, available: CGFloat) -> [CGSize] {
         var sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let overflow = sizes.map(\.width).reduce(0, +) + gap * CGFloat(max(0, sizes.count - 1)) - available
+        let overflow = totalWidth(sizes) - available
         if overflow > 0, let search = entries.firstIndex(where: { $0.item == .search }), subviews.indices.contains(search) {
-            let width = max(0, sizes[search].width - overflow)
-            sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            let ideal = sizes[search].width
+            sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: max(0, ideal - overflow), height: nil))
+            if totalWidth(sizes) > available {
+                sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: min(ideal, available), height: nil))
+            }
         }
         return sizes
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = sizes(of: subviews)
-        let minimum = sizes.map(\.width).reduce(0, +) + gap * CGFloat(max(0, sizes.count - 1))
-        return CGSize(width: max(available, minimum), height: sizes.map(\.height).max() ?? 0)
+        let available = proposal.width.map { max(0, $0) } ?? .infinity
+        let sizes = sizes(of: subviews, available: available)
+        let rows = ToolbarRows.split(widths: sizes.map(\.width), gap: gap, available: available)
+        let widest = rows.map { totalWidth(sizes[$0]) }.max() ?? 0
+        let height = rows.reduce(CGFloat(0)) { $0 + lineHeight(sizes[$1]) }
+        return CGSize(width: available.isFinite ? max(available, widest) : widest, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let sizes = sizes(of: subviews)
-        let widths = sizes.map { $0.width + gap }
-        let flexible = entries.indices.filter { entries[$0].space == .flexible }
-        let filters = flexible.count == 2 ? entries[(flexible[0] + 1)..<flexible[1]] : []
-        let centered = !filters.isEmpty && filters.allSatisfy { [.scope, .viewTabs, .direction].contains($0.item) }
-        let extra = max(0, bounds.width - widths.reduce(0, +) + gap)
-        let spaces = Dictionary(uniqueKeysWithValues: zip(flexible,
-            ToolbarSpacing.widths(extra: extra, flexible: flexible, widths: widths, centeredFilters: centered)))
-        var x = bounds.minX
-        for index in subviews.indices {
-            subviews[index].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
-                                  proposal: ProposedViewSize(sizes[index]))
-            x += widths[index] + (spaces[index] ?? 0)
+        let sizes = sizes(of: subviews, available: bounds.width)
+        var y = bounds.minY
+        for row in ToolbarRows.split(widths: sizes.map(\.width), gap: gap, available: bounds.width) {
+            let widths = sizes[row].map { $0.width + gap }
+            let flexible = widths.indices.filter { entries[row.lowerBound + $0].space == .flexible }
+            let filters = flexible.count == 2
+                ? entries[(row.lowerBound + flexible[0] + 1)..<(row.lowerBound + flexible[1])] : []
+            let centered = !filters.isEmpty && filters.allSatisfy { [.scope, .viewTabs, .direction].contains($0.item) }
+            let extra = max(0, bounds.width - widths.reduce(0, +) + gap)
+            let spaces = Dictionary(uniqueKeysWithValues: zip(flexible,
+                ToolbarSpacing.widths(extra: extra, flexible: flexible, widths: widths, centeredFilters: centered)))
+            let height = lineHeight(sizes[row])
+            var x = bounds.minX
+            for (offset, index) in row.enumerated() {
+                subviews[index].place(at: CGPoint(x: x, y: y + height / 2), anchor: .leading,
+                                      proposal: ProposedViewSize(sizes[index]))
+                x += widths[offset] + (spaces[offset] ?? 0)
+            }
+            y += height
         }
     }
 }
