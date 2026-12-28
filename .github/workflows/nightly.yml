@@ -30,6 +30,8 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
+  # Public SHA-256 of the nightly signing certificate (#4109), as apksigner prints it. Not a secret.
+  NIGHTLY_SIGNER_SHA256: 1e151c4e501a72d45ecb84d9c5341e97cb8bea9a89f6a9a3b7339de089e1166f
 
 permissions:
   contents: read
@@ -224,12 +226,6 @@ jobs:
           printf '%s' "$NIGHTLY_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
           chmod 600 "$keyfile"
           echo "GIROCRAB_ANDROID_KEYSTORE=$keyfile" >> "$GITHUB_ENV"
-          signer=$(keytool -exportcert -keystore "$keyfile" -alias girocrab \
-            -storepass "$NIGHTLY_KEYSTORE_PASSWORD" -rfc \
-            | openssl x509 -noout -fingerprint -sha256 \
-            | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
-          [ -n "$signer" ] || { echo "::error::Nightly-Signaturfingerprint nicht lesbar." >&2; exit 1; }
-          echo "NIGHTLY_SIGNER_SHA256=$signer" >> "$GITHUB_ENV"
 
       - name: Build Debug APK
         working-directory: GiroCrabAndroid
@@ -240,7 +236,8 @@ jobs:
       - name: Verify nightly APK signer
         run: |
           apk=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
-          actual=$(python3 -I scripts/apk_signer_sha256.py "$apk")
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          actual=$("$apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print $NF}' | sort -u)
           if [ "$actual" != "$NIGHTLY_SIGNER_SHA256" ]; then
             echo "::error::APK wurde nicht mit dem festen Nightly-Schlüssel signiert (erwartet $NIGHTLY_SIGNER_SHA256, gelesen $actual)." >&2
             exit 1
@@ -314,27 +311,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Expected nightly signer fingerprint
-        shell: bash
-        env:
-          NIGHTLY_KEYSTORE_BASE64: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_BASE64 }}
-          NIGHTLY_KEYSTORE_PASSWORD: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -z "$NIGHTLY_KEYSTORE_BASE64" ] || [ -z "$NIGHTLY_KEYSTORE_PASSWORD" ]; then
-            echo "::error::Nightly-Signatursecrets fehlen: kein Release ohne Signaturprüfung." >&2
-            exit 1
-          fi
-          keyfile="$RUNNER_TEMP/girocrab-nightly.jks"
-          printf '%s' "$NIGHTLY_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
-          chmod 600 "$keyfile"
-          signer=$(keytool -exportcert -keystore "$keyfile" -alias girocrab \
-            -storepass "$NIGHTLY_KEYSTORE_PASSWORD" -rfc \
-            | openssl x509 -noout -fingerprint -sha256 \
-            | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')
-          [ -n "$signer" ] || { echo "::error::Nightly-Signaturfingerprint nicht lesbar." >&2; exit 1; }
-          echo "NIGHTLY_SIGNER_SHA256=$signer" >> "$GITHUB_ENV"
-
       - name: Publish versioned nightly pre-release
         shell: bash
         env:
@@ -353,12 +329,9 @@ jobs:
           # freshly built or retained from an earlier same-day run. Never claim the
           # dedicated nightly signer in the notes without checking the actual asset.
           verify_signer() {
-            local apk="$1" actual
-            [ -n "${NIGHTLY_SIGNER_SHA256:-}" ] || {
-              echo "::error::Erwarteter Nightly-Signaturfingerprint fehlt." >&2
-              return 1
-            }
-            actual="$(python3 -I scripts/apk_signer_sha256.py "$apk")" || return 1
+            local apk="$1" actual apksigner
+            apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+            actual="$("$apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print $NF}' | sort -u)" || return 1
             if [ "$actual" != "$NIGHTLY_SIGNER_SHA256" ]; then
               echo "::error::APK $apk hat nicht den Nightly-Signaturfingerprint (erwartet $NIGHTLY_SIGNER_SHA256, gelesen $actual): nichts veröffentlicht." >&2
               return 1
