@@ -88,8 +88,9 @@ const TOOLS: &[Tool] = &[
         method: "accounts",
         description: "The shared accounts with name, bank, kind, currency, balance in cents \
             (balance_cents) and its date, and the last sync. offline is true for an account \
-            without a bank connection that takes bookings entered by hand (while it is not \
-            archived). IBAN and account number only when the user shares them.",
+            without a bank connection that takes bookings entered by hand; an archived one \
+            keeps offline=true but takes no new bookings in the app. IBAN and account number \
+            only when the user shares them.",
         schema: no_arguments,
         access: Access::Read,
     },
