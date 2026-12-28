@@ -176,6 +176,9 @@ final class QuirionSession {
     @ObservationIgnored private var loggedOutPolls = 0
     /// Bookings stored so far: a retry for missing PDFs brings none and must not hide them.
     @ObservationIgnored private var imported = 0
+    /// The vault is storing the bookings: ended now, the run would not count them.
+    @ObservationIgnored private var importing = false
+    @ObservationIgnored private var endWanted = false
     /// Polls (one per second) without progress while hidden.
     @ObservationIgnored private var idlePolls = 0
 
@@ -200,6 +203,12 @@ final class QuirionSession {
     }
 
     func show() { hidden = false }
+
+    /// Skipped or cancelled while the bookings are being stored: ends right after. False otherwise.
+    func endAfterImport() -> Bool {
+        endWanted = importing
+        return importing
+    }
 
     func start() {
         guard loop == nil else { return }
@@ -268,6 +277,8 @@ final class QuirionSession {
             do {
                 progress = String(localized: "Depotpositionen und Umsatzhistorie abrufen …")
                 let snapshot = try await run("return await window.__gcQuirion.collect(debug);", arguments: ["debug": AppModel.debugLogEnabled])
+                importing = true
+                defer { importing = false }
                 let summary = try await pin.run { try $0.importQuirionSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 // ended meanwhile: a newer attempt of a sync run must not count this import
                 try Task.checkCancellation()
@@ -276,6 +287,8 @@ final class QuirionSession {
                 // the bookings are stored; the note stays unless the documents get through too
                 model.webLoginImportedInSyncRun(connectionId, imported: imported,
                                                 note: withDocuments ? String(localized: "PDF-Postbox nicht vollständig abgerufen") : nil)
+                importing = false
+                if endWanted { model.cancelWebLogin(); throw CancellationError() }
                 var downloaded = 0
                 var failed = 0
                 if withDocuments {
@@ -310,7 +323,9 @@ final class QuirionSession {
                 }
                 else { notice = message + " " + String(localized: "\(failed) PDFs nicht abrufbar. Ein erneuter Abruf lädt nur fehlende Dokumente.") }
             } catch is CancellationError {
-            } catch { notice = describe(error) }
+            } catch {
+                if endWanted { model.cancelWebLogin() } else { notice = describe(error) }
+            }
             await pin.checkpoint()
             running = false
             if notice != nil { show() }
@@ -348,7 +363,9 @@ struct QuirionBackgroundModifier: ViewModifier {
                         ProgressView().controlSize(.small)
                         Text("quirion wird abgerufen …")
                         Button("Fenster zeigen") { session.show() }
-                        Button("Abbrechen", role: .cancel) { model.webLoginConnection = nil }
+                        Button("Abbrechen", role: .cancel) {
+                            if !session.endAfterImport() { model.webLoginConnection = nil }
+                        }
                     }.appFont(.caption).padding(10)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding(8)
                 }

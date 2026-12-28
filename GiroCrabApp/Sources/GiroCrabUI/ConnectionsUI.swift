@@ -1222,9 +1222,15 @@ struct ConnectionEditSheet: View {
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
                 }
-                if user != model.revealSetting(key), !model.setPortalLoginUser(connection.id, user) {
+                let userChanged = user != model.revealSetting(key)
+                if userChanged, !model.setPortalLoginUser(connection.id, user) {
                     AppDefaults.store.set(true, forKey: disabledKey)
                     return false
+                }
+                if userChanged, connection.connector == .quirion {
+                    // the fetch starts by itself: never in the former user's session
+                    let store = model.portalStoreID(connection.id)
+                    model.quirionSessionReset = Task { await model.forgetPortalSession(connection, storeID: store) }
                 }
                 AppDefaults.store.removeObject(forKey: disabledKey)
             }

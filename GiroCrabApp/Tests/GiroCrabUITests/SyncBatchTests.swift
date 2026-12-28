@@ -433,6 +433,25 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(detail?.hasSuffix(" · PDFs fehlen"), true)
     }
 
+    /// Ids repeat across vaults: logins queued behind a quirion fetch are not fetched in the next one.
+    func testAVaultSwitchDuringAQuirionFetchEndsTheRun() async throws {
+        let logins = batch
+        try XCTSkipIf(logins.count < 2, "demo vault needs at least two logins")
+        model.requestSyncAll()
+        try await waitForChallenge(of: logins[0])
+        model.finishSync(error: CoreError.BrowserLoginRequired(message: "Bitte im Browser anmelden"))
+        var quirion = logins[0]
+        quirion.connector = .quirion
+        model.webLoginConnection = quirion
+        let other = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.useVault(try XCTUnwrap(other.vault), demo: true)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.syncRun)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(model.activeChallenge, "the next login was started in the other vault")
+        XCTAssertNil(model.syncingConnectionID)
+    }
+
     /// "Alle abbrechen" while a PIN prompt is open (no bank dialog yet) ends the run at once:
     /// nothing stays waiting, and a retry starts right away.
     func testCancelAllAtAPromptEndsTheRunAtOnce() async throws {

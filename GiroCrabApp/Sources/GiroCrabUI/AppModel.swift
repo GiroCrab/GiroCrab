@@ -55,7 +55,12 @@ public final class AppModel {
             ruleDraft = nil
             advanziaWorkflow?.cancel()
             // connection ids repeat across vaults: no fetch goes on with this vault's login
-            if vault !== oldValue, webLoginConnection?.connector == .quirion { webLoginConnection = nil }
+            if vault !== oldValue, webLoginConnection?.connector == .quirion {
+                webLoginConnection = nil
+                // nor the logins queued behind it
+                syncGeneration &+= 1
+                resetSyncBatch()
+            }
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
             // account ids of another vault: an archived account of this one must not stay in the menu
@@ -211,6 +216,8 @@ public final class AppModel {
     var advanziaWorkflow: AdvanziaWorkflow?
     /// The fetch of the quirion login in `webLoginConnection`, with or without its window.
     var quirionSession: QuirionSession?
+    /// Forgets the portal session after the stored user changed; the next fetch waits for it.
+    @ObservationIgnored var quirionSessionReset: Task<Void, Never>?
     var connections: [BankConnection] = [] {
         didSet {
             refreshDocumentsOff()

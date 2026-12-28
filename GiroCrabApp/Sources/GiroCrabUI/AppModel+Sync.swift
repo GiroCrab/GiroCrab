@@ -97,7 +97,8 @@ extension AppModel {
     private func requestSyncChecked(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
         syncRun?.start(connection.id)
         // a new attempt: an import an earlier browser window reported does not count for it
-        syncRunBrowserImports[connection.id] = nil
+        // (a quirion fetch still open is only shown again)
+        if quirionSession?.connection.id != connection.id { syncRunBrowserImports[connection.id] = nil }
         // Bitcoin Core on a Mac without a node (the vault came over iCloud): not fetched here,
         // its balance comes from the Mac running the node
         if connection.connector == .bitcoinCore, !isDemo,
@@ -527,7 +528,10 @@ extension AppModel {
     func skipCurrentSync() {
         guard syncRunActive, activeTransfer == nil else { cancelSync(); return }
         // a browser login without its window (quirion) has no bank dialog to end
-        if activeChallenge == nil, syncingConnectionID == nil, webLoginConnection != nil { cancelWebLogin(); return }
+        if activeChallenge == nil, syncingConnectionID == nil, webLoginConnection != nil {
+            if quirionSession?.endAfterImport() != true { cancelWebLogin() }
+            return
+        }
         if let id = activeChallenge?.connection.id ?? syncingConnectionID {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
@@ -571,6 +575,7 @@ extension AppModel {
         guard let wanted = webLoginConnection, wanted.connector == .quirion, quirionSession == nil else { return }
         let revision = vaultRevision
         Task {
+            await quirionSessionReset?.value
             // its own store: in a shared one the fetch could run in another login's session
             let store = await portalDataStore(wanted)
             guard vaultRevision == revision, webLoginConnection?.id == wanted.id, quirionSession == nil else { return }
