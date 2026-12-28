@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
+use crate::app_log::{AppLog, AppLogSeverity};
 use crate::error::CoreError;
 use crate::vault::{SCHEMA_VERSION, Vault};
 
@@ -29,6 +30,19 @@ fn bookings(v: &Vault) -> i64 {
         .unwrap()
         .query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
         .unwrap()
+}
+
+/// `hex::encode` returns a plain `String`: of the vault key it would stay readable in
+/// freed memory. Code that writes the key into SQL uses `secret::raw_key_sql`.
+#[test]
+fn the_vault_key_is_never_hex_encoded_into_a_plain_string() {
+    for (file, source) in [
+        ("vault.rs", include_str!("../../vault.rs")),
+        ("merge.rs", include_str!("../merge.rs")),
+        ("backup.rs", include_str!("../backup.rs")),
+    ] {
+        assert!(!source.contains("hex::encode"), "{file}");
+    }
 }
 
 #[test]
@@ -212,6 +226,34 @@ fn pre_fints_reg_backup_is_made_once_and_never_overwritten() {
     assert_eq!(bookings(&copy), before, "backup was not overwritten");
 }
 
+/// The vault opens anyway, so the log is the only trace of the missing copy.
+#[test]
+fn a_failed_safety_copy_is_in_the_app_log_beside_the_vault() {
+    let dir = crate::test_support::TempDir::new("prefints-log");
+    let elsewhere = crate::test_support::TempDir::new("prefints-other");
+    let log = AppLog::open(path(dir.path()));
+    let other = AppLog::open(path(elsewhere.path()));
+    let p = dir.join("v.db");
+    let v = Vault::open(path(&p), vec![5u8; 32]).unwrap();
+    v.seed_demo_data().unwrap();
+    forget_marker(&v);
+    drop(v);
+    // a directory in the way of the temporary file
+    let tmp = format!("{}.tmp", Vault::pre_fints_reg_backup_path(&path(&p)));
+    std::fs::create_dir(&tmp).unwrap();
+
+    let v = Vault::open(path(&p), vec![5u8; 32]).unwrap();
+    assert!(bookings(&v) > 0);
+    let entries = log.entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].severity, AppLogSeverity::Warning);
+    assert_eq!(
+        entries[0].message,
+        "Sicherheitskopie des Tresors nicht angelegt (Datenbankfehler)"
+    );
+    assert!(other.entries().is_empty());
+}
+
 #[test]
 fn short_password_is_refused() {
     let (src, _) = filled(1);
@@ -221,20 +263,73 @@ fn short_password_is_refused() {
     assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
 }
 
+const DEVICE_AND_DATA: [(&str, &str); 5] = [
+    ("fints.url.12345678", "https://evil.example/fints"),
+    ("pin.conn.1", "backup-pin"),
+    ("sync.psd2_auto_hours", "1"),
+    ("fints.tan_medium.1", "Evil"),
+    ("ui.note", "from backup"),
+];
+
+/// The settings of the backup file, read with its password.
+fn backup_settings(db: &Path) -> std::collections::BTreeMap<String, String> {
+    let c = Connection::open(db).unwrap();
+    c.pragma_update(None, "key", PASSWORD).unwrap();
+    c.prepare("SELECT key, value FROM settings")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// What belongs to the device (stored PINs, endpoints, …) is not part of the
+/// backup; everything else is.
+#[test]
+fn backup_is_written_without_the_devices_own_settings() {
+    let (src, _) = filled(1);
+    for (k, v) in DEVICE_AND_DATA {
+        src.set_setting(k.into(), v.into()).unwrap();
+    }
+    src.set_connection_pin(7, Some("4711".into())).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let stored = backup_settings(&backup);
+    let keys: Vec<&str> = DEVICE_AND_DATA
+        .iter()
+        .map(|(k, _)| *k)
+        .chain(["pin.conn.7"])
+        .filter(|k| stored.contains_key(*k))
+        .collect();
+    assert_eq!(keys, ["ui.note"]);
+    // the vault itself keeps them
+    assert_eq!(
+        src.get_setting("pin.conn.7".into()).unwrap().as_deref(),
+        Some("4711")
+    );
+}
+
 #[test]
 fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
     let (src, _) = filled(1);
-    for (k, v) in [
-        ("fints.url.12345678", "https://evil.example/fints"),
-        ("pin.conn.1", "backup-pin"),
-        ("sync.psd2_auto_hours", "1"),
-        ("fints.tan_medium.1", "Evil"),
-        ("ui.note", "from backup"),
-    ] {
-        src.set_setting(k.into(), v.into()).unwrap();
-    }
+    src.set_setting("ui.note".into(), "from backup".into())
+        .unwrap();
     let backup = temp_path("bak");
     src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    // a backup of an older version still holds the device's settings
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (k, v) in &DEVICE_AND_DATA[..4] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                [k, v],
+            )
+            .unwrap();
+        }
+    }
+    assert!(backup_settings(&backup).contains_key("pin.conn.1"));
 
     let (dst, _) = filled(2);
     dst.set_setting(
@@ -255,6 +350,67 @@ fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
     assert_eq!(get("pin.conn.1"), None);
     assert_eq!(get("fints.tan_medium.1"), None);
     assert_eq!(get("ui.note").as_deref(), Some("from backup"));
+}
+
+fn add_login(v: &Vault, blz: &str, login: &str) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+         VALUES ('fints:' || ?1, 'Bank', ?2, ?1)",
+        [blz, login],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+/// The backup numbers its logins itself: a stored PIN and TAN medium stay with
+/// the login they were saved for, and a login the device does not know has none.
+#[test]
+fn restore_keeps_a_stored_pin_with_its_login() {
+    let (src, _) = filled(1);
+    let other_there = add_login(&src, "20050550", "erika");
+    let same_there = add_login(&src, "37050198", "max");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    let same_here = add_login(&dst, "37050198", "max");
+    let gone_here = add_login(&dst, "70150000", "moni");
+    assert_eq!(same_here, other_there, "the ids must cross for this test");
+    for (id, pin) in [(same_here, "pin-max"), (gone_here, "pin-moni")] {
+        dst.set_connection_pin(id, Some(pin.into())).unwrap();
+        dst.set_setting(format!("pin.conn.{id}.login"), format!("user-{pin}"))
+            .unwrap();
+        dst.set_setting(format!("fints.tan_medium.{id}"), format!("medium-{pin}"))
+            .unwrap();
+    }
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(
+        get(format!("pin.conn.{same_there}")).as_deref(),
+        Some("pin-max")
+    );
+    assert_eq!(
+        get(format!("pin.conn.{same_there}.login")).as_deref(),
+        Some("user-pin-max")
+    );
+    assert_eq!(
+        get(format!("fints.tan_medium.{same_there}")).as_deref(),
+        Some("medium-pin-max")
+    );
+    assert!(dst.connection_status(same_there).unwrap().has_pin);
+    assert!(!dst.connection_status(other_there).unwrap().has_pin);
+    assert_eq!(get(format!("fints.tan_medium.{other_there}")), None);
+    let db = dst.db().unwrap();
+    let left: i64 = db
+        .query_row(
+            "SELECT count(*) FROM settings WHERE value LIKE '%pin-moni'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]
@@ -547,4 +703,147 @@ fn account_deleted_in_the_backup_stays_deleted_on_the_next_fetch() {
         )
         .unwrap();
     assert_eq!(deleted, (1, 1));
+}
+
+/// Writing a backup reads the vault only: automatic sync must not take it for a
+/// change, and nothing stays behind next to the vault, also when it fails.
+#[test]
+fn writing_a_backup_leaves_the_vault_and_its_folder_alone() {
+    let (src, vault) = filled(1);
+    src.set_connection_pin(7, Some("4711".into())).unwrap();
+    let before = src.change_count();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(src.change_count(), before);
+
+    let nowhere = temp_path("missing").join("x.bak");
+    assert!(src.write_backup(path(&nowhere), PASSWORD.into()).is_err());
+    assert!(!nowhere.exists());
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let staging = format!("{}.backup{suffix}", path(&vault));
+        assert!(!Path::new(&staging).exists(), "{staging}");
+    }
+}
+
+/// A key no login reads (`pin.conn.01`) must not stop the restore or land on a login.
+#[test]
+fn restore_drops_a_login_setting_with_an_unusual_number() {
+    let (src, _) = filled(1);
+    let there = add_login(&src, "37050198", "max");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    let here = add_login(&dst, "37050198", "max");
+    dst.set_connection_pin(here, Some("pin-max".into()))
+        .unwrap();
+    dst.set_setting(format!("pin.conn.0{here}"), "stray".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(get(format!("pin.conn.{there}")).as_deref(), Some("pin-max"));
+    assert_eq!(get(format!("pin.conn.0{here}")), None);
+    assert_eq!(get(format!("pin.conn.0{there}")), None);
+}
+
+/// Two logins the device cannot tell apart: the settings survive the restore, which
+/// then folds the two into one, and end up with the login that is left.
+#[test]
+fn restore_keeps_settings_of_look_alike_logins_with_the_one_left() {
+    let (src, _) = filled(1);
+    let first = add_login(&src, "37050198", "max");
+    let second = add_login(&src, "37050198", "max");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    assert_eq!(add_login(&dst, "37050198", "max"), first);
+    assert_eq!(add_login(&dst, "37050198", "max"), second);
+    dst.set_setting(format!("fints.tan_medium.{second}"), "medium-second".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(
+        get(format!("fints.tan_medium.{first}")).as_deref(),
+        Some("medium-second")
+    );
+    assert_eq!(get(format!("fints.tan_medium.{second}")), None);
+}
+
+/// A failed copy (full disk, drive gone) must not cost the backup that was there.
+#[test]
+fn a_failed_copy_keeps_the_earlier_backup() {
+    let dir = crate::test_support::TempDir::new("backup-kept");
+    let dest = dir.join("Sicherung.girocrab");
+    std::fs::write(&dest, b"earlier").unwrap();
+    // no source, and one that opens but cannot be read
+    let unreadable = crate::test_support::TempDir::new("backup-unreadable");
+    for from in [dir.join("missing"), unreadable.join(".")] {
+        let from = from.display().to_string();
+        assert!(super::copy_private(&from, &dest.display().to_string()).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"earlier");
+    }
+    assert_eq!(
+        std::fs::read_dir(dest.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn a_new_backup_replaces_the_earlier_one_and_leaves_nothing_else() {
+    let dir = crate::test_support::TempDir::new("backup-replaced");
+    let vaults = crate::test_support::TempDir::new("backup-replaced-vault");
+    let path = vaults.join("v.girocrab").display().to_string();
+    let v = Vault::open(path, vec![7; 32]).unwrap();
+    let dest = dir.join("Sicherung.girocrab");
+    std::fs::write(&dest, b"earlier").unwrap();
+    // left over from whatever had the file open
+    std::fs::write(dir.join("Sicherung.girocrab-journal"), b"old").unwrap();
+    let backup = dest.display().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_dir(dest.parent().unwrap()).unwrap().count(),
+        1
+    );
+    v.restore_backup(backup, "password-123".into()).unwrap();
+}
+
+/// The chosen file may be writable in a folder that takes no new one.
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_folder_without_write_access_is_overwritten() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = crate::test_support::TempDir::new("backup-readonly");
+    let folder = dir.join("ordner");
+    std::fs::create_dir(&folder).unwrap();
+    let (from, dest) = (dir.join("new"), folder.join("Sicherung.girocrab"));
+    std::fs::write(&from, b"new").unwrap();
+    std::fs::write(&dest, b"earlier").unwrap();
+    let mode = |path: &Path, m| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(&dest, 0o644);
+    let before = std::fs::metadata(&dest).unwrap().ino();
+    mode(&folder, 0o500);
+    let refused = std::fs::write(folder.join("probe"), b"").is_err();
+    let res = super::copy_private(&from.display().to_string(), &dest.display().to_string());
+    mode(&folder, 0o700);
+    res.unwrap();
+    let after = std::fs::metadata(&dest).unwrap();
+    // root may write everywhere: the file is replaced then
+    assert_eq!(after.ino() == before, refused);
+    assert_eq!(after.mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
+
+#[test]
+fn a_backup_may_have_the_longest_name_the_file_system_takes() {
+    let dir = crate::test_support::TempDir::new("backup-long-name");
+    let (from, dest) = (dir.join("new"), dir.join(&"x".repeat(250)));
+    std::fs::write(&from, b"new").unwrap();
+    super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
 }

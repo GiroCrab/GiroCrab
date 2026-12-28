@@ -70,6 +70,7 @@ struct SubscriptionsView: View {
             }
         }
         .padding(.top, 16)
+        .safeAreaInset(edge: .top, spacing: 0) { band(items) }
         .background(Theme.canvas)
         .task {
             model.refreshRecurring()
@@ -91,16 +92,30 @@ struct SubscriptionsView: View {
 
     private func overview(_ items: [SubscriptionItem]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Abos & Verträge").appFont(.title2, weight: .semibold)
-                Text("Wiederkehrende Ausgaben und Einnahmen, die du als Abo oder Vertrag markiert hast, und selbst angelegte Einträge. Die Beträge stehen im eigenen Turnus oder umgerechnet.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            #if os(iOS)
+            Text("Wiederkehrende Ausgaben und Einnahmen, die du als Abo oder Vertrag markiert hast, und selbst angelegte Einträge. Die Beträge stehen im eigenen Turnus oder umgerechnet.")
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            #endif
             controls
             if !items.isEmpty { totals(items) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, ViewLayout.sectionInset)
+    }
+
+    /// Per month, in the chosen basis where it names a period („Original“ has none for a sum).
+    private func band(_ items: [SubscriptionItem]) -> some View {
+        let period = basis == .original ? SubscriptionAmountBasis.monthly : basis
+        func primary(income: Bool) -> Int64 {
+            AppModel.subscriptionTotals(items.filter { $0.isActive && $0.isIncome == income }) { $0.cents(in: period) }
+                .first { $0.currency == "EUR" }?.cents ?? 0
+        }
+        let income = primary(income: true)
+        let suffix = period.period ?? ""
+        return PlainViewBand(title: Text("Abos & Verträge"),
+                             value: Text(Money.format(primary(income: false))),
+                             caption: Text("Ausgaben \(suffix)"),
+                             extra: income != 0 ? Text("Einnahmen \(Money.format(income)) \(suffix)") : nil)
     }
 
     @ViewBuilder private func emptyState(allIsEmpty: Bool) -> some View {
@@ -263,7 +278,7 @@ struct SubscriptionsView: View {
         let second = main == .yearly ? SubscriptionAmountBasis.monthly : SubscriptionAmountBasis.yearly
         return VStack(alignment: .leading, spacing: 3) {
             Text(income ? "Einnahmen" : "Ausgaben").appFont(.callout, weight: .semibold)
-            ForEach(AppModel.subscriptionTotals(part) { $0.cents(in: main) }, id: \.currency) { sum in
+            ForEach(AppModel.subscriptionTotals(part) { $0.cents(in: main) }.filter { $0.currency != "EUR" }, id: \.currency) { sum in
                 SubscriptionAmount(text: Money.format(sum.cents, currency: sum.currency), period: main.period ?? "")
                     .appFont(.title3, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(amountStyle.ink(sum.cents)).sensitive(.amounts)
@@ -360,28 +375,24 @@ private struct SubscriptionGroupHeader: View {
     }
 
     var body: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        layout {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).appFont(.headline)
-                Text("(\(items.count))").appFont(.caption).foregroundStyle(Theme.secondary)
-            }
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-            ForEach(Array(sums.enumerated()), id: \.offset) { index, sum in
-                if typeSize.isAccessibilitySize {
-                    ForEach(sum.cents, id: \.currency) { amount in
-                        SubscriptionAmount(text: Money.format(amount.cents, currency: amount.currency), period: sum.text)
-                            .appFont(.callout, monospacedDigit: true)
-                            .foregroundStyle(Theme.secondary)
-                            .sensitive(.amounts)
+        Group {
+            if typeSize.isAccessibilitySize {
+                stackedSummary
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        heading.fixedSize()
+                        Spacer(minLength: 8)
+                        ForEach(Array(sums.enumerated()), id: \.offset) { index, sum in
+                            if index > 0 { Text(verbatim: "·").foregroundStyle(Theme.tertiary) }
+                            Text(verbatim: "\(Self.joined(sum.cents)) / \(sum.text)")
+                                .appFont(.callout, monospacedDigit: true)
+                                .foregroundStyle(Theme.secondary)
+                                .sensitive(.amounts)
+                                .fixedSize()
+                        }
                     }
-                } else {
-                    if index > 0 { Text(verbatim: "·").foregroundStyle(Theme.tertiary) }
-                    Text(verbatim: "\(Self.joined(sum.cents)) / \(sum.text)")
-                        .appFont(.callout, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                        .sensitive(.amounts)
+                    stackedSummary
                 }
             }
         }
@@ -389,6 +400,27 @@ private struct SubscriptionGroupHeader: View {
         .padding(.top, 14).padding(.bottom, 6)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .combine)
+    }
+
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).appFont(.headline)
+            Text("(\(items.count))").appFont(.caption).foregroundStyle(Theme.secondary)
+        }
+    }
+
+    private var stackedSummary: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            heading
+            ForEach(Array(sums.enumerated()), id: \.offset) { _, sum in
+                ForEach(sum.cents, id: \.currency) { amount in
+                    SubscriptionAmount(text: Money.format(amount.cents, currency: amount.currency), period: sum.text)
+                        .appFont(.callout, monospacedDigit: true)
+                        .foregroundStyle(Theme.secondary)
+                        .sensitive(.amounts)
+                }
+            }
+        }
     }
 
     static func joined(_ sums: [(currency: String, cents: Int64)]) -> String {

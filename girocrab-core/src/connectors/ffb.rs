@@ -826,6 +826,7 @@ impl FfbConnector {
                 bytes,
                 source_url: format!("{POSTFACH_SOURCE}{}", row.id),
                 date: row.date.clone(),
+                delivered: String::new(),
             });
         }
         if p.incomplete {

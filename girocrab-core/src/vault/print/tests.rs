@@ -428,6 +428,33 @@ fn of_accounts(ids: &[i64]) -> BookingFilter {
     }
 }
 
+#[test]
+fn a_statement_can_omit_period_balances_independently_of_daily_balances() {
+    let f = fixture();
+    for ids in [vec![f.salary], vec![f.salary, f.groceries, f.cash]] {
+        for grouped in [false, true] {
+            let mut req = request(BookingFilter::default(), Some(ids.clone()));
+            req.options.statement_style = true;
+            req.options.group_by_account = grouped;
+            let shown = f.vault.print_booking_report(req.clone()).unwrap();
+            assert!(!period_balances(&shown.html).is_empty());
+
+            req.options.hide_period_balances = true;
+            let hidden = f.vault.print_booking_report(req.clone()).unwrap();
+            assert_eq!(hidden.booking_count, shown.booking_count);
+            assert!(!hidden.html.contains("class=\"period-balances\""));
+            assert!(period_balances(&hidden.html).is_empty());
+            assert!(daily_column(&hidden.html).is_empty());
+            assert!(hidden.html.contains("Arbeitgeber"));
+
+            req.options.show_daily_balance = true;
+            let daily = f.vault.print_booking_report(req).unwrap();
+            assert!(period_balances(&daily.html).is_empty());
+            assert!(!daily_column(&daily.html).is_empty());
+        }
+    }
+}
+
 /// #3098: the opening balance is the end of the day before, whatever the direction filter
 /// leaves out of the first day.
 #[test]
@@ -560,4 +587,35 @@ fn a_later_start_balance_adds_nothing_before_its_day() {
     req.options.statement_style = true;
     let statement = v.print_booking_report(req).unwrap();
     assert_eq!(period_balances(&statement.html), ["100,00 €", "1.130,00 €"]);
+}
+
+/// #3098 review: start balances dated on the first booking day count in the opening balance
+/// of several accounts too, so opening plus bookings gives the closing balance.
+#[test]
+fn start_balances_on_the_first_day_open_a_statement_of_several_accounts() {
+    let (_dir, v) = empty_vault("print-shared-start");
+    let cash = account(&v, "Kasse", "EUR", 0);
+    let savings = account(&v, "Sparen", "EUR", 0);
+    for (id, cents) in [(cash, 10_000), (savings, 20_000)] {
+        v.set_account_opening_balance(id, Some(cents), "2025-03-01".into())
+            .unwrap();
+    }
+    // USD starts earlier: each currency opens on its own first day
+    let usd = account(&v, "Dollar", "USD", 1_000);
+    book(&v, usd, "2025-02-20", 500);
+    book(&v, cash, "2025-03-01", 5_000);
+    book(&v, savings, "2025-03-02", -2_000);
+    let mut req = request(of_accounts(&[cash, savings, usd]), None);
+    req.options.show_daily_balance = true;
+    let report = v.print_booking_report(req.clone()).unwrap();
+    assert_eq!(
+        daily_column(&report.html),
+        ["330,00 €", "350,00 €", "15,00 $"]
+    );
+    req.options.statement_style = true;
+    let statement = v.print_booking_report(req).unwrap();
+    assert_eq!(
+        period_balances(&statement.html),
+        ["300,00 €", "330,00 €", "10,00 $", "15,00 $"]
+    );
 }

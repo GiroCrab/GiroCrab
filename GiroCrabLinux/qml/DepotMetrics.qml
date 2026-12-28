@@ -17,6 +17,14 @@ QtObject {
         return (signed && value > 0 ? "+" : "") + f.replace("-", "−") + " %"
     }
     function tint(cents) { return cents > 0 ? Theme.inflow : cents < 0 ? Theme.negative : Theme.text }
+    /// IsinSearch.url(isin:) (#3096): a web search for one ISIN, opened in the browser only on a
+    /// click; "" unless `isin` has the form of an ISIN, so nothing else ever goes into the address.
+    function isinSearchUrl(isin) { return /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(isin || "") ? "https://duckduckgo.com/?q=" + isin : "" }
+    /// IsinSearchButton: like every way a position leaves the app, off while privacy mode hides it.
+    function searchIsin(isin) {
+        const url = isinSearchUrl(isin)
+        if (url !== "" && AppModel.exportAllowed) Qt.openUrlExternally(url)
+    }
     function coverage(f) { return f.covered < f.total ? qsTr("für %1 von %2 Positionen").arg(f.covered).arg(f.total) : null }
     /// Money.signed(_:currency:)
     function signedMoney(cents, code) { return cents > 0 ? "+" + Fmt.money(cents, code) : Fmt.money(cents, code) }
@@ -143,6 +151,8 @@ QtObject {
     }
 
     // MARK: DepotSort { key: value | gain | name, ascending }
+    /// HoldingFigures.Day.percent (#3096): the change against the previous day's value.
+    function dayPercent(d) { return d.cents / d.previousValueCents * 100 }
     function toggledSort(sort, key) {
         return sort.key === key ? { key: key, ascending: !sort.ascending } : { key: key, ascending: key === "name" }
     }
@@ -164,7 +174,9 @@ QtObject {
                      basis: priceBasis(h, isBond(a)), gain: gainFn ? gainFn(a) : assetGain(a),
                      share: hidesValue ? null : share(h.value_cents, total), hidesPrice: hidesPriceFn ? hidesPriceFn(a) : false,
                      hidesQuantity: hidesQuantityFn ? hidesQuantityFn(a) : false, hidesValue: hidesValue,
-                     isOwnItem: has(a.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn }
+                     isOwnItem: has(a.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn,
+                     // change against the previous day (#3096); null where unknown
+                     day: hidesValue ? null : dayChange(h) }
         })
     }
     /// One row per security across several depots: quantity, value, share and gain add up. A figure
@@ -193,6 +205,13 @@ QtObject {
             if (!sameNative) h.native_price_cents = null
             h.prev_day_value_cents = null
             h.profit_loss_purchase_cents = null
+            h.profit_loss_prev_day_cents = null
+            // one cost price for the row only where every depot has the same (#3096)
+            if (group.some(p => p.holding.purchase_price_cents !== h.purchase_price_cents)) h.purchase_price_cents = 0
+            if (group.some(p => p.holding.native_purchase_price_cents !== h.native_purchase_price_cents)) h.native_purchase_price_cents = null
+            const days = group.map(p => p.day).filter(d => d)
+            const day = days.length !== group.length ? null
+                : { cents: days.reduce((t, d) => t + d.cents, 0), previousValueCents: days.reduce((t, d) => t + d.previousValueCents, 0) }
             const gains = group.map(p => p.gain).filter(g => g)
             const gain = gains.length === 0 ? null : makeGain(gains.reduce((t, g) => t + g.cents, 0), gains.reduce((t, g) => t + g.costCents, 0),
                                                              gains.length === group.length && gains.every(g => g.reported))
@@ -201,7 +220,7 @@ QtObject {
             out.push({ id: key, asset: asset, holding: h, basis: lead.basis, gain: gain,
                        share: shares.length ? shares.reduce((t, s) => t + s, 0) : null, hidesPrice: group.some(p => p.hidesPrice),
                        hidesQuantity: group.some(p => p.hidesQuantity), hidesValue: group.some(p => p.hidesValue),
-                       isOwnItem: has(lead.asset.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn })
+                       isOwnItem: has(lead.asset.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn, day: day })
         }
         return out
     }
@@ -228,7 +247,10 @@ QtObject {
     function compareNames(a, b) { return a.displayName.localeCompare(b.displayName, undefined, { numeric: true, sensitivity: "base" }) }
     /// Positions without a figure always come last, whatever the direction.
     function sortedPositions(items, sort) {
-        const field = sort.key === "gain" ? (p => p.gain ? p.gain.cents : null) : (p => p.hidesValue ? null : p.holding.value_cents)
+        // by percent for the previous day, the figure the column shows
+        const field = sort.key === "gain" ? (p => p.gain ? p.gain.cents : null)
+            : sort.key === "day" ? (p => p.day ? dayPercent(p.day) : null)
+            : (p => p.hidesValue ? null : p.holding.value_cents)
         return items.slice().sort((a, b) => {
             if (sort.key === "name") return sort.ascending ? compareNames(a, b) : compareNames(b, a)
             const x = field(a), y = field(b)
@@ -434,6 +456,58 @@ QtObject {
     }
     function feeCents(t) { return t.direction === "Fee" ? Math.abs(t.value_cents !== 0 ? t.value_cents : t.fees_cents) : t.fees_cents }
     function taxCents(t) { return t.direction === "Tax" ? Math.abs(t.value_cents !== 0 ? t.value_cents : t.taxes_cents) : t.taxes_cents }
+    // MARK: ActivitySort (#3096)
+    readonly property var activitySortKeys: [
+        { id: "date", title: qsTr("Datum") }, { id: "security", title: qsTr("Wertpapier") }, { id: "kind", title: qsTr("Art") },
+        { id: "value", title: qsTr("Bruttobetrag") }, { id: "fees", title: qsTr("Gebühren") }, { id: "taxes", title: qsTr("Steuern") }]
+    function activitySortTitle(key) { return (activitySortKeys.find(k => k.id === key) || {}).title || "" }
+    /// Texts start at A, dates and amounts at the top.
+    function activityStartsAscending(key) { return key === "security" || key === "kind" }
+    function toggledActivitySort(sort, key) {
+        return sort.key === key ? { key: key, ascending: !sort.ascending } : { key: key, ascending: activityStartsAscending(key) }
+    }
+    /// localizedStandardCompare: numbers in a text compare by value, case does not count. Qt's
+    /// localeCompare takes no options (`numeric` is ignored), so the numbers are split off here.
+    function naturalCompare(a, b) {
+        const x = String(a).toLowerCase().match(/\d+|\D+/g) || [], y = String(b).toLowerCase().match(/\d+|\D+/g) || []
+        for (let i = 0; i < Math.min(x.length, y.length); i++) {
+            const digits = /^\d/.test(x[i]) && /^\d/.test(y[i])
+            const r = digits ? Number(x[i]) - Number(y[i]) : x[i].localeCompare(y[i])
+            if (r !== 0) return r < 0 ? -1 : 1
+        }
+        return x.length - y.length
+    }
+    function activityName(t) { return t.name !== "" ? t.name : (t.isin !== "" ? t.isin : t.wkn) }
+    /// DepotActivities.sorted: amounts of different currencies are never compared; the currencies stay
+    /// together (euro first) in either direction. Rows showing "–" come last. Equal rows keep the
+    /// store's order (newest first).
+    function sortedActivities(items, sort) {
+        function amount(t) {
+            if (sort.key === "value") return t.direction === "Fee" || t.direction === "Tax" ? null : t.value_cents
+            if (sort.key === "fees") return feeCents(t) === 0 ? null : feeCents(t)
+            if (sort.key === "taxes") return taxCents(t) === 0 ? null : taxCents(t)
+            return null
+        }
+        function order(a, b) { return a === b ? 0 : ((a < b) === sort.ascending ? -1 : 1) }
+        function text(a, b) { const r = naturalCompare(a, b); return sort.ascending ? r : -r }
+        function compare(a, b) {
+            if (sort.key === "date") return order(a.booking_date, b.booking_date)
+            if (sort.key === "security") return text(activityName(a), activityName(b))
+            if (sort.key === "kind") return text(kindTitle(a), kindTitle(b))
+            const x = amount(a), y = amount(b)
+            if (x !== null && y !== null) {
+                const c = a.currency || "EUR", d = b.currency || "EUR"
+                if (c !== d) return c === "EUR" || (d !== "EUR" && c < d) ? -1 : 1
+                return order(x, y)
+            }
+            return x !== null ? -1 : y !== null ? 1 : 0
+        }
+        return items.map((t, i) => ({ t: t, i: i })).sort((a, b) => {
+            const r = compare(a.t, b.t)
+            if (r !== 0) return r
+            return a.t.booking_date === b.t.booking_date ? a.i - b.i : (a.t.booking_date > b.t.booking_date ? -1 : 1)
+        }).map(e => e.t)
+    }
     /// ISO dates compare as strings; an open end is null.
     function inPeriod(date, from, to) {
         if (from === null && to === null) return true
@@ -445,6 +519,18 @@ QtObject {
     function filteredActivities(all, accountId, filter, query, from, to) {
         return all.filter(t => t.account_id === accountId && inPeriod(t.booking_date, from, to) && keepsActivity(filter, t)
                                && matches(query, [t.name, t.isin, t.wkn]))
+    }
+    /// DepotActivities.inYear: the calendar year of the booking date (null: all years).
+    function inYear(items, year) { return year === null ? items : items.filter(t => t.booking_date.indexOf(year + "-") === 0) }
+    /// Years with at least one activity of the depot in the period, newest first: a year outside the
+    /// period would only give an empty table.
+    function activityYears(all, accountId, from, to) {
+        const seen = {}
+        for (const t of all) {
+            const y = parseInt(t.booking_date.slice(0, 4), 10)
+            if (t.account_id === accountId && isFinite(y) && inPeriod(t.booking_date, from, to)) seen[y] = true
+        }
+        return Object.keys(seen).map(Number).sort((a, b) => b - a)
     }
     function activityTotals(transactions, currency, from, to) {
         const r = { distributionsCents: 0, distributionCount: 0, feesCents: 0, taxesCents: 0, count: 0, otherCurrencyCount: 0 }
@@ -465,7 +551,8 @@ QtObject {
 
     // MARK: DepotKPIs – the figure tiles { title, value, detail, tint, footnote, missing, help }
     function otherCurrencyNote(t) { return t.otherCurrencyCount > 0 ? " · " + qsTr("%1 in Fremdwährung nicht enthalten").arg(t.otherCurrencyCount) : "" }
-    function securitiesTiles(assets, transactions, currency, period, from, to) {
+    /// `showDistributions` (optional): opens the distributions; the distributions tile then is a button.
+    function securitiesTiles(assets, transactions, currency, period, from, to, showDistributions) {
         const totals = activityTotals(transactions, currency, from, to)
         const unreal = unrealized(assets.map(assetGain))
         const day = dayChangeSum(assets.map(a => a.holding))
@@ -491,7 +578,8 @@ QtObject {
               tint: Theme.inflow,
               footnote: qsTr("Zeitraum: %1").arg(period) + otherCurrencyNote(totals),
               missing: qsTr("Keine Aktivitäten im Zeitraum erfasst"),
-              help: qsTr("Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab.") },
+              help: qsTr("Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab."),
+              action: showDistributions || null },
             { title: qsTr("Gebühren & Steuern"),
               value: totals.isEmpty ? null : Fmt.money(-totals.costsCents, currency),
               detail: totals.isEmpty ? null : qsTr("Gebühren %1 · Steuern %2").arg(Fmt.money(totals.feesCents, currency)).arg(Fmt.money(totals.taxesCents, currency)),

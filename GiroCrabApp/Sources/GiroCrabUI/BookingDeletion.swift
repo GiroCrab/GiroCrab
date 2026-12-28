@@ -24,10 +24,24 @@ extension AppModel {
         bookingsToDelete = selectedBookingIDs.sorted()
     }
 
+    /// The row to select once `ids` are gone, so the list stays where it was (#3627): the
+    /// next one below the selected booking, else the one above. Nil when the selected
+    /// booking stays, or in „Neue Umsätze“, which selects nothing unasked (auto review).
+    func selectionAfterDeleting(_ ids: [Booking.ID]) -> Booking.ID? {
+        guard shownSelection != .newBookings, let selected = selectedBookingID, ids.contains(selected) else { return nil }
+        let list = visibleBookings
+        guard let index = list.firstIndex(where: { $0.id == selected }) else { return nil }
+        let gone = Set(ids)
+        return list[index...].first { !gone.contains($0.id) }?.id
+            ?? list[..<index].last { !gone.contains($0.id) }?.id
+    }
+
     /// The answer "Löschen": deletes off the main thread (a large selection recomputes
     /// balances), then reloads everything a booking shows up in.
     func deleteBookings(_ ids: [Booking.ID]) async {
         guard !ids.isEmpty else { return }
+        let neighbour = selectionAfterDeleting(ids)
+        let (selected, shown) = (selectedBookingID, shownSelection)
         let deleted: UInt32
         do {
             guard let n = try await vaultOffMain({ try $0.deleteBookings(bookingIds: ids) }) else { return }
@@ -37,6 +51,8 @@ extension AppModel {
             return
         }
         selectedBookingIDs.subtract(ids)
+        // a click or view switch while the core deleted wins over the neighbour
+        if let neighbour, selectedBookingID == selected, shownSelection == shown { selectedBookingID = neighbour }
         offlineStore.noteChange()
         toast = deleted == 1
             ? String(localized: "Buchung gelöscht")

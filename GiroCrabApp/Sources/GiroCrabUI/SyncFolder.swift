@@ -120,9 +120,11 @@ struct SyncFolder: Sendable {
                     try? fm.removeItem(atPath: tmp.path + suffix)
                 }
             }
+            var step = AppLogSyncStep.readSnapshot
             do {
                 // Merge a private copy: opening the vault migrates it in place.
                 try Self.coordinate(reading: url) { try fm.copyItem(at: $0, to: tmp) }
+                step = .mergeSnapshot
                 do {
                     result.stats.append(try vault.mergePeerSnapshot(otherPath: tmp.path))
                 } catch CoreError.WrongKey {
@@ -131,11 +133,13 @@ struct SyncFolder: Sendable {
                 }
             } catch CoreError.WrongKey {
                 result.keyMismatch = true
+                result.failures.append(.vaultSyncFailed(step: step, cause: .wrongKey))
                 if let modified { result.failed[name] = modified }
                 continue
             } catch {
                 // e.g. a peer written by a newer app version (`SchemaTooNew`)
                 result.errors.append("\(name): \(describe(error))")
+                result.failures.append(.vaultSyncFailed(step: step, cause: .of(error)))
                 continue
             }
             if let modified { result.seen[name] = modified }
@@ -219,6 +223,8 @@ struct SyncMergeResult: Sendable {
     var failed: [String: Double] = [:]
     var keyMismatch = false
     var errors: [String] = []
+    /// The key mismatches and `errors` for the app log, without the peers' names.
+    var failures: [AppLogEvent] = []
 }
 
 struct SyncWrite: Sendable {

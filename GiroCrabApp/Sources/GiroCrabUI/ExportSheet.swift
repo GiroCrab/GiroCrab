@@ -137,11 +137,6 @@ struct ExportSheet: View {
         !options.format.isCamt || camtSelectionOK(effectiveAccountIDs)
     }
 
-    /// First account a CAMT.053 statement can cover.
-    private var firstCamtAccount: Account? {
-        selectedAccounts.first(where: camtUsable) ?? poolAccounts.first(where: camtUsable)
-    }
-
     private var canExport: Bool {
         !privacyMode && !busy && camtAccountOK && !effectiveAccountIDs.isEmpty && (isBulk || (previewCount ?? 0) > 0)
     }
@@ -235,8 +230,13 @@ struct ExportSheet: View {
             if n == 0, !isSelectionExport { options.scope = .filtered }
         }
         .onChange(of: options.format) { _, format in
-            if format.isCamt, !isSelectionExport, !camtAccountOK, let first = firstCamtAccount {
+            guard format.isCamt, !isSelectionExport, !camtAccountOK else { return }
+            // never an account outside the sidebar's scope; without a usable one, CSV
+            let scoped = poolAccounts.first(where: { initialScopeIDs.contains($0.id) && camtUsable($0) })
+            if let first = selectedAccounts.first(where: camtUsable) ?? scoped {
                 selectedIDs = [first.id]
+            } else {
+                options.format = .csv
             }
         }
     }
@@ -468,6 +468,7 @@ struct ExportSheet: View {
                     Toggle("Saldo-Spalte (nach jeder Buchung)", isOn: $options.showRunningBalance)
                 }
                 if options.format == .pdf {
+                    Toggle("Anfangs- und Endsaldo", isOn: $options.showPeriodBalances)
                     Toggle("Nach Konto gruppieren", isOn: $options.groupByAccount)
                 }
                 Toggle("Nur erste Zeile Verwendungszweck", isOn: $options.firstLineOnly)
@@ -477,10 +478,6 @@ struct ExportSheet: View {
                 }
             } label: {
                 Text("Optionen")
-            }
-        } footer: {
-            if options.format == .pdf {
-                Text("Anfangssaldo und Endsaldo stehen immer im Kopf.").leadingFooter()
             }
         }
     }
@@ -523,7 +520,12 @@ struct ExportSheet: View {
             var ids = Set(options.selectedAccountIDs).intersection(scope)
             if ids.isEmpty { ids = scope }
             if options.format.isCamt, !camtSelectionOK(ids) {
-                ids = firstCamtAccount.map { [$0.id] } ?? []
+                // never an account outside the sidebar's scope; without a usable one, CSV
+                if let first = poolAccounts.first(where: { scope.contains($0.id) && camtUsable($0) }) {
+                    ids = [first.id]
+                } else {
+                    options.format = .csv
+                }
             }
             initialScopeIDs = scope
             selectedIDs = ids

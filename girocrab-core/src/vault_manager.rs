@@ -28,6 +28,28 @@ pub struct VaultEntry {
     pub path: PathBuf,
 }
 
+/// [`VaultEntry`] as the FFI front ends see it: no `PathBuf` crosses the boundary.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VaultInfo {
+    /// Stable identifier: the file name without the extension.
+    pub id: String,
+    /// Display name (currently equal to the id).
+    pub name: String,
+    /// Path of the main vault file as a string.
+    pub path: String,
+}
+
+impl From<&VaultEntry> for VaultInfo {
+    fn from(entry: &VaultEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            path: entry.path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 /// All files that belong to a single vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultResources {

@@ -1,0 +1,63 @@
+{
+  "connector": "fints",
+  "description": "Eine Vormerkung (FinTS-camt, vorgemerkte Umsätze) verschwindet ohne Buchung, z. B. eine freigegebene Reservierung. Zweiter Abruf: Die Liste der Vormerkungen ist unvollständig (abgebrochene camt-Abfrage, #1043), die Vormerkung bleibt (#2155). Dritter Abruf: Die Liste ist vollständig und enthält sie nicht mehr, sie wird entfernt. Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 154210,
+          "balance_date": "2026-12-03"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "pending-hold-fints-H1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -4590,
+          "currency": "EUR",
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung girocard 2026-12-02",
+          "booking_text": "Vormerkung"
+        }
+      ],
+      "hold_prefix": "pending-hold-fints-"
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 154210,
+          "balance_date": "2026-12-03"
+        }
+      ],
+      "transactions": [],
+      "hold_prefix": "pending-hold-fints-",
+      "holds_incomplete": [
+        "ACC"
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 154210,
+          "balance_date": "2026-12-03"
+        }
+      ],
+      "transactions": [],
+      "hold_prefix": "pending-hold-fints-"
+    }
+  ]
+}

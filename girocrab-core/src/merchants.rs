@@ -11,7 +11,7 @@
 //!  * Tier 3 – the UI falls back to the category's SF Symbol.
 //!
 //! The module also classifies every booking into a `FlowKind`, so ETF savings
-//! plans, Saveback and Round up never count as consumption ("Konsumausgaben").
+//! plans and investments never count as consumption ("Konsumausgaben").
 //!
 //! The user can switch the recognition off, switch off single bundled merchants
 //! and add own ones (#1373, Einstellungen › Händler): [`MerchantRules`] applies
@@ -99,8 +99,6 @@ pub enum FlowKind {
     Income,
     /// ETF / crypto / stock savings plans and purchases.
     Investment,
-    /// Trade Republic Saveback and Round up.
-    Perk,
     /// Between own accounts, card settlements, top-ups.
     Transfer,
     /// Loan instalments / repayments (Darlehen).
@@ -444,8 +442,14 @@ fn legal_form_at(text: &str, end: usize) -> bool {
 
 /// True when `needle` occurs in `text` at the start of a word. "Bausparkasse"
 /// must not match the needle "sparkasse"; "telekoms" still matches "telekom"
-/// (the right edge stays open for plurals and genitives).
+/// (the right edge stays open for plurals and genitives). A needle "=zurich" counts
+/// only when it is the whole text, "Zurich AG" included: a brand named like a place ("Hotel Zurich Tower"
+/// is not the insurer, #3704).
 fn needle_in(text: &str, needle: &str) -> bool {
+    if let Some(name) = needle.strip_prefix('=') {
+        let text = text.trim().trim_end_matches('.');
+        return text.strip_suffix(" ag").unwrap_or(text) == name;
+    }
     text.match_indices(needle).any(|(i, _)| {
         needle.starts_with(|c: char| !c.is_alphanumeric())
             || text[..i]
@@ -554,6 +558,17 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
         .map(|e| e.domain)
 }
 
+/// Short forms in which banks deliver ETF names (#3774), as in the Xetra instrument list. They
+/// count only at the start of a position's name and never for a booking text.
+const SECURITY_NAME_PREFIXES: &[(&str, &[&str])] = &[
+    ("ishares.com", &["ishsiii-", "ishsiv-", "ishsv-"]),
+    ("deutsche-am.com", &["x(ie)", "x(i)-"]),
+    ("amundi.com", &["ais-a", "mul amu", "mul-amu", "ame-m"]),
+    ("de.vanguard", &["vang.ftse"]),
+    ("franklintempleton.de", &["ft icav-"]),
+    ("ubs.com", &["ubs(i)etf-", "ubs(lux)", "ubsmsci"]),
+];
+
 /// Domain of the ETF or issuer a position is named after, matched like a booking text
 /// ("iShares Core MSCI World UCITS ETF (Acc)" finds the ETF row, "Xtrackers …" the issuer). A
 /// more exact ETF row stands before its issuer. `None` when the dictionary does not know it:
@@ -561,6 +576,14 @@ pub(crate) fn security_domain_by_id(isin: &str, wkn: &str) -> Option<&'static st
 /// word, so a short issuer abbreviation would also hit longer words: only long, clear names
 /// belong in the issuer rows.
 pub(crate) fn security_domain_by_name(name: &str) -> Option<&'static str> {
+    let lower = name.trim_start().to_lowercase();
+    // first: "AIS-… MSCI World USD" must not take the logo of an ETF row of another issuer
+    if let Some((domain, _)) = SECURITY_NAME_PREFIXES
+        .iter()
+        .find(|(_, prefixes)| prefixes.iter().any(|p| lower.starts_with(p)))
+    {
+        return Some(domain);
+    }
     let text = normalise(name);
     security_entries()
         .find(|e| e.needles.iter().any(|n| needle_in(&text, n)))
@@ -1184,6 +1207,12 @@ impl CustomEntry {
             })
             .max_by_key(|n| n.chars().count())
             .map(String::as_str)
+            // the listed words lack "=zurich": the copy replaces its original there too
+            .or_else(|| {
+                let whole = |n: &&&str| n.starts_with('=') && needle_in(text, n);
+                let name = self.base?.needles.iter().find(whole)?.strip_prefix('=')?;
+                (name.chars().count() >= min_len).then_some(name)
+            })
     }
 
     /// Length of [`matched_in`](Self::matched_in), the measure among own merchants.
@@ -1312,6 +1341,16 @@ impl MerchantRules {
     /// per reload; a remembered one is a hash lookup).
     pub(crate) fn resolve(&self, counterparty: &str, purpose: &str) -> MerchantInfo {
         MerchantInfo::clone(&self.lookup(counterparty, purpose).info)
+    }
+
+    /// Borrow the cached display fields without cloning logos and other UI data.
+    pub(crate) fn for_classification(
+        &self,
+        counterparty: &str,
+        purpose: &str,
+    ) -> (Arc<MerchantInfo>, MerchantKind) {
+        let hit = self.lookup(counterparty, purpose);
+        (hit.info, hit.bundled.kind)
     }
 
     /// [`resolve`](Self::resolve) and what the bundled table alone says.
@@ -1486,6 +1525,7 @@ impl MerchantRules {
     }
 
     fn resolve_uncached(&self, counterparty: &str, purpose: &str) -> MerchantInfo {
+        let counterparty = without_card_issuer(counterparty);
         if !self.settings.enabled {
             return unknown_merchant(counterparty, purpose, false);
         }
@@ -1742,66 +1782,6 @@ pub(crate) fn classify_by_kind(
     .0
 }
 
-/// Trade Republic writes the perk a card payment earned into its purpose —
-/// "Saveback · 1%: 0,49 €", "Saveback: 0,10 €", "Round up: 0,45 €" — a rate
-/// annotation on the paying transaction, not the perk booking itself
-/// (#2561). Only TR's words get annotation handling; how other banks label
-/// their perks is unknown, so [`OTHER_PERK_WORDS`] keep the plain match.
-const TR_PERK_WORDS: &[&str] = &["saveback", "round up"];
-
-/// Perk words beyond Trade Republic's (#2561): plain substring match, no
-/// annotation handling.
-const OTHER_PERK_WORDS: &[&str] = &["roundup", "round-up", "aufrunden"];
-
-/// True if `s` begins with a money amount — `0,32`, `1%`, `-0,10`, `€ 5` —
-/// so a `:`/`·` after a perk keyword is a rate annotation ("Saveback · 1%:
-/// 0,49 €"), not a label ("Saveback · Ausgeführt") (#2561). A digit-led
-/// token counts only when its number ends at an amount boundary (space,
-/// `%`, currency, end of text): `21Shares` is an ETF name, not an amount.
-fn starts_amountish(s: &str) -> bool {
-    let mut it = s.trim_start().chars();
-    match it.next() {
-        Some('€' | '$' | '£') => true,
-        Some('+' | '-' | '−') => it
-            .next()
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '€' | '$' | '£')),
-        Some(c) if c.is_ascii_digit() => {
-            let tail = it.as_str();
-            let n = tail
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || matches!(c, ',' | '.'))
-                .count();
-            match tail[n..].chars().next() {
-                None => true,
-                Some(c) => c.is_whitespace() || matches!(c, '%' | '€' | '$' | '£'),
-            }
-        }
-        _ => false,
-    }
-}
-
-/// True if `t` ([`normalise`]d) names a Trade Republic perk booking itself,
-/// not a card payment that merely earned one: a keyword directly followed
-/// by `:`/`·` and an amount is TR's rate annotation on the earning payment
-/// ("Saveback · 1%: 0,49 €", "Saveback: 0,10 €", "Round up: 0,45 €")
-/// (#2561). A bare keyword or one followed by a label stays a perk
-/// ("Saveback · Ausgeführt", "Saveback: Core MSCI World").
-fn has_perk_keyword(t: &str, words: &[&str]) -> bool {
-    words.iter().any(|w| {
-        let mut rest = t;
-        while let Some(i) = rest.find(w) {
-            let mut tail = rest[i + w.len()..].trim_start().chars();
-            let annotation =
-                matches!(tail.next(), Some('·' | ':')) && starts_amountish(tail.as_str());
-            if !annotation {
-                return true;
-            }
-            rest = &rest[i + w.len()..];
-        }
-        false
-    })
-}
-
 /// [`classify_by_kind`] plus the reason a booking was read as a transfer (#2211).
 ///
 /// The reason names the mechanism, the front ends translate it. `None` for every
@@ -1815,53 +1795,66 @@ pub(crate) fn classify_with_reason(
     category_role: Option<crate::models::CategoryRole>,
     account_kind: AccountKind,
 ) -> (FlowKind, Option<TransferReason>) {
-    use crate::models::CategoryRole;
+    text_signals(counterparty, purpose, booking_text).decide(
+        amount_cents,
+        merchant_kind,
+        category_role,
+        account_kind,
+    )
+}
+
+/// Facts shared by all parts of a booking, independent of amounts and categories.
+#[derive(Clone, Copy)]
+pub(crate) struct TextSignals {
+    investment: bool,
+    /// Standalone Saveback / Round-up execution field (e.g. Trade Republic
+    /// `"Saveback"`, `"Round up"`, `"benefits_saveback_execution"`). Counts as
+    /// `FlowKind::Investment` only on debits (`amount_cents < 0`), never on
+    /// positive Saveback credits (`FlowKind::Income`) and never on card payments
+    /// carrying a Saveback/Round-up rate note (`"Saveback · 1%: 0,25 €"`).
+    saveback_roundup_execution: bool,
+    loan: bool,
+    transfer: Option<TransferReason>,
+}
+
+fn is_standalone_saveback_or_roundup(field: &str) -> bool {
+    let s = field.trim();
+    s.eq_ignore_ascii_case("saveback")
+        || s.eq_ignore_ascii_case("round up")
+        || s.eq_ignore_ascii_case("round-up")
+        || s.eq_ignore_ascii_case("roundup")
+        || s.eq_ignore_ascii_case("aufrunden")
+        || s.eq_ignore_ascii_case("benefits_saveback_execution")
+        || s.eq_ignore_ascii_case("benefits_spare_change_execution")
+}
+
+pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str) -> TextSignals {
     let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
-    if has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS) {
-        return (FlowKind::Perk, None);
-    }
-    // A perk keyword left here is only the rate note on the payment that earned
-    // the perk (#2561): the starter rule "Saveback|Round up" still files that
-    // payment into an investment category, whose role does not decide (#2583).
-    let perk_note = contains_any(&t, TR_PERK_WORDS);
-    if (category_role == Some(CategoryRole::Investment) && !perk_note)
-        || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
-        || contains_any(
-            &t,
-            &[
-                "sparplan",
-                // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
-                // Vorabpauschale" (#3088): a cost of the investment, not spending
-                "vorabpauschale",
-                "wertpapierkauf",
-                "kauf order",
-                "wertp.abrechn",
-                "wertp abrechn",
-                "wertpapierabrechnung",
-                "wp-abrechnung",
-                "wp abrechnung",
-                // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
-                "wpknr:",
-            ],
-        )
-    {
-        return (FlowKind::Investment, None);
-    }
-    if category_role == Some(CategoryRole::Loan)
-        || account_kind == AccountKind::Loan
-        || contains_any(&t, &["darlehen", "tilgung", "kreditrate"])
-    {
-        return (FlowKind::Loan, None);
-    }
-    if category_role == Some(CategoryRole::Neutral) {
-        return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
-    }
+    let investment = contains_any(
+        &t,
+        &[
+            "sparplan",
+            // tax on a fund's advance lump sum, e.g. comdirect "Steuerbelastung auf
+            // Vorabpauschale" (#3088): a cost of the investment, not spending
+            "vorabpauschale",
+            "wertpapierkauf",
+            "kauf order",
+            "wertp.abrechn",
+            "wertp abrechn",
+            "wertpapierabrechnung",
+            "wp-abrechnung",
+            "wp abrechnung",
+            // comdirect (#3089): only the abbreviated security name, its WKN and ISIN
+            "wpknr:",
+        ],
+    );
+    let loan = contains_any(&t, &["darlehen", "tilgung", "kreditrate"]);
     // comdirect (#3086): "Visa-Kartenabrechnung" on the card, "Summe Monatsabrechnung
     // Visa-Karte" (until 2025 "SUMME MONATSABRECHNUNG VISA") on the current account. A bare
     // "kartenabrechnung" / "monatsabrechnung" would also catch fuel cards and utility bills;
     // the fields are joined, so no phrase with a blank before "kartenabrechnung" either
     // (counterparty "Visa", purpose "Kartenabrechnung ...").
-    if contains_any(
+    let transfer = if contains_any(
         &t,
         &[
             "kreditkartenabrechnung",
@@ -1869,9 +1862,8 @@ pub(crate) fn classify_with_reason(
             "monatsabrechnung visa",
         ],
     ) {
-        return (FlowKind::Transfer, Some(TransferReason::CardSettlement));
-    }
-    if contains_any(
+        Some(TransferReason::CardSettlement)
+    } else if contains_any(
         &t,
         &[
             "umbuchung",
@@ -1883,9 +1875,51 @@ pub(crate) fn classify_with_reason(
             "übertrag",
         ],
     ) {
-        return (FlowKind::Transfer, Some(TransferReason::TextHint));
+        Some(TransferReason::TextHint)
+    } else {
+        None
+    };
+    let saveback_roundup_execution = is_standalone_saveback_or_roundup(counterparty)
+        || is_standalone_saveback_or_roundup(purpose)
+        || is_standalone_saveback_or_roundup(booking_text);
+    TextSignals {
+        investment,
+        saveback_roundup_execution,
+        loan,
+        transfer,
     }
-    (flow_by_role(category_role, amount_cents), None)
+}
+
+impl TextSignals {
+    pub(crate) fn decide(
+        self,
+        amount_cents: i64,
+        merchant_kind: MerchantKind,
+        category_role: Option<crate::models::CategoryRole>,
+        account_kind: AccountKind,
+    ) -> (FlowKind, Option<TransferReason>) {
+        use crate::models::CategoryRole;
+        if category_role == Some(CategoryRole::Investment)
+            || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
+            || self.investment
+            || (self.saveback_roundup_execution && amount_cents < 0)
+        {
+            return (FlowKind::Investment, None);
+        }
+        if category_role == Some(CategoryRole::Loan)
+            || account_kind == AccountKind::Loan
+            || self.loan
+        {
+            return (FlowKind::Loan, None);
+        }
+        if category_role == Some(CategoryRole::Neutral) {
+            return (FlowKind::Transfer, Some(TransferReason::NeutralCategory));
+        }
+        if self.transfer.is_some() {
+            return (FlowKind::Transfer, self.transfer);
+        }
+        (flow_by_role(category_role, amount_cents), None)
+    }
 }
 
 /// Income or consumption for a booking no other signal claimed (ADR 0003, #931): money into
@@ -1929,10 +1963,6 @@ pub fn payment_method(
         "Bestellung"
     } else if booking_text == "Amazon-Erstattung" {
         "Erstattung"
-    } else if has_perk_keyword(&t, &["saveback"]) {
-        "Saveback"
-    } else if has_perk_keyword(&t, &["round up"]) || t.contains("roundup") {
-        "Round up"
     } else if t.contains("sparplan") {
         "Sparplan"
     } else if contains_any(&t, &["zinsen"]) {
@@ -1980,6 +2010,27 @@ pub fn payment_method(
     crate::i18n::tr(m).to_string()
 }
 
+/// Issuing bank that DKB card payments (2022-2024) append to the shop, as in
+/// "AVIA Tankautomat/Hanau//DE / Deutsche Kreditbank AG".
+const CARD_ISSUER_SUFFIX: &str = " / deutsche kreditbank ag";
+
+/// `counterparty` without [`CARD_ISSUER_SUFFIX`]: the shop before it is the merchant,
+/// not the bank. A counterparty that is only the bank stays as it is.
+fn without_card_issuer(counterparty: &str) -> &str {
+    let trimmed = counterparty.trim_end();
+    let len = CARD_ISSUER_SUFFIX.len();
+    match trimmed.len().checked_sub(len) {
+        Some(cut)
+            if trimmed.is_char_boundary(cut)
+                && !trimmed[..cut].trim().is_empty()
+                && trimmed[cut..].eq_ignore_ascii_case(CARD_ISSUER_SUFFIX) =>
+        {
+            &trimmed[..cut]
+        }
+        _ => counterparty,
+    }
+}
+
 /// `s` with the part before the `@` of e-mail addresses removed: a mailbox name
 /// says nothing about the merchant ("paypal@shop.de" is the shop, not PayPal),
 /// the domain does.
@@ -1995,6 +2046,24 @@ fn without_mail_local_parts(s: &str) -> std::borrow::Cow<'_, str> {
         })
         .collect();
     std::borrow::Cow::Owned(words.join(" "))
+}
+
+/// The date a card terminal prints after the card: "2029-12" (expiry) or "2026-11-02".
+/// Only a real date counts, "4711-0815" is a reference.
+fn is_card_date(word: &str) -> bool {
+    match word.len() {
+        7 => crate::dates::parse_iso(&format!("{word}-01")).is_some(),
+        10 => crate::dates::parse_iso(word).is_some(),
+        _ => false,
+    }
+}
+
+/// The time stamp of a card terminal: "2026-11-07T18:22", with or without seconds.
+fn is_terminal_time(word: &str) -> bool {
+    word.get(10..)
+        .and_then(|rest| rest.strip_prefix('T'))
+        .is_some_and(|time| time.starts_with(|c: char| c.is_ascii_digit()))
+        && crate::dates::parse_iso(word).is_some()
 }
 
 /// Human purpose without SEPA keys and terminal noise.
@@ -2022,15 +2091,13 @@ pub fn clean_purpose(raw: &str) -> String {
         }
     }
     // Card terminal strings: "Debitk.1 2029-12", "2026-11-07T18:22", "PP.1234.PP"
+    let mut after_card = false;
     let words: Vec<&str> = s
         .split_whitespace()
         .filter(|w| {
-            !(w.starts_with("Debitk")
-                || w.starts_with("PP.")
-                // a date: four digits, then '-' (not a reference like "54544a4-…")
-                || (w.len() >= 7
-                    && w.chars().take(4).all(|c| c.is_ascii_digit())
-                    && w.as_bytes()[4] == b'-'))
+            let card = w.starts_with("Debitk");
+            let card_date = std::mem::replace(&mut after_card, card) && is_card_date(w);
+            !(card || card_date || w.starts_with("PP.") || is_terminal_time(w))
         })
         .collect();
     words.join(" ").trim().trim_matches('.').trim().to_string()
@@ -2088,6 +2155,52 @@ mod tests {
             );
             assert_ne!(f, FlowKind::Investment, "{name}");
         }
+    }
+
+    #[test]
+    fn card_issuer_suffix_is_not_the_merchant() {
+        // DKB card payments 2022-2024 append the issuing bank to the shop:
+        // "<shop>/<town>//DE / Deutsche Kreditbank AG". The shop is the merchant.
+        let rewe = MerchantResolver::resolve(
+            "REWE Markt GmbH/Hanau//DE / Deutsche Kreditbank AG",
+            "2023-05-19T18:53 Debitk.7 2099-12 Zahl.System VISA Debit",
+        );
+        assert_eq!(rewe.key, "rewe");
+        let shop = MerchantResolver::resolve(
+            "AVIA Tankautomat/Hanau//DE / Deutsche Kreditbank AG",
+            "Zahl.System VISA Debit",
+        );
+        assert_ne!(shop.key, "dkb");
+        assert!(!shop.name.contains("Kreditbank"), "{}", shop.name);
+        // the bank itself stays the bank
+        assert_eq!(
+            MerchantResolver::resolve("Deutsche Kreditbank Berlin", "").key,
+            "dkb"
+        );
+        assert_eq!(
+            MerchantResolver::resolve("DEUTSCHE KREDITBANK AG", "Cashback").key,
+            "dkb"
+        );
+        // nothing but blanks before the suffix: the bank, not an empty counterparty
+        assert_eq!(
+            MerchantResolver::resolve("   / Deutsche Kreditbank AG", "").key,
+            "dkb"
+        );
+    }
+
+    #[test]
+    fn aldi_sued_with_dot_is_not_aldi_nord() {
+        // Debit card bookings name the store "ALDI.SUED/<town>"; the dot is no separator,
+        // so only the catch-all "aldi" of ALDI Nord matched.
+        for cp in ["ALDI.SUED/Hanau", "ALDI.SUD Frankfurt"] {
+            let info = MerchantResolver::resolve(cp, "VISA Debitkartenumsatz vom 12.09.2026");
+            assert_eq!(info.key, "aldi-sued", "{cp}");
+        }
+        assert_eq!(MerchantResolver::resolve("ALDI Nord", "").key, "aldi-nord");
+        assert_eq!(
+            MerchantResolver::resolve("ALDI GmbH & Co. KG", "").key,
+            "aldi-nord"
+        );
     }
 
     #[test]
@@ -2364,6 +2477,65 @@ mod tests {
         assert_eq!(key("Sparkasse Hannover"), "sparkasse");
     }
 
+    /// (key, counterparty): spellings of insurers named after a place (#3704).
+    pub(super) const PLACE_NAMED_INSURERS: &[(&str, &str)] = &[
+        ("zurich", "Zurich"),
+        ("zurich", "ZURICH AG"),
+        ("zurich", "Zurich AG."),
+        ("zurich", "Zürich"),
+        ("zurich", "Zurich Versicherung AG"),
+        ("zurich", "ZURICH VERS.-AG"),
+        ("zurich", "Zurich Insurance Europe AG"),
+        ("zurich", "Zürich Beteiligungs-AG"),
+        ("zurich", "Zurich Deutscher Herold Lebensversicherung AG"),
+        ("zurich", "Zurich Gruppe Deutschland"),
+        ("nuernberger", "NUERNBERGER"),
+        ("nuernberger", "NÜRNBERGER Lebensversicherung AG"),
+        ("nuernberger", "Nuernberger Allgemeine Versicherungs-AG"),
+        ("nuernberger", "NUERNBERGER BEAMTEN LEBENSVERS."),
+        ("nuernberger", "Nürnberger Krankenversicherung AG"),
+        ("gothaer", "Gothaer"),
+        ("gothaer", "Gothaer Allgemeine Versicherung AG"),
+        ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
+        ("gothaer", "Gothaer Krankenversicherung AG"),
+        ("zurich", "Zurich Vers."),
+        ("zurich", "Zurich Life"),
+        ("nuernberger", "NUERNBERGER AG"),
+        ("gothaer", "Gothaer AG"),
+        ("wuerttembergische", "Württembergische"),
+        ("wuerttembergische", "Württembergische Versicherung AG"),
+        ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
+    ];
+
+    #[test]
+    fn a_place_name_alone_is_not_the_insurer() {
+        // #3704: the city in a hotel's name is not the insurer.
+        for (key, cp) in [
+            ("zurich", "BEISPIELHOTEL ZURICH TOWER"),
+            ("zurich", "ZURICH AIRPORT PARKING"),
+            ("nuernberger", "NUERNBERGER BRATWURSTSTUBE"),
+            ("nuernberger", "Nürnberger Christkindlesmarkt"),
+            ("gothaer", "GOTHAER HOF HOTEL"),
+            ("wuerttembergische", "Württembergische Weinstube"),
+            ("zurich", "ZURICH LIFESTYLE HOTEL"),
+            ("zurich", "ZURICH VERSAND SHOP"),
+            ("nuernberger", "NUERNBERGER LEBENSMITTEL"),
+            ("nuernberger", "Nürnberger Krankenhaus"),
+            ("nuernberger", "Nürnberger Allgemeine Zeitung"),
+            ("gothaer", "Gothaer Lebensart"),
+        ] {
+            let m = MerchantResolver::resolve(cp, "ZURICH 12,5 CHF, Kurs 0,930000");
+            assert_ne!(m.key, key, "{cp}");
+        }
+    }
+
+    #[test]
+    fn insurers_named_after_a_place_are_still_recognised() {
+        for (key, cp) in PLACE_NAMED_INSURERS {
+            assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, *key, "{cp}");
+        }
+    }
+
     #[test]
     fn shell_needle_is_a_whole_word() {
         // #2590: "Shelly" (smart-home devices) is not the fuel brand Shell.
@@ -2446,6 +2618,10 @@ mod tests {
     #[test]
     fn classifies_flows() {
         let m = |cp: &str| MerchantResolver::resolve(cp, "");
+        // #3247: Saveback / Round up have no special Perk flow; standalone Saveback /
+        // Round-up debits count as Investment even without an ETF/index merchant name,
+        // positive Saveback credits count as Income, and regular card payments carrying a
+        // Saveback/Round-up note stay Consumption.
         assert_eq!(
             classify(
                 -4_04,
@@ -2456,11 +2632,8 @@ mod tests {
                 "",
                 AccountKind::Checking
             ),
-            FlowKind::Perk
+            FlowKind::Investment
         );
-        // A payment that only earned a perk keeps its own flow (#2561): the
-        // rate subtitle is an annotation, not the perk booking itself. TR
-        // fills purpose and booking text with it, so it appears twice.
         assert_eq!(
             classify(
                 -31_96,
@@ -2497,96 +2670,53 @@ mod tests {
             ),
             FlowKind::Consumption
         );
-        // A label or status behind `:`/`·` is no rate annotation: the keyword
-        // still names the perk booking itself.
         assert_eq!(
             classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
-                "Saveback: Core MSCI World USD (Acc)",
-                "",
-                &m("Core MSCI World USD (Acc)"),
+                4_04,
+                "Trade Republic",
+                "Saveback",
+                "Saveback",
+                &m("Trade Republic"),
                 "",
                 AccountKind::Checking
             ),
-            FlowKind::Perk
+            FlowKind::Income
         );
         assert_eq!(
             classify(
                 -4_04,
-                "Kleingeldsparen",
-                "Aufrunden: Kleingeldsparen",
-                "",
-                &m("Kleingeldsparen"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        // A digit-led label is no amount either — ETF names like 21Shares
-        // start with digits, so the token must end at an amount boundary.
-        assert_eq!(
-            classify(
-                -4_04,
-                "21Shares Bitcoin ETP",
-                "Saveback: 21Shares Bitcoin ETP",
-                "",
-                &m("21Shares Bitcoin ETP"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        // Deliberately TR-only: rate annotations of non-TR perk words keep
-        // the plain match — how other banks write theirs is unknown (#2561).
-        assert_eq!(
-            classify(
-                -4_04,
-                "Rewe",
-                "Aufrunden: 0,45 €",
-                "",
-                &m("Rewe"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        assert_eq!(
-            classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
-                "Saveback · Ausgeführt",
-                "",
-                &m("Core MSCI World USD (Acc)"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        // One bare keyword wins over annotations elsewhere in the text.
-        assert_eq!(
-            classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
-                "Saveback · Ausgeführt, Saveback · 1%: 0,04 €",
-                "",
-                &m("Core MSCI World USD (Acc)"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        assert_eq!(
-            classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
+                "Trade Republic",
                 "Round up",
-                "",
-                &m("Core MSCI World USD (Acc)"),
+                "Round up",
+                &m("Trade Republic"),
                 "",
                 AccountKind::Checking
             ),
-            FlowKind::Perk
+            FlowKind::Investment
+        );
+        assert_eq!(
+            classify(
+                -5_47,
+                "Global Equity ETF",
+                "Saveback",
+                "Saveback",
+                &m("Global Equity ETF"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Investment
+        );
+        assert_eq!(
+            classify(
+                -5_47,
+                "Global Equity ETF",
+                "",
+                "BENEFITS_SAVEBACK_EXECUTION",
+                &m("Global Equity ETF"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Investment
         );
         assert_eq!(
             classify(
@@ -2639,9 +2769,8 @@ mod tests {
     }
 
     #[test]
-    fn perk_rate_annotations_are_no_perk_payment_method() {
-        // The earned-perk subtitle stays with the payment (#2561); the method
-        // labels "Saveback"/"Round up" belong to the perk booking itself.
+    fn perk_notes_do_not_produce_perk_payment_methods() {
+        // #3247: Saveback/Round up have no special payment_method labels.
         assert_eq!(
             payment_method(
                 "Saveback · 1%: 0,32 €",
@@ -2664,11 +2793,11 @@ mod tests {
         );
         assert_eq!(
             payment_method("Saveback", "Saveback", AccountKind::Checking, -4_04, false),
-            "Saveback"
+            "Buchung"
         );
         assert_eq!(
             payment_method("Round up", "", AccountKind::Checking, -4_04, false),
-            "Round up"
+            "Buchung"
         );
     }
 
@@ -2702,11 +2831,46 @@ mod tests {
         assert_eq!(
             clean_purpose("Debitk.1 2029-12 Lidl sagt Danke KASSEL"),
             "Lidl sagt Danke KASSEL"
-        ); // references that start with digits stay
+        );
+        // references that start with digits stay
         assert_eq!(
             clean_purpose("9AB12345CD678901E / 54544a4-4545bc45-4545 / shop@example.com"),
             "9AB12345CD678901E / 54544a4-4545bc45-4545 / shop@example.com"
         );
+    }
+
+    #[test]
+    fn numbers_and_dates_of_the_payer_stay_in_the_purpose() {
+        // #3787: every word starting with four digits and '-' was taken for a date
+        for text in [
+            "1234-5678-9 F",
+            "Rechnung 4711-0815 Danke",
+            "Miete 2026-12",
+            "Abrechnung 2026-11-07",
+            "Auftrag 2026-11-07-A",
+            // a number in a card payment is no expiry date either
+            "Lidl 4711-0815 KASSEL",
+        ] {
+            assert_eq!(clean_purpose(text), text);
+            assert_eq!(clean_purpose(&format!("EREF+Z1 SVWZ+{text}")), text);
+        }
+        assert_eq!(clean_purpose("Debitk.1 4711-0815 Danke"), "4711-0815 Danke");
+        assert_eq!(
+            clean_purpose("2026-11-07T18:22 Debitk.1 2029-12 Rechnung 2026-10"),
+            "Rechnung 2026-10"
+        );
+    }
+
+    #[test]
+    fn card_terminal_dates_are_not_part_of_the_purpose() {
+        for text in [
+            "2026-11-07T18:22 Debitk.1 2029-12 Lidl sagt Danke",
+            "2026-11-07T18:22:33 Debitk.1 2029-12 Lidl sagt Danke",
+            "Lidl sagt Danke 2026-11-07T18:22",
+            "Lidl sagt Danke\nDebitk.1 2026-11-02 PP.1234.PP",
+        ] {
+            assert_eq!(clean_purpose(text), "Lidl sagt Danke", "{text}");
+        }
     }
 
     #[test]

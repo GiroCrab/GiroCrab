@@ -109,6 +109,8 @@ struct Fetching {
     open: Option<oneshot::Sender<PromptAnswer>>,
     connection_id: i64,
     only_account: Option<String>,
+    /// See [`FetchResult::tan_medium_entered`].
+    tan_medium_entered: bool,
 }
 
 enum State {
@@ -193,8 +195,13 @@ impl SyncSession {
     }
 
     /// Runs one login step and goes on to the fetch once the login is done.
+    ///
+    /// With `keep_on_network`, a network error leaves the login state in place instead of closing
+    /// the session: the bank still waits for its approval, and the next `poll` asks again. All
+    /// other errors, and every other step, close the session as before.
     async fn login_step(
         &self,
+        keep_on_network: bool,
         call: impl AsyncFnOnce(&mut Active) -> CoreResult<Phase>,
     ) -> CoreResult<SyncStep> {
         let mut st = self.state.lock().await;
@@ -223,6 +230,11 @@ impl SyncSession {
                 self.drive(&mut st).await
             }
             Err(e) => {
+                if keep_on_network && matches!(e, CoreError::Network { .. }) {
+                    // Der Bankdialog bleibt offen — sie wartet weiter auf die Freigabe in ihrer
+                    // App. Kein `close`: der nächste `poll` fragt denselben Login erneut.
+                    return Err(e);
+                }
                 let mut a = close(&mut st);
                 a.connector.finish(&a.ctx).await;
                 Err(e)
@@ -250,6 +262,9 @@ impl SyncSession {
             ctx.prompt = Some(prompt);
         }
         let (connection_id, only_account) = (ctx.connection_id, ctx.only_account.clone());
+        let tan_medium_entered = ctx
+            .settings
+            .contains_key(&fints::tan_medium_key(connection_id));
         let kind = self.kind;
         let run: FetchRun = Box::pin(async move {
             crate::depot_debug::log(&format!("sync advance: Ready, calling fetch for {kind:?}"));
@@ -268,6 +283,7 @@ impl SyncSession {
             open: None,
             connection_id,
             only_account,
+            tan_medium_entered,
         }
     }
 
@@ -312,13 +328,22 @@ impl SyncSession {
                         Err(e) => {
                             // the sync failed, what the connector learned about the bank on the
                             // way stays (#1828); best effort, the failure is what gets reported
-                            if let Some(state) = kept_state
+                            if let Some(mut state) = kept_state
                                 && let Ok(db) = self.vault.db()
-                            {
-                                let _ = crate::vault::connections::store_state(
+                                && fints::drop_tan_medium_emptied_meanwhile(
                                     &db,
                                     f.connection_id,
-                                    &state,
+                                    f.tan_medium_entered,
+                                    &mut state,
+                                )
+                                .is_ok()
+                            {
+                                // not into a login deleted meanwhile: deleting it dropped its
+                                // bank session, adding it again revives the row
+                                let _ = db.execute(
+                                    "UPDATE bank_connections SET state_json = ?1
+                                     WHERE id = ?2 AND deleted_ms IS NULL",
+                                    rusqlite::params![state, f.connection_id],
                                 );
                             }
                             return Err(e);
@@ -327,6 +352,7 @@ impl SyncSession {
                     if let Some(only) = &f.only_account {
                         data.keep_only(only);
                     }
+                    data.tan_medium_entered = f.tan_medium_entered;
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
@@ -341,7 +367,7 @@ impl SyncSession {
                             && summary.history_incomplete)
                     {
                         let db = self.vault.db()?;
-                        super::history::finish(&db, f.connection_id, history)?;
+                        super::history::finish(&db, f.connection_id, self.kind, history)?;
                     }
                     return Ok(SyncStep::Finished { summary });
                 }
@@ -372,7 +398,7 @@ impl SyncSession {
     /// Phase 1: log in. Returns a challenge or finishes the sync.
     pub async fn start(&self) -> Result<SyncStep, CoreError> {
         let quiet = !self.interactive.load(Ordering::SeqCst);
-        self.login_step(async |s| {
+        self.login_step(false, async |s| {
             // an automatic sync asks nobody: no login that sends a code (#2382)
             match s.connector.login_code_challenge() {
                 Some(challenge) if quiet => Ok(Phase::Challenge(challenge)),
@@ -390,7 +416,7 @@ impl SyncSession {
             return self.answer(PromptAnswer::Code(code)).await;
         }
         let code = ChallengeResponse::Code(code);
-        self.login_step(async |s| s.connector.respond(&s.ctx, code).await)
+        self.login_step(false, async |s| s.connector.respond(&s.ctx, code).await)
             .await
     }
 
@@ -399,8 +425,10 @@ impl SyncSession {
         if self.fetching().await {
             return self.answer(PromptAnswer::Poll).await;
         }
-        self.login_step(async |s| s.connector.respond(&s.ctx, ChallengeResponse::Poll).await)
-            .await
+        self.login_step(true, async |s| {
+            s.connector.respond(&s.ctx, ChallengeResponse::Poll).await
+        })
+        .await
     }
 
     /// Whether the login is done and the sync is fetching: a challenge from now

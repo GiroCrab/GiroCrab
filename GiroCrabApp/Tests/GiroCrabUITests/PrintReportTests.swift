@@ -1,4 +1,3 @@
-// test: serial-defaults
 import GiroCrabCore
 import JavaScriptCore
 import SwiftUI
@@ -95,6 +94,24 @@ final class PrintReportTests: XCTestCase {
                                                           amountCents: 7, currency: "", counterparty: "X", purpose: "",
                                                           incomeCents: 7)],
                                                 currency: "EUR").incomeCents, 7)
+    }
+
+    /// #3098: the dialog's totals are in the printout's currency, whatever row comes first.
+    func testTotalsCurrencyIsEurWhateverTheOrder() {
+        func row(_ id: Int64, _ date: String, _ currency: String) -> PrintRow {
+            PrintRow(id: id, accountId: 30, accountName: "Karte", date: date, amountCents: -900, currency: currency,
+                     counterparty: "Shop", purpose: "", expenseCents: -900)
+        }
+        let newestInUsd = rows + [row(4, "2025-03-09", "USD")]
+        for newestFirst in [true, false] {
+            var o = PrintOptions()
+            o.newestFirst = newestFirst
+            XCTAssertEqual(PrintReportBuilder.totalsCurrency(PrintReportBuilder.rows(newestInUsd, options: o)), "EUR")
+        }
+        // no EUR: the first code alphabetically; an empty code is EUR
+        XCTAssertEqual(PrintReportBuilder.totalsCurrency([row(4, "2025-03-09", "USD"), row(5, "2025-03-01", "CHF")]), "CHF")
+        XCTAssertEqual(PrintReportBuilder.totalsCurrency([row(4, "2025-03-09", "USD"), row(5, "2025-03-01", "")]), "EUR")
+        XCTAssertEqual(PrintReportBuilder.totalsCurrency([]), "EUR")
     }
 
     func testOptionsSavedBeforeTheLogoOptionStillLoad() throws {
@@ -485,15 +502,17 @@ final class PrintReportTests: XCTestCase {
         let d = PrintOptions().core
         XCTAssertEqual(d, PrintReportOptions(showCategory: true, showNote: true, showTotals: true, groupByAccount: false,
                                              showCurrentBalance: true, showDailyBalance: false, firstLineOnly: false,
-                                             direction: .all, newestFirst: true, logo: .header, statementStyle: false))
+                                             direction: .all, newestFirst: true, logo: .header, statementStyle: false,
+                                             hidePeriodBalances: false))
         var o = PrintOptions()
         o.showCategory = false; o.showNote = false; o.showTotals = false; o.groupByAccount = true
         o.showCurrentBalance = false; o.showDailyBalance = true; o.firstLineOnly = true
         o.direction = .income; o.newestFirst = false; o.logo = .watermark; o.statementStyle = true
+        o.hidePeriodBalances = true
         XCTAssertEqual(o.core, PrintReportOptions(showCategory: false, showNote: false, showTotals: false,
                                                   groupByAccount: true, showCurrentBalance: false, showDailyBalance: true,
                                                   firstLineOnly: true, direction: .income, newestFirst: false,
-                                                  logo: .watermark, statementStyle: true))
+                                                  logo: .watermark, statementStyle: true, hidePeriodBalances: true))
         o.direction = .expenses; o.logo = .off
         XCTAssertEqual(o.core.direction, .expenses)
         XCTAssertEqual(o.core.logo, .off)

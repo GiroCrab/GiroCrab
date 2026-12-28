@@ -8,6 +8,7 @@
 #          color, domain, isin, wkn (the last two optional)
 # Needles are matched against the normalised (lower-case, space-padded) text; short brand
 # names carry spaces (" dm ", " tk ") to avoid false hits. Keep those spaces.
+# "=name" matches only when the whole text is that name, "name AG" included (brands named like a place).
 
 # === Priority: checked before everything else (more specific than a generic needle) ===
 aldi-talk	ALDI TALK	aldi talk|alditalk	Telecom	antenna.radiowaves.left.and.right	#00005F	alditalk.de
@@ -60,7 +61,7 @@ finpension	finpension	finpension	Broker	chart.line.uptrend.xyaxis.circle	#1A2B4C
 rewe	REWE	rewe	Supermarket	cart	#CC071E	rewe.de
 edeka	EDEKA	edeka	Supermarket	cart	#1A4C9C	edeka.de
 lidl	Lidl	lidl	Supermarket	cart	#0050AA	lidl.de
-aldi-sued	ALDI SÜD	aldi sud|aldi süd|aldi-sued|aldi sued	Supermarket	cart	#00005F	aldi-sued.de
+aldi-sued	ALDI SÜD	aldi sud|aldi süd|aldi-sued|aldi sued|aldi.sued|aldi.sud|aldi.süd	Supermarket	cart	#00005F	aldi-sued.de
 aldi-nord	ALDI Nord	aldi nord|aldi	Supermarket	cart	#00005F	aldi-nord.de
 kaufland	Kaufland	kaufland	Supermarket	cart	#E10915	kaufland.de
 penny	PENNY	penny	Supermarket	cart	#CD1414	penny.de
@@ -164,16 +165,16 @@ ikk	IKK classic	ikk classic| ikk 	Insurance	shield.lefthalf.filled	#0066B3	ikk-c
 generali	Generali	generali	Insurance	shield.lefthalf.filled	#C21B17	generali.de
 ruv	R+V Versicherung	r+v|r v versicherung	Insurance	shield.lefthalf.filled	#004A99	ruv.de
 signal-iduna	SIGNAL IDUNA	signal iduna	Insurance	shield.lefthalf.filled	#FFDD00	signal-iduna.de
-gothaer	Gothaer	gothaer	Insurance	shield.lefthalf.filled	#00A651	gothaer.de
-wuerttembergische	Württembergische	württembergische|wuerttembergische	Insurance	shield.lefthalf.filled	#E30613	wuerttembergische.de
-zurich	Zurich	zurich versicherung| zurich 	Insurance	shield.lefthalf.filled	#2167AE	zurich.de
+gothaer	Gothaer	gothaer versicherung|gothaer versicherungs|gothaer vers.|gothaer vers |gothaer lebensversicherung|gothaer lebensversicherungs|gothaer lebensvers|gothaer krankenversicherung|gothaer krankenversicherungs|gothaer krankenvers|gothaer allgemeine versicherung|gothaer allgemeine versicherungs|gothaer allgemeine vers|=gothaer	Insurance	shield.lefthalf.filled	#00A651	gothaer.de
+wuerttembergische	Württembergische	württembergische versicherung|württembergische versicherungs|württembergische vers.|württembergische vers |württembergische lebensversicherung|württembergische lebensversicherungs|württembergische lebensvers|württembergische krankenversicherung|württembergische krankenversicherungs|württembergische krankenvers|wuerttembergische versicherung|wuerttembergische versicherungs|wuerttembergische vers.|wuerttembergische vers |wuerttembergische lebensversicherung|wuerttembergische lebensversicherungs|wuerttembergische lebensvers|wuerttembergische krankenversicherung|wuerttembergische krankenversicherungs|wuerttembergische krankenvers|=württembergische|=wuerttembergische	Insurance	shield.lefthalf.filled	#E30613	wuerttembergische.de
+zurich	Zurich	zurich versicherung|zurich versicherungs|zurich vers.|zurich vers |zurich insurance|zurich beteiligung|zurich beteiligungs|zurich deutscher herold|zurich gruppe |zurich group |zurich leben |zurich lebensversicherung|zurich lebensversicherungs|zurich lebensvers|zurich life |zürich versicherung|zürich versicherungs|zürich vers.|zürich vers |zürich insurance|zürich beteiligung|zürich beteiligungs|zürich deutscher herold|zürich gruppe |zürich group |zürich leben |zürich lebensversicherung|zürich lebensversicherungs|zürich lebensvers|zürich life |=zurich|=zürich	Insurance	shield.lefthalf.filled	#2167AE	zurich.de
 hansemerkur	HanseMerkur	hansemerkur	Insurance	shield.lefthalf.filled	#00539F	hansemerkur.de
 continentale	Continentale	continentale	Insurance	shield.lefthalf.filled	#00468C	continentale.de
 provinzial	Provinzial	provinzial	Insurance	shield.lefthalf.filled	#E30613	provinzial.de
 vhv	VHV	 vhv 	Insurance	shield.lefthalf.filled	#00508C	vhv.de
 cosmosdirekt	CosmosDirekt	cosmosdirekt|cosmos direkt	Insurance	shield.lefthalf.filled	#E3000F	cosmosdirekt.de
 lvm	LVM	 lvm 	Insurance	shield.lefthalf.filled	#00744A	lvm.de
-nuernberger	NÜRNBERGER	nürnberger vers|nuernberger	Insurance	shield.lefthalf.filled	#0062A7	nuernberger.de
+nuernberger	NÜRNBERGER	nürnberger versicherung|nürnberger versicherungs|nürnberger vers.|nürnberger vers |nürnberger lebensversicherung|nürnberger lebensversicherungs|nürnberger lebensvers|nürnberger krankenversicherung|nürnberger krankenversicherungs|nürnberger krankenvers|nürnberger allgemeine versicherung|nürnberger allgemeine versicherungs|nürnberger allgemeine vers|nürnberger beamten lebensversicherung|nürnberger beamten lebensversicherungs|nürnberger beamten lebensvers|nürnberger beamten versicherung|nürnberger beamten versicherungs|nürnberger beamten vers|nürnberger beamten allg|nürnberger beteiligung|nürnberger beteiligungs|nuernberger versicherung|nuernberger versicherungs|nuernberger vers.|nuernberger vers |nuernberger lebensversicherung|nuernberger lebensversicherungs|nuernberger lebensvers|nuernberger krankenversicherung|nuernberger krankenversicherungs|nuernberger krankenvers|nuernberger allgemeine versicherung|nuernberger allgemeine versicherungs|nuernberger allgemeine vers|nuernberger beamten lebensversicherung|nuernberger beamten lebensversicherungs|nuernberger beamten lebensvers|nuernberger beamten versicherung|nuernberger beamten versicherungs|nuernberger beamten vers|nuernberger beamten allg|nuernberger beteiligung|nuernberger beteiligungs|=nürnberger|=nuernberger	Insurance	shield.lefthalf.filled	#0062A7	nuernberger.de
 arag	ARAG	 arag 	Insurance	shield.lefthalf.filled	#00A651	arag.de
 dkv	DKV	 dkv 	Insurance	shield.lefthalf.filled	#00A3E0	dkv.com
 alte-leipziger	Alte Leipziger	alte leipziger	Insurance	shield.lefthalf.filled	#004B87	alte-leipziger.de

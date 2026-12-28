@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use super::syntax::{SegmentBuilder, escape};
 use super::{CONSORSBANK_BLZ, COUNTRY, FinTsConnector, SepaAccount, UpdAccount, fints_date, mt535};
+use crate::connectors::depot_split::DepotSplit;
 use crate::connectors::{ConnectContext, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -154,16 +155,85 @@ pub(super) fn merge_upd_with_sepa(
     out
 }
 
+/// Splits each UPD entry that is cash account and depot in one into the two: HypoVereinsbank
+/// lists both under one number, with one IBAN, a Kontokorrent Kontoart, the bookings and HKWPD
+/// (#2997). The cash account keeps the IBAN. The depot gets the number as its key, as where the
+/// bank lists it without an IBAN (comdirect, #805). Runs on the merged list: the depot takes no
+/// IBAN of the SEPA list.
+fn split_cash_and_depot(
+    accounts: Vec<(SepaAccount, Option<UpdAccount>)>,
+) -> (Vec<(SepaAccount, Option<UpdAccount>)>, Vec<DepotSplit>) {
+    let mut out = Vec::new();
+    let mut splits = Vec::new();
+    for (acc, upd) in &accounts {
+        let Some(u) = upd else {
+            out.push((acc.clone(), None));
+            continue;
+        };
+        let explicit = |tx: &str| u.allowed.contains(tx);
+        // another entry under this number: the bank lists the depot itself
+        let alone = accounts
+            .iter()
+            .filter_map(|(_, o)| o.as_ref())
+            .filter(|o| o.account_number == u.account_number)
+            .count()
+            == 1;
+        let both = !u.iban.is_empty()
+            && !u.account_number.is_empty()
+            && kind_from_code(u.kind_code) == AccountKind::Checking
+            && u.product.to_lowercase().contains("depot")
+            && explicit("HKWPD")
+            && (explicit("HKCAZ") || explicit("HKKAZ"));
+        if !both || !alone {
+            out.push((acc.clone(), upd.clone()));
+            continue;
+        }
+        let mut cash = u.clone();
+        cash.allowed.remove("HKWPD");
+        // not two accounts of the same name
+        if cash.product.trim().eq_ignore_ascii_case("depot") {
+            cash.product = "Verrechnungskonto".into();
+        }
+        splits.push(DepotSplit {
+            cash: u.iban.clone(),
+            depot: number_label(&u.account_number, &u.sub_account),
+        });
+        out.push((acc.clone(), Some(cash)));
+        let depot = SepaAccount {
+            iban: String::new(),
+            bic: String::new(),
+            ..acc.clone()
+        };
+        out.push((
+            depot,
+            Some(UpdAccount {
+                iban: String::new(),
+                kind_code: 30,
+                product: String::new(),
+                allowed: HashSet::from(["HKWPD".to_string()]),
+                ..u.clone()
+            }),
+        ));
+    }
+    (out, splits)
+}
+
 /// Stable per-account key (`external_ref`). Loans (Darlehen) have no IBAN and often share
 /// one account number, distinguished only by the Unterkontomerkmal – it must be part of
 /// the key, otherwise every sub-account collapses into one account with all bookings.
 pub(super) fn account_label(acc: &SepaAccount) -> String {
     if !acc.iban.is_empty() {
         acc.iban.clone()
-    } else if acc.sub_account.is_empty() {
-        acc.account_number.clone()
     } else {
-        format!("{}-{}", acc.account_number, acc.sub_account)
+        number_label(&acc.account_number, &acc.sub_account)
+    }
+}
+
+fn number_label(number: &str, sub_account: &str) -> String {
+    if sub_account.is_empty() {
+        number.to_string()
+    } else {
+        format!("{number}-{sub_account}")
     }
 }
 
@@ -172,6 +242,7 @@ pub(super) struct AccountList {
     pub(super) error: Option<String>,
     /// A current list from both sources without continuation or warnings.
     pub(super) complete: bool,
+    pub(super) splits: Vec<DepotSplit>,
 }
 
 impl FinTsConnector {
@@ -221,7 +292,12 @@ impl FinTsConnector {
                 Err(e) => error = Some(trf("Kontenliste (HKSPA) – {0}", &[&e])),
             }
         }
-        let mut accounts = merge_upd_with_sepa(&self.upd, sepa, &self.blz);
+        let accounts = merge_upd_with_sepa(&self.upd, sepa, &self.blz);
+        let (mut accounts, splits) = if self.bank_supports("HKWPD") {
+            split_cash_and_depot(accounts)
+        } else {
+            (accounts, Vec::new())
+        };
         // Postbank (which also serves accounts of other banks of the group, BIC DEUT…, behind
         // the one login), norisbank and Deutsche Bank: the login's server decides, not the
         // account's BIC.
@@ -234,6 +310,7 @@ impl FinTsConnector {
             accounts,
             error,
             complete,
+            splits,
         }
     }
 

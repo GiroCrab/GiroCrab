@@ -80,3 +80,31 @@ test("the refresh toast names unknown tickers and a network problem together", (
     assert.equal(de.refreshOutcome({ updated: 1, unknown: ["FOO", "BAR"], error: "Zeitüberschreitung" }),
                  "Kein Euro-Kurs für FOO, BAR · Kurse konnten nicht geladen werden: Zeitüberschreitung");
 });
+
+test("one backfill at a time, also across closing and reopening the coverage sheet (#2888)", () => {
+    const pending = [];
+    const ctx = {
+        qsTr: s => s, toasts: [],
+        AppModel: { vaultGeneration: 1, set toast(t) { ctx.toasts.push(t) }, parseCoreError: e => ({ message: String(e) }),
+                    coreAsync(method, args, ok, err) { pending.push({ method, args, ok, err }) } },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`String.prototype.arg = function (v) { return this.replace(/%\\d/, v) };
+        var backfilling = null, revision = 0;
+        function pricesLogged() {}
+        function changed() { revision++ }
+        function backfill(accountId, done) {${crypto("function backfill(accountId, done)")}}`, ctx);
+    const done = [];
+    ctx.backfill(7, () => done.push("first"));
+    ctx.backfill(7, () => done.push("second"));
+    assert.equal(pending.length, 1);
+    assert.equal(ctx.backfilling, 7);
+    pending[0].ok({ filled_days: 3, remaining_days: 0, unknown: [], error: null });
+    assert.equal(ctx.backfilling, null);
+    assert.deepEqual(done, ["first"]);
+    assert.equal(ctx.revision, 1);
+    ctx.backfill(7, null);
+    pending[1].err("Netz weg");
+    assert.equal(ctx.backfilling, null);
+    assert.equal(ctx.toasts.at(-1), "Netz weg");
+});

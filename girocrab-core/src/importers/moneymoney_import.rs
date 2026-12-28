@@ -28,8 +28,11 @@ use crate::iban::{normalize_iban, validate_iban};
 use crate::merchants::{FlowKind, MerchantResolver, MerchantRules};
 use crate::models::*;
 use crate::money::parse_cents;
+use crate::sync_log::SyncLogOutcome;
 use crate::text::parse_bool_loose;
 use crate::vault::{Vault, enrich};
+
+pub(crate) mod twin_plan;
 
 const ARCHIVE_GROUP: &str = "Importierte Konten";
 
@@ -60,6 +63,11 @@ pub struct MmRow {
     /// Source account in an export that holds several accounts
     /// ([`super::moneystats`]). Empty = the whole file is one account.
     pub(crate) source_account: String,
+    /// Own IBANs the whole file names, also in rows left out ([`super::account_export`]).
+    pub(crate) own_ibans: Arc<[String]>,
+    /// The export may mix currencies of one login ([`super::account_export`]): into an account
+    /// go only the rows of its currency.
+    pub(crate) one_currency_only: bool,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -229,6 +237,15 @@ impl MmRow {
     /// conflicting references apart (#1995).
     fn e2e(&self) -> Option<&str> {
         e2e_ref(&self.end_to_end).or_else(|| e2e_in_purpose(&self.purpose))
+    }
+
+    /// The end-to-end reference as stored: the whole EREF column, as the bank sends it
+    /// (it can hold spaces, #3571), else [`Self::e2e`].
+    fn stored_e2e(&self) -> &str {
+        match e2e_ref(&self.end_to_end) {
+            Some(_) => self.end_to_end.trim(),
+            None => self.e2e().unwrap_or(""),
+        }
     }
 
     /// Date, amount and name (see `Existing::named`); only for a row without
@@ -404,10 +421,8 @@ fn build_row(get: impl Fn(Field) -> String) -> Option<MmRow> {
         booking_date: date,
         value_date: value,
         amount_cents: cents,
-        currency: {
-            let c = get(Field::Currency).trim().to_uppercase();
-            if c.is_empty() { "EUR".into() } else { c }
-        },
+        // empty when the file names none: the account's currency then
+        currency: get(Field::Currency).trim().to_uppercase(),
         name: clean(get(Field::Name)),
         iban: normalize_iban(&get(Field::Iban)),
         bic: get(Field::Bic).trim().to_string(),
@@ -471,6 +486,8 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
     }
+    let account_export =
+        super::account_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
@@ -489,6 +506,11 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
         if let Some(mut row) = build_row(|f| seen.get(&f).cloned().unwrap_or_default()) {
             if let Some(m) = &moneystats
                 && !m.complete(&mut row, r)
+            {
+                continue;
+            }
+            if let Some(a) = &account_export
+                && !a.complete(&mut row)
             {
                 continue;
             }
@@ -699,6 +721,7 @@ pub(crate) struct Existing {
     pub(crate) deleted: bool,
     booking_date: String,
     amount_cents: i64,
+    currency: String,
     bare_bank_purpose: Option<String>,
     /// Counterparty IBAN and accent-free name, for [`match_folded_name`].
     iban_norm: String,
@@ -724,7 +747,7 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
                 import_fp, category_source, note, deleted_ms IS NOT NULL, external_id,
                 splits_ms != 0 OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id),
                 external_id LIKE 'mm-%' AND external_id NOT LIKE 'mm-switch-%',
-                external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id
+                external_id LIKE 'mm-%' OR import_fp != '', end_to_end_id, currency
          FROM transactions WHERE account_id = ?1
            AND NOT (deleted_ms IS NOT NULL
                     AND (external_id LIKE 'pending-%' OR external_id LIKE 'mm-switch-pending-hold-%'
@@ -758,6 +781,7 @@ pub(crate) fn load_existing(conn: &Connection, account_id: i64) -> CoreResult<Ve
             name_fold: fold(&name),
             booking_date: date.clone(),
             amount_cents: cents,
+            currency: r.get(15)?,
             split_set: r.get(11)?,
             switched: external_id.starts_with("mm-switch-"),
             imported: r.get::<_, bool>(12)?.then_some((date, cents)),
@@ -1272,7 +1296,7 @@ fn join_notes(notes: impl IntoIterator<Item = String>) -> String {
 /// For each row the existing booking it duplicates (index into `existing`), among
 /// the bookings not `used` so far; each one is used once (multiset – two identical
 /// coffees on one day stay two rows). A row and a booking whose end-to-end
-/// references differ never match ([`e2e_differs`]):
+/// references or currencies differ never match ([`never_same`]):
 /// 0. same date, amount and end-to-end reference (#1995),
 /// 1. exact fingerprint,
 /// 2. rows still unmatched: same date, amount and counterparty (purpose
@@ -1317,11 +1341,11 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
     out: &mut [Option<usize>],
     used: &mut [bool],
 ) {
-    for (r, m) in rows.iter().zip(out.iter_mut()) {
-        if m.is_some() {
+    for i in named_currency_first(rows) {
+        if out[i].is_some() {
             continue;
         }
-        let row = r.borrow();
+        let row = rows[i].borrow();
         let (name, iban) = (fold(&row.name), norm(&row.iban));
         if name.len() < 3 {
             continue;
@@ -1332,13 +1356,23 @@ pub(crate) fn match_folded_name<R: Borrow<MmRow>>(
                 && e.amount_cents == row.amount_cents
                 && e.name_fold == name
                 && (iban.is_empty() || e.iban_norm.is_empty() || e.iban_norm == iban)
-                && !e2e_differs(row, e)
+                && !never_same(row, e)
         });
         if let Some(j) = hit {
             used[j] = true;
-            *m = Some(j);
+            out[i] = Some(j);
         }
     }
+}
+
+/// The order in which every pass gives out bookings: the rows naming a currency
+/// first. A row without one matches any currency and would take the booking a
+/// later row needs (#2884).
+fn named_currency_first<R: Borrow<MmRow>>(rows: &[R]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    // stable: otherwise in file order
+    order.sort_by_key(|&i| rows[i].borrow().currency.is_empty());
+    order
 }
 
 /// Pass 1 of [`match_unused`]: exact fingerprint, as a multiset, among the bookings
@@ -1376,24 +1410,31 @@ fn match_by_key<R: Borrow<MmRow>>(
             by_key.entry(k).or_default().push_back(j);
         }
     }
-    for (r, m) in rows.iter().zip(out.iter_mut()).filter(|(_, m)| m.is_none()) {
-        let row = r.borrow();
+    for i in named_currency_first(rows) {
+        if out[i].is_some() {
+            continue;
+        }
+        let row = rows[i].borrow();
         let Some(k) = row_key(row) else { continue };
         let Some(q) = by_key.get_mut(&k) else {
             continue;
         };
-        let hit = q.iter().position(|&j| !e2e_differs(row, &existing[j]));
-        if let Some(j) = hit.and_then(|i| q.remove(i)) {
+        let hit = q.iter().position(|&j| !never_same(row, &existing[j]));
+        if let Some(j) = hit.and_then(|at| q.remove(at)) {
             used[j] = true;
-            *m = Some(j);
+            out[i] = Some(j);
         }
     }
 }
 
-/// Row and booking both carry an end-to-end reference and they differ: never
-/// the same booking, whatever else matches (#1995).
-fn e2e_differs(r: &MmRow, e: &Existing) -> bool {
+/// Row and booking both carry an end-to-end reference (#1995) or a currency
+/// (#2884) and they differ: never the same booking, whatever else matches. The
+/// fingerprint leaves the currency out.
+fn never_same(r: &MmRow, e: &Existing) -> bool {
     matches!((r.e2e(), e.e2e.as_deref()), (Some(a), Some(b)) if a != b)
+        || (!r.currency.is_empty()
+            && !e.currency.is_empty()
+            && !r.currency.eq_ignore_ascii_case(&e.currency))
 }
 
 #[test]
@@ -1436,11 +1477,11 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
         let d = |s: &str| jiff::civil::Date::strptime("%Y-%m-%d", s).ok();
         Some(crate::dates::days_between(d(a)?, d(b)?).abs())
     };
-    for (r, m) in rows.iter().zip(out.iter_mut()) {
-        if m.is_some() {
+    for i in named_currency_first(rows) {
+        if out[i].is_some() {
             continue;
         }
-        let row = r.borrow();
+        let row = rows[i].borrow();
         let (name, purpose) = (fold(&row.name), fold(&purpose_without_refs(&row.purpose)));
         // Neither side names a counterparty: only the purpose tells them apart,
         // so a shared prefix ("… Filiale A" / "… Filiale B") is not enough (#1995).
@@ -1456,11 +1497,11 @@ pub(crate) fn match_bank_without_counterparty<R: Borrow<MmRow>>(
                         (name.len() >= 3 && p.contains(&name)) || purposes_alike(p, &purpose)
                     }
                 })
-                && !e2e_differs(row, e)
+                && !never_same(row, e)
         });
         if let (Some((j, _)), None) = (hits.next(), hits.next()) {
             used[j] = true;
-            *m = Some(j);
+            out[i] = Some(j);
         }
     }
 }
@@ -1865,6 +1906,7 @@ fn run(
             account_currency = rows
                 .first()
                 .map(|r| r.currency.clone())
+                .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| "EUR".into());
             let gid = Vault::ensure_group(conn, ARCHIVE_GROUP, "archivebox", 90)?;
             conn.execute(
@@ -2321,7 +2363,7 @@ pub(crate) fn merge_rows(
             // Stored directly: `stored_purpose` skips an EREF already in the text,
             // so the next import could not recover it from the purpose (#1995).
             // The column is NOT NULL, "" = unknown (`e2e_ref` reads it as none).
-            r.e2e().unwrap_or("")
+            r.stored_e2e()
         ])?;
         let id = conn.last_insert_rowid();
         remember_source(conn, st.account_id, r, id)?;
@@ -2413,20 +2455,54 @@ fn scalable_trade_description_matching() {
 /// bank names itself as counterparty) are resolved only when that is safe:
 /// the one closest in date wins; among equally close ones that the bank cannot tell
 /// apart either (see [`same_twin`]), the first is taken – the second bank booking then
-/// finds the other. Anything else stays ambiguous and yields `None`.
+/// finds the other. Otherwise the one with the bank's own text wins (see [`pick_twin`]).
+/// Anything else stays ambiguous and yields `None`.
 fn find_twin(
     conn: &Connection,
     account_id: i64,
     exclude_id: Option<i64>,
     date: &str,
     cents: i64,
+    currency: &str,
     iban: &str,
     name: &str,
     purpose: &str,
+    e2e: &str,
 ) -> CoreResult<TwinSearch> {
+    let hits = twin_hits(
+        conn, account_id, exclude_id, date, cents, currency, iban, name, purpose,
+    )?;
+    let found = pick_twin(&hits, &fold(purpose), e2e);
+    // A twin on another day is a guess. When the bank has another booking of this amount
+    // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
+    // row on the 14th), the row is that booking's twin: taking it here would move a
+    // booking to the wrong day.
+    if let TwinSearch::Found(id) = found
+        && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
+        && bank_booking_closer(
+            conn, account_id, exclude_id, &twin.date, twin.days, cents, currency,
+        )?
+    {
+        return Ok(TwinSearch::NoCandidate);
+    }
+    Ok(found)
+}
+
+/// The rows [`find_twin`] chooses from: amount, date and counterparty fit.
+fn twin_hits(
+    conn: &Connection,
+    account_id: i64,
+    exclude_id: Option<i64>,
+    date: &str,
+    cents: i64,
+    currency: &str,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+) -> CoreResult<Vec<Twin>> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
-        params![account_id, cents, exclude_id.unwrap_or(-1), date],
+        params![account_id, cents, exclude_id.unwrap_or(-1), date, currency],
         |r| {
             Ok(Twin {
                 id: r.get(0)?,
@@ -2437,6 +2513,8 @@ fn find_twin(
                 category: r.get(5)?,
                 note: r.get(6)?,
                 days: r.get::<_, f64>(7)?.round() as i64,
+                e2e: r.get(8)?,
+                value_date: r.get(9)?,
             })
         },
     )?;
@@ -2469,24 +2547,60 @@ fn find_twin(
             hits.push(t);
         }
     }
-    Ok(pick_twin(&hits))
+    Ok(hits)
+}
+
+/// Another live bank booking (no imported row, adopted or not, and no hold) of amount
+/// `cents` and `currency` in the account, `exclude_id` aside, less than `days` days away
+/// from `twin_date`.
+fn bank_booking_closer(
+    conn: &Connection,
+    account_id: i64,
+    exclude_id: Option<i64>,
+    twin_date: &str,
+    days: i64,
+    cents: i64,
+    currency: &str,
+) -> CoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM transactions
+              WHERE account_id = ?1 AND amount_cents = ?2 AND id != ?3 AND deleted_ms IS NULL
+                AND external_id NOT LIKE 'mm-%' AND external_id NOT LIKE 'pending-%'
+                AND external_id NOT LIKE 'advanzia-hold-%'
+                AND import_fp = ''
+                AND booking_date BETWEEN date(?4, '-2 days') AND date(?4, '+2 days')
+                AND abs(julianday(booking_date) - julianday(?4)) < ?5
+                AND (?6 = '' OR currency = '' OR upper(currency) = upper(?6))",
+        )?
+        .exists(params![
+            account_id,
+            cents,
+            exclude_id.unwrap_or(-1),
+            twin_date,
+            days,
+            currency
+        ])?)
 }
 
 /// Imported rows of amount `?2` within two days of `?4`. The BETWEEN bounds, a
 /// day wider than the window, let `tx_amount_date` find the candidates; the
 /// julianday test still decides. Card holds an older „Abrufweg umstellen“
 /// marked (`mm-switch-pending-hold-…`) are never twins: the booking taking one over
-/// would keep the hold's date and text (#1134).
+/// would keep the hold's date and text (#1134). Nor is a row in another currency
+/// than `?5`: the same number is another amount there ([`IMPORTED_BY_FP_SQL`] too,
+/// the fingerprint leaves the currency out). An empty currency does not decide.
 const TWIN_CANDIDATES_SQL: &str =
     "SELECT id, counterparty, counterparty_iban, purpose, booking_date,
         IFNULL(category_id, 0), trim(IFNULL(note, '')),
-        abs(julianday(booking_date) - julianday(?4))
+        abs(julianday(booking_date) - julianday(?4)), end_to_end_id, value_date
    FROM transactions
   WHERE account_id = ?1 AND external_id LIKE 'mm-%' AND amount_cents = ?2
     AND external_id NOT LIKE 'mm-switch-pending-hold-%'
     AND deleted_ms IS NULL AND id != ?3
     AND booking_date BETWEEN date(?4, '-3 days') AND date(?4, '+3 days')
     AND abs(julianday(booking_date) - julianday(?4)) <= 2
+    AND (?5 = '' OR currency = '' OR upper(currency) = upper(?5))
   ORDER BY id";
 
 /// A MoneyMoney row that may be the twin of a bank booking.
@@ -2500,21 +2614,40 @@ struct Twin {
     note: String,
     /// distance of the booking dates in days
     days: i64,
+    /// end-to-end reference ("" = none)
+    e2e: String,
+    value_date: String,
 }
 
 /// The candidate to adopt: the only one, else the unique closest in date, else the
 /// first of equally close candidates that are interchangeable ([`same_twin`]).
+/// Candidates that differ, e.g. two payments of the same amount to one party on
+/// one day, are told apart by the bank booking's own text (`purpose`, folded, #3155),
+/// also without the references the MoneyMoney import appends to theirs. Before
+/// all that, the bank booking's end-to-end reference `e2e` decides when candidates
+/// name it (#3571), also between interchangeable ones: the adopted row keeps its
+/// reference, and the next fetch compares it. Only the first word counts, as older
+/// imports kept no more.
 /// Candidates come ordered by id.
-fn pick_twin(hits: &[Twin]) -> TwinSearch {
+fn pick_twin(hits: &[Twin], purpose: &str, e2e: &str) -> TwinSearch {
     let Some(closest) = hits.iter().map(|t| t.days).min() else {
         return TwinSearch::NoCandidate;
     };
-    let best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
-    let first = best[0];
-    if best.iter().all(|t| same_twin(first, t)) {
-        TwinSearch::Found(first.id)
-    } else {
-        TwinSearch::Ambiguous
+    let mut best: Vec<&Twin> = hits.iter().filter(|t| t.days == closest).collect();
+    let interchangeable = |set: &[&Twin]| set.iter().all(|t| same_twin(set[0], t));
+    if let Some(e2e) = e2e_ref(e2e)
+        && best.iter().any(|t| e2e_ref(&t.e2e) == Some(e2e))
+    {
+        best.retain(|t| e2e_ref(&t.e2e) == Some(e2e));
+    }
+    if !interchangeable(&best) && !purpose.is_empty() {
+        best.retain(|t| {
+            fold(&t.purpose) == purpose || fold(purpose_before_refs(&t.purpose)) == purpose
+        });
+    }
+    match best.first() {
+        Some(first) if interchangeable(&best) => TwinSearch::Found(first.id),
+        _ => TwinSearch::Ambiguous,
     }
 }
 
@@ -2564,6 +2697,21 @@ fn purpose_without_refs(p: &str) -> String {
     out.join(" ")
 }
 
+/// Purpose up to the first `EREF:` / `MREF:` / `CRED:` that [`MmRow::stored_purpose`]
+/// appends: they come last, and a value may have several words (a mandate).
+fn purpose_before_refs(p: &str) -> &str {
+    let end = ["EREF:", "MREF:", "CRED:"]
+        .iter()
+        .filter_map(|label| {
+            p.match_indices(label)
+                .map(|(i, _)| i)
+                .find(|&i| i == 0 || p[..i].ends_with(char::is_whitespace))
+        })
+        .min()
+        .unwrap_or(p.len());
+    p[..end].trim_end()
+}
+
 /// Two normalised purposes that share a long common start (≥ 24 characters).
 fn purposes_alike(a: &str, b: &str) -> bool {
     const MIN: usize = 24;
@@ -2591,10 +2739,17 @@ fn same_tax_line(bank_purpose: &str, mm_name: &str, mm_purpose: &str) -> bool {
 /// An imported row with fingerprint `?2`. `import_fp != ''` is always true for a
 /// fingerprint, but SQLite uses the partial index `tx_import_fp` only when the query
 /// repeats its condition: a bound `import_fp = ?2` does not imply it.
+/// The fingerprint leaves the end-to-end reference out: with one in `?4` (its first
+/// word, as older imports kept no more), a row naming another is no match, and one
+/// naming it goes first (#3571).
 const IMPORTED_BY_FP_SQL: &str = "SELECT id FROM transactions
      WHERE account_id = ?1 AND import_fp = ?2 AND import_fp != ''
        AND external_id LIKE 'mm-%' AND external_id NOT LIKE 'mm-switch-pending-hold-%'
-       AND deleted_ms IS NULL LIMIT 1";
+       AND (?3 = '' OR currency = '' OR upper(currency) = upper(?3))
+       AND deleted_ms IS NULL
+       AND (?4 = '' OR trim(end_to_end_id) IN ('', ?4)
+            OR substr(trim(end_to_end_id), 1, length(?4) + 1) = ?4 || ' ')
+     ORDER BY ?4 != '' AND trim(end_to_end_id) = '', id LIMIT 1";
 
 /// A FinTS/API booking arrives that was already imported from MoneyMoney:
 /// take over the row (category + note stay) instead of inserting a duplicate.
@@ -2618,10 +2773,12 @@ pub(crate) fn adopt_import(
         external_id,
         date,
         cents,
+        "",
         iban,
         name,
         purpose,
         booking_text,
+        "",
     )? == TwinOutcome::Done)
 }
 
@@ -2632,10 +2789,12 @@ fn adopt_import_outcome(
     external_id: &str,
     date: &str,
     cents: i64,
+    currency: &str,
     iban: &str,
     name: &str,
     purpose: &str,
     booking_text: &str,
+    e2e: &str,
 ) -> CoreResult<TwinOutcome> {
     // store_fetch has checked this already; other callers rely on it here:
     // taking over another row would break the unique key.
@@ -2651,11 +2810,16 @@ fn adopt_import_outcome(
     let fp = fingerprint(date, cents, iban, name, purpose);
     let by_fp: Option<i64> = conn
         .prepare_cached(IMPORTED_BY_FP_SQL)?
-        .query_row(params![account_id, fp], |r| r.get(0))
+        .query_row(
+            params![account_id, fp, currency, e2e_ref(e2e).unwrap_or_default()],
+            |r| r.get(0),
+        )
         .optional()?;
     let id = match by_fp {
         Some(id) => id,
-        None => match find_twin(conn, account_id, None, date, cents, iban, name, purpose)? {
+        None => match find_twin(
+            conn, account_id, None, date, cents, currency, iban, name, purpose, e2e,
+        )? {
             TwinSearch::Found(id) => id,
             TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
             TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
@@ -2683,11 +2847,13 @@ pub(crate) fn adopt_import_or_original(
     external_id: &str,
     date: &str,
     cents: i64,
+    currency: &str,
     iban: &str,
     name: &str,
     original: &str,
     purpose: &str,
     booking_text: &str,
+    e2e: &str,
 ) -> CoreResult<TwinOutcome> {
     let mut result = TwinOutcome::NoCandidate;
     for n in names_to_match(name, original) {
@@ -2697,10 +2863,12 @@ pub(crate) fn adopt_import_or_original(
             external_id,
             date,
             cents,
+            currency,
             iban,
             n,
             purpose,
             booking_text,
+            e2e,
         )? {
             TwinOutcome::Done => return Ok(TwinOutcome::Done),
             TwinOutcome::Ambiguous => result = TwinOutcome::Ambiguous,
@@ -2734,6 +2902,21 @@ pub(crate) fn merge_synced_twin_or_original(
     Ok(result)
 }
 
+/// A new bank booking takes over the imported row `id` that [`twin_plan`] found for it.
+pub(crate) fn adopt_planned(
+    conn: &Connection,
+    id: i64,
+    t: &crate::connectors::RemoteTransaction,
+) -> CoreResult<()> {
+    take_over(
+        conn,
+        id,
+        &t.external_id,
+        &t.counterparty_iban,
+        &t.booking_text,
+    )
+}
+
 /// Gives the MoneyMoney row the bank's external id and fills missing bank metadata;
 /// the MoneyMoney counterparty name (cleaner) is kept.
 fn take_over(
@@ -2759,7 +2942,7 @@ fn take_over(
 /// them like an edit (`tag_by_rules`), so they go over to the row that stays. A loan link the loan's match
 /// rule made is no edit; the user's own (`manual`, `excluded`) is.
 const UNTOUCHED_BANK_ROW_SQL: &str =
-    "SELECT account_id, external_id, counterparty_iban, booking_text FROM transactions
+    "SELECT account_id, external_id, counterparty_iban, booking_text, currency FROM transactions
       WHERE id = ?1
         AND deleted_ms IS NULL AND category_source != 'manual' AND checked = 0 AND trim(note) = ''
         AND NOT EXISTS (SELECT 1 FROM loan_links k
@@ -2798,13 +2981,13 @@ fn merge_synced_twin_outcome(
     name: &str,
     purpose: &str,
 ) -> CoreResult<TwinOutcome> {
-    let bank: Option<(i64, String, String, String)> = conn
+    let bank: Option<(i64, String, String, String, String)> = conn
         .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
         .query_row([bank_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .optional()?;
-    let Some((account_id, external_id, bank_iban, bank_text)) = bank else {
+    let Some((account_id, external_id, bank_iban, bank_text, currency)) = bank else {
         return Ok(TwinOutcome::NoCandidate);
     };
     let mm_id = match find_twin(
@@ -2813,16 +2996,46 @@ fn merge_synced_twin_outcome(
         Some(bank_id),
         date,
         cents,
+        &currency,
         iban,
         name,
         purpose,
+        "",
     )? {
         TwinSearch::Found(id) => id,
         TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
         TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
     };
+    let bank = (external_id, bank_iban, bank_text);
+    Ok(if merge_into(conn, bank_id, bank, mm_id)? {
+        TwinOutcome::Done
+    } else {
+        TwinOutcome::NoCandidate
+    })
+}
+
+/// [`merge_synced_twin`] into the imported row `mm_id` that [`twin_plan`] found.
+pub(crate) fn merge_planned(conn: &Connection, bank_id: i64, mm_id: i64) -> CoreResult<bool> {
+    let bank: Option<(String, String, String)> = conn
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .query_row([bank_id], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?;
+    match bank {
+        Some(bank) => merge_into(conn, bank_id, bank, mm_id),
+        None => Ok(false),
+    }
+}
+
+/// Removes the untouched bank row `bank_id` (its external id, IBAN and booking text) in favour
+/// of the imported row `mm_id`; false when a loan link keeps it.
+fn merge_into(
+    conn: &Connection,
+    bank_id: i64,
+    (external_id, bank_iban, bank_text): (String, String, String),
+    mm_id: i64,
+) -> CoreResult<bool> {
     if !loan_link_kept(conn, bank_id, mm_id)? {
-        return Ok(TwinOutcome::NoCandidate);
+        return Ok(false);
     }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
@@ -2847,7 +3060,7 @@ fn merge_synced_twin_outcome(
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
     crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
-    Ok(TwinOutcome::Done)
+    Ok(true)
 }
 
 /// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
@@ -2899,11 +3112,12 @@ pub(crate) fn drop_untouched_duplicate(
 
 /// Removes tax bookings that an earlier sync stored beside their MoneyMoney row
 /// because the texts differ ([`TAX_LINES`]). They can be older than the sync
-/// window, so the fetched bookings alone would not reach them.
-pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> CoreResult<()> {
+/// window, so the fetched bookings alone would not reach them. Returns the
+/// MoneyMoney rows that stay.
+pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> CoreResult<Vec<i64>> {
     let rows = conn
         .prepare_cached(
-            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose
+            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose, external_id
                FROM transactions
               WHERE account_id = ?1 AND deleted_ms IS NULL AND external_id NOT LIKE 'mm-%'
                 AND purpose IN ('Kap.ertr.st1', 'SoliZuschl.1')",
@@ -2916,13 +3130,22 @@ pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> Core
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (id, date, cents, iban, name, purpose) in rows {
-        merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)?;
+    let mut kept = Vec::new();
+    for (id, date, cents, iban, name, purpose, external_id) in rows {
+        if merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)? {
+            // the row that stays goes on under the bank's id
+            kept.push(conn.query_row(
+                "SELECT id FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+                params![account_id, external_id],
+                |r| r.get(0),
+            )?);
+        }
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Booking {
@@ -3004,6 +3227,7 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let rows = super::moneystats::select_account(&tx, rows, &file_name, target_account_id)?;
+        let rows = super::account_export::select_rows(&tx, rows, target_account_id)?;
         // before the dry run, which may add a provisional archive account
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
@@ -3011,6 +3235,11 @@ impl Vault {
         // Preview counts rows and duplicates without resolving categories so
         // ambiguous category paths do not block imports with categories off.
         let st = run(&tx, &rows, &file_name, target_account_id, false, false)?;
+        let currency: String = tx.query_row(
+            "SELECT currency FROM accounts WHERE id = ?1",
+            [st.account_id],
+            |r| r.get(0),
+        )?;
         let mut cats: Vec<String> = rows
             .iter()
             .map(|r| r.category_path().join(" › "))
@@ -3030,7 +3259,13 @@ impl Vault {
                 .iter()
                 .take(6)
                 .enumerate()
-                .map(|(i, r)| sample(r, i as i64, target_account_id.unwrap_or(0), &merchants))
+                .map(|(i, r)| {
+                    let mut b = sample(r, i as i64, target_account_id.unwrap_or(0), &merchants);
+                    if b.currency.is_empty() {
+                        b.currency.clone_from(&currency);
+                    }
+                    b
+                })
                 .collect(),
             suggested_account_name: account_name_from_file(&file_name),
             suggested_account_id,
@@ -3048,14 +3283,56 @@ impl Vault {
         preserve_categories: bool,
         preserve_notes: bool,
     ) -> Result<MoneyMoneyImportResult, CoreError> {
+        let result = self.import_export_file(
+            data,
+            file_name,
+            target_account_id,
+            preserve_categories,
+            preserve_notes,
+        );
+        let (outcome, message, imported) = match &result {
+            Ok(r) => (
+                SyncLogOutcome::Ok,
+                trf(
+                    "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt",
+                    &[&r.imported, &r.duplicates, &r.enriched],
+                ),
+                r.imported,
+            ),
+            // Such an error can quote names from the file (accounts, categories). The vault
+            // does not know them, so a public bug report could not redact them.
+            Err(CoreError::InvalidInput { .. }) => (
+                SyncLogOutcome::Error,
+                tr("Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import.")
+                    .into(),
+                0,
+            ),
+            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+        };
+        // best effort: the log must not turn a finished import into an error
+        let _ = self.log_import(tr("Datei-Import"), outcome, &message, imported);
+        result
+    }
+}
+
+impl Vault {
+    fn import_export_file(
+        &self,
+        data: Vec<u8>,
+        file_name: String,
+        target_account_id: Option<i64>,
+        preserve_categories: bool,
+        preserve_notes: bool,
+    ) -> Result<MoneyMoneyImportResult, CoreError> {
         let rows = {
             let db = self.db()?;
-            super::moneystats::select_account(
+            let rows = super::moneystats::select_account(
                 &db,
                 parse_export(&data)?,
                 &file_name,
                 target_account_id,
-            )?
+            )?;
+            super::account_export::select_rows(&db, rows, target_account_id)?
         };
         if preserve_categories {
             let variants = case_variant_paths(&rows);
@@ -3647,6 +3924,28 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!((p.new_bookings, p.duplicates_skipped_or_enriched), (0, 1));
     }
 
+    /// A bank's end-to-end reference can hold a space: it is stored whole (#3571),
+    /// and the same row imported again is still a duplicate.
+    #[test]
+    fn end_to_end_reference_with_a_space_is_stored_whole() {
+        let (_dir, v) = vault();
+        let csv = "Datum;Name;Verwendungszweck;Konto;Betrag;Notiz;EREF\n\
+                   16.12.2026;Finanzamt;Erstattung;;723,00;;123/456/78901 EINKG2025\n";
+        let a = v
+            .import_moneymoney_data(csv.into(), "a.csv".into(), None, true, true)
+            .unwrap();
+        let stored: String = v
+            .db()
+            .unwrap()
+            .query_row("SELECT end_to_end_id FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, "123/456/78901 EINKG2025");
+        let p = v
+            .preview_moneymoney_import(csv.into(), "b.csv".into(), Some(a.account_id))
+            .unwrap();
+        assert_eq!((p.new_bookings, p.duplicates_skipped_or_enriched), (0, 1));
+    }
+
     /// Without name and IBAN the purpose (minus references) still tells rows
     /// apart; an end-to-end reference on both sides decides first (#1995).
     #[test]
@@ -4056,8 +4355,11 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
     #[test]
     fn fingerprint_lookup_uses_the_partial_index() {
         let (_dir, v) = vault();
-        let p =
-            crate::test_support::query_plan(&v.db().unwrap(), IMPORTED_BY_FP_SQL, params![1, "x"]);
+        let p = crate::test_support::query_plan(
+            &v.db().unwrap(),
+            IMPORTED_BY_FP_SQL,
+            params![1, "x", "EUR", "E-1"],
+        );
         assert!(
             p.contains("INDEX tx_import_fp (account_id=? AND import_fp=?)"),
             "{p}"
@@ -4070,7 +4372,7 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         let p = crate::test_support::query_plan(
             &v.db().unwrap(),
             TWIN_CANDIDATES_SQL,
-            params![1, -1250, -1, "2026-05-10"],
+            params![1, -1250, -1, "2026-05-10", "EUR"],
         );
         assert!(
             p.contains(
@@ -4200,6 +4502,145 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(live(&v.db().unwrap(), acc).len(), 3);
     }
 
+    /// Daily interest: the same amount on several days, the import ends on the 14th.
+    #[test]
+    fn recurring_amount_is_merged_with_its_own_day_only() {
+        let (_dir, v) = vault();
+        let acc = mm_acct(
+            &v,
+            "13.11.2026;Sparkonto;Zinsen;1,23;;\n14.11.2026;Sparkonto;Zinsen;1,23;;\n",
+        );
+        let db = v.db().unwrap();
+        let bank = |day: u32, cents: i64| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, ?2, ?3, ?4, 'Sparkonto', 'Zinsen')",
+                params![acc, format!("b{day}"), format!("2026-11-{day}"), cents],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let ids: Vec<(u32, i64)> = [(13, 123), (14, 123), (15, 124), (16, 123), (17, 123)]
+            .into_iter()
+            .map(|(day, cents)| (day, bank(day, cents)))
+            .collect();
+        // newest first, as a bank may list them: the 16th must not take the row of the 14th
+        let mut merged = Vec::new();
+        for (day, id) in ids.iter().rev() {
+            let cents = if *day == 15 { 124 } else { 123 };
+            let date = format!("2026-11-{day}");
+            if merge_synced_twin(&db, *id, &date, cents, "", "Sparkonto", "Zinsen").unwrap() {
+                merged.push(*day);
+            }
+        }
+        assert_eq!(merged, [14, 13]);
+        let rows: Vec<(String, String)> = db
+            .prepare("SELECT booking_date, external_id FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY booking_date")
+            .unwrap()
+            .query_map([acc], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected: Vec<(String, String)> = (13..=17)
+            .map(|d| (format!("2026-11-{d}"), format!("b{d}")))
+            .collect();
+        assert_eq!(
+            rows, expected,
+            "one booking a day, each under the bank's id"
+        );
+    }
+
+    /// A card hold is no booking of its day: the booking that follows two days
+    /// later still takes over the imported row, also a hold with the older Advanzia id.
+    #[test]
+    fn an_open_hold_of_the_same_amount_does_not_keep_the_booking_from_its_twin() {
+        for hold_id in ["pending-hold-portal-1", "advanzia-hold-1"] {
+            let (_dir, v) = vault();
+            let acc = mm_acct(&v, "14.11.2026;Laden;Einkauf;-12,34;;\n");
+            let db = v.db().unwrap();
+            let insert = |external_id: &str, date: &str| {
+                db.execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                     VALUES (?1, ?2, ?3, -1234, 'Laden', 'Einkauf')",
+                    params![acc, external_id, date],
+                )
+                .unwrap();
+                db.last_insert_rowid()
+            };
+            insert(hold_id, "2026-11-14");
+            let booked = insert("b16", "2026-11-16");
+            let merged =
+                merge_synced_twin(&db, booked, "2026-11-16", -1234, "", "Laden", "Einkauf")
+                    .unwrap();
+            assert!(
+                merged,
+                "the hold {hold_id} of the 14th kept the booking of the 16th from the imported row"
+            );
+        }
+    }
+
+    /// Two imported rents of one day, told apart only by their text, each with the
+    /// end-to-end reference the import appends. The bank sends the text without it
+    /// and writes the landlord a little differently: each booking takes its own row
+    /// (#3252). Both used to stay ambiguous, and the full fetch added both again.
+    #[test]
+    fn imported_twins_of_one_day_are_told_apart_without_their_references() {
+        let (_dir, v) = vault();
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Kategorie;Notiz;End-to-End-Referenz\n\
+                   05.11.2026;Hausverwaltung Muster;Miete Wohnung A;-900,00;;Wohnung A;R-1\n\
+                   05.11.2026;Hausverwaltung Muster;Miete Wohnung B;-900,00;;Wohnung B;R-2\n";
+        let acc = v
+            .import_moneymoney_data(csv.as_bytes().to_vec(), "t.csv".into(), None, true, true)
+            .unwrap()
+            .account_id;
+        let db = v.db().unwrap();
+        let imported: String = db
+            .query_row(
+                "SELECT purpose FROM transactions WHERE account_id = ?1 AND note = 'Wohnung A'",
+                [acc],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported, "Miete Wohnung A EREF: R-1");
+        let bank = |ext: &str, purpose: &str| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, ?2, '2026-11-05', -90000, 'HAUSVERWALTUNG MUSTER GMBH', ?3)",
+                params![acc, ext, purpose],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let (b, a) = (bank("b2", "Miete Wohnung B"), bank("b1", "Miete Wohnung A"));
+        for (id, purpose) in [(b, "Miete Wohnung B"), (a, "Miete Wohnung A")] {
+            let merged = merge_synced_twin(
+                &db,
+                id,
+                "2026-11-05",
+                -90000,
+                "",
+                "HAUSVERWALTUNG MUSTER GMBH",
+                purpose,
+            )
+            .unwrap();
+            assert!(merged, "{purpose} found no imported row");
+        }
+        let rows: Vec<(String, String)> = db
+            .prepare("SELECT external_id, note FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL ORDER BY external_id")
+            .unwrap()
+            .query_map([acc], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("b1".to_string(), "Wohnung A".to_string()),
+                ("b2".to_string(), "Wohnung B".to_string())
+            ]
+        );
+    }
+
     #[test]
     fn pick_twin_tells_no_candidate_from_ambiguous() {
         let twin = |id: i64, purpose: &str| Twin {
@@ -4211,15 +4652,64 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             category: 0,
             note: String::new(),
             days: 0,
+            e2e: String::new(),
+            value_date: String::new(),
         };
-        assert!(matches!(pick_twin(&[]), TwinSearch::NoCandidate));
+        let bakery = [twin(1, "Brötchen"), twin(2, "Kuchen")];
+        assert!(matches!(pick_twin(&[], "", ""), TwinSearch::NoCandidate));
+        assert!(matches!(pick_twin(&bakery, "", ""), TwinSearch::Ambiguous));
         assert!(matches!(
-            pick_twin(&[twin(1, "Brötchen"), twin(2, "Kuchen")]),
-            TwinSearch::Ambiguous
+            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")], "", ""),
+            TwinSearch::Found(1)
+        ));
+        // the bank's own text tells different candidates apart (#3155)
+        assert!(matches!(
+            pick_twin(&bakery, &fold("Kuchen"), ""),
+            TwinSearch::Found(2)
         ));
         assert!(matches!(
-            pick_twin(&[twin(1, "Brötchen"), twin(2, "Brötchen")]),
-            TwinSearch::Found(1)
+            pick_twin(&bakery, &fold("Torte"), ""),
+            TwinSearch::Ambiguous
+        ));
+        // the references the import appends do not count (#3252)
+        let imported = [twin(1, "Brötchen EREF: R-1"), twin(2, "Kuchen EREF: R-2")];
+        assert!(matches!(
+            pick_twin(&imported, &fold("Kuchen"), ""),
+            TwinSearch::Found(2)
+        ));
+        // a mandate of several words: the row whose own text is the bank's
+        let mandates = [
+            twin(1, "Miete Wohnung MREF: Mandat A"),
+            twin(2, "Miete Wohnung A MREF: Mandat B"),
+        ];
+        assert!(matches!(
+            pick_twin(&mandates, &fold("Miete Wohnung A"), ""),
+            TwinSearch::Found(2)
+        ));
+        // the bank's end-to-end reference names one of them, also among rows that
+        // are otherwise interchangeable; an older import kept only its first word (#3571)
+        let named = |id: i64, text: &str, e2e: &str| Twin {
+            e2e: e2e.into(),
+            ..twin(id, &format!("{text} EREF: {e2e}"))
+        };
+        let months = [named(1, "Januar", "E-1"), named(2, "Februar", "E-2")];
+        assert!(matches!(
+            pick_twin(&months, &fold("EREF+E-2 SVWZ+Februar"), "E-2"),
+            TwinSearch::Found(2)
+        ));
+        assert!(matches!(
+            pick_twin(&months, "", "E-3"),
+            TwinSearch::Ambiguous
+        ));
+        let same = [named(1, "Beitrag", "E-1"), named(2, "Beitrag", "E-2")];
+        assert!(matches!(pick_twin(&same, "", "E-2"), TwinSearch::Found(2)));
+        let cut = [
+            named(1, "Beitrag", "123/1"),
+            named(2, "Erstattung", "123/2"),
+        ];
+        assert!(matches!(
+            pick_twin(&cut, "", "123/2 EINKG2025"),
+            TwinSearch::Found(2)
         ));
     }
 
@@ -4272,6 +4762,140 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[1].0, "fints-1");
         assert!(rows[1].1.is_some(), "category carried over: {rows:?}");
+    }
+
+    /// A bank account with `bookings` as (date, cents, currency, name, purpose).
+    fn fetched(v: &Vault, currency: &str, bookings: &[(&str, i64, &str, &str)]) -> i64 {
+        use crate::connectors::{FetchResult, RemoteAccount, RemoteTransaction, store_fetch};
+        use crate::models::{AccountKind, ConnectorKind};
+        let conn = v
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .unwrap();
+        let fetch = FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: "ACC".into(),
+                name: "Giro".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: currency.into(),
+                kind: AccountKind::Checking,
+                balance_cents: 0,
+                balance_date: "2026-11-10".into(),
+            }],
+            transactions: bookings
+                .iter()
+                .map(|&(date, cents, name, purpose)| RemoteTransaction {
+                    account_ref: "ACC".into(),
+                    external_id: format!("{date}-{cents}"),
+                    booking_date: date.into(),
+                    value_date: date.into(),
+                    amount_cents: cents,
+                    currency: currency.into(),
+                    counterparty: name.into(),
+                    purpose: purpose.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        store_fetch(v, ConnectorKind::Comdirect, conn, fetch).unwrap();
+        v.db()
+            .unwrap()
+            .query_row("SELECT id FROM accounts", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Imports `csv` into `acc`; returns the number of new bookings.
+    fn import_into(v: &Vault, acc: i64, csv: &str) -> u32 {
+        v.import_moneymoney_data(
+            csv.as_bytes().to_vec(),
+            "t.csv".into(),
+            Some(acc),
+            false,
+            false,
+        )
+        .unwrap()
+        .imported
+    }
+
+    fn currencies(v: &Vault) -> Vec<String> {
+        let db = v.db().unwrap();
+        let mut st = db
+            .prepare("SELECT currency FROM transactions WHERE deleted_ms IS NULL ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The same number in another currency is another amount (#2884). The first row is
+    /// alike in every text, the second only by date, amount and name, the third names
+    /// a counterparty the bank does not.
+    #[test]
+    fn file_import_keeps_a_booking_in_another_currency_than_the_bank_booking() {
+        let (_dir, v) = vault();
+        let acc = fetched(
+            &v,
+            "EUR",
+            &[
+                ("2026-11-05", -350, "Café", "Einkauf"),
+                ("2026-11-08", -1_200, "Kiosk", "Einkauf"),
+                ("2026-11-09", 500, "", "Abschluss Zinsen Konto"),
+            ],
+        );
+        let csv = "Datum;Name;Verwendungszweck;Betrag;Währung\n\
+                   05.11.2026;Café;Einkauf;-3,50;USD\n\
+                   08.11.2026;Kiosk;Zeitung;-12,00;USD\n\
+                   09.11.2026;Abschluss Zinsen;Konto;5,00;USD\n";
+
+        assert_eq!(import_into(&v, acc, csv), 3);
+        // and the next import finds them again
+        assert_eq!(import_into(&v, acc, csv), 0);
+        assert_eq!(currencies(&v), ["EUR", "EUR", "EUR", "USD", "USD", "USD"]);
+    }
+
+    /// A file without a currency column names no currency: it does not decide.
+    #[test]
+    fn file_import_without_currency_finds_the_bank_booking_in_another_currency() {
+        let (_dir, v) = vault();
+        let acc = fetched(&v, "USD", &[("2026-11-05", -350, "Café", "Einkauf")]);
+        let csv = "Datum;Name;Verwendungszweck;Betrag\n\
+                   05.11.2026;Café;Einkauf;-3,50\n\
+                   06.11.2026;Kiosk;Zeitung;-12,00\n";
+
+        assert_eq!(import_into(&v, acc, csv), 1);
+        // a new row takes the currency of the account
+        assert_eq!(currencies(&v), ["USD", "USD"]);
+    }
+
+    /// A row without a currency matches any, so it must not take the booking the row
+    /// naming one needs, though it comes first in the file (#2884). One booking per
+    /// pass: every text, date, amount and name, the name apart from accents.
+    #[test]
+    fn row_without_currency_leaves_the_booking_of_the_named_currency() {
+        let (_dir, v) = vault();
+        let acc = fetched(&v, "EUR", &[]);
+        let head = "Datum;Name;Verwendungszweck;Betrag;Währung\n";
+        for currency in ["USD", "EUR"] {
+            let csv = format!(
+                "{head}05.11.2026;Café;Einkauf;-3,50;{currency}\n\
+                 08.11.2026;Kiosk;Einkauf;-12,00;{currency}\n\
+                 09.11.2026;Müller;Einkauf;-7,00;{currency}\n"
+            );
+            assert_eq!(import_into(&v, acc, &csv), 3);
+        }
+        let csv = format!(
+            "{head}05.11.2026;Café;Einkauf;-3,50;\n\
+             05.11.2026;Café;Einkauf;-3,50;USD\n\
+             08.11.2026;Kiosk;Zeitung;-12,00;\n\
+             08.11.2026;Kiosk;Zeitung;-12,00;USD\n\
+             09.11.2026;Muller;Einkauf;-7,00;\n\
+             09.11.2026;Muller;Einkauf;-7,00;USD\n"
+        );
+
+        assert_eq!(import_into(&v, acc, &csv), 0);
     }
 
     #[test]

@@ -1,0 +1,66 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 154210
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "pending-hold-fints-H1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -4590,
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung girocard 2026-12-02",
+          "purpose_code": "",
+          "category": "Mobilität › Tanken",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": true
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 154210
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "pending-hold-fints-H1",
+          "booking_date": "2026-12-02",
+          "value_date": "2026-12-02",
+          "amount_cents": -4590,
+          "counterparty": "ARAL Station 4711",
+          "purpose": "Kartenzahlung girocard 2026-12-02",
+          "purpose_code": "",
+          "category": "Mobilität › Tanken",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": true
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 154210
+        }
+      ],
+      "bookings": []
+    }
+  ]
+}

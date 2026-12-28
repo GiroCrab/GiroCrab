@@ -8,6 +8,23 @@ import SwiftUI
 
 /// Anpassbare rechte Seitenleiste (#448): order, hiding and the stored form of `InspectorLayout`.
 final class InspectorLayoutTests: XCTestCase {
+    func testDocumentPreviewDoesNotSelectTheFirstAttachment() {
+        var selection = InspectorDocumentSelection()
+        XCTAssertNil(selection.previewID(first: nil))
+        XCTAssertEqual(selection.previewID(first: 7), 7)
+        XCTAssertNil(selection.selectedID)
+        selection.toggle(7)
+        XCTAssertEqual(selection.selectedID, 7)
+        // A linked receipt has a negative ID. Selecting it must not fall back to the first file.
+        let linkedID: Int64 = -9
+        selection.toggle(linkedID)
+        XCTAssertEqual(selection.selectedID, linkedID)
+        XCTAssertEqual(selection.previewID(first: 7), linkedID)
+        selection.toggle(linkedID)
+        XCTAssertNil(selection.selectedID)
+        XCTAssertEqual(selection.previewID(first: 7), 7)
+    }
+
     func testStandardShowsEverySectionInDefaultOrder() {
         let layout = InspectorLayout(storageValue: "")
         XCTAssertEqual(layout, .standard)
@@ -151,11 +168,9 @@ final class InspectorLayoutTests: XCTestCase {
         try await assertTagAndCategoryPositionsStay(scale: 1)
     }
 
-    /// Its own test, not a second pass of the one above: right after the text size changed in
-    /// the same process, the tag card's text field (AppKit) could still measure at the old size
-    /// on a busy machine, and CI saw the category card 3 pt off (530 instead of 533) for the
-    /// first bookings at 1.3. The app never changes the text size while switching bookings;
-    /// CI runs each test in a process of its own, so this one starts at 1.3.
+    /// Usually runs in the same process as the test above (one process per class). After a 13 pt
+    /// text field was measured, a new 17 pt one could now and then get the 13 pt height, which moved
+    /// the category card by 1 pt (#4046); `PillSearchField` no longer takes its height from the field.
     @MainActor
     func testSwitchingDemoBookingsKeepsTagAndCategoryPositionsAtLargerText() async throws {
         try await assertTagAndCategoryPositionsStay(scale: 1.3)
@@ -209,4 +224,26 @@ final class InspectorLayoutTests: XCTestCase {
         }
     }
     #endif
+}
+
+/// Detailgrad des Inspektors: Einfach / Erweitert.
+final class InspectorDetailTests: XCTestCase {
+    func testNewInstallationStartsSimple() {
+        let store = InMemoryDefaults()
+        InspectorDetail.migrate(store: store, hasData: false)
+        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), "simple")
+    }
+
+    func testExistingVaultKeepsAdvanced() {
+        let store = InMemoryDefaults()
+        InspectorDetail.migrate(store: store, hasData: true)
+        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), "advanced")
+    }
+
+    func testStoredChoiceIsNeverOverwritten() {
+        let store = InMemoryDefaults()
+        store.set("simple", forKey: InspectorDetail.defaultsKey)
+        InspectorDetail.migrate(store: store, hasData: true)
+        XCTAssertEqual(store.string(forKey: InspectorDetail.defaultsKey), "simple")
+    }
 }

@@ -10,8 +10,6 @@ struct DepotData {
     let transactions: [SecurityTransaction]
     /// The depot's value history (all of it; the period cuts it for the chart).
     let valuePoints: [DepotValuePoint]
-    /// Held positions with a value history (#578) by `DepotPosition.id`, worked out once per load.
-    let heldHistory: [String: ValuePosition]
     /// Positions no longer held that have a history, the latest sale first.
     let soldPositions: [ValuePosition]
     /// Savings plans recognised in the activities (nil: not loaded).
@@ -30,15 +28,8 @@ struct DepotData {
         self.assets = assets
         self.transactions = transactions
         self.valuePoints = valuePoints
-        let held = Dictionary(valuePositions.filter(\.held).map { ($0.position, $0) }, uniquingKeysWith: { first, _ in first })
-        heldHistory = Dictionary(DepotPosition.make(assets).compactMap { p in
-            holdingPositionKey(isin: p.holding.isin, name: p.holding.name).flatMap { held[$0] }.map { (p.id, $0) }
-        }, uniquingKeysWith: { first, _ in first })
-        soldPositions = valuePositions.filter { !$0.held }.sorted { $0.lastDate > $1.lastDate }
+        soldPositions = valuePositions.filter(\.isSoldSecurity).sorted { $0.lastDate > $1.lastDate }
     }
-
-    /// The history of a held position.
-    func valuePosition(_ p: DepotPosition) -> ValuePosition? { heldHistory[p.id] }
 }
 
 enum DepotLoadState {
@@ -70,24 +61,11 @@ enum DepotFormat {
 /// Toolbar switch (macOS) / header switch (iOS) of the depot view.
 struct DepotTabPicker: View {
     @Environment(AppModel.self) private var model
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    #endif
-
     var body: some View {
         #if os(iOS)
-        if sizeClass == .compact {
-            // iPhone: the four full titles are wider than the screen; the bar scrolls sideways instead of
-            // shortening a title, so every tab keeps its name
-            // It runs to the screen edges, so the next tab shows at the edge and the bar reads as scrollable;
-            // it opens at the end that holds the chosen tab.
-            ScrollView(.horizontal, showsIndicators: false) { picker.fixedSize() }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .contentMargins(.horizontal, 20, for: .scrollContent)
-                .padding(.horizontal, -20)
-                .defaultScrollAnchor(model.depotTab == .positions || model.depotTab == .activities ? .leading : .trailing)
-        } else {
-            picker
+        @Bindable var model = model
+        MobileScopePicker(title: "Ansicht", values: DepotTab.allCases, selection: $model.depotTab) {
+            Text($0.title)
         }
         #else
         picker.fixedSize()
@@ -123,6 +101,8 @@ struct DepotDetailView: View {
     @State private var activityFilter = DepotActivityFilter.all
     @State private var activitySort = ActivitySort()
     @State private var activityYear: Int?
+    /// The activity a jump led to: scrolled to and tinted for a moment.
+    @State private var revealedActivity: RowReveal?
     /// The plans grid page: how many months before the period's last month it ends (0: the newest).
     @State private var planGridBack = 0
     #if os(iOS)
@@ -135,7 +115,7 @@ struct DepotDetailView: View {
     /// Positions behind the slice clicked in the composition card (nil: all).
     @State private var compositionFilter: Set<String>?
     @State private var editingClassification: ClassificationEditRequest?
-    @State private var historyRequest: PositionHistoryRequest?
+    @State private var historyRequest: PriceHistoryRequest?
     @State private var purchaseRequest: PurchasePriceRequest?
     @State private var demoSheetShown = false
     @State private var coverageShown = false
@@ -166,6 +146,7 @@ struct DepotDetailView: View {
         AssetAccountFrame(
             searchText: $query,
             searchPrompt: "Wertpapier, ISIN oder WKN",
+            reveal: revealedActivity,
             top: { tabPicker },
             header: { header },
             metrics: { wide in
@@ -183,7 +164,7 @@ struct DepotDetailView: View {
         #if os(macOS)
         .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: [account.id]).environment(model) }
         #endif
-        .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
+        .capturableSheet(item: $historyRequest) { PriceHistorySheet(request: $0).environment(model) }
         .capturableSheet(item: $purchaseRequest) { PurchasePriceSheet(request: $0) { reloadToken += 1 }.environment(model) }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
         .onChange(of: model.vaultRevision) { purchaseRequest = nil }
@@ -196,12 +177,36 @@ struct DepotDetailView: View {
             planGridBack = 0
             Task { await reloadPlans() }
         }
+        .onChange(of: data == nil ? nil : arrivingActivity, initial: true) { _, reveal in
+            if let reveal { showRevealed(reveal) }
+        }
+        .task(id: revealedActivity) {
+            guard revealedActivity != nil else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { withAnimation(Motion.animation(.easeOut(duration: 0.6))) { revealedActivity = nil } }
+        }
         // privacy mode turned on while the save panel is open: close it, nothing gets written
         .onChange(of: model.exportAllowed) { if !model.exportAllowed { showCSVExporter = false; csvDocument = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $showCSVExporter, document: csvDocument, contentType: .commaSeparatedText,
                       defaultFilename: csvFilename) { result in
             if case .failure(let e) = result { model.showError(String(localized: "Export fehlgeschlagen"), e.localizedDescription) }
         }
+    }
+
+    private var arrivingActivity: RowReveal? {
+        model.arrival?.view.item == .account(account.id) ? model.arrival?.activity : nil
+    }
+
+    /// Lifts only what hides the activity (kind, year, search, period), then scrolls to it.
+    private func showRevealed(_ reveal: RowReveal) {
+        model.arrival = nil
+        // gone since the distributions were loaded (a sync): the activities as they are
+        guard let t = data?.transactions.first(where: { $0.id == reveal.id }) else { return }
+        let shown = DepotActivities.revealing(t, .init(filter: activityFilter, year: activityYear, query: query))
+        (activityFilter, activityYear, query) = (shown.filter, shown.year, shown.query)
+        let (from, to) = model.depotPeriodRange
+        if !DepotActivities.inPeriod(t.bookingDate, from: from, to: to) { model.interactivePeriod = .all }
+        revealedActivity = reveal
     }
 
     // MARK: CSV export (what the table shows: search, period and filter applied)
@@ -292,7 +297,7 @@ extension DepotDetailView {
     }
 
     private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
-        DistributionsView(depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
+        DistributionsView(page: .account(account.id), depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
                           state: distributionState, part: part, wide: wide, query: query, yearPick: $distributionYear)
     }
 
@@ -316,15 +321,15 @@ extension DepotDetailView {
             // the period changed while this load ran: its plans are of the period it started with
             if period != model.depotPeriodRange { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
+            if model.options.demoSheetName == "datenlage", !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }
-            // (developer) `--demo-sheet position-history`: once, the first position that has a history
-            if model.options.demoSheetName == "position-history", !demoSheetShown,
-               let p = DepotPosition.make(data.assets).lazy.compactMap({ data.valuePosition($0) }).first {
+            // (developer) `--demo-sheet position-history` (and the sheets it opens): once, the first position
+            if ["position-history", "price-import", "stored-prices", "loaded-prices"].contains(model.options.demoSheetName), !demoSheetShown,
+               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0, accounts: [id]) }).first {
                 demoSheetShown = true
-                historyRequest = PositionHistoryRequest(accountId: id, position: p)
+                historyRequest = request
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -414,6 +419,8 @@ extension DepotDetailView {
             title: account.name,
             valueCents: value.cents,
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
+            bandExtra: showsDistributions || model.depotTab == .plans
+                ? data.flatMap { DepotKPIs.gainLine($0.assets, currency: currency) } : nil,
             periodForDepot: true,
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
             // the distributions tab has its own period and figures: name, bank and value only
@@ -499,7 +506,7 @@ extension DepotDetailView {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
         if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: $0.accountId, position: $0.value) }
+            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
 
@@ -530,11 +537,8 @@ extension DepotDetailView {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
                                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                    .valueHistory(available: { data.valuePosition($0) != nil },
-                                  open: { p in
-                                      guard let v = data.valuePosition(p) else { return }
-                                      historyRequest = PositionHistoryRequest(accountId: account.id, position: v)
-                                  })
+                    .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil },
+                                  open: { historyRequest = PriceHistoryRequest(position: $0, accounts: [account.id]) })
                     .activities(show: { p in
                         query = p.identifier
                         activityFilter = .all
@@ -582,7 +586,7 @@ extension DepotDetailView {
 
     // MARK: activities
 
-    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Perks", beside how
+    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Investitionen", beside how
     /// the monthly rate splits over the plans. The grid shows as many months of the period as fit (12, 9 or
     /// 6; iPhone 4), the newest first; the arrows page through the rest of the period.
     @ViewBuilder
@@ -649,6 +653,6 @@ extension DepotDetailView {
     private func activitiesTab(_ data: DepotData, wide: Bool) -> some View {
         let shown = shownActivities(data)
         DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, sort: $activitySort, query: query,
-                            periodTitle: model.depotPeriodTitle, wide: wide)
+                            periodTitle: model.depotPeriodTitle, wide: wide, revealedID: revealedActivity?.id)
     }
 }

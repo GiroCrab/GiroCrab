@@ -6,12 +6,14 @@ import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.ui.screens.SequenceType
 import de.girocrab.app.ui.screens.buildPain008
-import de.girocrab.app.ui.screens.collectableFrom
+import de.girocrab.app.model.collectableFrom
 import java.io.File
 import java.time.LocalDate
 import uniffi.girocrab_core.AssetInterpolation
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.AssetItemSetup as CoreAssetSetup
+import uniffi.girocrab_core.BookingDirection
+import uniffi.girocrab_core.BookingScope
 import uniffi.girocrab_core.BookingPage as CoreBookingPage
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Mandate as CoreMandate
@@ -126,6 +128,26 @@ class VaultSnapshotMapperTest {
         assertNull(filter.checked)
         // Whole days let the core return more rows than the limit — the page has to stay capped.
         assertFalse("a capped page must not be extended to whole days", filter.wholeDays)
+    }
+
+    /** #3148: die Abfrage für die Teilbetragsanzeige der Splitbuchung grenzt Teile nach Kategorie/Tag ein, ohne Deckel. */
+    @Test
+    fun splitBadgeFilterNarrowsPartsWithoutAPageLimit() {
+        val byCategory = VaultSnapshotMapper.splitBadgeFilter(listOf(1L, 2L), 5L, null)
+        assertEquals(listOf(1L, 2L), byCategory.accountIds)
+        assertEquals(5L, byCategory.categoryId)
+        assertTrue(byCategory.tagIds.isEmpty())
+        assertFalse(byCategory.untaggedOnly)
+        assertEquals(0u, byCategory.limit)
+        assertEquals(0u, byCategory.offset)
+        assertFalse(byCategory.wholeDays)
+        assertFalse("the local category filter is exact, so the core query must be too", byCategory.includeSubcategories)
+        assertEquals(BookingScope.ALL, byCategory.scope)
+        assertEquals(BookingDirection.ALL, byCategory.direction)
+
+        val byTag = VaultSnapshotMapper.splitBadgeFilter(listOf(1L), null, 9L)
+        assertNull(byTag.categoryId)
+        assertEquals(listOf(9L), byTag.tagIds)
     }
 
     /**
@@ -299,6 +321,39 @@ class VaultSnapshotMapperTest {
         assertEquals("3 × 333 × 1,001 = 999,999 — rounded to 1000", 1_000L, holding.valueCents)
     }
 
+    /** Block 4.3: der Snapshot trägt Nutzergruppen samt Baum, Farbe, Schalter und Kontozugehörigkeit. */
+    @Test
+    fun snapshotCarriesUserGroupsAndAccountMembership() {
+        val key = newKey()
+        lateinit var top: String
+        var accountId = 0L
+        withVault(key) { vault ->
+            top = vault.createUserGroupIn("Privat", "folder", null)
+            vault.createUserGroupIn("Familie", "house", top)
+            accountId = vault.createOfflineAccount("Giro", "CHECKING", "EUR", 123_45)
+            vault.moveAccountToGroup(accountId, top, null)
+            vault.setUserGroupColor(top, "#2563EB")
+            vault.updateUserGroup(top, "Privat & Familie", "house", false)
+        }
+
+        val snapshot = read(key)
+        val group = snapshot.userGroups.first { it.uuid == top }
+        assertEquals("Privat & Familie", group.name)
+        assertEquals("house", group.sfSymbol)
+        assertEquals("#2563EB", group.colorHex)
+        assertFalse("eigener Schalter aus", group.includeInTotal)
+        assertFalse("wirksam aus", group.inTotal)
+        assertFalse(group.isUngrouped)
+        assertNull(group.parentUuid)
+        assertEquals(0, group.depth)
+        assertEquals(listOf(accountId.toString()), group.accountIds)
+
+        val child = snapshot.userGroups.first { it.name == "Familie" }
+        assertEquals(top, child.parentUuid)
+        assertEquals(1, child.depth)
+        assertEquals(top, snapshot.accounts.first { it.id == accountId.toString() }.userGroupUuid)
+    }
+
     // --- helpers ---------------------------------------------------------------------------
 
     private fun newKey() = ByteArray(NativeVaultOpener.MASTER_KEY_BYTES).also { SecureRandom().nextBytes(it) }
@@ -313,7 +368,6 @@ class VaultSnapshotMapperTest {
         expenseCents = 0,
         consumptionCents = 0,
         investmentCents = 0,
-        perkCents = 0,
         flow = CoreFlow(consumptionCents = 0, investedCents = 0, incomeCents = 0),
     )
 
@@ -325,6 +379,40 @@ class VaultSnapshotMapperTest {
         } finally {
             vault.close()
         }
+    }
+
+    /** 4.2 Rest: der Snapshot trägt Notiz, Archiv und den eigenen Summen-Schalter. */
+    @Test
+    fun snapshotCarriesNoteArchiveAndOwnTotalSwitch() {
+        val key = newKey()
+        withVault(key) { vault ->
+            val id = vault.createOfflineAccount("Notiz Konto", "CHECKING", "EUR", 0)
+            vault.setAccountNote(id, "  Meine Notiz  ")
+            vault.setAccountArchived(id, true)
+        }
+
+        val account = read(key).accounts.single()
+
+        assertEquals("Meine Notiz", account.note)
+        assertTrue("archiviert kommt aus archived_unix", account.archived)
+        assertTrue("der eigene Schalter bleibt trotz Archiv an", account.includeInTotal)
+        assertFalse("die wirksame Zugehoerigkeit folgt dem Archiv", account.effectiveInTotal)
+    }
+
+    /** 4.2 Salden: das Startsaldo kommt mit Datum und abgeleitetem Flag aus dem Kern. */
+    @Test
+    fun snapshotCarriesOpeningBalanceFields() {
+        val key = newKey()
+        withVault(key) { vault ->
+            val id = vault.createOfflineAccount("Startsaldo", "CASH", "EUR", 0)
+            vault.setAccountOpeningBalance(id, 123_45, "")
+        }
+
+        val account = read(key).accounts.single()
+
+        assertEquals(123_45L, account.openingBalanceCents)
+        assertTrue("Offline-Konten haben einen abgeleiteten Saldo", account.balanceDerived)
+        assertEquals("", account.openingBalanceDate)
     }
 
     /** 3.2b: a mandate carries the core's fields — debtor, scheme, sequence, last collection. */

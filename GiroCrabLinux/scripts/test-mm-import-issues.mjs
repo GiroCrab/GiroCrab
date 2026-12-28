@@ -25,6 +25,29 @@ const kinds = bodyAfter("pub enum MoneyMoneyDbIssueKind", core)
 const issueReason = vm.runInNewContext(`(function (kind) {${bodyAfter("function issueReason(kind)", view)}})`,
                                        { qsTr: t => t });
 
+test("request PDF counting from the core even when the preview found none (#3278)", () => {
+    const runImport = bodyAfter("function runImport()", view);
+    function requested(listed, found, enabled) {
+        const account = { mm_id: 1 };
+        const choices = { 1: { selected: true, kind: "Checking", target: null } };
+        let request;
+        vm.runInNewContext(`(function () {${runImport}})()`, {
+            preview: { accounts: [account], banks: [], statement_count: listed, statements_found: found },
+            choices, choice: a => choices[a.mm_id], undecidedSelected: false,
+            loading: false, isDemo: false, step: "banks", filePath: "", password: "", statementsPath: "",
+            importStatements: enabled, importCategories: true, importNotes: true, createConnections: false,
+            importGroups: true, importTemplates: false,
+            AppModel: { coreAsync(method, args) { request = args.options; } },
+        });
+        return request.import_statements;
+    }
+    assert.equal(requested(4, 0, true), true);
+    assert.equal(requested(4, 2, true), true);
+    assert.equal(requested(4, 0, false), false);
+    assert.equal(requested(4, 4, false), false);
+    assert.equal(requested(0, 0, true), false);
+});
+
 test("every issue kind has a reason of its own", () => {
     assert.ok(kinds.length >= 10, kinds.join(","));
     const reasons = kinds.map(issueReason);
@@ -60,6 +83,7 @@ test("issue details redact the counterparty and amount with the correct privacy 
     const headingMarker = bodyAfter("Sensitive", view.slice(view.indexOf("text: issueGroup.modelData.title")));
     const sensitive = readFileSync(new URL("../qml/Sensitive.qml", import.meta.url), "utf8");
     const visible = sensitive.match(/\bvisible: ([\s\S]*?)\n    z:/)[1];
+    const mask = sensitive.match(/property int mask: ([\s\S]*?)\n    \/\/\//)[1];
     const app = readFileSync(new URL("../qml/AppModel.qml", import.meta.url), "utf8");
     const effectiveRedaction = app.match(/readonly property int effectiveRedaction: (.*)/)[1];
     const modelData = { name: "A B", amount_cents: -12345 };
@@ -68,10 +92,13 @@ test("issue details redact the counterparty and amount with the correct privacy 
         const scope = vm.runInNewContext(effectiveRedaction, { redaction, redactPersonal, redactAmounts });
         const amounts = /amounts:\s*true/.test(marker);
         const when = vm.runInNewContext(marker.match(/when:\s*([^;}]+)/)?.[1] ?? "true", { modelData });
-        return vm.runInNewContext(visible, {
-            when, parent: {}, amounts, labels: false,
+        const context = {
+            when, parent: {}, amounts, labels: false, tagName: false,
+            categoryName: false, groupName: false, securityName: false,
             AppModel: { effectiveRedaction: scope, redactPersonal, redactLabels, redactAmounts },
-        });
+        };
+        context.root = { mask: vm.runInNewContext(mask, context) };
+        return vm.runInNewContext(visible, context);
     }
     assert.equal(obscured(nameMarker, redactAmounts), false);
     assert.equal(obscured(nameMarker, redactPersonal), true);

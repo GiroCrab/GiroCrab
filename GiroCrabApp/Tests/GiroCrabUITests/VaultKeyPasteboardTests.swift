@@ -59,6 +59,19 @@ final class VaultKeyPasteboardTests: XCTestCase {
         XCTAssertNil(pb.data(forType: NSPasteboard.PasteboardType(VaultKeyManager.keyPasteboardType)))
     }
 
+    /// Access key, MCP entry and backup password are pasted into other programs: text
+    /// stays readable, but clipboard histories and the payment suggestion skip it.
+    func testSecretTextIsMarkedForClipboardManagers() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copySecretToPasteboard("gcapi_demo", pasteboard: pb)
+        XCTAssertEqual(pb.string(forType: .string), "gcapi_demo")
+        let types = pb.types?.map(\.rawValue) ?? []
+        XCTAssertTrue(types.contains("org.nspasteboard.ConcealedType"))
+        XCTAssertTrue(types.contains("org.nspasteboard.TransientType"))
+        XCTAssertTrue(ClipboardPaymentCheck.isSkipped(types: types))
+    }
+
     func testNothingToReadFromAnEmptyPasteboard() {
         let pb = scratchPasteboard()
         defer { pb.releaseGlobally() }

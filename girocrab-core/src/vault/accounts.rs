@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Vault;
+use crate::bank_balance::REPORTED_CARD_ZERO;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{role_name, tr, trf};
 use crate::models::*;
@@ -25,6 +26,21 @@ pub(crate) const IN_TOTAL_SQL: &str =
 pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
 
 impl Vault {
+    /// Adds a browser-store identifier to the removal list, without duplicates.
+    /// Caller holds the database lock (and transaction): purge and app queueing
+    /// both use this, so neither overwrites the other's entry (#3001, #3805).
+    pub(crate) fn add_portal_store_removal(db: &Connection, store_id: &str) -> CoreResult<()> {
+        let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        if !removed.lines().any(|l| l == store_id) {
+            if !removed.is_empty() {
+                removed.push('\n');
+            }
+            removed.push_str(store_id);
+            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+        }
+        Ok(())
+    }
+
     /// Fills `initial_balance_cents` from the largest historical absolute
     /// balance, reconstructed backwards from the current balance over the
     /// account's own bookings. Never overwrites an existing value, nor an
@@ -111,6 +127,12 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> CoreResult<(i64, bool)> {
+        if connector == ConnectorKind::Dab
+            && !crate::connectors::dab::AVAILABLE
+            && !crate::demo::is_magic_demo_login(&login_name)
+        {
+            return Err(crate::connectors::dab::unavailable());
+        }
         let info = crate::connectors::descriptor(connector);
         let login_name = super::connections::normalize_login(connector, &login_name);
         // Same provider + same login: update instead of creating a duplicate.
@@ -181,19 +203,25 @@ impl Vault {
     }
 
     /// Removes the device-local settings of deleted login `connection_id`: stored
-    /// PIN, RAH-10 keys, portal cookies, its Enable Banking application, document
+    /// PIN, RAH-10 keys, TAN choice, portal cookies, its Enable Banking application, document
     /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.
     pub(crate) fn purge_connection_secrets(
         db: &Connection,
         connection_id: i64,
     ) -> Result<(), CoreError> {
         db.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+            "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)",
             params![
                 format!("fints.rah10.private.{connection_id}"),
                 format!("fints.rah10.counter.{connection_id}"),
-                format!("fints.rah10.bank_keys.{connection_id}")
+                format!("fints.rah10.bank_keys.{connection_id}"),
+                format!("fints.tan_medium.{connection_id}"),
+                format!("fints.tan_function.{connection_id}")
             ],
+        )?;
+        db.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [crate::connectors::fints::customer_id_key(connection_id)],
         )?;
         // portal session cookies the Linux front end keeps per login; dropped here
         // so cleanup does not depend on which UI path deleted the login
@@ -205,12 +233,7 @@ impl Vault {
         // moves to the list of stores the app still has to remove
         let store_key = format!("web.portal_store.{connection_id}");
         if let Some(store) = Self::setting_inner(db, &store_key)? {
-            let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-            if !removed.lines().any(|l| l == store) {
-                removed.push('\n');
-                removed.push_str(&store);
-            }
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+            Self::add_portal_store_removal(db, &store)?;
             db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
         }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
@@ -353,6 +376,120 @@ impl Vault {
         Ok(out)
     }
 
+    /// Queues a browser data store for removal by the app (#3001) in one
+    /// transaction, so a deletion that purges its login meanwhile cannot lose
+    /// this or its own identifier.
+    pub fn queue_portal_store_removal(&self, store_id: String) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        Self::add_portal_store_removal(&tx, &store_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes the store identifiers the app removed off the list in one transaction;
+    /// identifiers queued meanwhile stay listed.
+    pub fn forget_portal_store_removals(&self, store_ids: Vec<String>) -> Result<(), CoreError> {
+        if store_ids.is_empty() {
+            return Ok(());
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let removed = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let kept: Vec<&str> = removed
+            .lines()
+            .filter(|line| !store_ids.iter().any(|id| id.as_str() == *line))
+            .collect();
+        Self::set_setting_inner(&tx, PORTAL_STORES_REMOVED, &kept.join("\n"))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Claims the browser data store of portal login `connection_id` (#3001) in one
+    /// transaction: an existing valid UUID is returned while the login exists; otherwise
+    /// `candidate` is stored. A deleted login never gets a store: an existing UUID is
+    /// queued for removal and its mapping cleared. `None` means no store can be bound.
+    pub fn claim_portal_store(
+        &self,
+        connection_id: i64,
+        candidate: String,
+    ) -> Result<Option<String>, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let alive: bool = tx
+            .query_row(
+                "SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let store_key = format!("web.portal_store.{connection_id}");
+        let stored = Self::setting_inner(&tx, &store_key)?;
+        if let Some(store) = stored
+            .as_deref()
+            .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+        {
+            if alive {
+                tx.commit()?;
+                return Ok(Some(store.to_string()));
+            }
+            Self::add_portal_store_removal(&tx, store)?;
+            Self::set_setting_inner(&tx, &store_key, "")?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        if !alive {
+            if stored.is_some() {
+                Self::set_setting_inner(&tx, &store_key, "")?;
+            }
+            tx.commit()?;
+            return Ok(None);
+        }
+        Self::set_setting_inner(&tx, &store_key, &candidate)?;
+        tx.commit()?;
+        Ok(Some(candidate))
+    }
+
+    /// Confirms that portal login `connection_id` still exists and its browser store
+    /// mapping still names `store_id` (#3001). Otherwise `store_id` is queued for
+    /// removal and a mapping that still names it is cleared. Liveness and mapping live
+    /// in one transaction, so a restored login's new mapping is never retired by an
+    /// older allocator.
+    pub fn confirm_portal_store(
+        &self,
+        connection_id: i64,
+        store_id: String,
+    ) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let alive: bool = tx
+            .query_row(
+                "SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let store_key = format!("web.portal_store.{connection_id}");
+        let current = Self::setting_inner(&tx, &store_key)?;
+        if alive && current.as_deref() == Some(store_id.as_str()) {
+            tx.commit()?;
+            return Ok(true);
+        }
+        if !alive {
+            if let Some(current_store) = current.as_deref() {
+                Self::add_portal_store_removal(&tx, current_store)?;
+            }
+            if current.is_some() {
+                Self::set_setting_inner(&tx, &store_key, "")?;
+            }
+        }
+        Self::add_portal_store_removal(&tx, &store_id)?;
+        tx.commit()?;
+        Ok(false)
+    }
+
     /// Connector key of a bank login (`fints:<BLZ>`,
     /// `enablebanking:<country>:<bank>`, `comdirect`, …) – what the banking
     /// policy's connector IDs are matched against.
@@ -384,6 +521,11 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> Result<i64, CoreError> {
+        // A DAB access uses its own connector key and catalog bank code, not
+        // the generic FinTS key (the same BLZ also belongs to Consorsbank).
+        if connector == ConnectorKind::Dab {
+            return self.add_bank_connection(connector, display_name, login_name);
+        }
         if !crate::demo::is_magic_demo_login(&login_name) {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
@@ -420,11 +562,18 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        // the login and its full fetch together: a retry finds the login and marks nothing
+        // The DAB login name is a display label, not a bank principal. A new
+        // access must not silently open another live access with that label.
         let tx = db.unchecked_transaction()?;
+        let dab_browser =
+            connector == ConnectorKind::Dab && !crate::demo::is_magic_demo_login(&login_name);
+        if dab_browser {
+            crate::connectors::dab::check_access_label(&tx, &login_name, None)?;
+        }
+        // Other connectors and simulated DAB logins keep the normal history request.
         let (id, created) =
             Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
-        if created {
+        if created && !dab_browser {
             crate::connectors::history::request_default(&tx, id)?;
         }
         tx.commit()?;
@@ -540,7 +689,8 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         Self::purge_connection(&tx, connection_id)?;
         tx.commit()?;
-        drop(db);
+        // Clear the queue under the same vault lock as deletion. A revived
+        // connection may reuse the ID but cannot queue a capture until we unlock.
         self.pending_account_fetches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -629,8 +779,17 @@ impl Vault {
                     a.initial_balance_cents, g.uuid, {in_total},
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
-                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents, a.available_credit_cents,
-                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}
+                    o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents,
+                    CASE WHEN c.connector = 'advanzia' AND a.kind = 'credit_card' THEN
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM settings s
+                            WHERE s.key = 'advanzia.credit_observation.' || a.id
+                              AND s.value = a.external_ref || '/' || a.balance_date || '/' ||
+                                            a.credit_limit_cents || '/' || a.available_credit_cents
+                        ) THEN a.available_credit_cents END
+                    ELSE a.available_credit_cents END,
+                    IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}, a.symbol_ms > 0,
+                    {REPORTED_CARD_ZERO}
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -645,7 +804,7 @@ impl Vault {
         ))?;
         let mut color_hashes: HashMap<i64, u64> = HashMap::new();
         let rows = stmt.query_map([], |r| {
-            Ok(Account {
+            let account = Account {
                 id: r.get(0)?,
                 connection_id: r.get(1)?,
                 connector: r
@@ -663,6 +822,10 @@ impl Vault {
                 balance_cents: r.get(11)?,
                 balance_date: r.get(12)?,
                 sf_symbol: r.get(13)?,
+                // "Standardsymbol" is a choice too (it syncs), but not one of its own
+                custom_symbol: r.get::<_, bool>(39)?
+                    && r.get::<_, String>(13)?
+                        != AccountKind::from_str(&r.get::<_, String>(10)?).sf_symbol(),
                 sort_order: r.get(14)?,
                 transaction_count: r.get::<_, i64>(15)? as u32,
                 uncategorized_count: r.get::<_, i64>(16)? as u32,
@@ -701,9 +864,21 @@ impl Vault {
                 note: r.get(31)?,
                 bank_label: r.get(33)?,
                 last_fetch_unix: r.get(34)?,
-            })
+            };
+            Ok((account, r.get::<_, bool>(40)?))
         })?;
-        let mut accounts = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut accounts = Vec::new();
+        for row in rows {
+            let (mut a, reported_zero) = row?;
+            if a.balance_cents == 0
+                && !reported_zero
+                && derives_open_card_balance(&a)
+                && let Some(open) = crate::connectors::card_open_balance(db, a.id)?
+            {
+                a.balance_cents = open;
+            }
+            accounts.push(a);
+        }
         // a subgroup of an excluded group is excluded too
         let excluded = crate::user_groups::excluded_from_total(db)?;
         if !excluded.is_empty() {
@@ -718,26 +893,18 @@ impl Vault {
             }
         }
         crate::user_groups::assign_default_colors(&mut accounts, &color_hashes);
-        // Credit cards stored with balance 0: derive the open amount from bookings
-        // (unless a Startsaldo drives the balance; bank-synced cards ignore one).
-        for a in accounts
-            .iter_mut()
-            .filter(|a| a.balance_cents == 0 && derives_open_card_balance(a))
-        {
-            if let Some(open) = crate::connectors::card_open_balance(db, a.id)? {
-                a.balance_cents = open;
-            }
-        }
         Ok(accounts)
     }
 }
 
-/// A credit card whose stored balance of 0 is shown as its open amount (`list_accounts`).
+/// A credit card whose unconfirmed zero is shown as its open amount (`list_accounts`).
 fn derives_open_card_balance(a: &Account) -> bool {
     a.kind == AccountKind::CreditCard
         // Advanzia imports require a checked bank balance, including genuine zero;
         // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
         && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
+        // The Visa importer derives a booked-only sum, even when it is zero.
+        && !(a.connector == Some(ConnectorKind::AmazonVisa) && a.balance_derived)
         && a.transaction_count > 0
         && !(a.balance_derived && a.opening_balance_cents.is_some())
 }
@@ -745,7 +912,7 @@ fn derives_open_card_balance(a: &Account) -> bool {
 /// The balance of an account with a balance from the bank at the end of `today`: where
 /// `balance_history` (and historical wealth snapshots) start their walk back.
 /// - A bank balance is as of its date: the booked bookings after it, up to today, move it.
-/// - A card stored with balance 0 shows its open amount (`list_accounts`), which is the sum of
+/// - A card with an unconfirmed zero shows its open amount (`list_accounts`), which is the sum of
 ///   its bookings: none is added again, and those dated after today are left out.
 pub(crate) fn bank_balance_today(
     db: &rusqlite::Connection,
@@ -753,25 +920,15 @@ pub(crate) fn bank_balance_today(
     today: &str,
 ) -> Result<i64, CoreError> {
     if derives_open_card_balance(a) {
-        let stored: i64 = db.query_row(
-            "SELECT balance_cents FROM accounts WHERE id = ?1",
+        let unconfirmed_zero: bool = db.query_row(
+            &format!("SELECT a.balance_cents = 0 AND NOT {REPORTED_CARD_ZERO} FROM accounts a WHERE a.id = ?1"),
             [a.id],
             |r| r.get(0),
         )?;
-        if stored == 0 {
-            let mut st = db.prepare_cached(
-                "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
-                 FROM transactions t JOIN accounts a ON a.id = t.account_id
-                 WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.booking_date <= ?2
-                   AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
-                 ORDER BY t.booking_date, t.id",
-            )?;
-            let rows: Vec<(String, i64, String)> = st
-                .query_map(params![a.id, today], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            return Ok(crate::connectors::open_card_balance(&rows).unwrap_or(0));
+        if unconfirmed_zero {
+            return Ok(
+                crate::connectors::card_open_balance_until(db, a.id, Some(today))?.unwrap_or(0),
+            );
         }
     }
     Ok(a.balance_cents + super::balances::booked_between(db, a.id, &a.balance_date, Some(today))?)
@@ -860,6 +1017,18 @@ impl Vault {
         self.balance_history_inner(account_ids, days, true)
     }
 
+    /// The unchanged booked history plus the same-day issuer observations and their actual
+    /// contributions, captured under the same lock for a display-only card projection.
+    pub fn balance_history_with_visa(
+        &self,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+    ) -> Result<BalanceHistoryWithVisa, CoreError> {
+        let aggregate = aggregate || account_ids.is_empty();
+        Self::balance_history_with_visa_locked(&*self.db()?, account_ids, days, aggregate, true)
+    }
+
     /// Value history of securities depots for the last `days` days, from the first day any of
     /// them has a value. `account_ids` empty = all depots counted in the total (including
     /// archived depots up to the day before their archive date, #2781). Each day says how many
@@ -890,6 +1059,12 @@ impl Vault {
 // Outside the exported block: UniFFI exports every method of an exported impl, also a private
 // one, and these take the raw `aggregate` flag.
 impl Vault {
+    /// Credit availability is device-local, unlike last_fetch_unix. Record its own
+    /// day in the existing local settings table, without a schema step.
+    pub(crate) fn visa_credit_observation_key(account_id: i64) -> String {
+        format!("amazon_visa.credit_observation_date.{account_id}")
+    }
+
     fn balance_history_inner(
         &self,
         account_ids: Vec<i64>,
@@ -906,12 +1081,45 @@ impl Vault {
         days: u32,
         aggregate: bool,
     ) -> Result<Vec<DailyBalance>, CoreError> {
+        Ok(Self::balance_history_with_visa_locked(db, account_ids, days, aggregate, false)?.points)
+    }
+
+    fn balance_history_with_visa_locked(
+        db: &rusqlite::Connection,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+        collect_visa: bool,
+    ) -> Result<BalanceHistoryWithVisa, CoreError> {
         let accounts = Self::list_accounts_locked(db)?;
+        Self::balance_history_of(
+            db,
+            &accounts,
+            "EUR",
+            account_ids,
+            days,
+            aggregate,
+            collect_visa,
+        )
+    }
+
+    /// [`Self::balance_history_with_visa_locked`] over an account list the caller already loaded
+    /// under the same lock (`Vault::wealth_history` reads several series from one list). `currency`
+    /// is the one an aggregate sums (a single account is shown in its own).
+    pub(crate) fn balance_history_of(
+        db: &rusqlite::Connection,
+        accounts: &[Account],
+        currency: &str,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+        collect_visa: bool,
+    ) -> Result<BalanceHistoryWithVisa, CoreError> {
         let single_account = account_ids.len() == 1;
         let chosen: Vec<&Account> = accounts
             .iter()
             .filter(|a| {
-                (single_account || a.currency == "EUR")
+                (single_account || a.currency == currency)
                     && if account_ids.is_empty() {
                         a.in_history
                     } else {
@@ -920,6 +1128,16 @@ impl Vault {
             })
             .collect();
         let ids: Vec<i64> = chosen.iter().map(|a| a.id).collect();
+        let active_account_ids = if collect_visa {
+            chosen
+                .iter()
+                .filter(|a| a.archived_unix.is_none())
+                .map(|a| a.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut contributions = Vec::new();
         // Manual loans (#3016) have no bookings of their own (their rates stay bookings of the
         // paying account): their course comes from the anchor and the linked rates, not from a
         // walk back from today's balance.
@@ -937,36 +1155,7 @@ impl Vault {
         let loan_known_from: Option<String> = manual_loans.iter().map(|l| l.1.clone()).min();
         let today = crate::dates::today();
         let days = if days == 0 {
-            let mut oldest: Option<String> = None;
-            for id in &ids {
-                let booked: Option<String> = db.query_row(
-                    "SELECT MIN(booking_date) FROM transactions
-                      WHERE account_id = ?1 AND deleted_ms IS NULL",
-                    params![id],
-                    |r| r.get(0),
-                )?;
-                // A manual loan may keep own bookings after a kind change round trip: its course
-                // still starts at the anchor when that is earlier.
-                let anchor = manual_loans
-                    .iter()
-                    .find(|l| l.0 == *id)
-                    .map(|l| l.1.clone());
-                let first = match (booked, anchor) {
-                    (Some(b), Some(a)) => Some(b.min(a)),
-                    (b, a) => b.or(a),
-                };
-                oldest = match (oldest, first) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-            }
-            // one extra point: the balance before the first booking
-            oldest
-                .as_deref()
-                .and_then(crate::dates::parse_iso)
-                .map_or(1, |d| {
-                    (crate::dates::days_between(d, today) + 2).clamp(1, i64::from(u32::MAX)) as u32
-                })
+            Self::whole_history_days(db, &ids, &manual_loans, today)?
         } else {
             days
         };
@@ -1034,6 +1223,35 @@ impl Vault {
             // balance is moved up to today only; a computed one holds all its bookings, so the
             // later ones are taken off.
             let today_iso = crate::dates::iso(today);
+            let mut add_visa_contribution = |a: &Account, contribution_cents| -> CoreResult<()> {
+                if collect_visa
+                    && a.kind == AccountKind::CreditCard
+                    && a.connector == Some(ConnectorKind::AmazonVisa)
+                    && a.archived_unix.is_none()
+                    && let (Some(limit), Some(available)) =
+                        (a.credit_limit_cents, a.available_credit_cents)
+                    && let Some(used_cents) = limit.checked_sub(available)
+                {
+                    // A derived balance can have the date of a local or future booking.
+                    // Neither that date nor a synced login timestamp proves a fresh issuer read.
+                    let fresh = if a.balance_derived {
+                        Self::setting_inner(db, &Self::visa_credit_observation_key(a.id))?
+                            .as_deref()
+                            == Some(today_iso.as_str())
+                    } else {
+                        a.balance_date == today_iso
+                    };
+                    if fresh {
+                        contributions.push(VisaHistoryContribution {
+                            account_id: a.id,
+                            booked_cents: a.balance_cents,
+                            contribution_cents,
+                            used_cents,
+                        });
+                    }
+                }
+                Ok(())
+            };
             let mut derived = Vec::new();
             for a in &active_book {
                 if a.balance_derived {
@@ -1050,12 +1268,32 @@ impl Vault {
                     }
                     derived.push(a.id);
                 } else {
-                    balance += bank_balance_today(db, a, &today_iso)? - a.balance_cents;
+                    let contribution_cents = bank_balance_today(db, a, &today_iso)?;
+                    balance += contribution_cents - a.balance_cents;
+                    add_visa_contribution(a, contribution_cents)?;
                 }
             }
-            balance -= super::balances::sum_counted_per_account(db, &derived, &today_iso, None)?
-                .values()
-                .sum::<i64>();
+            let future = super::balances::sum_counted_per_account(db, &derived, &today_iso, None)?;
+            balance -= future.values().sum::<i64>();
+            if collect_visa {
+                // A derived Visa balance is the additive booked sum, never the special
+                // unconfirmed-zero open-card fallback. Its date may be a future booking.
+                // Reuse the same future amounts and opening-date cutoff as the history point.
+                for a in active_book.iter().filter(|a| a.balance_derived) {
+                    let future_opening = if a.opening_balance_date.as_str() > today_iso.as_str() {
+                        a.opening_balance_cents.unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    if let Some(contribution_cents) = a
+                        .balance_cents
+                        .checked_sub(future.get(&a.id).copied().unwrap_or(0))
+                        .and_then(|cents| cents.checked_sub(future_opening))
+                    {
+                        add_visa_contribution(a, contribution_cents)?;
+                    }
+                }
+            }
             super::balances::booked_per_day(db, &active_book_ids, &from, None)?
         };
         // Sachwerte (#87): no bookings, their value moves with prices – excluded from `book_ids`
@@ -1229,7 +1467,54 @@ impl Vault {
                 p.balance_cents += v;
             }
         }
-        Ok(out)
+        Ok(BalanceHistoryWithVisa {
+            points: out,
+            active_account_ids,
+            contributions,
+        })
+    }
+
+    /// `days == 0` of [`Self::balance_history`]: the days from the one before the oldest booking (or
+    /// manual-loan anchor, #3016) of `ids` up to today, at least 1.
+    ///
+    /// `ids` may include depots: they rarely have bookings, so a caller with depots widens the
+    /// range itself from the first depot value.
+    pub(crate) fn whole_history_days(
+        db: &rusqlite::Connection,
+        ids: &[i64],
+        manual_loans: &[(i64, String)],
+        today: jiff::civil::Date,
+    ) -> CoreResult<u32> {
+        let mut oldest: Option<String> = None;
+        for id in ids {
+            let booked: Option<String> = db.query_row(
+                "SELECT MIN(booking_date) FROM transactions
+                  WHERE account_id = ?1 AND deleted_ms IS NULL",
+                params![id],
+                |r| r.get(0),
+            )?;
+            // A manual loan may keep own bookings after a kind change round trip: its course
+            // still starts at the anchor when that is earlier.
+            let anchor = manual_loans
+                .iter()
+                .find(|l| l.0 == *id)
+                .map(|l| l.1.clone());
+            let first = match (booked, anchor) {
+                (Some(b), Some(a)) => Some(b.min(a)),
+                (b, a) => b.or(a),
+            };
+            oldest = match (oldest, first) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        // one extra point: the balance before the first booking
+        Ok(oldest
+            .as_deref()
+            .and_then(crate::dates::parse_iso)
+            .map_or(1, |d| {
+                (crate::dates::days_between(d, today) + 2).clamp(1, i64::from(u32::MAX)) as u32
+            }))
     }
 
     fn depot_value_history_inner(
@@ -1238,19 +1523,63 @@ impl Vault {
         days: u32,
         aggregate: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
-        let accounts = self.list_accounts()?;
-        let single = account_ids.len() == 1;
-        let ids: Vec<i64> = accounts
+        let db = self.db()?;
+        let accounts = Self::list_accounts_locked(&db)?;
+        Self::depot_value_history_of(&db, &accounts, "EUR", account_ids, days, aggregate)
+    }
+
+    /// [`Self::depot_value_history_inner`] under a lock the caller holds, over its account list.
+    pub(crate) fn depot_value_history_of(
+        db: &rusqlite::Connection,
+        accounts: &[Account],
+        currency: &str,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+    ) -> Result<Vec<DepotValuePoint>, CoreError> {
+        Self::depot_value_points_of(
+            db,
+            accounts,
+            currency,
+            account_ids,
+            days,
+            aggregate,
+            aggregate,
+        )
+    }
+
+    /// [`Self::depot_value_history_of`]; `skip_uncovered` leaves out the days on which no depot is
+    /// covered (the aggregate chart). Without it every day from the first covered one to the last
+    /// one with a depot comes back, with its real coverage (the wealth history, #3728).
+    pub(crate) fn depot_value_points_of(
+        db: &rusqlite::Connection,
+        accounts: &[Account],
+        currency: &str,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+        skip_uncovered: bool,
+    ) -> Result<Vec<DepotValuePoint>, CoreError> {
+        // Only depots take part in a depot history: a non-depot account in the
+        // same group (e.g. a cash account) must not make a lone USD depot look
+        // like a multi-currency selection (#3996).
+        let has_scope = !account_ids.is_empty();
+        let selected: std::collections::HashSet<i64> = account_ids.into_iter().collect();
+        let depots: Vec<_> = accounts
             .iter()
             .filter(|a| {
                 a.kind == AccountKind::Brokerage
-                    && (single || a.currency == "EUR")
-                    && if account_ids.is_empty() {
-                        a.in_history
+                    && if has_scope {
+                        selected.contains(&a.id)
                     } else {
-                        account_ids.contains(&a.id)
+                        a.in_history
                     }
             })
+            .collect();
+        let single = has_scope && depots.len() == 1;
+        let ids: Vec<i64> = depots
+            .iter()
+            .filter(|a| single || a.currency == currency)
             .map(|a| a.id)
             .collect();
         let today = crate::dates::today();
@@ -1260,8 +1589,7 @@ impl Vault {
         } else {
             crate::depot_values::ArchiveCutoff::ThroughArchiveDay
         };
-        let Some(series) =
-            crate::depot_values::series(&*self.db()?, &ids, start, today, false, cutoff)?
+        let Some(series) = crate::depot_values::series(db, &ids, start, today, false, cutoff)?
         else {
             return Ok(vec![]);
         };
@@ -1278,7 +1606,7 @@ impl Vault {
         // the day of the point before, to tell whether the same depots stand behind both sums
         let mut before: Option<usize> = None;
         Ok((first..=last)
-            .filter(|&i| !aggregate || series.covered[i] > 0)
+            .filter(|&i| !skip_uncovered || series.covered[i] > 0)
             .map(|i| {
                 let coverage_changed = before.is_some_and(|b| {
                     series.contributors[b] != series.contributors[i] && !(full(b) && full(i))
@@ -1300,8 +1628,8 @@ impl Vault {
 impl Vault {
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?3 WHERE id = ?2",
-            params![name, account_id, crate::dates::now_ms()],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+            params![name, account_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1957,6 +2285,175 @@ mod archived_history_tests {
                 params![ts, ts * 1000, account_id],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn visa_history_contribution_ignores_unrelated_future_bookings() {
+        let (_dir, v) = open("visa-history-contribution");
+        let today = crate::dates::today();
+        let date = crate::dates::iso(today);
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, "Card".into(), "demo".into())
+            .unwrap();
+        let card = add_cash(&v, "card", -70_000, &date, Some(conn));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET kind = 'credit_card', credit_limit_cents = 500000,
+                    available_credit_cents = 425000 WHERE id = ?1",
+                [card],
+            )
+            .unwrap();
+        let cash = v
+            .create_offline_account("Offline".into(), AccountKind::Cash, "EUR".into(), 210_000)
+            .unwrap();
+        book(
+            &v,
+            cash,
+            "future",
+            &crate::dates::iso(today + crate::dates::days(1)),
+            -10_000,
+        );
+        v.set_account_opening_balance(cash, Some(210_000), date)
+            .unwrap();
+        let ids = vec![card, cash];
+        let listed: i64 = v
+            .list_accounts()
+            .unwrap()
+            .iter()
+            .map(|a| a.balance_cents)
+            .sum();
+        let booked = v.balance_history_aggregate(ids.clone(), 2).unwrap();
+        let history = v.balance_history_with_visa(ids, 2, true).unwrap();
+        assert_eq!(listed, 130_000);
+        assert_eq!(history.points.last().unwrap().balance_cents, 140_000);
+        assert_eq!(
+            booked
+                .iter()
+                .map(|p| (&p.date, p.balance_cents))
+                .collect::<Vec<_>>(),
+            history
+                .points
+                .iter()
+                .map(|p| (&p.date, p.balance_cents))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            history.contributions,
+            vec![VisaHistoryContribution {
+                account_id: card,
+                booked_cents: -70_000,
+                contribution_cents: -70_000,
+                used_cents: 75_000,
+            }]
+        );
+    }
+
+    #[test]
+    fn derived_visa_history_contribution_removes_future_bookings_once() {
+        let (_dir, v) = open("derived-visa-history");
+        let today = crate::dates::today();
+        let date = crate::dates::iso(today);
+        let tomorrow = crate::dates::iso(today + crate::dates::days(1));
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, "Card".into(), "demo".into())
+            .unwrap();
+        let card = add_cash(&v, "card", 0, &date, Some(conn));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET kind = 'credit_card', balance_derived = 1,
+                    credit_limit_cents = 500000, available_credit_cents = 425000 WHERE id = ?1",
+                [card],
+            )
+            .unwrap();
+        Vault::set_setting_inner(
+            &v.db().unwrap(),
+            &Vault::visa_credit_observation_key(card),
+            &date,
+        )
+        .unwrap();
+        book(&v, card, "posted", &date, -70_000);
+        book(&v, card, "future", &tomorrow, -10_000);
+        crate::opening_balance::recompute(&v.db().unwrap(), card).unwrap();
+        let account = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == card)
+            .unwrap();
+        assert!(account.balance_derived);
+        assert_eq!(account.balance_cents, -80_000);
+        assert_eq!(account.balance_date, tomorrow);
+        let history = v.balance_history_with_visa(vec![card], 2, false).unwrap();
+        assert_eq!(history.points.last().unwrap().balance_cents, -70_000);
+        assert_eq!(
+            v.balance_history(vec![card], 2)
+                .unwrap()
+                .last()
+                .unwrap()
+                .balance_cents,
+            -70_000
+        );
+        assert_eq!(
+            history.contributions,
+            vec![VisaHistoryContribution {
+                account_id: card,
+                booked_cents: -80_000,
+                contribution_cents: -70_000,
+                used_cents: 75_000,
+            }]
+        );
+    }
+
+    #[test]
+    fn derived_visa_history_contribution_respects_opening_date() {
+        let (_dir, v) = open("derived-visa-opening-date");
+        let today = crate::dates::today();
+        let date = crate::dates::iso(today);
+        let tomorrow = crate::dates::iso(today + crate::dates::days(1));
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, "Card".into(), "demo".into())
+            .unwrap();
+        let card = add_cash(&v, "card", 0, &date, Some(conn));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET kind = 'credit_card', balance_derived = 1,
+                    credit_limit_cents = 500000, available_credit_cents = 425000 WHERE id = ?1",
+                [card],
+            )
+            .unwrap();
+        Vault::set_setting_inner(
+            &v.db().unwrap(),
+            &Vault::visa_credit_observation_key(card),
+            &date,
+        )
+        .unwrap();
+        let cash = v
+            .create_offline_account("Offline".into(), AccountKind::Cash, "EUR".into(), 210_000)
+            .unwrap();
+        for (opening_date, contribution) in [(tomorrow, 0), (date, -70_000)] {
+            v.set_account_opening_balance(card, Some(-70_000), opening_date)
+                .unwrap();
+            let ids = vec![card, cash];
+            let booked = v.balance_history_aggregate(ids.clone(), 2).unwrap();
+            let history = v.balance_history_with_visa(ids, 2, true).unwrap();
+            assert_eq!(booked.last().unwrap().balance_cents, 210_000 + contribution);
+            assert_eq!(
+                history.points.last().unwrap().balance_cents,
+                booked.last().unwrap().balance_cents
+            );
+            assert_eq!(
+                history.contributions,
+                vec![VisaHistoryContribution {
+                    account_id: card,
+                    booked_cents: -70_000,
+                    contribution_cents: contribution,
+                    used_cents: 75_000,
+                }]
+            );
+        }
     }
 
     #[test]

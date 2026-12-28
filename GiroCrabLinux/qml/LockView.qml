@@ -50,6 +50,8 @@ LaunchBackground {
             Layout.alignment: Qt.AlignHCenter
             text: qsTr("Mit Schlüsselbund entsperren")
             icon.name: "object-unlocked"
+            // Fusion draws the icon of a highlighted button white, also on its light face
+            icon.color: palette.buttonText
             highlighted: true
             enabled: !lock.unlocking
             padding: 10; leftPadding: 18; rightPadding: 18

@@ -37,33 +37,59 @@ enum ReceiptText {
 
 // MARK: - PDFKit preview
 
+/// Remembers what a `PDFView` shows. Asking PDFKit (`dataRepresentation()`) rewrites the whole
+/// PDF on the main thread and need not return the original bytes (#3257).
+@MainActor
+final class PDFPreviewCoordinator {
+    private var shown: Data?
+    /// The latest replacement, which runs after the view update (tests await it).
+    private(set) var replacement: Task<Void, Never>?
+
+    func show(_ data: Data, in view: PDFView) {
+        guard shown != data else { return }
+        shown = data
+        guard view.document != nil else {
+            view.document = PDFDocument(data: data)
+            return
+        }
+        // Replacing a document removes the page view, which may hold the focus. UIKit then
+        // calls into SwiftUI, and inside a view update that loops forever (iPad, #2669).
+        replacement = Task { [weak self] in
+            guard self?.shown == data else { return }
+            view.document = PDFDocument(data: data)
+        }
+    }
+}
+
 #if os(macOS)
 struct PDFPreview: NSViewRepresentable {
     let data: Data
+    func makeCoordinator() -> PDFPreviewCoordinator { PDFPreviewCoordinator() }
     func makeNSView(context: Context) -> PDFView {
         let v = PDFView()
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         v.backgroundColor = .windowBackgroundColor
-        v.document = PDFDocument(data: data)
+        context.coordinator.show(data, in: v)
         return v
     }
     func updateNSView(_ v: PDFView, context: Context) {
-        if v.document?.dataRepresentation() != data { v.document = PDFDocument(data: data) }
+        context.coordinator.show(data, in: v)
     }
 }
 #else
 struct PDFPreview: UIViewRepresentable {
     let data: Data
+    func makeCoordinator() -> PDFPreviewCoordinator { PDFPreviewCoordinator() }
     func makeUIView(context: Context) -> PDFView {
         let v = PDFView()
         v.autoScales = true
         v.displayMode = .singlePageContinuous
-        v.document = PDFDocument(data: data)
+        context.coordinator.show(data, in: v)
         return v
     }
     func updateUIView(_ v: PDFView, context: Context) {
-        if v.document?.dataRepresentation() != data { v.document = PDFDocument(data: data) }
+        context.coordinator.show(data, in: v)
     }
 }
 #endif
@@ -76,6 +102,11 @@ struct DocumentPreview: View {
         Group {
             if doc.mimeType == "application/pdf" {
                 PDFPreview(data: data)
+                    #if os(iOS)
+                    // A new view per document: a view that had text selected keeps a PDFKit thread
+                    // busy for good once its document is replaced and the iPad is turned.
+                    .id(doc.id)
+                    #endif
             } else if let img = AppModel.image(from: data) {
                 img.resizable().scaledToFit()
             } else {
@@ -88,6 +119,7 @@ struct DocumentPreview: View {
 }
 
 func docSymbol(_ doc: DocumentInfo) -> String {
+    if !doc.linkUrl.isEmpty { return "link" } // only linked, no file (#590)
     switch doc.docType {
     case "abrechnung": return "chart.line.uptrend.xyaxis.circle"
     case "kontoauszug": return "list.bullet.rectangle"
@@ -99,20 +131,34 @@ func docSymbol(_ doc: DocumentInfo) -> String {
 
 // MARK: - Inspector card
 
+/// The first attachment can be visible in the preview without being selected.
+struct InspectorDocumentSelection {
+    var selectedID: Int64?
+
+    mutating func toggle(_ id: Int64) {
+        selectedID = selectedID == id ? nil : id
+    }
+
+    func previewID(first: Int64?) -> Int64? { selectedID ?? first }
+}
+
 /// "Belege & Abrechnungen": attached PDFs with inline preview, drop zone,
 /// QuickLook and export for the tax return.
 struct DocumentsCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
-    @State private var selected: Int64?
+    @State private var selection = InspectorDocumentSelection()
+    @Environment(\.listSelectionPalette) private var palette
     @State private var targeted = false
     @State private var exporting = false
     /// iOS: the file picker behind "Beleg hinzufügen …" (an iPhone has no drag & drop from Files, #2668).
     @State private var importing = false
     @State private var docToDelete: DocumentInfo?
+    /// "Link hinzufügen …": a receipt that stays in the user's own archive (#590).
+    @State private var addingLink = false
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
-    /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
+    /// Privacy mode or a locked vault: no decrypted copy or link leaves the app (Finder, pasteboard).
     private var fileActionsOff: Bool { privacyMode || !model.isUnlocked }
 
     var body: some View {
@@ -125,25 +171,53 @@ struct DocumentsCard: View {
                     Text("\(docs.count)").appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
                 }
             }
-            ForEach(docs) { d in
+            ForEach(Array(docs.enumerated()), id: \.element.id) { index, d in
+                if index > 0 { InspectorRowDivider() }
+                let selected = selection.selectedID == d.id
+                #if os(macOS)
+                let ink = selected ? palette : nil
+                #else
+                let ink: ListSelectionPalette? = nil
+                #endif
                 HStack(spacing: 8) {
-                    Image(systemName: docSymbol(d)).foregroundStyle(Theme.accent).frame(width: 18)
+                    Image(systemName: docSymbol(d)).foregroundStyle(ink?.primary ?? Theme.accent).frame(width: 18)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(d.title).appFont(.callout).lineLimit(1).sensitive()
-                        Text("\(DateText.medium(d.docDate)) · \(ByteCountFormatter.string(fromByteCount: Int64(d.sizeBytes), countStyle: .file))")
-                            .appFont(.caption2).foregroundStyle(Theme.secondary)
+                        if let link = model.linkURL(d) {
+                            // the host tells where the receipt lives; it can name a person or a firm
+                            Text("\(DateText.medium(d.docDate)) · \(link.host() ?? link.absoluteString)")
+                                .appFont(.caption2).foregroundStyle(ink?.secondary ?? Theme.secondary).lineLimit(1).sensitive()
+                        } else {
+                            Text("\(DateText.medium(d.docDate)) · \(ByteCountFormatter.string(fromByteCount: Int64(d.sizeBytes), countStyle: .file))")
+                                .appFont(.caption2).foregroundStyle(ink?.secondary ?? Theme.secondary)
+                        }
                     }
+                    #if os(macOS)
+                    .foregroundStyle(ink?.primary ?? Color.primary)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    #endif
                     Spacer()
-                    Button { model.quickLook(d) } label: { Image(systemName: "eye") }
-                        .buttonStyle(.borderless).help("Vorschau (Leertaste)")
-                        .accessibilityLabel("Vorschau")
+                    if model.linkURL(d) != nil {
+                        Button { model.openLink(d) } label: { Image(systemName: "arrow.up.forward.square") }
+                            .buttonStyle(.borderless).help("Im Browser öffnen (Leertaste)")
+                            .accessibilityLabel("Im Browser öffnen")
+                    } else {
+                        Button { model.quickLook(d) } label: { Image(systemName: "eye") }
+                            .buttonStyle(.borderless).help("Vorschau (Leertaste)")
+                            .accessibilityLabel("Vorschau")
+                    }
                     Menu {
-                        #if os(macOS)
-                        Button("Im Finder anzeigen") { model.showInFinder(d) }
-                            .disabled(fileActionsOff)
-                        Button("Pfad kopieren") { model.copyDocumentPath(d) }
-                            .disabled(fileActionsOff)
-                        #endif
+                        if model.linkURL(d) != nil {
+                            Button("Link kopieren") { model.copyLink(d) }
+                                .disabled(fileActionsOff)
+                        } else {
+                            #if os(macOS)
+                            Button("Im Finder anzeigen") { model.showInFinder(d) }
+                                .disabled(fileActionsOff)
+                            Button("Pfad kopieren") { model.copyDocumentPath(d) }
+                                .disabled(fileActionsOff)
+                            #endif
+                        }
                         Button("Zuordnung aufheben") { model.linkDocument(d, to: nil) }
                             .disabled(d.bookingId == nil)
                         Divider()
@@ -153,11 +227,21 @@ struct DocumentsCard: View {
                         .help("Aktionen")
                 }
                 .padding(6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(selected == d.id ? Theme.selection : Color.clear))
+                #if os(macOS)
+                .tint(ink?.primary)
+                .background {
+                    if let ink {
+                        ListSelectionFill(palette: ink).clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                #else
+                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Theme.selection : Color.clear))
+                #endif
                 .contentShape(Rectangle())
-                .onTapGesture { selected = (selected == d.id ? nil : d.id) }
+                .onTapGesture { selection.toggle(d.id) }
             }
-            if let id = selected ?? docs.first?.id, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
+            if let id = selection.previewID(first: docs.first?.id), let d = docs.first(where: { $0.id == id }),
+               model.linkURL(d) == nil, let data = model.documentData(d) {
                 DocumentPreview(doc: d, data: data)
                     .frame(height: 300)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -188,6 +272,12 @@ struct DocumentsCard: View {
                 model.attach(urls, to: booking)
             } isTargeted: { targeted = $0 }
             #endif
+            Button { addingLink = true } label: {
+                Label("Link hinzufügen …", systemImage: "link.badge.plus")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!model.isUnlocked)
+            .help("Einen Beleg verlinken, der im eigenen Archiv bleibt")
             Button {
                 chooseExportFolder(model: model, fallback: $exporting)
             } label: {
@@ -196,7 +286,7 @@ struct DocumentsCard: View {
             }
             .help("Für die Steuererklärung: alle Belege nach Jahr sortiert in einen Ordner")
         }
-        .flatSection()
+        .inspectorGroup()
         .fileImporter(isPresented: $exporting, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { model.exportAllDocuments(to: url) }
         }
@@ -220,7 +310,72 @@ struct DocumentsCard: View {
         } message: { d in
             Text("„\(d.title)“ wird unwiderruflich gelöscht.")
         }
-        .onChange(of: booking.id) { _, _ in selected = nil }
+        .capturableSheet(isPresented: $addingLink) { DocumentLinkSheet(booking: booking) }
+        .onChange(of: booking.id) { _, _ in selection = InspectorDocumentSelection() }
+    }
+}
+
+/// What "Belege & Postbox" shows instead of a preview when a linked receipt is selected (#590).
+private struct LinkedDocumentView: View {
+    @Environment(AppModel.self) private var model
+    let doc: DocumentInfo
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Verlinkter Beleg", systemImage: "link")
+        } description: {
+            Text("Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser.")
+        } actions: {
+            Button("Im Browser öffnen") { model.openLink(doc) }
+        }
+    }
+}
+
+/// "Link hinzufügen …" in the inspector (#590): a receipt that stays in the user's own archive is
+/// only linked, GiroCrab stores its address and title. Rules: `docs/BELEGE_UND_POSTBOX_UI.md` (Verlinkte Belege).
+struct DocumentLinkSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.textScale) private var textScale
+    let booking: Booking
+    @State private var address = ""
+    @State private var title = ""
+
+    private var valid: Bool {
+        URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)).map(AppModel.isWebLink) ?? false
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Adresse", text: $address, prompt: Text(verbatim: "https://"))
+                        #if os(iOS)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        #endif
+                        .sensitive()
+                    TextField("Titel (optional)", text: $title)
+                        .sensitive()
+                } footer: {
+                    Text("GiroCrab speichert nur die Adresse und den Titel, nicht das Dokument, und ruft die Adresse nie selbst ab. Sie öffnet sich im Browser.")
+                        .appFont(.caption).foregroundStyle(Theme.secondary).leadingFooter()
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Link hinzufügen")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Hinzufügen") {
+                        if model.attachLink(address, title: title, to: booking) { dismiss() }
+                    }
+                    .disabled(!valid || !model.isUnlocked)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 460 * textScale)
+        #endif
     }
 }
 
@@ -232,6 +387,12 @@ struct DocumentsScopePicker: View {
 
     var body: some View {
         @Bindable var model = model
+        #if os(iOS)
+        MobileScopePicker(title: "Dokumente", values: DocumentsScope.allCases, selection: $model.documentsScope) { scope in
+            Text(compact && scope == .all ? String(localized: "Alle") : scope.title)
+                .accessibilityLabel(scope.title)
+        }
+        #else
         Picker("Dokumente", selection: $model.documentsScope) {
             ForEach(DocumentsScope.allCases) { scope in
                 Text(compact && scope == .all ? String(localized: "Alle") : scope.title)
@@ -240,33 +401,151 @@ struct DocumentsScopePicker: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        #if os(macOS)
         .fixedSize()
-        #endif
         .help("Alle Dokumente, eigene Belege oder Bankdokumente anzeigen")
+        #endif
     }
 }
+
+#if os(macOS)
+/// The bank's web mailbox takes precedence over FinTS. Resolve it once per login,
+/// off the main thread, before enabling an action for that login (#3137).
+private struct DocumentImportButtons<ImportButton: View>: View {
+    @Environment(AppModel.self) private var model
+    let accounts: [Account]
+    let importButton: ImportButton
+    @State private var routes: [Int64: AppModel.StatementRoute] = [:]
+    @State private var browser: BankConnection?
+
+    var body: some View {
+        let ids = Set(accounts.filter { $0.connector == .finTsGeneric }.compactMap(\.connectionId))
+        let fetch = fetchButton.fixedSize()
+            .disabled(model.syncingConnectionID != nil || model.advanziaWorkflow != nil)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { importButton; fetch }
+            VStack(alignment: .leading, spacing: 8) { importButton; fetch }
+        }
+        .task(id: ids) {
+            let result = await model.statementRoutes(for: ids)
+            guard !Task.isCancelled else { return }
+            routes = result
+        }
+        .capturableSheet(item: $browser) { login in
+            if case let .postbox(url) = routes[login.id] {
+                PostboxDownloadSheet(connectionID: login.id, url: url)
+            }
+        }
+    }
+
+    @ViewBuilder private var fetchButton: some View {
+        if model.documentsAccountFilter != nil, let account = accounts.first {
+            action(account, inMenu: false)
+        } else {
+            Menu {
+                ForEach(accounts) { account in action(account, inMenu: true) }
+            } label: {
+                Label("Kontoauszüge abrufen", systemImage: "arrow.down.doc")
+            }
+        }
+    }
+
+    @ViewBuilder private func action(_ account: Account, inMenu: Bool) -> some View {
+        if let id = account.connectionId {
+            let route: AppModel.StatementRoute? = account.connector == .finTsGeneric ? routes[id] : .sync
+            let title = Group {
+                if inMenu {
+                    Text(model.accountLabel(account)).sensitive()
+                } else if case .postbox = route {
+                    Label("Aus dem Postfach abrufen", systemImage: "arrow.down.doc")
+                } else {
+                    Label("Kontoauszüge abrufen", systemImage: "arrow.down.doc")
+                }
+            }
+            if case .postbox = route {
+                Button { browser = model.connections.first { $0.id == id } } label: { title }
+            } else {
+                StatementFetchAction(account: account, didStart: {}) { title }
+                    .disabled(route == nil)
+            }
+        }
+    }
+}
+#endif
+
+/// The view state of `DocumentsView` on iPhone/iPad, kept in `AppModel` so it outlives the view.
+@Observable
+final class DocumentsUIState {
+    var search = ""
+    var unlinkedOnly = false
+    var unseenOnly = false
+    var typeFilter: String?
+    var yearFilter: Int?
+    var selected: Set<Int64> = []
+    var previewDoc: DocumentInfo?
+
+    func reset() {
+        search = ""; unlinkedOnly = false; unseenOnly = false
+        typeFilter = nil; yearFilter = nil; selected = []; previewDoc = nil
+    }
+}
+
+#if os(iOS)
+/// Like `@State`, but stored in `AppModel.documentsUI` (the default value lives in `DocumentsUIState`).
+@propertyWrapper
+struct DocumentsField<Value>: DynamicProperty {
+    @Environment(AppModel.self) private var model
+    private let keyPath: ReferenceWritableKeyPath<DocumentsUIState, Value>
+
+    init(wrappedValue: Value, _ keyPath: ReferenceWritableKeyPath<DocumentsUIState, Value>) {
+        self.keyPath = keyPath
+    }
+
+    var wrappedValue: Value {
+        get { model.documentsUI[keyPath: keyPath] }
+        nonmutating set { model.documentsUI[keyPath: keyPath] = newValue }
+    }
+
+    var projectedValue: Binding<Value> {
+        Binding(get: { wrappedValue }, set: { wrappedValue = $0 })
+    }
+}
+#else
+/// macOS: plain `@State`, the view state is lost when the section closes.
+@propertyWrapper
+struct DocumentsField<Value>: DynamicProperty {
+    @State private var value: Value
+
+    init(wrappedValue: Value, _ keyPath: ReferenceWritableKeyPath<DocumentsUIState, Value>) { _value = State(initialValue: wrappedValue) }
+
+    var wrappedValue: Value {
+        get { value }
+        nonmutating set { value = newValue }
+    }
+
+    var projectedValue: Binding<Value> { $value }
+}
+#endif
 
 /// „Belege & Postbox“: documents, not bookings. Layout, filters, read status, export and the rules for
 /// changing this view (no booking inspector here, nothing assigned in the view): `docs/BELEGE_UND_POSTBOX_UI.md`.
 struct DocumentsView: View {
     @Environment(\.reportRedaction) private var redaction
     @Environment(AppModel.self) private var model
-    @State private var search = ""
-    @State private var unlinkedOnly = false
-    @State private var unseenOnly = false
+    @DocumentsField(\.search) private var search = ""
+    @DocumentsField(\.unlinkedOnly) private var unlinkedOnly = false
+    @DocumentsField(\.unseenOnly) private var unseenOnly = false
     /// Document type (`DocumentFilters.types`) and calendar year of the document date; nil = all.
-    @State private var typeFilter: String?
-    @State private var yearFilter: Int?
+    @DocumentsField(\.typeFilter) private var typeFilter: String? = nil
+    @DocumentsField(\.yearFilter) private var yearFilter: Int? = nil
     /// The documents the export was started for (nil: all); the iOS folder dialog answers later.
     @State private var exportIDs: [Int64]?
     /// Several documents: no preview, only delete, unlink and move to an account (#1968).
-    @State private var selected: Set<Int64> = []
+    @DocumentsField(\.selected) private var selected: Set<Int64> = []
     @State private var importing = false
     @State private var exporting = false
     @State private var targeted = false
     @State private var docsToDelete: [DocumentInfo] = []
-    @State private var previewDoc: DocumentInfo?
+    @DocumentsField(\.previewDoc) private var previewDoc: DocumentInfo? = nil
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
     /// Privacy mode or a locked vault: no decrypted copy leaves the app (Finder, pasteboard).
@@ -284,11 +563,24 @@ struct DocumentsView: View {
     private var isCompact: Bool { false }
     #endif
 
+    /// iPad: the preview pane appears with a selection, without one the list gets the width.
+    /// The Mac keeps its fixed two-pane layout.
+    static func showsPreviewPane(hasSelection: Bool) -> Bool {
+        #if os(iOS)
+        hasSelection
+        #else
+        true
+        #endif
+    }
+
     var body: some View {
         @Bindable var model = model
         let found = model.allDocuments(search: search, unlinkedOnly: unlinkedOnly, accountId: model.documentsAccountFilter, connectionId: model.documentsConnectionFilter, scope: model.documentsScope)
         let docs = DocumentFilters.apply(found, type: typeFilter, year: yearFilter, unseenOnly: unseenOnly, keeping: selected.union(previewDoc.map { [$0.id] } ?? []))
         let choices = typeAndYearChoices(found)
+        let showsPreviewPane = Self.showsPreviewPane(hasSelection: !selected.isEmpty)
+        VStack(spacing: 0) {
+        PlainViewBand(title: Text(model.documentsScope.heading), value: Text("\(docs.count)"), caption: Text("Dokumente"))
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 if !isCompact { header(docs, found: found.count, choices) }
@@ -310,6 +602,11 @@ struct DocumentsView: View {
                                     showsUnlinked: unlinkedOnly)
                             .tag(d.id)
                             .contentShape(Rectangle())
+                            #if os(iOS)
+                            // the system's solid accent fill leaves the row's own colours unreadable:
+                            // the soft fill of the booking list instead
+                            .listRowBackground(selected.contains(d.id) ? Theme.selection : nil)
+                            #endif
                     }
                 }
                 // the clicked row, or the whole selection when the click is inside it
@@ -347,12 +644,14 @@ struct DocumentsView: View {
             }
             .padding(.horizontal, ViewLayout.sectionInset)
             .padding(.vertical, isCompact ? 12 : 18)
-            .frame(minWidth: 0, maxWidth: isCompact ? .infinity : 520, alignment: .leading)
-            if !isCompact {
+            .frame(minWidth: 0, maxWidth: isCompact || !showsPreviewPane ? .infinity : 520, alignment: .leading)
+            if !isCompact && showsPreviewPane {
             Divider()
             Group {
                 if selected.count == 1, let id = selected.first, let d = docs.first(where: { $0.id == id }), let data = model.documentData(d) {
                     DocumentPreview(doc: d, data: data)
+                } else if selected.count == 1, let d = docs.first(where: { selected.contains($0.id) }), model.linkURL(d) != nil {
+                    LinkedDocumentView(doc: d)
                 } else if selected.count > 1 {
                     ContentUnavailableView("\(selected.count) Dokumente ausgewählt", systemImage: "doc.on.doc", description: Text("Die Vorschau zeigt ein einzelnes Dokument."))
                 } else {
@@ -363,11 +662,14 @@ struct DocumentsView: View {
             .background(Theme.canvas)
             }
         }
+        .animation(Motion.animation(.snappy(duration: 0.25)), value: showsPreviewPane)
+        }
         .background(Theme.canvas)
         .capturableSheet(item: $previewDoc) { d in
             NavigationStack {
                 Group {
                     if let data = model.documentData(d) { DocumentPreview(doc: d, data: data) }
+                    else if model.linkURL(d) != nil { LinkedDocumentView(doc: d) }
                     else { ContentUnavailableView("Beleg nicht verfügbar", systemImage: "doc") }
                 }
                 .navigationTitle(redaction.masking(d.title))
@@ -442,10 +744,19 @@ struct DocumentsView: View {
         #endif
         // System search field in the toolbar, like the booking list: ⌘F, clear
         // button and Esc come with it.
+        #if os(iOS)
+        .mobileToolbarSearch(text: $search, prompt: "Belege durchsuchen")
+        #else
         .searchable(text: $search, placement: .toolbar, prompt: "Belege durchsuchen")
+        #endif
         // The account filter is only set on purpose ("Belege anzeigen" on an account);
         // opening the section later starts at "Alle Konten" again (#670).
         .onDisappear {
+            #if os(iOS)
+            // A rotation rebuilds the view under a new parent: only leaving the section starts over.
+            guard model.mainColumn != .documents else { return }
+            model.documentsUI.reset()
+            #endif
             model.documentsAccountFilter = nil
             model.documentsConnectionFilter = nil
         }
@@ -459,18 +770,24 @@ struct DocumentsView: View {
             let single = chosen.count == 1 ? chosen.first : nil
             let linked = chosen.filter { $0.bookingId != nil }.map(\.id)
             let ids = chosen.map(\.id)
-            Button("Vorschau") { if let single { model.quickLook(single) } }
+            let link = single.flatMap { model.linkURL($0) } != nil
+            Button(link ? "Im Browser öffnen" : "Vorschau") { if let single { model.quickLook(single) } }
                 .disabled(single == nil)
             Button(single?.seen == false ? "Als gelesen markieren" : "Als ungelesen markieren") {
                 if let single { model.markDocumentsSeen([single.id], seen: !single.seen) }
             }
             .disabled(single == nil)
-            #if os(macOS)
-            Button("Im Finder anzeigen") { if let single { model.showInFinder(single) } }
-                .disabled(single == nil || fileActionsOff)
-            Button("Pfad kopieren") { if let single { model.copyDocumentPath(single) } }
-                .disabled(single == nil || fileActionsOff)
-            #endif
+            if link {
+                Button("Link kopieren") { if let single { model.copyLink(single) } }
+                    .disabled(fileActionsOff)
+            } else {
+                #if os(macOS)
+                Button("Im Finder anzeigen") { if let single { model.showInFinder(single) } }
+                    .disabled(single == nil || fileActionsOff)
+                Button("Pfad kopieren") { if let single { model.copyDocumentPath(single) } }
+                    .disabled(single == nil || fileActionsOff)
+                #endif
+            }
             Button("Zuordnung aufheben") { Task { await model.unlinkDocuments(linked) } }
                 .disabled(linked.isEmpty)
             Menu("Konto zuordnen") {
@@ -494,13 +811,10 @@ struct DocumentsView: View {
     /// Heading, filters, actions and the number of documents.
     private func header(_ docs: [DocumentInfo], found: Int, _ choices: TypeAndYearChoices) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.documentsScope.heading).appFont(.title2, weight: .semibold)
-                Text(model.documentsScope.description)
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
             #if os(iOS)
             DocumentsScopePicker(compact: isCompact)
+            Text(model.documentsScope.description)
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
             #endif
             VStack(alignment: .leading, spacing: 10) {
                 if isCompact {
@@ -536,25 +850,44 @@ struct DocumentsView: View {
                         moreMenu(docs, withExport: true)
                     }
                 } else {
-                    ViewThatFits(in: .horizontal) {
+                    #if os(macOS)
+                    let accounts = model.documentStatementAccounts
+                    if !accounts.isEmpty {
+                        DocumentImportButtons(accounts: accounts, importButton: importButton)
+                            .id(model.vaultRevision)
                         HStack(spacing: 8) {
-                            importButton
-                            Spacer(minLength: 12)
                             exportButton(docs)
                             moreMenu(docs)
                         }
-                        VStack(alignment: .leading, spacing: 8) {
-                            importButton
-                            HStack(spacing: 8) {
-                                exportButton(docs)
-                                moreMenu(docs)
-                            }
-                        }
+                    } else {
+                        regularActions(docs)
                     }
+                    #else
+                    regularActions(docs)
+                    #endif
                 }
-                Text(docs.count == found ? String(localized: "\(docs.count) Dokumente")
-                     : String(localized: "\(docs.count) von \(found) Dokumenten"))
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
+                if docs.count != found {
+                    Text("\(docs.count) von \(found) Dokumenten")
+                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                }
+            }
+        }
+    }
+
+    private func regularActions(_ docs: [DocumentInfo]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                importButton
+                Spacer(minLength: 12)
+                exportButton(docs)
+                moreMenu(docs)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                importButton
+                HStack(spacing: 8) {
+                    exportButton(docs)
+                    moreMenu(docs)
+                }
             }
         }
     }
@@ -708,9 +1041,10 @@ struct DocumentsView: View {
                         unseenToggle
                         unlinkedToggle
                     }
+                    // stacked: a long title wraps instead of running out of the column
                     VStack(alignment: .leading, spacing: 6) {
-                        unseenToggle
-                        unlinkedToggle
+                        Toggle("Nur ungelesene", isOn: $unseenOnly).documentFilterToggle(wraps: true)
+                        Toggle("Nur ohne zugeordneten Umsatz", isOn: $unlinkedOnly).documentFilterToggle(wraps: true)
                     }
                 }
             }
@@ -811,11 +1145,11 @@ struct DocumentsView: View {
     }
 
     private var unseenToggle: some View {
-        Toggle("Nur ungelesene", isOn: $unseenOnly).documentFilterToggle(compact: isCompact)
+        Toggle("Nur ungelesene", isOn: $unseenOnly).documentFilterToggle(wraps: isCompact)
     }
 
     private var unlinkedToggle: some View {
-        Toggle("Nur ohne zugeordneten Umsatz", isOn: $unlinkedOnly).documentFilterToggle(compact: isCompact)
+        Toggle("Nur ohne zugeordneten Umsatz", isOn: $unlinkedOnly).documentFilterToggle(wraps: isCompact)
     }
 
 }
@@ -823,13 +1157,15 @@ struct DocumentsView: View {
 private extension View {
     /// A list filter, not a setting: a checkbox on the Mac (HIG › Toggles: switches are for settings that
     /// need emphasis), a switch on iOS, which has no checkbox.
-    func documentFilterToggle(compact: Bool) -> some View {
+    func documentFilterToggle(wraps: Bool) -> some View {
         #if os(macOS)
         toggleStyle(.checkbox)
             .fixedSize(horizontal: false, vertical: true)
         #else
         toggleStyle(.switch).controlSize(.small)
-            .lineLimit(compact ? nil : 1).fixedSize(horizontal: !compact, vertical: true)
+            .lineLimit(wraps ? nil : 1).fixedSize(horizontal: !wraps, vertical: true)
+            // on the iPhone the row is only as high as its text, and two switches then touch
+            .frame(minHeight: 31)
         #endif
     }
 }
@@ -847,7 +1183,6 @@ private struct TypeAndYearChoices {
 /// styles, which the system lightens there; the theme colours would stay dark and the accent-coloured
 /// symbol would vanish (#1543). The grey highlight of an unfocused list keeps the theme colours.
 private struct DocumentRow: View {
-    @Environment(\.backgroundProminence) private var prominence
     #if os(macOS)
     @Environment(\.controlActiveState) private var controlActiveState
     #elseif os(iOS)
@@ -862,12 +1197,12 @@ private struct DocumentRow: View {
     let showsUnlinked: Bool
 
     /// macOS draws the selection in the accent colour while the list has the focus in the key window and
-    /// leaves `backgroundProminence` unset there; iOS marks the accent highlight with it.
+    /// leaves `backgroundProminence` unset there. iOS draws the soft `Theme.selection` fill instead.
     private var onAccentHighlight: Bool {
         #if os(macOS)
         focusedSelection && controlActiveState == .key
         #else
-        prominence == .increased
+        false
         #endif
     }
 
@@ -898,6 +1233,9 @@ private struct DocumentRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(doc.title).fontWeight(doc.seen ? .medium : .bold).lineLimit(stacksDate ? nil : 2)
                     .frame(maxWidth: .infinity, alignment: .leading).sensitive()
+                    #if os(iOS)
+                    .foregroundStyle(Theme.text) // iOS turns the primary style of a selected row white
+                    #endif
                 Text("\(doc.originTitle) · \(account)")
                     .appFont(.caption).foregroundStyle(secondary).lineLimit(1).sensitive()
                 if stacksDate { date }

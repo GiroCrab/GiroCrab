@@ -313,3 +313,184 @@ fn without_a_payment_the_plan_stays_empty_but_extra_repayments_are_checked() {
         );
     }
 }
+
+fn with_changes(
+    mut i: LoanScheduleInput,
+    changes: &[(&str, Option<i64>, Option<i64>)],
+) -> LoanScheduleInput {
+    i.repayment_changes = changes
+        .iter()
+        .map(|(d, p, r)| LoanRepaymentChange {
+            date: (*d).into(),
+            payment_cents: *p,
+            repayment_rate_ppm: *r,
+        })
+        .collect();
+    i
+}
+
+fn check_sums(p: &LoanSchedule, balance: i64) {
+    let sum = |f: fn(&LoanSchedulePeriod) -> i64| p.months.iter().map(f).sum::<i64>();
+    assert_eq!(sum(|m| m.principal_cents), balance);
+    let year_sum: i64 = p.years.iter().map(|y| y.principal_cents).sum();
+    assert_eq!(year_sum, balance);
+}
+
+#[test]
+fn an_empty_change_list_changes_nothing() {
+    let i = input("2027-01-01", 100_000_00, Some(36_500), 5_000_00);
+    let p = compute_schedule(&i).unwrap();
+    assert_eq!(p, compute_schedule(&with_changes(i, &[])).unwrap());
+}
+
+#[test]
+fn a_higher_payment_applies_from_the_first_due_day_on_or_after_the_change() {
+    let i = input("2027-01-15", 12_000_00, None, 500_00);
+    let base = compute_schedule(&i).unwrap();
+    let p = compute_schedule(&with_changes(i, &[("2027-04-10", Some(1_000_00), None)])).unwrap();
+    // due 02-15 and 03-15 stay, 04-15 is the first on or after 04-10
+    assert_eq!(p.months[..2], base.months[..2]);
+    assert_eq!(p.months[2].payment_cents, 1_000_00);
+    assert_eq!(p.payment_cents, 500_00);
+    assert!(p.months.len() < base.months.len());
+    check_sums(&p, 12_000_00);
+    // a change exactly on a due day counts with that payment
+    let i = input("2027-01-15", 12_000_00, None, 500_00);
+    let p = compute_schedule(&with_changes(i, &[("2027-03-15", Some(1_000_00), None)])).unwrap();
+    assert_eq!(p.months[1].payment_cents, 1_000_00);
+    assert_eq!(p.months[0].payment_cents, 500_00);
+}
+
+#[test]
+fn a_new_repayment_rate_uses_the_loan_amount_as_basis() {
+    let mut i = input("2027-01-15", 200_000_00, Some(30_000), 500_00);
+    i.original_cents = Some(300_000_00);
+    // 300,000.00 × (3 % + 2 %) / 12 = 1,250.00, not from the balance
+    let p = compute_schedule(&with_changes(
+        i.clone(),
+        &[("2027-03-01", None, Some(20_000))],
+    ))
+    .unwrap();
+    assert_eq!(p.months[0].payment_cents, 500_00);
+    assert_eq!(p.months[1].payment_cents, 1_250_00);
+    // without a loan amount the start balance is the basis: 200,000.00 → 833.33
+    i.original_cents = None;
+    let p = compute_schedule(&with_changes(i, &[("2027-03-01", None, Some(20_000))])).unwrap();
+    assert_eq!(p.months[1].payment_cents, 833_33);
+}
+
+#[test]
+fn a_payment_wins_over_a_repayment_rate_in_a_change() {
+    let i = input("2027-01-15", 200_000_00, Some(30_000), 500_00);
+    let p = compute_schedule(&with_changes(
+        i,
+        &[("2027-03-01", Some(900_00), Some(20_000))],
+    ))
+    .unwrap();
+    assert_eq!(p.months[0].payment_cents, 500_00);
+    assert_eq!(p.months[1].payment_cents, 900_00);
+    assert_eq!(p.months[2].payment_cents, 900_00);
+}
+
+#[test]
+fn a_change_rate_out_of_range_is_rejected_even_with_a_payment() {
+    let i = input("2027-01-15", 12_000_00, None, 500_00);
+    for rate in [-1, MAX_RATE_PPM + 1] {
+        let r = compute_schedule(&with_changes(
+            i.clone(),
+            &[("2027-03-01", Some(900_00), Some(rate))],
+        ));
+        assert!(r.is_err(), "rate {rate}");
+    }
+}
+
+#[test]
+fn a_change_rate_that_rounds_to_no_payment_keeps_the_payment() {
+    let i = input("2027-01-15", 12_000_00, None, 1_000_00);
+    let p = compute_schedule(&with_changes(i, &[("2027-03-01", None, Some(1))])).unwrap();
+    assert!(p.months.iter().all(|m| m.payment_cents == 1_000_00));
+    assert_eq!(p.months.len(), 12);
+    assert!(p.payoff_date.is_some());
+}
+
+#[test]
+fn a_change_on_a_leap_day_applies_to_the_clamped_due_day() {
+    let i = input("2027-12-31", 12_000_00, None, 500_00);
+    let p = compute_schedule(&with_changes(i, &[("2028-02-29", Some(900_00), None)])).unwrap();
+    assert_eq!(p.months[1].period, "2028-02");
+    assert_eq!(p.months[0].payment_cents, 500_00);
+    assert_eq!(p.months[1].payment_cents, 900_00);
+}
+
+#[test]
+fn the_order_of_the_changes_does_not_matter() {
+    let i = input("2027-01-15", 12_000_00, Some(20_000), 300_00);
+    let a = [
+        ("2027-03-01", Some(600_00), None),
+        ("2027-06-01", Some(1_000_00), None),
+    ];
+    let b = [a[1], a[0]];
+    let (pa, pb) = (
+        compute_schedule(&with_changes(i.clone(), &a)).unwrap(),
+        compute_schedule(&with_changes(i, &b)).unwrap(),
+    );
+    assert_eq!(pa, pb);
+    assert_eq!(pa.months[5].payment_cents, 1_000_00);
+}
+
+#[test]
+fn invalid_repayment_changes_are_rejected() {
+    let i = input("2027-01-15", 12_000_00, None, 500_00);
+    let bad: [&[(&str, Option<i64>, Option<i64>)]; 8] = [
+        &[("2027-02-30", Some(1_00), None)],
+        &[("2027-01-15", Some(1_00), None)],
+        &[("2027-01-01", Some(1_00), None)],
+        &[("2027-03-01", None, None)],
+        &[("2027-03-01", Some(0), Some(0))],
+        &[("2027-03-01", None, Some(MAX_RATE_PPM + 1))],
+        &[
+            ("2027-03-01", Some(1_00), None),
+            ("2027-03-01", Some(2_00), None),
+        ],
+        &[("2027-3-01", Some(1_00), None)],
+    ];
+    for changes in bad {
+        let r = compute_schedule(&with_changes(i.clone(), changes));
+        assert!(
+            matches!(r, Err(CoreError::InvalidInput { .. })),
+            "{changes:?}"
+        );
+    }
+    // checked although the plan stays empty
+    let empty = input("2027-01-15", 12_000_00, None, 0);
+    let r = compute_schedule(&with_changes(empty, &[("2027-03-01", None, None)]));
+    assert!(matches!(r, Err(CoreError::InvalidInput { .. })));
+}
+
+#[test]
+fn without_a_start_payment_a_change_does_not_start_the_plan() {
+    let i = input("2027-01-15", 12_000_00, None, 0);
+    let p = compute_schedule(&with_changes(i, &[("2027-03-01", Some(1_000_00), None)])).unwrap();
+    assert!(p.months.is_empty() && p.payment_cents == 0);
+}
+
+#[test]
+fn a_change_and_an_extra_repayment_in_the_same_month_both_count() {
+    let i = input("2027-01-15", 12_000_00, None, 500_00);
+    let i = with_extras(i, &[("2027-04-15", 1_000_00)]);
+    let p = compute_schedule(&with_changes(i, &[("2027-04-01", Some(1_000_00), None)])).unwrap();
+    let m = &p.months[2];
+    assert_eq!((m.payment_cents, m.extra_cents), (1_000_00, 1_000_00));
+    check_sums(&p, 12_000_00);
+}
+
+#[test]
+fn a_change_after_the_end_of_the_fixed_rate_still_applies() {
+    let mut i = input("2027-01-15", 12_000_00, Some(20_000), 500_00);
+    i.fixed_until = Some("2027-06-15".into());
+    let p = compute_schedule(&with_changes(i, &[("2027-08-01", Some(900_00), None)])).unwrap();
+    assert_eq!(p.months[5].payment_cents, 500_00);
+    assert_eq!(p.months[6].payment_cents, 900_00);
+    assert!(p.months[6].after_fixed);
+    check_sums(&p, 12_000_00);
+}

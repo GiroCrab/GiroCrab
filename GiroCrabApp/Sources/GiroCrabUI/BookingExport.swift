@@ -185,6 +185,7 @@ struct ExportOptions: Codable, Equatable {
     /// Current live balance – off for Umsatzliste; period opening/closing are used instead.
     var showCurrentBalance = false
     var showDailyBalance = false
+    var showPeriodBalances = true
     /// CSV: balance after each booking (#577).
     var showRunningBalance = false
     /// CSV: counterparty IBAN and tag columns.
@@ -230,6 +231,7 @@ struct ExportOptions: Codable, Equatable {
         groupByAccount = try c.decodeIfPresent(Bool.self, forKey: .groupByAccount) ?? d.groupByAccount
         showCurrentBalance = try c.decodeIfPresent(Bool.self, forKey: .showCurrentBalance) ?? d.showCurrentBalance
         showDailyBalance = try c.decodeIfPresent(Bool.self, forKey: .showDailyBalance) ?? d.showDailyBalance
+        showPeriodBalances = try c.decodeIfPresent(Bool.self, forKey: .showPeriodBalances) ?? d.showPeriodBalances
         showRunningBalance = try c.decodeIfPresent(Bool.self, forKey: .showRunningBalance) ?? d.showRunningBalance
         showIban = try c.decodeIfPresent(Bool.self, forKey: .showIban) ?? d.showIban
         showTags = try c.decodeIfPresent(Bool.self, forKey: .showTags) ?? d.showTags
@@ -244,6 +246,7 @@ struct ExportOptions: Codable, Equatable {
         case format, scope, periodPreset, customFrom, customTo, selectedAccountIDs, accountOutput
         case accountID, bulkPerAccount // legacy decode only
         case showCategory, showNote, showTotals, groupByAccount, showCurrentBalance
+        case showPeriodBalances
         case showDailyBalance, showRunningBalance, showIban, showTags, showValueDate, showBank, firstLineOnly, direction, newestFirst
     }
 
@@ -262,6 +265,7 @@ struct ExportOptions: Codable, Equatable {
         try c.encode(groupByAccount, forKey: .groupByAccount)
         try c.encode(showCurrentBalance, forKey: .showCurrentBalance)
         try c.encode(showDailyBalance, forKey: .showDailyBalance)
+        try c.encode(showPeriodBalances, forKey: .showPeriodBalances)
         try c.encode(showRunningBalance, forKey: .showRunningBalance)
         try c.encode(showIban, forKey: .showIban)
         try c.encode(showTags, forKey: .showTags)
@@ -306,6 +310,7 @@ struct ExportOptions: Codable, Equatable {
         if let b = json["groupByAccount"] as? Bool { o.groupByAccount = b }
         if let b = json["showCurrentBalance"] as? Bool { o.showCurrentBalance = b }
         if let b = json["showDailyBalance"] as? Bool { o.showDailyBalance = b }
+        if let b = json["showPeriodBalances"] as? Bool { o.showPeriodBalances = b }
         if let b = json["showRunningBalance"] as? Bool { o.showRunningBalance = b }
         if let b = json["showIban"] as? Bool { o.showIban = b }
         if let b = json["showTags"] as? Bool { o.showTags = b }
@@ -328,6 +333,7 @@ struct ExportOptions: Codable, Equatable {
         let d = ExportOptions.defaults
         return showCategory != d.showCategory
             || showDailyBalance != d.showDailyBalance
+            || showPeriodBalances != d.showPeriodBalances
             || showRunningBalance != d.showRunningBalance
             || showIban != d.showIban
             || showTags != d.showTags
@@ -352,6 +358,7 @@ struct ExportOptions: Codable, Equatable {
         p.newestFirst = newestFirst
         p.logo = .off
         p.statementStyle = true
+        p.hidePeriodBalances = !showPeriodBalances
         return p
     }
 }

@@ -109,6 +109,7 @@ private struct ReportDialogContent: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.onHeaderBand) private var onBand
     @Environment(\.headerBandTone) private var bandTone
+    @Environment(\.headerBandFill) private var bandFill
 
     func body(content: Content) -> some View {
         let privacy = LaunchOptions.current.redaction.union(PrivacyMode.redaction(enabled: privacyEnabled, scope: privacyScope))
@@ -117,6 +118,7 @@ private struct ReportDialogContent: ViewModifier {
             .environment(\.onHeaderBand, outsideBand == nil ? onBand : false)
             .environment(\.schemeOutsideHeaderBand, nil)
             .environment(\.headerBandTone, outsideBand == nil ? bandTone : nil)
+            .environment(\.headerBandFill, outsideBand == nil ? bandFill : nil)
             .background(ReportWindowTracker(role: .dialog))
             .environment(\.reportRedaction, ReportRedactionState.shared.current.union(privacy))
             .environment(\.privacyModeRedaction, privacy)

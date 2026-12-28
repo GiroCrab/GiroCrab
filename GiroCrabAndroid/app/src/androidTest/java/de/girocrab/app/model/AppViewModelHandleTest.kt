@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
+import de.girocrab.app.security.TransferTemplate
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -18,6 +20,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 
 /**
  * The vault handle now lives for the unlocked session (#1880), the way the Apple client keeps it.
@@ -32,6 +38,12 @@ class AppViewModelHandleTest {
     private class FakeVault(private val failOn: Set<String> = emptySet()) : OwnVault {
         var closed = false
         var checkpoints = 0
+
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
 
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
@@ -64,6 +76,14 @@ class AppViewModelHandleTest {
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
+        override fun listTransferTemplates(): List<TransferTemplate> = emptyList()
+        override fun saveTransferTemplate(template: TransferTemplate): Long =
+            throw UnsupportedOperationException("Vorlagen laufen hier nicht über den Kern")
+        override fun deleteTransferTemplate(id: Long) =
+            throw UnsupportedOperationException("Vorlagen laufen hier nicht über den Kern")
+        override fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun =
+            throw UnsupportedOperationException("Daueraufträge laufen hier nicht über den Kern")
+
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
@@ -71,7 +91,6 @@ class AppViewModelHandleTest {
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun =
             throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
-
 
         override fun checkpoint() {
             checkpoints++
@@ -95,6 +114,10 @@ class AppViewModelHandleTest {
         // #2401: kein Empfänger in diesem Test - ein Wurf landete als Fehlermeldung im Zustand.
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+            notWired("setMerchantDomain")
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // #1430: this file is about the handle's lifetime, not about writing; the write calls are
         // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
         // them would hide a missed re-wiring here.
@@ -102,12 +125,67 @@ class AppViewModelHandleTest {
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired("setTransactionChecked")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            notWired("updateTransactionText")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = notWired("setCheckedForIds")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = notWired("setCheckedForFilter")
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired("setBookingTags")
         override fun createTag(name: String, colorHex: String) = notWired("createTag")
         override fun deleteTag(tagId: Long) = notWired("deleteTag")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
             notWired("createCategory")
         override fun deleteCategory(categoryId: Long) = notWired("deleteCategory")
+
+        // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> = notWired("cashflowByPeriod")
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> = notWired("listCategoriesFilteredAmount")
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired("uncategorizedFilteredAmount")
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired("setCategoryBudget")
+
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired("markBookingRecurring")
 
         private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }

@@ -24,6 +24,9 @@ enum SidebarDensity: String, CaseIterable, Identifiable {
         #endif
     }
 
+    /// Names in the macOS sidebar: compact truncates them, spacious may use a second line (#3502).
+    var nameLineLimit: Int { usesTighterAccountSpacing ? 1 : 2 }
+
     /// Repayment bar of a loan and the archive date: a second line only the spacious layout has.
     var showsStatusLine: Bool { self == .spacious }
 

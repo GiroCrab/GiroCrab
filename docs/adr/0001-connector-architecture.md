@@ -1,6 +1,6 @@
 # 0001 – Bank connector architecture
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-21\
 **Discussion** · [#1402](https://github.com/GiroCrab/GiroCrab/issues/1402), [#2860](https://github.com/GiroCrab/GiroCrab/discussions/2860)
 
@@ -53,7 +53,9 @@ cleanup rule deleting open card holds (#1111) and the audits of Trade Republic
   A connector delivers stable account and booking ids; without a bank id it leaves
   `external_id` empty and the core derives a content id that counts identical bookings
   (`ContentIds`). A balance that was not read is reported as unknown, never as `0`.
-  Bank-specific steps in `store_fetch` (Advanzia, EquatePlus) are justified exceptions.
+  Bank-specific behaviour belongs to the connector: as data in `FetchResult`, or as a
+  store hook when it needs stored data. Existing branches in `persist.rs` are being moved
+  step by step, once regression fixtures cover the affected banks; new ones are not added.
 - **The caller handles failures.** The connector signals authentication and
   approval through the supported phases or reports a failure. The front end
   handles the prompt and the queue. On macOS, “Sync all” excludes browser-only
@@ -89,11 +91,11 @@ when needed.
 ## Consequences
 
 - Changes to a shared storage rule affect the connectors that use it (#369, #1111).
-  Explain new exceptions in the PR and cover the affected paths with tests.
+  Explain such changes in the PR and cover the affected paths with tests.
 - Bank-specific limits (account kinds, fetch windows, platform differences) are written down
   in the connector's doc in `docs/`, not only in code.
 - Re-evaluate when an access path fits no `BankConnector` phase or several connectors need
-  the same exception in `store_fetch`.
+  the same store hook.
 
 ## Confirmation
 
@@ -102,5 +104,7 @@ Core and UI code. Use synthetic or anonymised fixtures to test each connector's 
 Each connector collects at least one anonymised booking pattern per bank and per heuristic
 it feeds (savings plans, transfers, card holds) as a fixed regression test. A fix for one
 bank then cannot silently break another one's pattern, as with the savings plans in #2762.
+[ADR 0009](0009-bank-data-fixtures.md) decides where these patterns live, how they are
+anonymised and who reviews a changed result.
 The connector audit records live results for repeated fetches, balances and currency,
 error isolation in “Sync all” and test coverage.

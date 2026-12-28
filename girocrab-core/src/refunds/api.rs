@@ -22,6 +22,22 @@ fn direct(state: &State, e: &Endpoint, positive: bool) -> CoreResult<i64> {
     Ok(amount)
 }
 
+/// A link the user creates now: it allocates after every existing one.
+fn fresh(key: Key, refund_cents: i64, original_cents: i64, ms: i64) -> Row {
+    Row {
+        key,
+        refund_cents,
+        original_cents,
+        created_ms: ms,
+        changed_ms: ms,
+        deleted_ms: None,
+        moved: false,
+        moved_from: None,
+        moved_from_key: String::new(),
+        unlink_id: String::new(),
+    }
+}
+
 fn descends_from(rows: &HashMap<&Key, &Row>, row: &Row, ancestor: &Key) -> bool {
     if row.key == *ancestor {
         return true;
@@ -84,24 +100,94 @@ impl Vault {
         {
             return Err(invalid());
         }
-        let ms = next_stamp(&tx)?;
         write(
             &tx,
-            &Row {
-                key,
-                refund_cents,
-                original_cents,
-                created_ms: ms,
-                changed_ms: ms,
-                deleted_ms: None,
-                moved: false,
-                moved_from: None,
-                moved_from_key: String::new(),
-                unlink_id: String::new(),
-            },
+            &fresh(key, refund_cents, original_cents, next_stamp(&tx)?),
         )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Links one counterpart (a refund or an original; `counterpart_part` as in `link_refund`)
+    /// to several whole bookings of the other direction at once (#3399), oldest booking first.
+    /// Each link takes what is still open on both sides, so a counterpart that runs out leaves
+    /// the rest in `skipped`. One transaction: everything is written or nothing.
+    pub fn link_refunds(
+        &self,
+        transaction_ids: Vec<i64>,
+        counterpart_id: i64,
+        counterpart_part: String,
+    ) -> CoreResult<RefundGroupLink> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let state = State::load(&tx)?;
+        let members = group_endpoints(&state, &transaction_ids)?;
+        // the members are originals (expenses) paid back by a refund, or the other way round
+        let paid_back = state.books[&members[0].0].amount < 0;
+        let counterpart = Endpoint(counterpart_id, counterpart_part);
+        let counterpart_cents = direct(&state, &counterpart, paid_back)?;
+        // (never one of the members: those have the other sign)
+        if state.books[&counterpart_id].currency != state.books[&members[0].0].currency {
+            return Err(invalid());
+        }
+        let pair = |m: &Endpoint| {
+            let (refund, original) = if paid_back {
+                (&counterpart, m)
+            } else {
+                (m, &counterpart)
+            };
+            Key {
+                refund: refund.clone(),
+                original: original.clone(),
+            }
+        };
+        let existing: HashSet<Key> = {
+            let by_key = rows_by_key(&state.rows);
+            members
+                .iter()
+                .map(pair)
+                .filter(|k| {
+                    by_key
+                        .get(k)
+                        .is_some_and(|r| r.deleted_ms.is_none() && !move_blocked(&by_key, r))
+                })
+                .collect()
+        };
+        let amounts: Vec<i64> = members.iter().map(|m| state.books[&m.0].amount).collect();
+        let projection = Resolved::from_state(state)?;
+        let mut open = projection.open(&counterpart);
+        let mut done = RefundGroupLink {
+            linked: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for (member, amount) in members.iter().zip(amounts) {
+            let key = pair(member);
+            if existing.contains(&key) {
+                continue;
+            }
+            let member_open = projection.open(member);
+            let chained = projection.allocations.iter().any(|a| {
+                a.original.as_ref() == Some(&key.refund) || a.refund.as_ref() == Some(&key.original)
+            });
+            if open == 0 || member_open == 0 || chained {
+                done.skipped.push(member.0);
+                continue;
+            }
+            // new links allocate after every existing one, in this order (`next_stamp` rises)
+            open -= open.min(member_open);
+            let (refund_cents, original_cents) = if paid_back {
+                (counterpart_cents, amount)
+            } else {
+                (amount, counterpart_cents)
+            };
+            write(
+                &tx,
+                &fresh(key, refund_cents, original_cents, next_stamp(&tx)?),
+            )?;
+            done.linked.push(member.0);
+        }
+        tx.commit()?;
+        Ok(done)
     }
 
     /// The returned token identifies this exact unlink, not merely the link's creation.

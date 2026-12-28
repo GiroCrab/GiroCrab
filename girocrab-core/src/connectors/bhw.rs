@@ -36,6 +36,7 @@ use super::{
     BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, Documents,
     FetchResult, KnownDocuments, Phase, RemoteAccount, RemoteTransaction,
 };
+use crate::depot_debug::shape;
 use crate::documents::RemoteDocument;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -803,39 +804,6 @@ fn key_relation(m: &Message, contracts: &[Contract]) -> String {
     )
 }
 
-/// The structure of an answer for the debug log: types, field names and
-/// list lengths, never a value.
-fn shape(v: &Value) -> String {
-    fn walk(v: &Value, depth: usize) -> String {
-        match v {
-            Value::Null => "null".into(),
-            Value::Bool(_) => "bool".into(),
-            Value::Number(_) => "num".into(),
-            Value::String(_) => "str".into(),
-            Value::Array(a) if depth < 3 => match a.first() {
-                Some(first) => format!("[{}x {}]", a.len(), walk(first, depth + 1)),
-                None => "[]".into(),
-            },
-            Value::Array(a) => format!("[{}x]", a.len()),
-            Value::Object(o) if depth < 3 => format!(
-                "{{{}}}",
-                o.iter()
-                    .map(|(k, v)| format!("{}:{}", clean_key(k), walk(v, depth + 1)))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-            Value::Object(o) => format!("{{{} keys}}", o.len()),
-        }
-    }
-    fn clean_key(k: &str) -> String {
-        k.chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .take(30)
-            .collect()
-    }
-    walk(v, 0)
-}
-
 fn message_title(m: &Message) -> String {
     let name = m
         .name
@@ -981,7 +949,7 @@ impl BhwConnector {
                     crate::depot_debug::log(&format!(
                         "bhw contract details: keys {before} -> {} answer={}",
                         c.keys.len(),
-                        shape(&details)
+                        shape(&details, 3)
                     ));
                 }
                 Err(_) => crate::depot_debug::log("bhw contract details: failed"),
@@ -1008,7 +976,7 @@ impl BhwConnector {
             "bhw mailbox: contracts={} wanted={} answer={}",
             contracts.len(),
             wanted.len(),
-            shape(&raw)
+            shape(&raw, 3)
         ));
         let messages = parse_messages(&raw)?;
         // The mailbox may name a contract by a number only its details carry.
@@ -1060,6 +1028,7 @@ impl BhwConnector {
                         bytes: Vec::new(),
                         source_url: source,
                         date: m.date.clone(),
+                        delivered: String::new(),
                     });
                 }
                 continue;
@@ -1147,6 +1116,7 @@ impl BhwConnector {
                 bytes,
                 source_url: source,
                 date: m.date.clone(),
+                delivered: String::new(),
             });
         }
         Ok((out, incomplete))
@@ -1259,7 +1229,10 @@ impl BankConnector for BhwConnector {
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let today = super::today();
         let raw_contracts = self.get_json("contracts", "contracts").await?;
-        crate::depot_debug::log(&format!("bhw contracts: answer={}", shape(&raw_contracts)));
+        crate::depot_debug::log(&format!(
+            "bhw contracts: answer={}",
+            shape(&raw_contracts, 3)
+        ));
         let contracts = parse_contracts(&raw_contracts)?;
         let mut known = KnownDocuments::from_state(&ctx.state);
 

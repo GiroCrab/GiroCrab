@@ -139,18 +139,14 @@ impl Vault {
         connection_id: i64,
         snapshot_json: String,
     ) -> CoreResult<SyncSummary> {
+        // Never attribute an AirPlus error to another bank's connection.
         if self.portal_connection(connection_id)?.0 != ConnectorKind::AirPlus {
             return Err(invalid());
         }
-        crate::banking_gate::check_connector("airplus")?;
-        let summary = super::store_fetch(
-            &self,
-            ConnectorKind::AirPlus,
-            connection_id,
-            snapshot(&snapshot_json)?,
-        )?;
-        let _ = self.checkpoint();
-        Ok(summary)
+        self.logged_import(connection_id, |run| {
+            crate::banking_gate::check_connector("airplus")?;
+            run.store(ConnectorKind::AirPlus, snapshot(&snapshot_json)?)
+        })
     }
 }
 
@@ -293,6 +289,28 @@ mod tests {
             .import_airplus_snapshot(connection, later.to_string())
             .unwrap();
         assert_eq!(third.transactions_imported, 1);
+        assert!(
+            vault
+                .clone()
+                .import_airplus_snapshot(connection, "bad-private-snapshot".into())
+                .is_err()
+        );
+        use crate::sync_log::SyncLogOutcome::{Error, Ok as Done};
+        // One entry per import, newest first.
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(
+            log.iter()
+                .map(|e| (e.connection_id, e.outcome, e.imported))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some(connection), Error, 0),
+                (Some(connection), Done, 1),
+                (Some(connection), Done, 0),
+                (Some(connection), Done, 3)
+            ]
+        );
+        assert!(!log[0].message.is_empty());
+        assert!(!log[0].message.contains("bad-private-snapshot"));
         let other = vault
             .add_bank_connection(ConnectorKind::PayPal, "Other".into(), "test".into())
             .unwrap();
@@ -301,6 +319,10 @@ mod tests {
                 .clone()
                 .import_airplus_snapshot(other, fixture().to_string())
                 .is_err()
+        );
+        assert_eq!(
+            vault.list_sync_log(Default::default()).unwrap().len(),
+            log.len()
         );
     }
 

@@ -141,6 +141,7 @@ struct TangibleAccountDetailView: View {
             title: title,
             valueCents: item?.holding.valueCents ?? account.balanceCents,
             valueLabel: item.map { $0.sold ? String(localized: "Verkauft") : String(localized: "Wert heute") } ?? String(localized: "Wert heute"),
+            bandExtra: heldItems.isEmpty ? nil : String(localized: "\(heldItems.count) Positionen"),
             subtitle: { subtitle },
             valueNote: { EmptyView() },
             accessory: { AssetValueChart(content: chartContent, currency: currency, footnote: DepotValueHistory.footnote, periodControl: .general) },
@@ -159,9 +160,6 @@ struct TangibleAccountDetailView: View {
             Text(note).sensitive().appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(2).help(note)
         }
         statusLine
-        if !heldItems.isEmpty {
-            Text("\(heldItems.count) Positionen").appFont(.caption).foregroundStyle(BandText.secondary).lineLimit(1)
-        }
     }
 
     /// "Bewertung vom 16.11.2026 · Metallkurs vom 16.11.2026": when the value and the automatic price are from.
@@ -316,7 +314,7 @@ struct TangibleAssetsList: View {
                 positions: heldPositions, totalCount: allPositions.count, sort: $sort, wide: wide, currency: currency,
                 onClassify: { editingClassification = $0 },
                 copyAll: { model.copyHoldings(allPositions.map(\.clipboardLine).joined(separator: "\n")) },
-                notesCalculatedGain: false,
+                notesCalculatedGain: false, countInBand: items.filter { !$0.sold }.count,
                 selectedID: allPositions.first { $0.asset.assetItemId == model.assetStore.selected && model.assetStore.selected != nil }?.id,
                 onSelect: { p in p.asset.assetItemId.map { model.selectAssetItem($0) } },
                 onOpen: { p in
@@ -386,7 +384,7 @@ struct TangibleAssetsList: View {
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .contextMenu {
                 if let c = classified.first(where: { $0.assetItemId == item.id })?.classification {
-                    Button("Klassifizierung bearbeiten", systemImage: "pencil") {
+                    Button("Stammdaten bearbeiten", systemImage: "pencil") {
                         editingClassification = ClassificationEditRequest(name: item.setup.name, classification: c)
                     }
                 }

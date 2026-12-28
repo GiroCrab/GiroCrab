@@ -310,6 +310,49 @@ impl Vault {
         )
     }
 
+    /// Signed sum of the entries without a category, with the same filters as
+    /// `list_categories_filtered_amount` (accounts, date range, checked, direction, amount range
+    /// and the independent tag filter `tag_ids` / `untagged_only`). An unsplit booking without a
+    /// category and every split part without one count; refunds and own-account transfers follow
+    /// the same effective rows as the category amounts.
+    ///
+    /// `list_categories_filtered_amount` groups these amounts under `category_id = NULL` but only
+    /// constructs rows for stored categories, so it never exposes this total (GitHub #4102 review).
+    #[allow(clippy::too_many_arguments)]
+    pub fn uncategorized_filtered_amount(
+        &self,
+        date_from: Option<String>,
+        date_to: Option<String>,
+        account_ids: Vec<i64>,
+        checked: Option<bool>,
+        direction: BookingDirection,
+        amount_min_cents: Option<i64>,
+        amount_max_cents: Option<i64>,
+        tag_ids: Vec<i64>,
+        untagged_only: bool,
+    ) -> Result<i64, CoreError> {
+        let db = self.db()?;
+        let filters = Self::category_condition(
+            &account_ids,
+            direction,
+            amount_min_cents,
+            amount_max_cents,
+            &tag_ids,
+            untagged_only,
+        );
+        let currency = crate::planning::sums_condition(account_ids.len());
+        let condition = format!("{filters}{currency} AND (?3 IS NULL OR (t.checked != 0) = ?3)");
+        let sql = format!(
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM {}
+             WHERE category_id IS NULL
+               AND (?1 IS NULL OR booking_date >= ?1) AND (?2 IS NULL OR booking_date <= ?2)",
+            self.effective_sql(&db, "", &condition, &account_ids)?
+        );
+        let checked = checked.map(i64::from);
+        let sum = db.query_row(&sql, params![date_from, date_to, checked], |r| r.get(0))?;
+        Ok(sum)
+    }
+
     /// Monthly sums of one category including its subcategories (GitHub #502), for the
     /// chart above a category's bookings. Splits count with their split amounts; empty
     /// `account_ids` = all accounts. Months without bookings inside the range count as 0.

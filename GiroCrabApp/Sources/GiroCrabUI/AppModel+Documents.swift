@@ -42,6 +42,7 @@ extension AppModel {
                 }.value
                 guard let self else { return }
                 mirrorRunning = false
+                mirrorAgain = false  // the copy below covers what was requested meanwhile
                 if let failure { errorMessage = describe(failure) }
                 // Switched off or changed again while resetting: nothing to copy here.
                 guard documentMirrorPath == url.path else { return }
@@ -55,8 +56,11 @@ extension AppModel {
     }
 
     /// Copies documents that are not in the folder yet (after syncs, imports, drops).
+    /// A request during a run is not dropped: one more run follows it (#1742), so a document
+    /// that arrived in between does not wait for the next trigger.
     func mirrorDocumentsIfEnabled() {
-        guard let vault, let dir = documentMirrorPath, !isDemo, !mirrorRunning else { return }
+        guard let vault, let dir = documentMirrorPath, !isDemo else { return }
+        guard !mirrorRunning else { mirrorAgain = true; return }
         mirrorRunning = true
         Task { @MainActor [weak self] in
             let result: Result<UInt32, Error> = await Task.detached(priority: .utility) {
@@ -64,6 +68,12 @@ extension AppModel {
             }.value
             guard let self else { return }
             mirrorRunning = false
+            defer {
+                if mirrorAgain {
+                    mirrorAgain = false
+                    mirrorDocumentsIfEnabled()
+                }
+            }
             switch result {
             case .success(let n):
                 let time = Date().formatted(date: .omitted, time: .shortened)
@@ -127,6 +137,44 @@ extension AppModel {
             (ids?.contains(c.id) ?? true) && documentsOffConnectionIDs.contains(c.id)
         }
     }
+
+    #if os(macOS)
+    /// Only live accounts of the filtered login can fetch. Imported accounts of the same
+    /// bank may be in the document list too, but cannot start a sync (#3137).
+    var documentStatementAccounts: [Account] {
+        guard isUnlocked, documentsScope != .receipts else { return [] }
+        let logins = Set(connections.map(\.id))
+        return accountMenuSections.flatMap(\.accounts).filter { account in
+            guard let id = account.connectionId, logins.contains(id), !account.isArchived,
+                  documentsConnectionFilter == nil || documentsConnectionFilter == id,
+                  documentsAccountFilter == nil || documentsAccountFilter == account.id else { return false }
+            return canFetchStatements(account)
+        }
+    }
+
+    enum StatementRoute: Equatable, Sendable {
+        case sync
+        case postbox(URL)
+    }
+
+    /// Missing or deleted logins must not fall through to a FinTS sync or block other logins.
+    func statementRoutes(for ids: Set<Int64>) async -> [Int64: StatementRoute] {
+        guard !ids.isEmpty else { return [:] }
+        return (try? await vaultOffMain { vault in
+            var routes: [Int64: StatementRoute] = [:]
+            for id in ids {
+                do {
+                    if let address = try vault.postboxWebUrl(connectionId: id) {
+                        routes[id] = URL(string: address).map(StatementRoute.postbox)
+                    } else {
+                        routes[id] = .sync
+                    }
+                } catch { continue }
+            }
+            return routes
+        }) ?? [:]
+    }
+    #endif
 
     func canFetchStatements(_ account: Account) -> Bool {
         // BHW loans have statements in the mailbox too (annual statement of the loan).
@@ -432,6 +480,55 @@ extension AppModel {
         return true
     }
 
+    /// An address GiroCrab links as a receipt: `http` or `https`, nothing else (#590).
+    nonisolated static func isWebLink(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// Links a receipt that stays in the user's own archive to `booking` (#590): only its
+    /// address, a title (empty: derived from the address) and the booking's date are stored,
+    /// and GiroCrab never loads the address. False when the core refused it (shown as error).
+    @discardableResult
+    func attachLink(_ address: String, title: String = "", to booking: Booking) -> Bool {
+        guard let vault else { return false }
+        var linked = false
+        runCore {
+            _ = try vault.attachDocumentLink(bookingId: booking.id, url: address.trimmingCharacters(in: .whitespacesAndNewlines), title: title)
+            linked = true
+        }
+        guard linked else { return false }
+        showToast(String(localized: "Link an „\(booking.merchantName)“ angehängt"), hiding: [booking.merchantName])
+        documentsChanged()
+        return true
+    }
+
+    /// The address of a linked receipt, nil for a stored file (or an address that is not `http(s)`).
+    func linkURL(_ doc: DocumentInfo) -> URL? {
+        guard !doc.linkUrl.isEmpty, let url = URL(string: doc.linkUrl), Self.isWebLink(url) else { return nil }
+        return url
+    }
+
+    /// Opens a linked receipt in the default browser.
+    func openLink(_ doc: DocumentInfo) {
+        guard let url = linkURL(doc) else { return }
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        UIApplication.shared.open(url)
+        #endif
+    }
+
+    func copyLink(_ doc: DocumentInfo) {
+        guard let url = linkURL(doc) else { return }
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
+        #else
+        UIPasteboard.general.url = url
+        #endif
+        showToast(String(localized: "Link kopiert"))
+    }
+
     func deleteDocument(_ doc: DocumentInfo) {
         guard let vault else { return }
         runCore { try vault.deleteDocument(docId: doc.id) }
@@ -500,8 +597,10 @@ extension AppModel {
         return done
     }
 
-    /// Writes the document to a temp file and shows it in QuickLook.
+    /// Writes the document to a temp file and shows it in QuickLook; a linked receipt
+    /// opens in the browser instead (it has no file).
     func quickLook(_ doc: DocumentInfo) {
+        if linkURL(doc) != nil { return openLink(doc) }
         guard let url = writeTemporaryFile(for: doc) else { return }
         quickLookURL = url
     }

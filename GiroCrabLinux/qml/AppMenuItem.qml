@@ -80,6 +80,7 @@ MenuItem {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: control.text.replace(/&&/g, "&")
+            textFormat: Text.PlainText   // a name like "<b>Miete</b>" too
             elide: Text.ElideRight
             font: control.font
             color: control.textColor

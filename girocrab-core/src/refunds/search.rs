@@ -123,16 +123,20 @@ fn days_between(a: &str, b: &str) -> Option<i64> {
     )
 }
 
+/// `owns`: the booking (or part) to assign, or several whole bookings assigned together
+/// (`group_endpoints`: one sign and currency, so the first stands for all of them).
+/// Suggestions (`reason`) are looked up for a single endpoint only.
 fn candidates(
     v: &Vault,
     db: &Connection,
     p: &Resolved,
-    own: &Endpoint,
+    owns: &[Endpoint],
     query: &str,
     limit: usize,
     include_exhausted: bool,
     reason: Option<RefundMatch>,
 ) -> CoreResult<Vec<RefundCandidate>> {
+    let own = owns.first().ok_or_else(invalid)?;
     let book = p
         .state
         .books
@@ -144,7 +148,7 @@ fn candidates(
         .amount_of(&own.1)
         .filter(|a| *a != 0)
         .ok_or_else(invalid)?;
-    if p.open(own) == 0 || limit == 0 {
+    if owns.iter().all(|o| p.open(o) == 0) || limit == 0 {
         return Ok(Vec::new());
     }
     let query = query.trim().to_lowercase();
@@ -162,7 +166,7 @@ fn candidates(
         .books
         .iter()
         .map(|id| &p.state.books[id])
-        .filter(|b| b.live && b.id != book.id && b.currency == book.currency);
+        .filter(|b| b.live && owns.iter().all(|o| o.0 != b.id) && b.currency == book.currency);
     for b in books {
         // suggestions look 62 days around the booking only: checked before any other work
         if reason.is_some() && !days_between(&book.date, &b.date).is_some_and(|d| d <= 62) {
@@ -206,18 +210,20 @@ fn candidates(
                     continue;
                 }
             }
-            let key = if amount > 0 {
-                Key {
-                    refund: own.clone(),
-                    original: endpoint.clone(),
-                }
-            } else {
-                Key {
-                    refund: endpoint.clone(),
-                    original: own.clone(),
-                }
-            };
-            if index.linked.contains(&key) {
+            // already linked to every booking of the group: nothing left to assign
+            if owns.iter().all(|own| {
+                index.linked.contains(&if amount > 0 {
+                    Key {
+                        refund: own.clone(),
+                        original: endpoint.clone(),
+                    }
+                } else {
+                    Key {
+                        refund: endpoint.clone(),
+                        original: own.clone(),
+                    }
+                })
+            }) {
                 continue;
             }
             let open_cents = p.open(&endpoint);
@@ -283,12 +289,27 @@ impl Vault {
             self,
             &db,
             &p,
-            &Endpoint(transaction_id, own_part),
+            &[Endpoint(transaction_id, own_part)],
             &query,
             limit as usize,
             true,
             None,
         )
+    }
+
+    /// Counterparts for several whole bookings assigned together (`link_refunds`, #3399): live
+    /// bookings or parts of the other sign in their currency, open ones first. One linked to
+    /// every booking of the group is left out; one linked to some of them is still offered.
+    pub fn refund_group_candidates(
+        &self,
+        transaction_ids: Vec<i64>,
+        query: String,
+        limit: u32,
+    ) -> CoreResult<Vec<RefundCandidate>> {
+        let db = self.db()?;
+        let p = self.refund_projection(&db)?;
+        let owns = group_endpoints(&p.state, &transaction_ids)?;
+        candidates(self, &db, &p, &owns, &query, limit as usize, true, None)
     }
 
     pub fn refund_suggestions(
@@ -309,7 +330,16 @@ impl Vault {
             if out.len() == 3 {
                 break;
             }
-            for c in candidates(self, &db, &p, &own, "", 3, false, Some(reason))? {
+            for c in candidates(
+                self,
+                &db,
+                &p,
+                std::slice::from_ref(&own),
+                "",
+                3,
+                false,
+                Some(reason),
+            )? {
                 if out.len() == 3 {
                     return Ok(out);
                 }

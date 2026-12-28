@@ -31,6 +31,8 @@ const CAMT_VERSIONS: [&str; 2] = [
 
 #[derive(Default)]
 struct Ui {
+    /// Jobs can finish out of order. Remember the most recently displayed busy message.
+    busy_text: Option<&'static str>,
     /// Import targets in menu order; `None` = new archive account.
     targets: Vec<Option<i64>>,
     /// Accounts in the export menu: (id, name).
@@ -64,7 +66,7 @@ fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
     UI.with(|u| f(&mut u.borrow_mut()))
 }
 
-fn vault_now() -> Option<Arc<Vault>> {
+pub(super) fn vault_now() -> Option<Arc<Vault>> {
     SLOT.with(|s| s.borrow().as_ref().and_then(|s| s.lock().unwrap().clone()))
 }
 
@@ -99,11 +101,19 @@ fn rows(lines: Vec<Line>) -> ModelRc<SiRow> {
     ))
 }
 
+/// Switching privacy off again must not bring back old progress or result names.
+pub fn clear_import_names(win: &MainWindow) {
+    let gs = win.global::<SettingsImportState>();
+    gs.set_db_info_named(SharedString::new());
+    gs.set_db_progress_named(SharedString::new());
+}
+
 /// Closes the dialog and forgets its state (and every typed password) when the vault locks.
 pub fn on_lock(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
     gs.set_open(false);
-    gs.set_db_info_named(SharedString::new());
+    gs.set_show_progress(false);
+    clear_import_names(win);
     gs.set_db_password(SharedString::new());
     gs.set_backup_password(SharedString::new());
     gs.set_backup_repeat(SharedString::new());
@@ -121,33 +131,50 @@ pub fn on_lock(win: &MainWindow) {
 }
 
 fn set_status(win: &MainWindow, text: impl Into<SharedString>) {
-    win.global::<SettingsImportState>().set_status(text.into());
+    let gs = win.global::<SettingsImportState>();
+    gs.set_db_progress_named(SharedString::new());
+    gs.set_status(text.into());
+}
+
+fn begin_job(win: &MainWindow, busy_text: &'static str) {
+    PENDING.with(|p| p.set(p.get() + 1));
+    win.global::<SettingsImportState>().set_busy(true);
+    with_ui(|u| u.busy_text = Some(busy_text));
+    set_status(win, busy_text);
+}
+
+fn finish_job(win: &MainWindow) {
+    let pending = PENDING.with(|p| {
+        p.set(p.get().saturating_sub(1));
+        p.get()
+    });
+    if pending != 0 {
+        return;
+    }
+    let gs = win.global::<SettingsImportState>();
+    gs.set_busy(false);
+    gs.set_show_progress(false);
+    // Leave any newer error, progress or result intact.
+    if let Some(text) = with_ui(|u| u.busy_text.take())
+        && gs.get_status() == text
+    {
+        set_status(win, "");
+    }
 }
 
 /// Runs `work` on a worker thread; `done` and errors are shown on the UI thread.
-fn spawn<T: Send + 'static>(
+pub(super) fn spawn<T: Send + 'static>(
     win: &MainWindow,
-    busy_text: &str,
+    busy_text: &'static str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
-    let gs = win.global::<SettingsImportState>();
-    PENDING.with(|p| p.set(p.get() + 1));
-    gs.set_busy(true);
-    gs.set_status(busy_text.into());
+    begin_job(win, busy_text);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let result = work();
         let _ = weak.upgrade_in_event_loop(move |win| {
-            let gs = win.global::<SettingsImportState>();
-            let pending = PENDING.with(|p| {
-                p.set(p.get().saturating_sub(1));
-                p.get()
-            });
-            if pending == 0 {
-                gs.set_busy(false);
-                gs.set_show_progress(false);
-            }
+            finish_job(&win);
             match result {
                 Ok(v) => done(&win, v),
                 Err(e) => set_status(&win, e),
@@ -266,15 +293,26 @@ struct Observer {
 
 impl MoneyMoneyImportObserver for Observer {
     fn progress(&self, p: MoneyMoneyDbImportProgress) -> bool {
-        let text = view::progress_text(&p);
-        let fraction = p.fraction.clamp(0.0, 1.0) as f32;
-        let _ = self.weak.upgrade_in_event_loop(move |win| {
-            let gs = win.global::<SettingsImportState>();
-            gs.set_progress(fraction);
-            gs.set_status(text.into());
-        });
+        let _ = self
+            .weak
+            .upgrade_in_event_loop(move |win| show_progress(&win, &p));
         !self.cancel.load(Ordering::SeqCst)
     }
+}
+
+// Check at delivery time, not when the worker queued the update.
+fn show_progress(win: &MainWindow, p: &MoneyMoneyDbImportProgress) {
+    let gs = win.global::<SettingsImportState>();
+    if !gs.get_show_progress() {
+        return;
+    }
+    gs.set_progress(p.fraction.clamp(0.0, 1.0) as f32);
+    gs.set_status(view::progress_text(p, false).into());
+    gs.set_db_progress_named(if gs.get_open() && !privacy_on(win) {
+        view::progress_text(p, true).into()
+    } else {
+        SharedString::new()
+    });
 }
 
 // ---- wiring --------------------------------------------------------------------------------------
@@ -289,6 +327,7 @@ pub fn wire(win: &MainWindow, slot: VaultSlot) {
     wire_export(win);
     wire_backup(win);
     wire_settings(win);
+    crate::analysis_ui::wire(win);
     wire_log(win);
     wire_news(win);
 }
@@ -360,10 +399,12 @@ fn wire_open(win: &MainWindow) {
         let gs = win.global::<SettingsImportState>();
         gs.set_restore_armed(false);
         gs.set_clear_armed(false);
+        crate::analysis_ui::clear(&win);
         match tab {
             3 => load_settings(&win, &v),
             4 => load_log(&win, &v),
             5 => refresh_news(&win, &v),
+            6 => crate::analysis_ui::load(&win),
             _ => {}
         }
     });
@@ -497,8 +538,7 @@ fn wire_import(win: &MainWindow) {
             return;
         };
         if privacy_on(&win) {
-            win.global::<SettingsImportState>()
-                .set_status("Im Privatmodus ist der Import gesperrt.".into());
+            set_status(&win, "Im Privatmodus ist der Import gesperrt.");
             return;
         }
         let Some(location) = with_ui(|u| u.db_path.clone()) else {
@@ -552,7 +592,7 @@ fn wire_import(win: &MainWindow) {
                 gs.set_db_password(SharedString::new());
                 let counted = SharedString::from(counted);
                 gs.set_db_info(counted.clone());
-                gs.set_status(counted);
+                set_status(win, counted);
                 let named = if gs.get_open() && !privacy_on(win) {
                     named.into()
                 } else {
@@ -572,7 +612,9 @@ fn wire_import(win: &MainWindow) {
             c.store(true, Ordering::SeqCst);
         }
         if let Some(win) = weak.upgrade() {
-            win.global::<SettingsImportState>().set_show_progress(false);
+            let gs = win.global::<SettingsImportState>();
+            gs.set_show_progress(false);
+            gs.set_db_progress_named(SharedString::new());
         }
     });
 
@@ -722,6 +764,7 @@ fn request_dialog_load(win: &MainWindow, scope: Option<ExportScope>, initial_tab
         return;
     }
     let gs = win.global::<SettingsImportState>();
+    crate::analysis_ui::clear(win);
     gs.set_tab(initial_tab);
     gs.set_open(true);
     let generation = with_ui(|u| {
@@ -762,7 +805,7 @@ fn request_dialog_load(win: &MainWindow, scope: Option<ExportScope>, initial_tab
                 amazon.iter().map(|c| c.display_name.clone()).collect(),
             ));
             gs.set_amazon(0);
-            gs.set_status(SharedString::new());
+            set_status(win, "");
             gs.set_any_archived(accounts.iter().any(|a| a.archived_unix.is_some()));
             clear_scope_ui(win);
             match applied {
@@ -1024,6 +1067,12 @@ fn wire_backup(win: &MainWindow) {
                     &["girocrab", "db", "sqlite"],
                 )
                 .ok_or("Wiederherstellung abgebrochen.".to_string())?;
+                // A restore keeps the device's local scope, but can reassign account IDs.
+                if v.local_api_scope().map_err(|e| e.to_string())?.enabled {
+                    return Err(
+                        "Bitte zuerst unter „Analyse“ den lokalen Zugriff ausschalten.".into(),
+                    );
+                }
                 v.restore_backup(path.display().to_string(), pw)
                     .map_err(|e| e.to_string())?;
                 Ok("Sicherung wiederhergestellt.".to_string())
@@ -1067,7 +1116,7 @@ fn load_settings(win: &MainWindow, v: &Arc<Vault>) {
             gs.set_sel_setting(-1);
             gs.set_mode(view::product_mode_index(&mode));
             gs.set_mode_source(view::product_source_text(&source).into());
-            gs.set_status(SharedString::new());
+            set_status(win, "");
             // a reload keeps the login shown in „TAN-Verfahren“
             let shown = with_ui(|u| shown_tan_login(&gs, u).map(|l| l.id));
             let index = shown
@@ -1312,7 +1361,7 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
             let gs = win.global::<SettingsImportState>();
             gs.set_log(rows(view::log_lines(&list)));
             gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
-            gs.set_status(SharedString::new());
+            set_status(win, "");
             with_ui(|u| u.log = list);
         },
     );
@@ -1631,8 +1680,111 @@ fn wire_news(win: &MainWindow) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{write_new, write_new_with};
+
+    pub(crate) fn test_window() -> super::MainWindow {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+
+        struct Offscreen;
+        impl Platform for Offscreen {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<std::rc::Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        thread_local! {
+            static BACKEND: () = slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        }
+        BACKEND.with(|()| super::MainWindow::new().unwrap())
+    }
+
+    #[test]
+    fn import_jobs_clear_only_the_temporary_status() {
+        use super::{SettingsImportState, begin_job, finish_job, set_status};
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        begin_job(&win, "Datei wird geprüft …");
+        assert!(gs.get_busy());
+        assert_eq!(gs.get_status(), "Datei wird geprüft …");
+        finish_job(&win);
+        assert!(!gs.get_busy());
+        assert!(gs.get_status().is_empty());
+
+        // The last worker to finish need not be the last one started.
+        begin_job(&win, "Datei wird geprüft …");
+        begin_job(&win, "Wird geladen …");
+        finish_job(&win);
+        assert!(gs.get_busy());
+        assert_eq!(gs.get_status(), "Wird geladen …");
+        finish_job(&win);
+        assert!(gs.get_status().is_empty());
+
+        for message in ["Import abgebrochen.", "Gespeichert.", "Konto 2 von 3"] {
+            begin_job(&win, "Datei wird geprüft …");
+            begin_job(&win, "Wird geladen …");
+            finish_job(&win);
+            set_status(&win, message);
+            finish_job(&win);
+            assert!(!gs.get_busy());
+            assert_eq!(gs.get_status(), message);
+        }
+    }
+
+    #[test]
+    fn import_progress_drops_names_on_privacy_cancel_and_lock() {
+        use super::{MoneyMoneyDbImportProgress, SettingsImportState, show_progress};
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        super::wire_import(&win);
+        win.set_unlocked(true);
+        let gs = win.global::<SettingsImportState>();
+        gs.set_open(true);
+        gs.set_show_progress(true);
+        let p = MoneyMoneyDbImportProgress {
+            account_index: 1,
+            account_count: 2,
+            account_name: "Musterkonto".into(),
+            ..Default::default()
+        };
+        show_progress(&win, &p);
+        assert!(gs.get_db_progress_named().contains("Musterkonto"));
+        assert!(!gs.get_status().contains("Musterkonto"));
+
+        win.set_privacy(true);
+        super::clear_import_names(&win);
+        assert!(gs.get_db_progress_named().is_empty());
+        show_progress(&win, &p);
+        assert!(gs.get_db_progress_named().is_empty());
+        assert!(gs.get_status().contains("Konto 1 von 2"));
+        win.set_privacy(false);
+        assert!(gs.get_db_progress_named().is_empty());
+
+        gs.set_open(false);
+        show_progress(&win, &p);
+        assert!(gs.get_db_progress_named().is_empty());
+        gs.set_open(true);
+        show_progress(&win, &p);
+        assert!(gs.get_db_progress_named().contains("Musterkonto"));
+        super::set_status(&win, "Fertig");
+        assert!(gs.get_db_progress_named().is_empty());
+        assert_eq!(gs.get_status(), "Fertig");
+
+        show_progress(&win, &p);
+        gs.invoke_cancel_db();
+        show_progress(&win, &p);
+        assert!(gs.get_db_progress_named().is_empty());
+        gs.set_show_progress(true);
+        show_progress(&win, &p);
+        super::on_lock(&win);
+        show_progress(&win, &p);
+        assert!(gs.get_db_progress_named().is_empty());
+    }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()

@@ -70,7 +70,8 @@ final class OrderGroupTests: XCTestCase {
 
     /// The bank of the order account sums it like the other local sums: an
     /// order account carries its evidence value even outside the totals (#337),
-    /// so a bank of only order accounts does not show 0,00 €.
+    /// so a bank of only order accounts does not show 0,00 €. Next to money
+    /// accounts it stays out: its negative value would distort their sum.
     func testBankGroupSumCarriesTheOrderAccount() throws {
         let amazon = try amazon
         let bank = try XCTUnwrap(model.bankGroup(for: model.bankGroupKey(for: amazon)))
@@ -78,8 +79,9 @@ final class OrderGroupTests: XCTestCase {
         let moneyOnly = bank.accounts
             .filter { $0.currency == "EUR" && $0.inTotal }
             .reduce(Int64(0)) { $0 + $1.balanceCents }
-        XCTAssertEqual(bank.balanceCents, moneyOnly + amazon.balanceCents,
-                       "the order account is part of the bank sum")
+        let orderOnly = bank.accounts.allSatisfy { $0.kind == .order }
+        XCTAssertEqual(bank.balanceCents, moneyOnly + (orderOnly ? amazon.balanceCents : 0),
+                       "the order account is part of a pure order bank's sum only")
 
         // an archived order account is still listed but counts nowhere, like
         // the core's other sums (review on fa27948d)
@@ -130,6 +132,10 @@ final class OrderGroupTests: XCTestCase {
         let uuid = try orderGroupUUID
         model.moveAccount(giro.id, to: uuid)
         model.reloadAccounts()
+        let group = try XCTUnwrap(model.userGroups.first { $0.uuid == uuid })
+        let giroNow = try XCTUnwrap(model.allAccounts.first { $0.id == giro.id })
+        XCTAssertEqual(group.balanceCents, giroNow.balanceCents,
+                       "a mixed group sums its money only, not the order account's evidence value")
 
         model.sidebarSelection = .userGroup(uuid)
         XCTAssertNil(model.orderSelectionAccountIDs, "mixed selection is no evidence context")

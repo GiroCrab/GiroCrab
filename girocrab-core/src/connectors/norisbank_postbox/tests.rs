@@ -89,6 +89,25 @@ fn file_name_gives_kind_account_and_date() {
 }
 
 #[test]
+fn postbox_available_after_adding_fints_connection() {
+    let dir = crate::test_support::TempDir::new("norisbank-fints");
+    let vault = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    let id = vault
+        .add_fints_connection(
+            "10077777".into(),
+            "https://fints.norisbank.de/".into(),
+            "norisbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        vault.postbox_web_url(id).unwrap().as_deref(),
+        Some("https://meine.norisbank.de/")
+    );
+}
+
+#[test]
 fn only_norisbank_logins_have_a_postbox() {
     let (vault, c) = vault_with_login("10077777");
     assert_eq!(

@@ -677,13 +677,36 @@ pub fn parse_execution_date(text: &str, today: &str) -> Result<Option<String>, S
     Ok(Some(iso))
 }
 
+/// Keeps the multiline transfer fields at their line limit: breaks beyond `max` become spaces, so
+/// pasted text cannot grow past the visible rows (#2777 review). One line is the fallback.
+pub fn limit_lines(text: &str, max: usize) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let parts: Vec<&str> = text.split('\n').collect();
+    if max == 0 {
+        return String::new();
+    }
+    if parts.len() <= max {
+        return text;
+    }
+    if max == 1 {
+        return parts.join(" ");
+    }
+    format!(
+        "{}\n{}",
+        parts[..max - 1].join("\n"),
+        parts[max - 1..].join(" ")
+    )
+}
+
 /// Checks the form like the core does, but with messages next to the right field and without
 /// contacting anything. Returns the request for `begin_transfer`.
 pub fn validate_transfer(i: &TransferInput) -> Result<SepaTransferRequest, String> {
     if i.account_id <= 0 {
         return Err("Bitte ein Absenderkonto wählen.".into());
     }
-    let name = i.name.trim();
+    // the multiline fields may hold line breaks; SEPA texts are one line
+    let name = i.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let name = name.trim();
     if name.is_empty() {
         return Err("Der Empfängername fehlt.".into());
     }
@@ -698,7 +721,8 @@ pub fn validate_transfer(i: &TransferInput) -> Result<SepaTransferRequest, Strin
     if cents <= 0 {
         return Err("Der Betrag muss größer als 0 sein.".into());
     }
-    let purpose = i.purpose.trim();
+    let purpose = i.purpose.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let purpose = purpose.trim();
     if purpose.chars().count() > 140 {
         return Err("Der Verwendungszweck darf höchstens 140 Zeichen lang sein.".into());
     }
@@ -1069,6 +1093,44 @@ mod tests {
         );
         assert!(parse_execution_date("2020-01-01", "2026-01-01").is_err());
         assert!(parse_execution_date("32.13.2027", "2026-01-01").is_err());
+    }
+
+    #[test]
+    fn multiline_fields_stay_within_their_line_limit() {
+        // Within the limit nothing changes.
+        assert_eq!(limit_lines("Erika\nMuster", 2), "Erika\nMuster");
+        assert_eq!(limit_lines("Miete", 4), "Miete");
+        // The return at the limit becomes a space instead of joining the words.
+        assert_eq!(limit_lines("Erika\nMuster\nGmbH", 2), "Erika\nMuster GmbH");
+        assert_eq!(limit_lines("Erika\nMuster\n", 2), "Erika\nMuster ");
+        // Pasted blocks: the first lines stay, the rest joins with spaces.
+        assert_eq!(
+            limit_lines("Zeile 1\nZeile 2\nZeile 3\nZeile 4\nZeile 5\nZeile 6", 4),
+            "Zeile 1\nZeile 2\nZeile 3\nZeile 4 Zeile 5 Zeile 6"
+        );
+        // Windows line breaks are normalised first.
+        assert_eq!(
+            limit_lines("Erika\r\nMuster\r\nGmbH", 2),
+            "Erika\nMuster GmbH"
+        );
+        assert_eq!(limit_lines("Erika\nMuster", 0), "");
+        assert_eq!(limit_lines("Erika\nMuster", 1), "Erika Muster");
+    }
+
+    #[test]
+    fn transfer_text_line_breaks_become_spaces() {
+        let input = TransferInput {
+            account_id: 1,
+            name: "Erika\nMuster".into(),
+            iban: "DE89370400440532013000".into(),
+            amount: "1,00".into(),
+            purpose: "Rechnung 4711\r\nKunde 12\nDanke\n".into(),
+            instant: false,
+            date: String::new(),
+        };
+        let request = validate_transfer(&input).unwrap();
+        assert_eq!(request.purpose, "Rechnung 4711 Kunde 12 Danke");
+        assert_eq!(request.recipient_name, "Erika Muster");
     }
 
     #[test]

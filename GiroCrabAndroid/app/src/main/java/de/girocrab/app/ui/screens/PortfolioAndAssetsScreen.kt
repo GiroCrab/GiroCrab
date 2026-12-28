@@ -24,6 +24,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +39,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
 import java.text.NumberFormat
@@ -79,6 +83,10 @@ fun PortfolioAndAssetsScreen(
     onDeleteLoan: (String) -> Unit,
     onUpsertAsset: (TangibleAsset) -> Unit,
     onDeleteAsset: (String) -> Unit,
+    /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
+    onScope: (String?) -> Unit = {},
+    /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
+    onDepotHistoryDays: (Int?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -90,7 +98,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -100,8 +108,17 @@ fun PortfolioAndAssetsScreen(
 // ---------------------------------------------------------------- Depot
 
 @Composable
-private fun DepotTab(state: AppUiState) {
+private fun DepotTab(
+    state: AppUiState,
+    onScope: (String?) -> Unit = {},
+    onDepotHistoryDays: (Int?) -> Unit = {},
+) {
     val m = state.privacyMode
+    var range by rememberSaveable { mutableStateOf(2) }
+    val days = DepotRanges[range].second
+    LaunchedEffect(days, state.vaultSession) { onDepotHistoryDays(days) }
+    DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
+    val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
     val cost = holdings.sumOf { it.costBasisCents }
@@ -114,6 +131,23 @@ private fun DepotTab(state: AppUiState) {
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = { onScope(null) }) { Text("Alle Depots") }
+                state.data.accounts.filter { it.kind == AccountKind.Depot }.forEach { acc ->
+                    TextButton(onClick = { onScope(acc.id) }) {
+                        Text(if (acc.id == state.selectedAccountId) "✓ ${acc.name}" else acc.name)
+                    }
+                }
+            }
+        }
+        item { WealthOverview(wealth, m) }
+        item {
+            DepotValueHistoryCard(
+                state.depotHistory, m, range, { range = it },
+                currency = state.depotHistoryCurrency,
+            )
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -190,15 +224,14 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
         empty = loans.isEmpty(),
         emptyText = "Keine Kredite oder Darlehen.",
         addLabel = "Kredit anlegen",
-        onAdd = { if (state.demoActive) creating = true },
+        onAdd = { creating = true },
+        showAdd = state.demoActive,
     ) {
-        // The figures belong to the core: a Stand, its repayments and their split. Only the demo
-        // keeps its own records; a real vault is edited on the desktop until Stufe 2 (#1430).
+        // Nur der Demo-Tresor pflegt Kredite lokal; ein eigener Tresor zeigt die Werte des Kerns.
         if (!state.demoActive) {
             item {
                 Text(
-                    "Restschuld, Stichtag und Zinssatz pflegt der Desktop-Client. Bearbeiten auf Android " +
-                        "kommt mit den Schreibpfaden (Stufe 2, #1430).",
+                    "Kredite lassen sich auf Android derzeit nur ansehen. Restschuld, Stichtag und Zinssatz pflegen Sie im Desktop-Client.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -398,15 +431,27 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
     var editing by remember { mutableStateOf<TangibleAsset?>(null) }
     var creating by remember { mutableStateOf(false) }
     val assets = state.data.assets
+    // Nur der Demo-Tresor ändert Sachwerte lokal; ein eigener Tresor hat keinen Schreibpfad im Kern.
+    val editable = state.demoActive
     ListWithAdd(
         total = "Sachwerte gesamt: ${money(assets.sumOf { it.valueCents }, masked = m)}",
         empty = assets.isEmpty(),
         emptyText = "Keine Sachwerte.",
         addLabel = "Sachwert anlegen",
         onAdd = { creating = true },
+        showAdd = editable,
     ) {
+        if (!editable) {
+            item {
+                Text(
+                    "Sachwerte lassen sich auf Android derzeit nur ansehen. Anlegen und Ändern pflegen Sie im Desktop-Client.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         items(assets, key = { it.id }) { a ->
-            Card(Modifier.fillMaxWidth().clickable { editing = a }) {
+            Card(Modifier.fillMaxWidth().then(if (editable) Modifier.clickable { editing = a } else Modifier)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -423,7 +468,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
             }
         }
     }
-    if (creating || editing != null) {
+    if (editable && (creating || editing != null)) {
         AssetEditorDialog(
             initial = editing,
             onDismiss = { creating = false; editing = null },
@@ -502,6 +547,7 @@ private fun ListWithAdd(
     emptyText: String,
     addLabel: String,
     onAdd: () -> Unit,
+    showAdd: Boolean = true,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     LazyColumn(
@@ -512,9 +558,11 @@ private fun ListWithAdd(
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(total, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                TextButton(onClick = onAdd) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Text(addLabel, Modifier.padding(start = 4.dp))
+                if (showAdd) {
+                    TextButton(onClick = onAdd) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Text(addLabel, Modifier.padding(start = 4.dp))
+                    }
                 }
             }
         }

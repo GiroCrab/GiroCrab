@@ -33,9 +33,9 @@ use crate::assets::AssetItem;
 use crate::depot_values::observations::{SOURCE_FETCH, SOURCE_IMPORT, source_of};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
-use crate::models::{Account, AccountKind, ConnectorKind, Holding};
+use crate::models::{Account, AccountKind, Holding};
 use crate::vault::Vault;
-use crate::vault::balances::{COUNTED_FROM, counts_sql};
+use crate::vault::balances::sum_counted_per_account;
 
 /// One position (security, crypto or tangible item) held on the snapshot's valuation day.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -385,7 +385,10 @@ fn build_snapshot(
         .into_iter()
         .filter(|a| {
             if account_ids.is_empty() {
-                a.in_total
+                // the same accounts as the histories count on that day (#2781, #3835)
+                a.in_history
+                    && crate::dates::archive_last_day(a.archived_unix, today)
+                        .is_none_or(|last| target_date <= crate::dates::iso(last).as_str())
             } else {
                 account_ids.contains(&a.id)
             }
@@ -597,7 +600,7 @@ fn build_snapshot(
             let mut bal = if a.balance_derived {
                 a.balance_cents
             } else {
-                bank_balance_today(db, a, &today_iso)?
+                crate::vault::accounts::bank_balance_today(db, a, &today_iso)?
             };
             bal -= delta_after.get(&a.id).copied().unwrap_or(0);
             accounts.push(WealthAccountSnapshot {
@@ -634,93 +637,12 @@ fn is_strict_iso_date(s: &str) -> bool {
         && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
-/// Per account the sum of counted bookings after `after` (up to `until`), matching `balance_history`.
-fn sum_counted_per_account(
-    db: &Connection,
-    ids: &[i64],
-    after: &str,
-    until: Option<&str>,
-) -> CoreResult<HashMap<i64, i64>> {
-    if ids.is_empty() || until.is_some_and(|u| after >= u) {
-        return Ok(HashMap::new());
-    }
-    let list = (0..ids.len())
-        .map(|n| format!("?{}", n + 3))
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut stmt = db.prepare(&format!(
-        "SELECT t.account_id, COALESCE(SUM(t.amount_cents), 0) {COUNTED_FROM}
-          WHERE t.account_id IN ({list}) AND t.booking_date > ?1 AND (?2 IS NULL OR t.booking_date <= ?2)
-            AND t.deleted_ms IS NULL AND {}
-          GROUP BY t.account_id",
-        counts_sql()
-    ))?;
-    let args: Vec<rusqlite::types::Value> =
-        [after.to_string().into(), until.map(str::to_string).into()]
-            .into_iter()
-            .chain(ids.iter().map(|&i| i.into()))
-            .collect();
-    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Balance of a bank-reported account at end-of-day `today` (never counting bookings after `today`).
-fn bank_balance_today(db: &Connection, a: &Account, today: &str) -> CoreResult<i64> {
-    let derives_open_card = a.kind == AccountKind::CreditCard
-        && !matches!(
-            a.connector,
-            Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus)
-        )
-        && a.transaction_count > 0
-        && !(a.balance_derived && a.opening_balance_cents.is_some());
-    if derives_open_card {
-        let stored: i64 = db.query_row(
-            "SELECT balance_cents FROM accounts WHERE id = ?1",
-            [a.id],
-            |r| r.get(0),
-        )?;
-        if stored == 0 {
-            let mut st = db.prepare_cached(
-                "SELECT t.booking_date, t.amount_cents, t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
-                 FROM transactions t JOIN accounts a ON a.id = t.account_id
-                 WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.booking_date <= ?2
-                   AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
-                 ORDER BY t.booking_date, t.id",
-            )?;
-            let rows: Vec<(String, i64, String)> = st
-                .query_map(params![a.id, today], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            return Ok(crate::connectors::open_card_balance(&rows).unwrap_or(0));
-        }
-    }
-    let date = a.balance_date.trim();
-    if date.len() != 10 {
-        return Ok(a.balance_cents);
-    }
-    let delta: i64 = db.query_row(
-        &format!(
-            "SELECT COALESCE(SUM(t.amount_cents), 0)
-               FROM transactions t JOIN accounts a ON a.id = t.account_id
-              WHERE t.account_id = ?1 AND t.booking_date > ?2 AND t.booking_date <= ?3
-                AND t.deleted_ms IS NULL AND NOT ({})
-                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))",
-            crate::vault::PENDING_SQL
-        ),
-        params![a.id, date, today],
-        |r| r.get(0),
-    )?;
-    Ok(a.balance_cents + delta)
-}
-
 #[uniffi::export]
 impl Vault {
     /// Complete historical wealth snapshot as of end-of-day `date` (`YYYY-MM-DD`).
-    /// Empty `account_ids` covers all active accounts included in totals (each keeping its own
-    /// currency); a non-empty list scopes to those specific accounts.
+    /// Empty `account_ids` covers all accounts included in totals on that day (each keeping its
+    /// own currency): the active ones, and archived ones up to the day before their archive day,
+    /// like the aggregate histories (#2781). A non-empty list scopes to those specific accounts.
     pub fn wealth_snapshot_on(
         &self,
         date: String,
@@ -755,71 +677,7 @@ mod tests {
     };
     use crate::loans::LoanSetup;
     use crate::models::ConnectorKind;
-
-    fn open(name: &str) -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
-        let dir = crate::test_support::TempDir::new(name);
-        let v = Vault::open(
-            dir.join("v.db").to_string_lossy().to_string(),
-            vec![9u8; 32],
-        )
-        .unwrap();
-        (dir, v)
-    }
-
-    fn day_ago(n: i64) -> String {
-        crate::dates::iso(crate::dates::today() - crate::dates::days(n))
-    }
-
-    fn insert_account(
-        v: &Vault,
-        name: &str,
-        kind: AccountKind,
-        currency: &str,
-        balance: i64,
-        balance_date: &str,
-        connection_id: Option<i64>,
-    ) -> i64 {
-        let db = v.db().unwrap();
-        let gid = Vault::ensure_group(&db, "G", "building.columns", 0).unwrap();
-        db.execute(
-            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency, balance_cents, balance_date)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                connection_id,
-                gid,
-                uuid::Uuid::new_v4().to_string(),
-                name,
-                kind.as_str(),
-                currency,
-                balance,
-                balance_date
-            ],
-        )
-        .unwrap();
-        db.last_insert_rowid()
-    }
-
-    fn insert_tx(
-        v: &Vault,
-        account_id: i64,
-        date: &str,
-        amount: i64,
-        currency: &str,
-        pending: bool,
-    ) {
-        let db = v.db().unwrap();
-        let ext = if pending {
-            format!("pending-{}", uuid::Uuid::new_v4())
-        } else {
-            uuid::Uuid::new_v4().to_string()
-        };
-        db.execute(
-            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency, booking_text)
-             VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'test')",
-            params![account_id, ext, date, amount, currency],
-        )
-        .unwrap();
-    }
+    use crate::test_support::{day_ago, insert_account, insert_tx, open};
 
     #[test]
     fn cash_and_liabilities_match_balance_history_to_the_exact_cent() {
@@ -933,6 +791,111 @@ mod tests {
         assert_eq!(by_id[&bank_loan].balance_cents, -10_500_00);
         assert_eq!(by_id[&usd].balance_cents, 40_000);
         assert_eq!(by_id[&usd].currency, "USD");
+    }
+
+    fn archive(v: &Vault, account_id: i64, days_back: i64) {
+        let day = crate::dates::today() - crate::dates::days(days_back);
+        let ts = jiff::tz::TimeZone::system()
+            .to_ambiguous_timestamp(day.at(12, 0, 0, 0))
+            .compatible()
+            .unwrap()
+            .as_second();
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                params![ts, ts * 1000, account_id],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn archived_accounts_count_until_the_day_before_their_archive_day() {
+        let (_dir, v) = open("ws-archived");
+        let conn = v
+            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "u".into())
+            .unwrap();
+        let today = day_ago(0);
+        let add = |name: &str, kind: AccountKind, balance: i64| {
+            insert_account(&v, name, kind, "EUR", balance, &today, Some(conn))
+        };
+        let active = add("Giro", AccountKind::Checking, 100_000);
+        let old_giro = add("Altes Giro", AccountKind::Checking, 20_000);
+        insert_tx(&v, old_giro, &day_ago(5), 7_000, "EUR", false);
+        let old_loan = add("Altes Darlehen", AccountKind::Loan, -500_000);
+        insert_tx(&v, old_loan, &day_ago(5), 10_000, "EUR", false);
+        let excluded = add("Ausgenommen", AccountKind::Checking, 9_000);
+        let archived_today = add("Heute archiviert", AccountKind::Savings, 3_000);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET include_in_total = 0 WHERE id = ?1",
+                params![excluded],
+            )
+            .unwrap();
+        for id in [old_giro, old_loan, excluded] {
+            archive(&v, id, 2);
+        }
+        archive(&v, archived_today, 0);
+
+        let balances = |days_back: i64| -> HashMap<i64, i64> {
+            v.wealth_snapshot_on(day_ago(days_back), vec![])
+                .unwrap()
+                .accounts
+                .iter()
+                .map(|a| (a.account_id, a.balance_cents))
+                .collect()
+        };
+        // before the bookings of day -5: the balances of that day, not the last ones
+        assert_eq!(
+            balances(6),
+            HashMap::from([
+                (active, 100_000),
+                (old_giro, 13_000),
+                (old_loan, -510_000),
+                (archived_today, 3_000),
+            ])
+        );
+        // the last day before the archive day still counts them
+        assert_eq!(
+            balances(3),
+            HashMap::from([
+                (active, 100_000),
+                (old_giro, 20_000),
+                (old_loan, -500_000),
+                (archived_today, 3_000),
+            ])
+        );
+        // gone from the archive day on; one archived today leaves today's total
+        for day in [2, 1] {
+            assert_eq!(
+                balances(day),
+                HashMap::from([(active, 100_000), (archived_today, 3_000)])
+            );
+        }
+        assert_eq!(balances(0), HashMap::from([(active, 100_000)]));
+
+        // every day adds up to the point of the history chart
+        let loans = [old_loan];
+        for p in v.balance_history(vec![], 8).unwrap() {
+            let snap = v.wealth_snapshot_on(p.date.clone(), vec![]).unwrap();
+            let sum: i64 = snap.accounts.iter().map(|a| a.balance_cents).sum();
+            assert_eq!(sum, p.balance_cents, "all accounts on {}", p.date);
+        }
+        for p in v.balance_history_aggregate(loans.to_vec(), 8).unwrap() {
+            let snap = v.wealth_snapshot_on(p.date.clone(), vec![]).unwrap();
+            let debt: i64 = snap
+                .accounts
+                .iter()
+                .filter(|a| loans.contains(&a.account_id))
+                .map(|a| a.balance_cents)
+                .sum();
+            assert_eq!(debt, p.balance_cents, "loan on {}", p.date);
+        }
+
+        // asked for by id, an archived account keeps its balance on every day
+        let single = v.wealth_snapshot_on(day_ago(1), vec![old_loan]).unwrap();
+        assert_eq!(single.accounts[0].balance_cents, -500_000);
     }
 
     #[test]

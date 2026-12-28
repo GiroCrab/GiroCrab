@@ -1,0 +1,207 @@
+import XCTest
+import GiroCrabCore
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
+@testable import GiroCrabUI
+
+@MainActor
+private final class FakePollSession: SyncSessionDriving {
+    var replies: [Result<SyncStep, CoreError>] = []
+    var fetching = false
+    var entersFetchOnPoll = false
+    var cancelled = false
+    var polls = 0
+
+    func poll() async throws -> SyncStep {
+        polls += 1
+        if entersFetchOnPoll { fetching = true }
+        guard !replies.isEmpty else { XCTFail("Unexpected poll"); throw CoreError.SessionClosed }
+        return try replies.removeFirst().get()
+    }
+    func isFetching() -> Bool { fetching }
+    func submitCode(code: String) async throws -> SyncStep { XCTFail("Unexpected TAN"); throw CoreError.SessionClosed }
+    func skip() async throws -> SyncStep { XCTFail("Unexpected skip"); throw CoreError.SessionClosed }
+    func cancel() async { cancelled = true }
+}
+
+@MainActor
+final class SyncPollRetryTests: XCTestCase {
+    private let network = CoreError.Network(message: "offline")
+    private let challenge = Challenge(kind: .decoupledPush, title: "Bitte in der Banking-App freigeben",
+                                      message: "Bitte die Freigabe in der Demo-App bestätigen.",
+                                      methodName: "App (Demo)", redirectUrl: nil, image: nil,
+                                      expiresInSeconds: 300, pollIntervalSeconds: 1)
+
+    private func start(_ session: FakePollSession, with initial: Challenge? = nil) throws -> AppModel {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let connection = try XCTUnwrap(model.connections.first)
+        model.syncingConnectionID = connection.id
+        model.activeSession = session
+        model.handle(.needsChallenge(challenge: initial ?? challenge), connection: connection)
+        return model
+    }
+
+    func testNetworkThenStillWaitingThenFinished() async throws {
+        let session = FakePollSession()
+        let summary = SyncSummary(accountsUpdated: 1, transactionsImported: 0, transactionsCategorized: 0,
+                                  transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                  postboxDocuments: nil, warnings: [], hints: [])
+        session.replies = [.failure(network), .success(.stillWaiting(challenge: challenge)), .success(.finished(summary: summary))]
+        let model = try start(session)
+        let deadline = try XCTUnwrap(model.activeChallenge?.pollDeadline)
+        model.activeChallenge?.retryLimit = ContinuousClock.now // a bank TTL takes precedence
+        try snapshot(model, "pending")
+        await model.pollTask?.value
+        XCTAssertEqual(model.activeChallenge?.retrying, true)
+        XCTAssertNil(model.errorMessage)
+        try snapshot(model, "retrying")
+        await model.pollTask?.value
+        XCTAssertEqual(model.activeChallenge?.retrying, false)
+        XCTAssertEqual(model.activeChallenge?.pollDeadline, deadline)
+        await model.pollTask?.value
+        XCTAssertEqual(session.polls, 3)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.activeChallenge)
+    }
+
+    /// The web login for the documents asks during the fetch (#3718): leaving it out keeps the
+    /// bookings, so the button must name what is left out.
+    func testDocumentApprovalDuringTheFetchCanBeLeftOutByName() throws {
+        let session = FakePollSession()
+        session.fetching = true
+        var approval = challenge
+        approval.title = "Postbox: In der comdirect photoTAN-App freigeben"
+        approval.message = "Öffnen Sie die photoTAN-App und geben Sie die Session-TAN frei.\n\nUmsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf."
+        let model = try start(session, with: approval)
+        defer { model.cancelSync() }
+        XCTAssertEqual(model.activeChallenge?.canSkipOrder, true)
+        XCTAssertNil(model.activeChallenge?.pollDeadline, "the core ends the wait and keeps the bookings")
+        try snapshot(model, "documents-approval")
+        let connection = try XCTUnwrap(model.connections.first)
+        model.handle(.stillWaiting(challenge: Challenge(
+            kind: .progress, title: "Postbox wird geladen", message: "Freigabe erhalten. 20 von 45 Dokumenten geladen.",
+            methodName: "", redirectUrl: nil, image: nil, expiresInSeconds: nil, pollIntervalSeconds: 1)), connection: connection)
+        try snapshot(model, "documents-progress")
+        XCTAssertEqual(TwoFactorSheet.skipLabel(.decoupledPush), "Freigabe auslassen")
+        XCTAssertEqual(TwoFactorSheet.skipLabel(.progress), "Dokumente auslassen")
+        XCTAssertEqual(TwoFactorSheet.skipLabel(.code), "TAN auslassen")
+    }
+
+    func testRetryRespectsBankSlowDownButStopsAtDeadline() throws {
+        let model = try start(FakePollSession())
+        defer { model.cancelSync() }
+        var active = try XCTUnwrap(model.activeChallenge)
+        let now = ContinuousClock.now
+        active.pollDeadline = now + .seconds(60)
+        active.challenge.pollIntervalSeconds = 31
+        active.retrying = true
+        XCTAssertEqual(active.nextPoll(at: now), now + .seconds(31))
+        XCTAssertEqual(active.nextPoll(at: now + .seconds(30)), now + .seconds(60))
+    }
+
+    func testNewApprovalAndFetchDoNotInheritTheLoginDeadline() throws {
+        let session = FakePollSession()
+        let model = try start(session)
+        defer { model.cancelSync() }
+        let connection = try XCTUnwrap(model.activeChallenge?.connection)
+        let deadline = try XCTUnwrap(model.activeChallenge?.pollDeadline)
+        var next = challenge
+        next.methodName = "Zweite Freigabe"
+        next.expiresInSeconds = 600
+        model.handle(.stillWaiting(challenge: next), connection: connection)
+        XCTAssertGreaterThan(try XCTUnwrap(model.activeChallenge?.pollDeadline), deadline)
+        session.fetching = true
+        model.handle(.stillWaiting(challenge: next), connection: connection)
+        XCTAssertNil(model.activeChallenge?.pollDeadline)
+    }
+
+    func testExpiryStopsTheRetryBeforeAnotherPoll() async throws {
+        let session = FakePollSession()
+        session.replies = [.failure(network)]
+        let model = try start(session)
+        await model.pollTask?.value
+        model.activeChallenge?.pollDeadline = ContinuousClock.now
+        await model.pollTask?.value
+        XCTAssertEqual(session.polls, 1)
+        XCTAssertTrue(session.cancelled)
+        XCTAssertNil(model.activeSession)
+        XCTAssertEqual(model.errorMessage, String(localized: "Die Freigabe ist abgelaufen. Bitte den Abruf neu starten."))
+    }
+
+    func testMissingBankExpiryOnlyLimitsRetries() async throws {
+        var push = challenge
+        push.expiresInSeconds = nil
+        for pending in [true, false] {
+            let session = FakePollSession()
+            if pending { session.replies.append(.success(.stillWaiting(challenge: push))) }
+            session.replies.append(.failure(network))
+            let before = ContinuousClock.now
+            let model = try start(session, with: push)
+            let limit = try XCTUnwrap(model.activeChallenge?.retryLimit)
+            XCTAssertGreaterThanOrEqual(limit, before + .seconds(600))
+            XCTAssertLessThanOrEqual(limit, ContinuousClock.now + .seconds(600))
+            // Either the network fails after a long healthy wait, or the scheduled retry expires.
+            if pending { model.activeChallenge?.retryLimit = ContinuousClock.now }
+            await model.pollTask?.value
+            XCTAssertEqual(model.activeChallenge?.retrying, !pending)
+            if !pending { model.activeChallenge?.retryLimit = ContinuousClock.now }
+            await model.pollTask?.value
+            XCTAssertEqual(session.polls, pending ? 2 : 1)
+            XCTAssertTrue(session.cancelled)
+            XCTAssertNil(model.activeSession)
+            XCTAssertEqual(model.errorMessage, describe(CoreError.Network(message: String(localized: "Zeitüberschreitung"))))
+        }
+    }
+
+    func testOtherErrorsAndNetworkDuringFetchOrProgressAreTerminal() async throws {
+        let cases: [(CoreError, Bool, ChallengeKind)] = [
+            (.SessionClosed, false, .decoupledPush), (network, true, .decoupledPush), (network, false, .progress)
+        ]
+        for (error, fetching, kind) in cases {
+            let session = FakePollSession()
+            session.replies = [.failure(error)]
+            var initial = challenge
+            initial.kind = kind
+            let model = try start(session, with: initial)
+            session.entersFetchOnPoll = fetching
+            await model.pollTask?.value
+            XCTAssertEqual(session.cancelled, kind == .progress)
+            XCTAssertEqual(model.errorMessage, describe(error))
+            XCTAssertNil(model.activeChallenge)
+            XCTAssertNil(model.activeSession)
+        }
+    }
+
+    func testCancelDiscardsTheScheduledRetry() async throws {
+        let session = FakePollSession()
+        session.replies = [.failure(network)]
+        let model = try start(session)
+        await model.pollTask?.value
+        model.cancelSync()
+        await model.pollTask?.value
+        XCTAssertEqual(session.polls, 1)
+        XCTAssertNil(model.activeChallenge)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    private func snapshot(_ model: AppModel, _ name: String) throws {
+        #if os(macOS)
+        guard let directory = ProcessInfo.processInfo.environment["GIROCRAB_SYNC_SHOTS"] else { return }
+        let host = NSHostingView(rootView: TwoFactorSheet().environment(model).frame(width: 420).background(Color.white))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let url = URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        #endif
+    }
+}

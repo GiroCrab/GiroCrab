@@ -13,6 +13,8 @@ pub struct Mt940Statement {
     pub closing_balance_cents: Option<i64>,
     pub closing_date: Option<String>,
     pub currency: String,
+    /// A `:61:` booking could not be read and was dropped.
+    pub unreadable: bool,
 }
 
 fn digits(s: &str, len: usize) -> Option<&str> {
@@ -45,7 +47,7 @@ fn entry_date(mmdd: &str, value: Date) -> Option<Date> {
 
 /// Splits the statement into (tag, value) fields; continuation lines are
 /// appended to the previous field.
-fn fields(text: &str) -> Vec<(String, String)> {
+pub(super) fn fields(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.split(['\n']) {
         let line = line.trim_end_matches('\r');
@@ -73,6 +75,14 @@ fn fields(text: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The debit/credit mark a `:61:` goes on with after its dates (`RC`/`RD` = reversal of a
+/// credit/debit), and what follows it.
+pub(super) fn mark(rest: &str) -> Option<(&'static str, &str)> {
+    ["RC", "RD", "C", "D"]
+        .into_iter()
+        .find_map(|m| rest.strip_prefix(m).map(|r| (m, r)))
 }
 
 /// Parsed ":86:" content.
@@ -197,6 +207,7 @@ pub fn parse(
     // A `:61:` that could not be read is dropped; its `:86:` details must then be
     // dropped too, not attached to the previous booking.
     let mut skip_86 = false;
+    let mut bookings = 0;
     // (index, abweichende Gegenpartei) per booking, applied once ids exist.
     let mut ultimate: Vec<(usize, String)> = Vec::new();
     for (tag, value) in fields(text) {
@@ -217,6 +228,7 @@ pub fn parse(
             }
             "61" => {
                 skip_86 = true;
+                bookings += 1;
                 let v = value.lines().next().unwrap_or("").trim();
                 let Some(value_date) = yymmdd(v) else {
                     continue;
@@ -229,17 +241,10 @@ pub fn parse(
                     booking_date = entry_date(mmdd, value_date).unwrap_or(value_date);
                     rest = &rest[4..];
                 }
-                let (sign, rest) = if let Some(r) = rest.strip_prefix("RC") {
-                    (-1, r)
-                } else if let Some(r) = rest.strip_prefix("RD") {
-                    (1, r)
-                } else if let Some(r) = rest.strip_prefix('C') {
-                    (1, r)
-                } else if let Some(r) = rest.strip_prefix('D') {
-                    (-1, r)
-                } else {
+                let Some((mark, rest)) = mark(rest) else {
                     continue;
                 };
+                let sign = if matches!(mark, "C" | "RD") { 1 } else { -1 };
                 // optional funds code (third currency letter)
                 let rest = if rest
                     .chars()
@@ -308,6 +313,7 @@ pub fn parse(
             _ => {}
         }
     }
+    stmt.unreadable = bookings != txs.len();
     for t in &mut txs {
         let key = format!(
             "{}{}{}{}",
@@ -336,8 +342,10 @@ mod tests {
     #[test]
     fn dotted_amount_is_dropped_not_booked_as_whole_euros() {
         let text = ":20:X\r\n:25:52090000/1\r\n:61:2501020102DR12.50NDDTNONREF\r\n:86:105?00LASTSCHRIFT?20SVWZ+Kaffee\r\n:62F:C250102EUR0,00\r\n-\r\n";
-        let (txs, _) = parse(text, "acc", "EUR");
+        let (txs, stmt) = parse(text, "acc", "EUR");
         assert!(txs.is_empty(), "{txs:?}");
+        assert!(stmt.unreadable);
+        assert!(!parse(SAMPLE, "acc", "EUR").1.unreadable);
     }
 
     #[test]

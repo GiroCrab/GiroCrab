@@ -1,7 +1,8 @@
-What's new in Build 30 (v0.9.0):
+What's new in Build 37 (v0.9.0):
 
-• 🗑️ Transactions & import: Transactions can be deleted, several at once; a new category can be created right in the categorise dialog. The database import shows transactions taken over differently, and CSV imports recognise more export formats as well as the IBAN in a header block.
-• 🏦 Banks & connectors: Trading 212 via the official REST API, Sparkasse e-mailbox as a fallback when fetching statements, card statements are recognised from the booking pair (including the comdirect Visa), bank logos for DKB, Revolut and more banks.
-• 📈 Portfolio & wealth: Distributions in the portfolio and under Wealth › Securities, portfolio views with cost price, ISIN search and sorting, daily change of Scalable positions from the daily price, and extra repayments in the repayment-plan calculator.
-• 🖥️ macOS & iOS: Back/forward navigation, header toggle and a standalone filter row, available card amount in the header, fetching the selected account from the booking list, balances and totals in the print and PDF report per currency and split transactions in the report.
-• 🐧 Linux, Windows & Android: Export transactions from the sidebar with new CSV options, choose the TAN method per FinTS login, bank logos in the sidebar, cashflow bars with bookings and multi-select in Receipts & Mailbox (Linux).
+• 📈 Wealth & prices: Total wealth history per asset class with foreign currencies kept separate, price history per position with buys and sells (cryptocurrencies too) and daily prices that can be imported and corrected.
+• 🏦 Banks & fetching: Statements and documents from the ING post box, Scalable wealth portfolios, LBS Süd (building savings contracts and loans), ETH balances of public addresses and the bank's scheduled transfers during account fetches.
+• 🧮 Loans, rules & tags: Instalments, interest, repayment and extra repayments for bank and offline loans, total repayment across several loans, rules that recognise transfers by their counter booking, tags per part of a split and totals across several selected accounts.
+• 🖥️ macOS & iOS: Link receipts instead of storing them in the vault, hide sidebar sections, tag filter on iPhone and iPad, app log in “Report a problem” and a faster fetch.
+• 🐧 Linux, Windows & Android: Wealth history on Linux and Windows; Windows with key file setup (RAH-10) and local analysis; Android with vault management, transfer templates and standing orders, file import, tags and categories.
+• 🔒 Security & fixes: No unwiped intermediate hex copies of the vault key left in memory, privacy mode blocks copying secrets, an existing backup is kept, where possible, until the new one is complete, plus many import and FinTS fixes.

@@ -1,4 +1,5 @@
 import XCTest
+import GiroCrabCore
 @testable import GiroCrabUI
 
 /// Autofill of the stored portal login (#1500): a restart may catch the vault while
@@ -8,11 +9,11 @@ import XCTest
 final class PortalStoredLoginTests: XCTestCase {
     private func step(autofillDisabled: Bool = false, vaultAnswered: Bool = true,
                       storedLogin: String = "", password: String = "",
-                      connectionLogin: String = "", amazonVisa: Bool = false,
+                      amazonVisa: Bool = false,
                       tryCount: Int = 0) -> PortalWebSheet.StoredLoginStep {
         PortalWebSheet.storedLoginStep(autofillDisabled: autofillDisabled, vaultAnswered: vaultAnswered,
                                        storedUser: storedLogin, password: password,
-                                       connectionLogin: connectionLogin, connectionIsAmazonVisa: amazonVisa,
+                                       connectionIsAmazonVisa: amazonVisa,
                                        tryCount: tryCount)
     }
 
@@ -41,20 +42,49 @@ final class PortalStoredLoginTests: XCTestCase {
         else { XCTFail("Autofilling aus: ohne Versuche fertig") }
     }
 
-    func testAmazonVisaUsesTheConnectionEmailAsUser() {
-        if case let .fill(user, pw) = step(password: "code", connectionLogin: "max@example.com", amazonVisa: true) {
+    func testAmazonVisaUsesTheStoredEmailAndCode() {
+        if case let .fill(user, pw) = step(storedLogin: "max@example.com", password: "code", amazonVisa: true) {
             XCTAssertEqual(user, "max@example.com")
             XCTAssertEqual(pw, "code")
-        } else { XCTFail("E-Mail der Verbindung wird als Benutzername benutzt") }
-        if case .done = step(password: "code", connectionLogin: "max@example.com") { }
-        else { XCTFail("ohne Fallback-Regel: Amex-Login ohne gespeicherten Namen bleibt aus") }
+        } else { XCTFail("Gespeicherte E-Mail und Zugangscode werden benutzt") }
     }
 
-    func testAmazonVisaWithoutStoredPasswordFillsNothing() {
-        // Opting out clears the stored values, but not the autofill flag: without a
-        // stored password the connection email must not be filled in either
-        if case .done = step(connectionLogin: "max@example.com", amazonVisa: true) { }
-        else { XCTFail("ohne gespeichertes Passwort wird auch die E-Mail nicht eingesetzt") }
+    func testAmazonVisaRejectsMissingEmailAndLegacyCardLabels() {
+        for user in ["", "Meine Karte", "max@", "@example.com", "max@@example.com", "max mustermann@example.com"] {
+            if case .done = step(storedLogin: user, password: "code", amazonVisa: true) { }
+            else { XCTFail("Ohne gültige E-Mail wird kein Zugangscode eingesetzt") }
+            XCTAssertNil(AppModel.amazonVisaPortalEmail(user))
+        }
+        XCTAssertEqual(AppModel.amazonVisaPortalEmail("  max@example.com "), "max@example.com")
+    }
+
+    func testAmazonVisaWithoutStoredCodeFillsNothing() {
+        if case .done = step(storedLogin: "max@example.com", amazonVisa: true) { }
+        else { XCTFail("Ohne gespeicherten Zugangscode bleibt Autofill aus") }
+        if case .done = step(autofillDisabled: true, storedLogin: "max@example.com", password: "code", amazonVisa: true) { }
+        else { XCTFail("Deaktivierter Autofill bleibt aus") }
+    }
+
+    func testAmazonVisaEmailIsStoredSeparatelyAndPreservesCode() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .amazonVisa, displayName: "Test", loginName: "demo")
+        model.updateConnection(id, name: "Test", login: "Meine Karte")
+        XCTAssertTrue(model.setConnectionPin(id, "code"))
+        XCTAssertTrue(model.setPortalLoginUser(id, "max@example.com"))
+        model.updateConnection(id, name: "Test", login: "Neue Kartenbezeichnung")
+
+        XCTAssertEqual(model.connections.first { $0.id == id }?.loginName, "Neue Kartenbezeichnung")
+        let user = try vault.getSetting(key: AppModel.portalLoginKey(id)) ?? ""
+        let code = try vault.getSetting(key: "pin.conn.\(id)") ?? ""
+        if case let .fill(email, password) = step(storedLogin: user, password: code, amazonVisa: true) {
+            XCTAssertEqual(email, "max@example.com")
+            XCTAssertEqual(password, "code")
+        } else { XCTFail("Kartenbezeichnung darf die Tresor-Anmeldedaten nicht beeinflussen") }
+        XCTAssertTrue(model.connectionStatus(id)?.hasPin == true)
+        XCTAssertTrue(model.setPortalLoginUser(id, ""))
+        XCTAssertNil(try vault.getSetting(key: AppModel.portalLoginKey(id)))
+        XCTAssertTrue(model.connectionStatus(id)?.hasPin == true)
     }
 
     func testStoredUserWithoutPasswordStillFillsTheName() {
@@ -71,5 +101,20 @@ final class PortalStoredLoginTests: XCTestCase {
             XCTAssertEqual(user, "max@example.com")
             XCTAssertEqual(pw, "x")
         } else { XCTFail("ein beantworteter Tresor füllt trotz früherer Versuche") }
+    }
+
+    func testNewLoginResetsAttemptButLoadingDoesNot() {
+        var attempt = PortalWebSheet.StoredLoginAttempt()
+        XCTAssertTrue(attempt.shouldFill(loginPage: true, settled: true))
+        attempt.missingTries = 20
+        attempt.finished = true
+        XCTAssertFalse(attempt.shouldFill(loginPage: true, settled: true))
+        XCTAssertFalse(attempt.shouldFill(loginPage: false, settled: false))
+        XCTAssertTrue(attempt.finished)
+        XCTAssertEqual(attempt.missingTries, 20)
+        XCTAssertFalse(attempt.shouldFill(loginPage: false, settled: true))
+        XCTAssertFalse(attempt.finished)
+        XCTAssertEqual(attempt.missingTries, 0)
+        XCTAssertTrue(attempt.shouldFill(loginPage: true, settled: true))
     }
 }

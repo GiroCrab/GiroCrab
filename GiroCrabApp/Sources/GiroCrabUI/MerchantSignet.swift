@@ -10,6 +10,8 @@ struct MerchantSignet: View {
     let merchant: MerchantInfo
     var categorySymbol: String = ""
     @Environment(\.textScale) private var textScale
+    @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.listSelectionPalette) private var palette
     var size: CGFloat = 36
     var showNewDot = false
 
@@ -30,6 +32,11 @@ struct MerchantSignet: View {
         isPerson || (!known && domainSource == "override")
     }
 
+    /// Only drawn glyphs and initials need a new contrast pair. Bitmap logos have their own opaque tile.
+    private var brandInk: Color {
+        onSelection ? palette.readable(hex: merchant.colorHex) : Color.readable(hex: merchant.colorHex)
+    }
+
     var body: some View {
         let size = self.size * textScale   // grows with the text size (#343)
         // A logo loaded before "Aus" was picked must vanish at once, not after the task reran (#422).
@@ -48,7 +55,7 @@ struct MerchantSignet: View {
                 // private person: calm circular initials
                 Circle().fill(Theme.personFill)
                 Text(merchant.monogram)
-                    .font(.system(size: size * 0.36, weight: .semibold, design: .rounded))
+                    .font(.system(size: size * 0.36, weight: .semibold))
                     .foregroundStyle(Theme.personText)
                     .sensitive() // a person's initials
             } else if let img = sharpLogo {
@@ -60,29 +67,29 @@ struct MerchantSignet: View {
                                                    domainSource: merchant.domainSource) ? .personal : [])
             } else if !merchant.svgPath.isEmpty {
                 // simple-icons vector glyph in the brand colour
-                shape.fill(brand.opacity(0.09))
+                shape.fill(onSelection ? palette.tagFill : brand.opacity(0.09))
                 SVGPathShape(d: merchant.svgPath)
-                    .fill(Color.readable(hex: merchant.colorHex), style: FillStyle(eoFill: false))
+                    .fill(brandInk, style: FillStyle(eoFill: false))
                     .padding(size * 0.2)
             } else if let small = logo?.image, merchant.domainSource == "dictionary" || merchant.domainSource == "override" {
                 // small favicons only for known brands – a guessed domain must deliver a sharp logo
                 shape.fill(Color.white)
                 small.resizable().interpolation(.high).scaledToFit().padding(size * 0.2)
             } else if !merchant.known && merchant.sfSymbol == "chart.line.uptrend.xyaxis" {
-                shape.fill(brand.opacity(0.09))
+                shape.fill(onSelection ? palette.tagFill : brand.opacity(0.09))
                 Image(systemName: merchant.sfSymbol)
                     .font(.system(size: size * 0.42, weight: .medium))
-                    .foregroundStyle(Color.readable(hex: merchant.colorHex))
+                    .foregroundStyle(brandInk)
             } else if !merchant.known && !categorySymbol.isEmpty {
                 shape.fill(Theme.neutralTile)
                 Image(systemName: categorySymbol)
                     .font(.system(size: size * 0.42, weight: .medium))
                     .foregroundStyle(Theme.secondary)
             } else {
-                shape.fill(brand.opacity(0.10))
+                shape.fill(onSelection ? palette.tagFill : brand.opacity(0.10))
                 Text(merchant.monogram)
-                    .font(.system(size: size * (merchant.monogram.count > 2 ? 0.30 : 0.40), weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.readable(hex: merchant.colorHex))
+                    .font(.system(size: size * (merchant.monogram.count > 2 ? 0.30 : 0.40), weight: .bold))
+                    .foregroundStyle(brandInk)
                     .minimumScaleFactor(0.6)
                     .sensitive(merchant.known ? [] : .personal) // initials of an unknown counterparty
             }

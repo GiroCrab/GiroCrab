@@ -4,8 +4,8 @@
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter quirion. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with quirion. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
 >
-> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
-> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten ✓ · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity ✓ · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
 Sign in through **Add bank → quirion** (also searchable as Quirin Privatbank,
@@ -21,6 +21,27 @@ Each position includes quantity, current price, purchase price and position valu
 The UI calculates unrealized gain/loss and its percentage from these existing
 fields and labels the result as calculated. No vault schema change is needed.
 Realized gains and tax calculations are outside this connector's scope.
+
+## Depot activity
+
+The portal lists no trades. `connectors/quirion/activities.rs` reads them from the bookings of
+the portfolio's cash account, at every fetch and once for the bookings already stored:
+
+| Booking text | Activity |
+| --- | --- |
+| `<units> <security>` | Buy (debit) or sale (credit) |
+| `Bardividende <security>` | Distribution; only the net amount is known |
+| `Steuerereignisse <security>`, `Taxation correction` | Tax or tax refund |
+| `Vermögensverwaltungshonorar …` | Fee |
+| `Storno <one of these>` | Removes the booking it reverses |
+
+A security's name must end in `o.N`; everything else is left out. The bookings name no ISIN. It
+comes from the position with the same words in its name, else from the one whose units equal the
+sum of the trades under that name (or under two names, after a fund merger). If name and units
+speak for different positions, or there is no unique match, the activity keeps the bank's name and
+no ISIN, which is usual for funds sold long ago. A better match found later replaces an earlier one.
+After a merger the trades of the old fund count for the new ISIN, unless its own ISIN is known.
+A reversal removes the latest earlier booking with the same content.
 
 ## Browser flow and technical validation
 
@@ -63,6 +84,21 @@ Observed results for the tested login (counts only; no personal data stored):
 - 320 listed PDFs, September 2019 through October 2026. Downloads of the oldest
   and newest document both had valid PDF signatures; all files were not fetched
   during the preliminary validation.
+
+## Debug log
+
+On macOS and Linux, a fetch with `GIROCRAB_DEPOT_DEBUG=1` writes the structure of the answer to a local file. Quit
+GiroCrab, start it in a terminal and fetch:
+
+```sh
+GIROCRAB_DEPOT_DEBUG=1 /Applications/GiroCrab.app/Contents/MacOS/GiroCrabMac   # Linux: GIROCRAB_DEPOT_DEBUG=1 girocrab
+grep -E ' (equateplus|quirion|fnz): ' "${TMPDIR:-/tmp}/girocrab-depot-debug.log"
+```
+
+Per step (accounts, depots, holdings, bookings, documents) the lines show the number of rows, each different layout with its
+count, and name and source line of a failed check. They hold field names and value types, never a value; names
+that could be identifiers appear as `<id>`. `?` marks fields the page script holds back; without the
+switch it passes on nothing extra.
 
 ## Validation and limitations
 

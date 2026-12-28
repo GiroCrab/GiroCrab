@@ -106,27 +106,28 @@ impl Vault {
         let currency = account_currency(&account.currency);
         let today = crate::dates::today_iso();
         let db = self.db()?;
-        // `list_accounts` replaces a stored 0 of a credit card with the open
-        // cycle's amount, counted over every row; the balance walk below counts
-        // booked rows in the account currency only, so recompute that amount.
+        // A calculated card balance includes active holds, whether stored by
+        // the sync or substituted for a zero by `list_accounts`. Anchor CAMT
+        // at today's booked amount only. Keep a reported bank balance intact.
         if !account.balance_derived && account.kind == AccountKind::CreditCard {
-            let stored: i64 = db.query_row(
-                "SELECT balance_cents FROM accounts WHERE id = ?1",
+            let (stored, calculated): (i64, bool) = db.query_row(
+                "SELECT balance_cents, card_balance_derived FROM accounts WHERE id = ?1",
                 [account.id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            if stored == 0 && account.balance_cents != 0 {
+            if calculated || (stored == 0 && account.balance_cents != 0) {
                 let mut st = db.prepare(&format!(
-                    "SELECT t.booking_date, t.amount_cents,
+                    "SELECT {DAY_SQL}, t.amount_cents,
                             t.counterparty || ' ' || t.purpose || ' ' || t.booking_text
                        FROM transactions t
                       WHERE t.account_id = ?1 AND t.deleted_ms IS NULL
+                        AND t.booking_date < date(?3, '+1 day')
                         AND NOT ({PENDING_SQL})
                         AND (trim(t.currency) = '' OR upper(trim(t.currency)) = ?2)
                       ORDER BY t.booking_date, t.id"
                 ))?;
                 let rows: Vec<(String, i64, String)> = st
-                    .query_map(params![account.id, currency], |r| {
+                    .query_map(params![account.id, currency, today], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<Result<_, _>>()?;

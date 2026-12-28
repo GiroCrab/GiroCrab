@@ -10,9 +10,8 @@ struct BookingRowText: View {
     let prominent: Bool
     let wraps: Bool
     let onSingleClick: (() -> Void)?
-    /// Overrides the text colour (white on a selected Mac row).
-    let tint: Color?
     @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.listSelectionPalette) private var palette
 
     #if os(macOS)
     @Environment(\.reportRedaction) private var redaction
@@ -20,8 +19,7 @@ struct BookingRowText: View {
     @State private var textView = BookingTextViewPresence()
     #endif
 
-    init(_ value: String, prominent: Bool = false, wraps: Bool = false, tint: Color? = nil, onSingleClick: (() -> Void)?) {
-        self.tint = tint
+    init(_ value: String, prominent: Bool = false, wraps: Bool = false, onSingleClick: (() -> Void)?) {
         self.value = value
         self.prominent = prominent
         self.wraps = wraps
@@ -31,8 +29,7 @@ struct BookingRowText: View {
     private var style: Font.TextStyle { prominent ? .body : .callout }
     private var weight: Font.Weight? { prominent ? .semibold : nil }
     private var color: Color {
-        if let tint { return tint }
-        if onSelection { return prominent ? .white : RowText.selectedSecondary }
+        if onSelection { return prominent ? palette.primary : palette.secondary }
         return prominent ? Theme.text : Theme.secondary
     }
 
@@ -70,22 +67,20 @@ struct BookingRowText: View {
     }
 }
 
-/// Text colours inside a booking row: the theme colour, and white on the solid selection of a Mac
-/// row (`onSelectedBookingRow`, #2594). Like `BandText`, the row sets the environment once instead of
-/// every element switching its own colour.
+/// Text and symbols in a booking row follow the same selection as its background.
 struct RowText: ShapeStyle {
-    /// Secondary text, symbols and values on the selection colour (white at 0.88, 4.5:1 and more on it).
-    static let selectedSecondary = Color.white.opacity(0.88)
-
     let spec: ThemeShade
-    var selected: Color = RowText.selectedSecondary
+    var prominent = false
 
-    static let text = RowText(spec: Theme.textSpec, selected: .white)
+    static let text = RowText(spec: Theme.textSpec, prominent: true)
+    static let symbol = RowText(spec: Theme.secondarySpec, prominent: true)
     static let secondary = RowText(spec: Theme.secondarySpec)
     static let tertiary = RowText(spec: Theme.tertiarySpec)
 
     func resolve(in environment: EnvironmentValues) -> Color {
-        environment.onSelectedBookingRow ? selected : spec.color
+        guard environment.onSelectedBookingRow else { return spec.color }
+        let palette = environment.listSelectionPalette
+        return prominent ? palette.primary : palette.secondary
     }
 }
 

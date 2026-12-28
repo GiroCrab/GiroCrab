@@ -87,6 +87,7 @@ private func planColor(_ index: Int) -> Color { WealthPalette.color(index) }
 /// Header of the "Sparpläne" tab, below the depot's name and value: what was paid in over the period,
 /// the period chips and the paid-in amount of each month, stacked by plan.
 struct DepotPlansChart: View {
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     let dashboard: InvestmentDashboard?
@@ -169,8 +170,9 @@ struct DepotPlansChart: View {
             }
         }
         .chartXScale(domain: domain ?? Date()...Date().addingTimeInterval(31 * 86_400))
-        .frame(height: 140)
+        .frame(height: chartAreaHeight)
         .sensitive(.amounts)
+        .chartArea()
         .accessibilityLabel(Text("Eingezahlt je Monat"))
     }
 }

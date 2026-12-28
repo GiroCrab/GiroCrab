@@ -56,6 +56,62 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn the_debug_log_names_layout_and_check_but_no_value() {
+    let loud = fixture()
+        .to_string()
+        .replace("Test Adult", "Geheimname")
+        .replace("Test Fund", "Geheimfonds")
+        .replace("DE0001234567", "DE0007777777");
+    let mut v: Value = serde_json::from_str(&loud).unwrap();
+    // a list keyed by identifiers, as a portal might send it
+    v["details"][0]["inventory"]["investmentDepotInventories"][0]["lots"] =
+        json!({"DE0007777777":{"pieces":"7777"}});
+    let mut lines = crate::depot_debug::captured(|| assert!(snapshot(&v.to_string()).is_ok()));
+    assert!(lines.contains(&"fnz: holdings: 2 rows".into()));
+    assert!(lines.contains(&"fnz: historical bookings: 2 rows".into()));
+    assert!(lines.iter().any(
+        |l| l.starts_with("fnz: holdings: 1x {currentExchangeRate:{")
+            && l.contains("lots:{<id>:{pieces:str}},pieces:{estimatedValueFlag:bool,value:str}")
+    ));
+    assert_eq!(
+        lines.last().unwrap(),
+        "fnz: accepted: 4 accounts, 2 holdings, 12 bookings"
+    );
+    // two different checks behind the same message
+    let mut places = HashSet::new();
+    for (pointer, check) in [
+        (
+            "/details/0/inventory/investmentDepotInventories/0/pieces/value",
+            "number",
+        ),
+        ("/details/1/transactions/0/amount/value", "amount"),
+        (
+            "/details/1/cashAccountId",
+            "cash account id of the answer: str",
+        ),
+    ] {
+        let mut broken = v.clone();
+        *broken.pointer_mut(pointer).unwrap() = json!("geheim 7777");
+        let log = crate::depot_debug::captured(|| {
+            let error = snapshot(&broken.to_string()).err().unwrap();
+            assert_eq!(error.to_string(), incomplete("").to_string());
+        });
+        let place = log[log.len() - 3].clone();
+        assert!(
+            place.starts_with(&format!("fnz: check failed: {check} (snapshot.rs:")),
+            "{place}"
+        );
+        places.insert(place);
+        lines.extend(log);
+    }
+    assert_eq!(places.len(), 3);
+    for line in lines {
+        assert!(!line.to_lowercase().contains("geheim"), "{line}");
+        assert!(!line.contains("777") && !line.contains("1500"), "{line}");
+    }
+}
+
+#[test]
 fn imports_both_owners_depots_and_cash_with_stable_ids_and_correct_currencies() {
     let r = snapshot(&fixture().to_string()).unwrap();
     assert_eq!(r.accounts.len(), 4);
@@ -463,4 +519,187 @@ fn a_not_fetched_cash_account_keeps_stored_orders() {
         .unwrap();
     assert_eq!(orders(&v).len(), 0);
     std::fs::remove_file(dir.join("v.db")).ok();
+}
+
+/// One row of the depot journal; `pay` is amount and currency.
+fn journal(date: &str, name: &str, isin: &str, pay: Option<(&str, &str)>, units: &str) -> Value {
+    json!({"depotId":{"id":"I1"},
+        "orderTransactionId":{"orderId":{"orderDate":date,"orderNumber":"1"},"orderTransactionKindId":isin},
+        "bookingDate":date,"transactionTypeName":name,
+        "fund":{"isin":isin,"wkn":"123456","fundName":"Test Fund"},
+        "paymentAmount":pay.map(|(v, c)| json!({"value":v,"currencyId":{"id":c},"estimatedValueFlag":false})),
+        "pieces":(!units.is_empty()).then(|| json!({"value":units,"estimatedValueFlag":false})),
+        "numberSign":if pay.is_none() {"0"} else {"1"}})
+}
+
+const FUND: &str = "DE0001234567";
+const REINVESTED: &str = "Wiederanlage Fondsertrag";
+
+struct Fnz {
+    dir: crate::test_support::TempDir,
+    v: Arc<Vault>,
+    conn: i64,
+}
+
+impl Fnz {
+    fn open(dir: &crate::test_support::TempDir) -> Arc<Vault> {
+        Vault::open(dir.join("v.db").to_string_lossy().into(), vec![3u8; 32]).unwrap()
+    }
+
+    fn new(tag: &str) -> Self {
+        let dir = crate::test_support::TempDir::new(tag);
+        let v = Self::open(&dir);
+        let conn = v
+            .add_bank_connection(
+                crate::models::ConnectorKind::Fnz,
+                "FNZ Test".into(),
+                "test".into(),
+            )
+            .unwrap();
+        Self { dir, v, conn }
+    }
+
+    /// Fetches the journal `rows` for depot D1.
+    fn fetch(&self, rows: Value) {
+        let mut f = fixture();
+        f["details"][0]["transactions"] = rows;
+        self.v
+            .clone()
+            .import_fnz_snapshot(self.conn, f.to_string())
+            .unwrap();
+    }
+
+    fn rows(&self, direction: SecurityDirection) -> Vec<SecurityTransaction> {
+        let accounts = self.v.list_accounts().unwrap();
+        let depot = accounts.iter().find(|a| a.account_number == "D1").unwrap();
+        let mut rows = self.v.list_security_transactions(depot.id).unwrap();
+        rows.retain(|t| t.direction == direction);
+        rows
+    }
+
+    /// (date, amount, currency) of the distributions, newest first.
+    fn distributions(&self) -> Vec<(String, i64, String)> {
+        self.rows(SecurityDirection::Dividend)
+            .into_iter()
+            .map(|t| (t.booking_date, t.value_cents, t.currency))
+            .collect()
+    }
+}
+
+fn got(date: &str, cents: i64, currency: &str) -> (String, i64, String) {
+    (date.into(), cents, currency.into())
+}
+
+#[test]
+fn a_reinvestment_counts_as_distribution_beside_its_purchase() {
+    let f = Fnz::new("girocrab-fnz-reinvest");
+    let journal_rows = json!([
+        journal(
+            "2025-01-06",
+            REINVESTED,
+            FUND,
+            Some(("100.00", "USD")),
+            "0.5"
+        ),
+        journal(
+            "2025-01-15",
+            "Ansparplan",
+            FUND,
+            Some(("50.00", "EUR")),
+            "0.3"
+        ),
+        journal("2025-04-03", "Fondsertrag (Ausschüttung)", FUND, None, ""),
+        journal(
+            "2025-04-04",
+            REINVESTED,
+            FUND,
+            Some(("80.00", "USD")),
+            "0.4"
+        ),
+        journal(
+            "2025-05-02",
+            "Depotführungsentgelt",
+            FUND,
+            Some(("-9.00", "EUR")),
+            "0"
+        ),
+    ]);
+    // a repeated fetch adds nothing
+    for _ in 0..2 {
+        f.fetch(journal_rows.clone());
+        assert_eq!(
+            f.distributions(),
+            [
+                got("2025-04-04", 8000, "USD"),
+                got("2025-01-06", 10000, "USD")
+            ]
+        );
+    }
+    let first = &f.rows(SecurityDirection::Dividend)[1];
+    assert_eq!((first.isin.as_str(), first.quantity), (FUND, 0.0));
+    assert!(first.net_only, "gross amount and tax are unknown");
+    let buys: Vec<_> = f
+        .rows(SecurityDirection::Buy)
+        .iter()
+        .map(|t| (t.quantity, t.value_cents))
+        .collect();
+    assert_eq!(buys, [(0.4, 8000), (0.3, 5000), (0.5, 10000)]);
+    let year =
+        f.v.distribution_summary(vec![], "2025-01-01".into(), "2025-12-31".into())
+            .unwrap();
+    assert_eq!(year.len(), 1);
+    assert_eq!(
+        (year[0].amounts.net_cents, year[0].amounts.count),
+        (18000, 2)
+    );
+    assert_eq!(year[0].securities[0].key, FUND);
+}
+
+#[test]
+fn a_distribution_stated_with_its_amount_counts_alone() {
+    let f = Fnz::new("girocrab-fnz-stated");
+    let again = journal("2025-02-04", REINVESTED, FUND, Some(("4.00", "EUR")), "0.5");
+    let other = "LU0001234567";
+    let of_other = journal("2025-02-04", REINVESTED, other, Some(("7.00", "EUR")), "1");
+    let info = |pay| journal("2025-02-03", "Fondsertrag", FUND, pay, "");
+    f.fetch(json!([info(None), again, of_other]));
+    let mut before: Vec<_> = f.distributions().iter().map(|d| d.1).collect();
+    before.sort_unstable();
+    assert_eq!(before, [400, 700]);
+    // the portal adds the amount later: the derived row goes, the other fund's stays
+    f.fetch(json!([info(Some(("5.00", "EUR"))), again, of_other]));
+    let mut after: Vec<_> = f.distributions().iter().map(|d| d.1).collect();
+    after.sort_unstable();
+    assert_eq!(after, [500, 700]);
+}
+
+/// What an earlier version stored: the purchase alone, read with the rules of that version.
+#[test]
+fn reinvestments_already_stored_count_when_the_vault_is_opened() {
+    let f = Fnz::new("girocrab-fnz-stored");
+    let row = journal(
+        "2025-01-06",
+        REINVESTED,
+        FUND,
+        Some(("100.00", "USD")),
+        "0.5",
+    );
+    f.fetch(json!([row]));
+    f.v.db()
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM security_transactions WHERE direction = 'dividend';
+             UPDATE settings SET value = '1' WHERE key = 'activities.version'",
+        )
+        .unwrap();
+    assert!(f.distributions().is_empty());
+    let Fnz { dir, v, conn } = f;
+    drop(v);
+    let v = Fnz::open(&dir);
+    let f = Fnz { dir, v, conn };
+    assert_eq!(f.distributions(), [got("2025-01-06", 10000, "USD")]);
+    assert_eq!(f.rows(SecurityDirection::Buy).len(), 1);
+    // and the next fetch does not double it
+    f.fetch(json!([row]));
+    assert_eq!(f.distributions().len(), 1);
 }

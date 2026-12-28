@@ -86,7 +86,10 @@ fn sum_from(conn: &Connection, account_id: i64, date: &str) -> CoreResult<(i64, 
         "SELECT IFNULL(SUM(t.amount_cents), 0), IFNULL(MAX(substr(t.booking_date, 1, 10)), '')
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND t.booking_date >= ?2
-            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))",
+            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
+            AND NOT (t.external_id LIKE 'pending-%' AND EXISTS (
+                SELECT 1 FROM bank_connections c WHERE c.id = a.connection_id
+                    AND c.connector = 'enablebanking:amazonvisa'))",
         params![account_id, date],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
@@ -112,7 +115,10 @@ fn preview_in(conn: &Connection, account_id: i64, date: &str) -> CoreResult<Open
                 count(CASE WHEN t.booking_date < ?2 THEN 1 END)
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE t.account_id = ?1 AND t.deleted_ms IS NULL
-            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))",
+            AND (t.currency = '' OR upper(t.currency) = upper(a.currency))
+            AND NOT (t.external_id LIKE 'pending-%' AND EXISTS (
+                SELECT 1 FROM bank_connections c WHERE c.id = a.connection_id
+                    AND c.connector = 'enablebanking:amazonvisa'))",
         params![account_id, date],
         |r| {
             Ok(OpeningBalancePreview {

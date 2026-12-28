@@ -74,7 +74,7 @@ QtObject {
     function defaults() {
         return { format: "pdf", scope: "filtered", periodPreset: "current", customFrom: "", customTo: "",
                  selectedAccountIDs: [], accountOutput: "combined", showCategory: true, showNote: false,
-                 showTotals: false, groupByAccount: true, showCurrentBalance: false, showDailyBalance: false,
+                 showTotals: false, groupByAccount: true, showCurrentBalance: false, showDailyBalance: false, showPeriodBalances: true,
                  showRunningBalance: false, showIban: false, showTags: false, showValueDate: false, showBank: false,
                  firstLineOnly: true, direction: "all", newestFirst: false }
     }
@@ -101,6 +101,7 @@ QtObject {
     function hasNonDefaultContent(o) {
         const d = defaults()
         return o.showCategory !== d.showCategory || o.showDailyBalance !== d.showDailyBalance
+            || o.showPeriodBalances !== d.showPeriodBalances
             || o.showRunningBalance !== d.showRunningBalance || o.showIban !== d.showIban || o.showTags !== d.showTags
             || o.showValueDate !== d.showValueDate || o.showBank !== d.showBank
             || o.groupByAccount !== d.groupByAccount || o.firstLineOnly !== d.firstLineOnly || o.newestFirst !== d.newestFirst
@@ -110,7 +111,7 @@ QtObject {
         return { show_category: o.showCategory, show_note: o.showNote, show_totals: false,
                  group_by_account: o.groupByAccount, show_current_balance: false, show_daily_balance: o.showDailyBalance,
                  first_line_only: o.firstLineOnly, direction: o.direction, newest_first: o.newestFirst, logo: "off",
-                 statement_style: true }
+                 statement_style: true, hide_period_balances: !o.showPeriodBalances }
     }
 
     // MARK: - ExportDirectory (the save dialog starts there; Downloads at first)

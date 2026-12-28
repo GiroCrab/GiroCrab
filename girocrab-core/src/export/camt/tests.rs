@@ -639,6 +639,63 @@ fn camt053_computed_balance_around_the_startsaldo() {
     assert_eq!(balance(&xml, "CLBD").0, 45_000, "{xml}");
 }
 
+/// #3420: an active hold survives settlement in the derived card balance.
+/// CAMT lists it as pending, but only booked amounts move OPBD and CLBD.
+#[test]
+fn camt053_excludes_a_hold_from_the_derived_card_balance_after_settlement() {
+    let (v, _) = vault("camt-card-hold");
+    let card = bank_account(&v, "card", "EUR", -500, &day(0));
+    add(&v, card, "purchase", &day(-3), -6_000);
+    add(&v, card, "pending-1", &day(-2), -500);
+    let settlement = add(&v, card, "settlement", &day(-1), 6_000);
+    add(&v, card, "future", &day(1), -900);
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET kind = 'credit_card', card_balance_derived = 1 WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET purpose = 'KARTENABRECHNUNG' WHERE id = ?1",
+            [settlement],
+        )
+        .unwrap();
+    }
+    let statement = |from| {
+        export(
+            &v,
+            card,
+            Some(&day(from)),
+            Some(&day(0)),
+            None,
+            CamtVersion::V08,
+        )
+    };
+    let xml = statement(-3);
+    assert_eq!(xml.matches("<Ntry>").count(), 3, "{xml}");
+    assert_eq!(xml.matches("<Sts><Cd>PDNG</Cd></Sts>").count(), 1, "{xml}");
+    assert_eq!(balance(&xml, "OPBD").0, 0, "{xml}");
+    assert_eq!(balance(&xml, "CLBD").0, 0, "{xml}");
+    let xml = statement(-2);
+    assert_eq!(balance(&xml, "OPBD").0, -6_000, "{xml}");
+    assert_eq!(balance(&xml, "CLBD").0, 0, "{xml}");
+
+    // The same amount reported by the bank must stand.
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET card_balance_derived = 0 WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+        crate::bank_balance::record(&db, card, 1).unwrap();
+    }
+    let xml = statement(-3);
+    assert_eq!(balance(&xml, "OPBD").0, -500, "{xml}");
+    assert_eq!(balance(&xml, "CLBD").0, -500, "{xml}");
+}
+
 /// A card stored with balance 0 gets the open cycle's amount from
 /// `list_accounts`; that amount holds now, not at the stored date.
 #[test]
@@ -666,6 +723,34 @@ fn camt053_anchors_a_zero_card_balance_at_today() {
     assert_eq!(xml.matches("<Sts><Cd>PDNG</Cd></Sts>").count(), 1, "{xml}");
     assert_eq!(balance(&xml, "OPBD").0, 0, "{xml}");
     assert_eq!(balance(&xml, "CLBD").0, -4_000, "{xml}");
+}
+
+#[test]
+fn camt053_keeps_a_reported_card_zero_at_its_bank_date() {
+    let (v, _) = vault("camt-reported-card");
+    let card = bank_account(&v, "card", "EUR", 0, &day(-1));
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE accounts SET kind = 'credit_card' WHERE id = ?1",
+            [card],
+        )
+        .unwrap();
+        crate::bank_balance::record(&db, card, 1).unwrap();
+    }
+    add(&v, card, "old", &day(-2), -4_000);
+    add(&v, card, "new", &day(0), -1_000);
+    add(&v, card, "pending-1", &day(0), -2_000);
+    let xml = export(
+        &v,
+        card,
+        Some(&day(-2)),
+        Some(&day(0)),
+        None,
+        CamtVersion::V08,
+    );
+    assert_eq!(balance(&xml, "OPBD").0, 4_000, "{xml}");
+    assert_eq!(balance(&xml, "CLBD").0, -1_000, "{xml}");
 }
 
 /// An empty marking is a valid, empty statement – not a broken SQL list.

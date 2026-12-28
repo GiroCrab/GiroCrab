@@ -41,8 +41,8 @@ struct BackupImportView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden) // flush with the sheet, like the other sources
-            .scrollDisabled(true)
             #if os(macOS)
+            .scrollDisabled(true)
             .frame(maxWidth: .infinity, minHeight: 470, maxHeight: 470, alignment: .top)
             #endif
             if let error {

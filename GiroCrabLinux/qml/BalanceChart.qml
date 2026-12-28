@@ -34,15 +34,19 @@ Item {
     readonly property string unit: BalanceChartPrefs.resolvedUnit(points.length)
     readonly property var bars: isBars ? BalanceChartPrefs.buckets(points, unit) : []
     /// Values on screen, in cents: the days (line) or the bar averages.
-    readonly property int count: isBars ? bars.length : points.length
+    readonly property int count: size()
+    /// The same, read straight from the list. Bindings that index into it use this: while new
+    /// points come in, `count` can still hold the old number for a moment.
+    function size() { return isBars ? bars.length : points.length }
     function valueAt(i) { return isBars ? bars[i].average : points[i].balance_cents }
 
     /// Value domain and axis marks: the line has 15 % room above and below (at least 1 €);
     /// bars start at zero and get 8 % room (lineChart / barChart in BalanceHeaderView.swift).
     readonly property var stats: {
+        const n = size()
         let lo = Infinity, hi = -Infinity
-        for (let i = 0; i < count; i++) { const v = valueAt(i); lo = Math.min(lo, v); hi = Math.max(hi, v) }
-        if (!count) { lo = 0; hi = 100 }
+        for (let i = 0; i < n; i++) { const v = valueAt(i); lo = Math.min(lo, v); hi = Math.max(hi, v) }
+        if (!n) { lo = 0; hi = 100 }
         let dlo, dhi
         if (isBars) {
             const l = Math.min(0, lo), h = Math.max(0, hi)
@@ -149,7 +153,7 @@ Item {
     /// contains it (else the nearest). -1 = none.
     readonly property int followed: {
         const day = follows ? StreamFollow.scrollFocusDay : ""
-        if (!day || !count) return -1
+        if (!day || !size()) return -1
         if (isBars) {
             const len = unit === "year" ? 4 : unit === "month" ? 7 : 10
             const key = day.slice(0, len)
@@ -167,7 +171,7 @@ Item {
     /// Index of the pinned `selectedDate` (day or bar), -1 when unset or outside the plotted span.
     readonly property int selectedIndex: {
         const day = selectedDate
-        if (!day || !count) return -1
+        if (!day || !size()) return -1
         if (isBars) {
             if (day < bars[0].start || day > bars[bars.length - 1].last) return -1
             for (let i = bars.length - 1; i >= 0; i--)
@@ -186,7 +190,7 @@ Item {
     onIsBarsChanged: hovered = -1
     onUnitChanged: hovered = -1
     // the booking list highlights the day under the pointer (#593)
-    onHoveredChanged: if (publishesHover) StreamFollow.chartHoverDay = hovered < 0 || hovered >= count ? ""
+    onHoveredChanged: if (publishesHover) StreamFollow.chartHoverDay = hovered < 0 || hovered >= size() ? ""
                                                                      : isBars ? bars[hovered].last : points[hovered].date
     onVisibleChanged: if (!visible) hovered = -1
     Component.onDestruction: if (publishesHover) StreamFollow.chartHoverDay = ""
@@ -318,7 +322,7 @@ Item {
         return steps[steps.length - 1]
     }
     readonly property var axisMarks: {
-        const n = count
+        const n = size()
         if (n < (isBars ? 1 : 2) || plotWidth <= 0) return []
         const first = Fmt.date(dateAt(0)), last = Fmt.date(isBars ? bars[n - 1].last : points[n - 1].date)
         const span = (last - first) / 86400000
@@ -363,7 +367,7 @@ Item {
     }
     /// barTitle: "2026", "März 2026", "Mo., 3. März 2026"; the line names the day the same way.
     function title(i) {
-        if (i < 0 || i >= count) return ""
+        if (i < 0 || i >= size()) return ""
         const d = Fmt.date(dateAt(i))
         if (isBars && unit === "year") return String(d.getFullYear())
         if (isBars && unit === "month") return d.toLocaleDateString(Fmt.locale, "MMMM yyyy")
@@ -374,7 +378,7 @@ Item {
     Rectangle {
         id: readout
         visible: chart.active >= 0 && chart.active < chart.count
-        readonly property int cents: visible ? chart.valueAt(chart.active) : 0
+        readonly property int cents: chart.active >= 0 && chart.active < chart.size() ? chart.valueAt(chart.active) : 0
         color: Theme.card; border.color: Theme.border; radius: 6
         width: tip.implicitWidth + 14; height: tip.implicitHeight + 8
         x: {

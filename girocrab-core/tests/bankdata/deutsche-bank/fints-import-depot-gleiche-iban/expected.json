@@ -1,0 +1,35 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Depot",
+          "kind": "brokerage",
+          "balance_cents": 1500000
+        },
+        {
+          "name": "Depotkonto",
+          "kind": "checking",
+          "balance_cents": 250000
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Depotkonto",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-15",
+          "value_date": "2026-12-15",
+          "amount_cents": -50000,
+          "counterparty": "Wertpapierabrechnung",
+          "purpose": "Kauf Fonds",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Investment",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

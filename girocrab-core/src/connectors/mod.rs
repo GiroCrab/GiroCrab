@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::trf;
+use crate::models::ConnectorKind;
+use crate::vault::Vault;
 
 pub mod advanzia;
 pub mod airplus;
@@ -26,12 +28,14 @@ pub mod berghauscie;
 pub mod bhw;
 pub mod bitcoin;
 pub mod bitcoin_core;
+pub mod bitpanda;
 pub mod broker_documents;
 pub mod bunq;
 pub mod bwbank;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
 pub(crate) mod consorsbank_archive;
+pub mod dab;
 pub mod demo;
 mod document_matching;
 pub(crate) mod document_resort;
@@ -39,6 +43,7 @@ pub mod dpop;
 pub mod easybank;
 pub mod enable_banking;
 pub mod equateplus;
+pub mod ethereum;
 pub mod ffb;
 pub mod fin4u;
 pub mod finpension;
@@ -50,7 +55,9 @@ pub mod fordmoney;
 pub mod goandgrow;
 pub mod hanseatic;
 pub mod ibkr;
+pub(crate) mod ing_postbox;
 pub mod kontist;
+pub mod lbs_sued;
 pub mod monefit;
 pub(crate) mod norisbank_postbox;
 pub mod opel;
@@ -70,13 +77,17 @@ pub mod unioninvestment;
 pub mod volkswagen_bank;
 
 pub(crate) mod account_selection;
-pub use account_selection::ConnectionAccountChoice;
+pub use account_selection::{ConnectionAccountChoice, ConnectionAccountSelectionSnapshot};
+pub(crate) mod capabilities_export;
 mod catalog;
+mod depot_split;
+mod distribution_credits;
 pub(crate) mod history;
 mod html;
 pub(crate) mod http;
 mod paging;
 mod persist;
+pub(crate) use persist::{REVERSAL_IN, REVERSAL_OUT};
 mod sync_session;
 mod transfer_session;
 mod types;
@@ -89,6 +100,73 @@ pub use sync_session::*;
 pub use transfer_session::*;
 pub use types::*;
 
+/// Vault setting: the [`ACTIVITIES_VERSION`] the stored bookings were last read with.
+const ACTIVITIES_KEY: &str = "activities.version";
+/// Raise it when a rule learns something older bookings hold as well, and name it in
+/// [`activities_since`] for the logins concerned.
+const ACTIVITIES_VERSION: i64 = 3;
+
+/// The version that last changed the rules of a connector.
+fn activities_since(kind: ConnectorKind) -> i64 {
+    match kind {
+        ConnectorKind::Fnz => 2,
+        ConnectorKind::TradeRepublic => 3,
+        _ => 1,
+    }
+}
+
+/// Depot activity a bank does not list as such, or that an earlier version stored wrongly, read
+/// from the stored rows of the login.
+fn derive_activities(
+    conn: &rusqlite::Connection,
+    connection_id: i64,
+    kind: ConnectorKind,
+) -> CoreResult<()> {
+    match kind {
+        ConnectorKind::Quirion => quirion::activities::derive(conn, connection_id),
+        ConnectorKind::Fnz => fnz::reinvestments::derive(conn, connection_id),
+        ConnectorKind::TradeRepublic => trade_republic::repair_directions(conn, connection_id),
+        _ => distribution_credits::derive(conn, connection_id, kind),
+    }
+}
+
+/// The same for the bookings already in the vault, once per version of the rules: without it an
+/// update or a restored backup would show nothing before the next fetch. Only rules newer than
+/// the stored version run.
+pub(crate) fn derive_stored_activities(conn: &rusqlite::Connection) -> CoreResult<()> {
+    let done = Vault::setting_inner(conn, ACTIVITIES_KEY)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if done == ACTIVITIES_VERSION {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let logins: Vec<(i64, String)> = tx
+        .prepare("SELECT id, connector FROM bank_connections WHERE deleted_ms IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, connector) in logins {
+        if let Some(kind) = ConnectorKind::from_str(&connector)
+            && activities_since(kind) > done
+        {
+            derive_activities(&tx, id, kind)?;
+        }
+    }
+    Vault::set_setting_inner(&tx, ACTIVITIES_KEY, &ACTIVITIES_VERSION.to_string())?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Only retry the status check. After a successful poll, a connector may
+/// consume a one-time token, activate a session or start a second approval.
+/// If the outcome of that step is unknown, the login must start over.
+fn after_approval_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Network { .. } => CoreError::SessionClosed,
+        other => other,
+    }
+}
+
 /// The `User-Agent` GiroCrab sends, except to portals that only serve
 /// browsers: those get [`BROWSER_UA`].
 pub(crate) const USER_AGENT: &str = concat!(
@@ -99,7 +177,13 @@ pub(crate) const USER_AGENT: &str = concat!(
 
 pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
-/// Client builder with [`USER_AGENT`], a 15 s connection timeout and a separate
+/// Connection timeout for the shared HTTP clients. A mobile network — a train, a lift,
+/// a crowded cell — can take longer than 15 s to open the TCP connection; the failure then
+/// reads `tcp connect error: deadline has elapsed` and the caller never learns whether the
+/// bank would have answered. The overall request timeout still caps the whole exchange.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Client builder with [`USER_AGENT`], the [`CONNECT_TIMEOUT`] and a separate
 /// timeout for the whole request.
 ///
 /// Use the returned builder for HTTP options such as headers, cookies and
@@ -111,7 +195,7 @@ pub(crate) fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     http::configure_reqwest(
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(timeout),
     )
 }

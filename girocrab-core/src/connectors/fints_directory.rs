@@ -160,12 +160,14 @@ pub fn fints_discontinued(blz: &str, url: &str) -> bool {
 /// (apoBank left Atruvia in 2020, #1385; the Sparkassen host hs5 of 1822direkt and
 /// UmweltBank's own host no longer resolve; flatex switched from its former "biw Bank" host to
 /// `https://banking.flatexdegiro.com/hbci` – the old address still answers, but is
-/// not the one the directory offers today).
+/// not the one the directory offers today; some Miles & More card logins got no TAN methods
+/// at Deutsche Bank's general address, the card address works, #1023).
 const RETIRED_URLS: &[(&str, &str)] = &[
     ("30060601", "https://fints1.atruvia.de/cgi-bin/hbciservlet"),
     ("50050201", "https://banking-hs5.s-fints-pt-hs.de/fints30"),
     ("10130800", "https://konto.biw-bank.de/hbci/"),
     ("76035000", "https://fints.umweltbank.de"),
+    (MILES_AND_MORE_BLZ, "https://fints.deutsche-bank.de/"),
 ];
 
 /// Current directory URL when a connection stored a retired endpoint for `blz`.
@@ -191,6 +193,21 @@ pub(crate) fn fold(s: &str) -> String {
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The rows a name search goes through, each with its folded name. Folded once: the
+/// search runs on every keystroke of the bank picker, and folding the whole
+/// directory each time was most of its cost.
+fn name_rows() -> &'static [(&'static Bank, String)] {
+    static ROWS: OnceLock<Vec<(&'static Bank, String)>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        banks()
+            .iter()
+            .filter(|e| !is_overridden(e.0))
+            .chain(FLATEX.iter())
+            .map(|e| (e, fold(e.1)))
+            .collect()
+    })
 }
 
 /// Banks whose name contains every word of `query` (case/umlaut-insensitive),
@@ -220,12 +237,7 @@ pub fn search(query: &str, limit: usize) -> Vec<FinTsBankInfo> {
     let words: Vec<&str> = q.split(' ').collect();
     let mut prefix = vec![];
     let mut rest = vec![];
-    for e in banks()
-        .iter()
-        .filter(|e| !is_overridden(e.0))
-        .chain(FLATEX.iter())
-    {
-        let name = fold(e.1);
+    for &(e, ref name) in name_rows() {
         if words.iter().all(|w| name.contains(w)) {
             if name.starts_with(&q) {
                 prefix.push(e);
@@ -447,6 +459,21 @@ mod tests {
         for (blz, url) in RETIRED_URLS {
             assert!(url_for_blz(blz).is_some_and(|u| u != *url), "{blz}");
         }
+    }
+
+    /// #1023: Miles & More card logins got no TAN methods at Deutsche Bank's general
+    /// address; the bank's branches stay there.
+    #[test]
+    fn miles_and_more_cards_use_the_card_address() {
+        const GENERAL: &str = "https://fints.deutsche-bank.de/";
+        const CARD: &str = "https://fints.miles-and-more-kreditkarte.com/";
+        assert_eq!(url_for_blz(MILES_AND_MORE_BLZ), Some(CARD));
+        assert_eq!(
+            replacement_for_retired_url(MILES_AND_MORE_BLZ, GENERAL),
+            Some(CARD)
+        );
+        assert_eq!(url_for_blz("10070000"), Some(GENERAL));
+        assert_eq!(replacement_for_retired_url("10070000", GENERAL), None);
     }
 
     /// #2020: an empty address or the one the directory used to hand out leads

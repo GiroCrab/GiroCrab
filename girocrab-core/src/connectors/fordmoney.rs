@@ -926,6 +926,7 @@ impl FordMoneyConnector {
                 bytes,
                 source_url: format!("fordmoney:postbox:{}", row.key()),
                 date: row.date.clone(),
+                delivered: String::new(),
             });
         };
         let is_wanted = |row: &PostboxRow, known: &KnownDocuments| {
@@ -1067,8 +1068,10 @@ impl BankConnector for FordMoneyConnector {
                 self.two_factor = None;
                 let mut fields = tf.form.fields.clone();
                 fields.push((tf.confirmed.clone(), String::new()));
-                self.post(&tf.form.action, &fields).await?;
-                let html = self.overview().await?;
+                self.post(&tf.form.action, &fields)
+                    .await
+                    .map_err(super::after_approval_error)?;
+                let html = self.overview().await.map_err(super::after_approval_error)?;
                 match self.finish_login(&html)? {
                     Phase::Ready => Ok(Phase::Ready),
                     _ => Err(page_changed()),

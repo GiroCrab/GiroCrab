@@ -21,6 +21,7 @@ CRITICAL_PREFIXES = (
     "girocrab-core/src/payment_input.rs",
     "girocrab-core/src/connectors/",
     "girocrab-core/src/local_api",
+    "girocrab-pipe/",
     "GiroCrabApp/Sources/GiroCrabUI/VaultKeyManager.swift",
     "GiroCrabApp/Sources/GiroCrabUI/BankingPolicy.swift",
     "GiroCrabApp/Sources/GiroCrabUI/AppModel+LocalApi.swift",

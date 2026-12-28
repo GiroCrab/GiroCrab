@@ -56,5 +56,35 @@ final class SettingsSaveTests: XCTestCase {
         model.setDocumentMirror(nil)
         XCTAssertNil(model.documentMirrorPath)
     }
+
+    /// #1742: a copy requested while one is running (a sync finishing in between) is not lost:
+    /// the running one is followed by another, so a document that arrived meanwhile reaches the folder.
+    func testACopyRequestedDuringARunFollowsIt() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("girocrab-mirror-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try XCTUnwrap(vault.listTransactions(filter: model.currentFilter).transactions.first)
+        _ = try vault.attachDocumentToBooking(bookingId: booking.id, fileName: "beleg.pdf",
+                                              bytes: Data("%PDF-1.4 beleg".utf8))
+        model.demoActive = false  // stands in for the own vault: the demo never copies
+        model.documentMirrorPath = url.path
+        func head(_ status: String?) -> String? { status?.components(separatedBy: " (").first }
+
+        model.mirrorDocumentsIfEnabled()  // starts a run that copies the receipt
+        model.mirrorDocumentsIfEnabled()  // requested while it runs
+        for _ in 0..<500 where model.mirrorRunning || model.documentMirrorStatus == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for _ in 0..<50 { try await Task.sleep(for: .milliseconds(10)) }  // a follow-up run, if any
+        let afterBoth = head(model.documentMirrorStatus)
+
+        // what a run says when nothing is left to copy
+        model.mirrorDocumentsIfEnabled()
+        for _ in 0..<500 where model.mirrorRunning { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<50 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(afterBoth, head(model.documentMirrorStatus), "the second request was dropped")
+    }
     #endif
 }

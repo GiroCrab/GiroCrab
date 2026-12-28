@@ -117,14 +117,21 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertTrue(model.offersSyncAllPortal(fnz), "a regular FNZ login offers the optional setting")
         XCTAssertFalse(model.syncAllIncludesPortal(fnz.id), "the option is off by default")
 
-        // Existing scheduled FNZ connections remain in unattended sync-all when the
-        // optional setting is off.
-        XCTAssertTrue(model.setSyncSchedule(fnz.id, 0))
-        XCTAssertTrue(model.syncAllConnections().contains { $0.id == fnz.id },
-                      "a scheduled FNZ connection stays in unattended sync-all")
+        // Neither the inherited global schedule nor an explicit per-login schedule
+        // may bypass the opt-in for the manually started batch.
+        let defaults = AppDefaults.store
+        let previousHours = defaults.object(forKey: AutoSync.hoursKey)
+        defer { defaults.set(previousHours, forKey: AutoSync.hoursKey) }
+        defaults.set(6, forKey: AutoSync.hoursKey)
+        XCTAssertEqual(model.syncSchedule(fnz.id), 6, "new FNZ login inherits the global schedule")
+        XCTAssertFalse(model.syncAllConnections().contains { $0.id == fnz.id },
+                       "inherited schedule must not bypass the opt-in")
 
-        // With scheduling disabled, the explicit opt-in adds it exactly once.
-        XCTAssertTrue(model.setSyncSchedule(fnz.id, AutoSync.never))
+        XCTAssertTrue(model.setSyncSchedule(fnz.id, 0))
+        XCTAssertFalse(model.syncAllConnections().contains { $0.id == fnz.id },
+                       "explicit schedule must not bypass the opt-in")
+
+        // Enabling the option adds FNZ exactly once, without changing its direct/PIN path.
         XCTAssertTrue(model.setSyncAllIncludesPortal(fnz.id, true))
         XCTAssertTrue(model.syncAllIncludesPortal(fnz.id))
         XCTAssertEqual(try vault.getSetting(key: AppModel.syncAllPortalKey(fnz.id)), "1")
@@ -155,6 +162,41 @@ final class SyncBatchTests: XCTestCase {
         model.cancelAllSync()
         model.requestFullSync(never)
         try await waitForChallenge(of: never)
+    }
+
+    func testAScheduledLoginCanBeLeftOutOfSyncAllAndKeepsItsInterval() throws {
+        let logins = batch
+        XCTAssertGreaterThanOrEqual(logins.count, 2)
+        guard logins.count >= 2 else { return }
+        let wallet = logins[0]
+        let other = logins[1]
+        XCTAssertTrue(model.offersSyncAllExclusion(wallet))
+        XCTAssertTrue(model.syncAllIncludes(wallet.id), "logins join by default")
+        XCTAssertTrue(model.setSyncSchedule(wallet.id, 24))
+        XCTAssertTrue(model.setSyncSchedule(other.id, 24))
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == wallet.id })
+
+        XCTAssertTrue(model.setSyncAllIncludes(wallet.id, false))
+        let vault = try XCTUnwrap(model.vault)
+        XCTAssertEqual(try vault.getSetting(key: AppModel.syncAllExcludedKey(wallet.id)), "1")
+        XCTAssertFalse(model.syncAllConnections().contains { $0.id == wallet.id }, "left out of the batch")
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == other.id }, "the others stay")
+        XCTAssertEqual(model.syncSchedule(wallet.id), 24, "the background interval stays")
+
+        XCTAssertTrue(model.setSyncAllIncludes(wallet.id, true))
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == wallet.id })
+    }
+
+    func testBrowserLoginsKeepTheirOwnSyncAllSwitch() throws {
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        let vault = try XCTUnwrap(model.vault)
+        let fnzID = try vault.addBankConnection(connector: .fnz, displayName: "FNZ Test", loginName: "fnz-test-user")
+        model.reloadAccounts()
+        let fnz = try XCTUnwrap(model.connections.first { $0.id == fnzID })
+        XCTAssertFalse(model.offersSyncAllExclusion(fnz), "one switch per login, not two")
+        XCTAssertFalse(model.setSyncAllIncludes(fnz.id, false))
     }
 
     func testSchedulesAreStoredPerConnectionInItsVault() throws {

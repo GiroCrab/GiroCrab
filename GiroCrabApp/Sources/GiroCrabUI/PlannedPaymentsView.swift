@@ -12,12 +12,6 @@ struct PlannedPaymentsView: View {
     @FocusState private var listFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private struct ReloadKey: Equatable {
-        let account: Int64?
-        let horizon: PlannedHorizon
-        let version: Int
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !typeSize.isAccessibilitySize { overview }
@@ -44,7 +38,7 @@ struct PlannedPaymentsView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, ViewLayout.listInset)
                         .padding(.bottom, 18)
                     }
                     // Keyboard like the booking list: ↑/↓ move the selection, which
@@ -71,6 +65,7 @@ struct PlannedPaymentsView: View {
             }
         }
         .padding(.top, 16)
+        .safeAreaInset(edge: .top, spacing: 0) { band }
         .background(Theme.canvas)
         #if os(iOS)
         // iPhone: the filters need the width of the row, so the action goes to the navigation bar (HIG)
@@ -78,20 +73,27 @@ struct PlannedPaymentsView: View {
             ToolbarItem(placement: .primaryAction) { newStandingOrderButton }
         }
         #endif
-        .task(id: ReloadKey(account: model.plannedAccountFilter, horizon: model.plannedHorizon, version: model.plannedVersion)) {
+        .task(id: model.plannedRequest) {
             await model.reloadPlanned()
         }
+    }
+
+    private var band: some View {
+        let totals = model.currentPlannedTotals
+        return PlainViewBand(title: Text("Geplant"),
+                             value: totals.map { Text(Money.format($0.outgoingCents)) },
+                             caption: totals.map { _ in Text("Abgehend · \(model.plannedHorizon.title)") },
+                             extra: totals.map { Text("Eingehend \(Money.format($0.incomingCents))") })
     }
 
     private var overview: some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Geplant").appFont(.title2, weight: .semibold)
-                Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 20)
+            #if os(iOS)
+            Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind.")
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, ViewLayout.controlInset)
+            #endif
             let filterLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 : AnyLayout(HStackLayout(spacing: 12))
@@ -100,7 +102,8 @@ struct PlannedPaymentsView: View {
                     Text("Alle Konten").tag(Int64?.none)
                     Divider()
                     ForEach(model.allAccounts) { a in
-                        Label(a.name, systemImage: a.sfSymbol).tag(Int64?.some(a.id))
+                        // names like „Girokonto“ repeat across banks
+                        Label(accountWithBank(a.name, bank: a.sidebarBankName), systemImage: a.sfSymbol).tag(Int64?.some(a.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -118,8 +121,7 @@ struct PlannedPaymentsView: View {
                 newStandingOrderButton
                 #endif
             }
-            .padding(.horizontal, 20)
-            totals.padding(.horizontal, 20)
+            .padding(.horizontal, ViewLayout.controlInset)
         }
     }
 
@@ -136,27 +138,6 @@ struct PlannedPaymentsView: View {
                 Label("Dauerauftrag anlegen …", systemImage: "plus")
             }
             .help("Legt bei der Bank einen neuen Dauerauftrag an (mit TAN).")
-        }
-    }
-
-    private var totals: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 24))
-        return layout {
-            totalCell("Abgehend", model.plannedTotals.outgoingCents)
-            totalCell("Eingehend", model.plannedTotals.incomingCents)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(padding: 12)
-    }
-
-    private func totalCell(_ label: LocalizedStringKey, _ cents: Int64) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).appFont(.caption).foregroundStyle(Theme.secondary)
-            Text(Money.format(cents)).appFont(.title3, weight: .semibold, monospacedDigit: true)
-                .fixedSize().sensitive(.amounts)
         }
     }
 
@@ -179,7 +160,7 @@ struct PlannedPaymentsView: View {
                     .foregroundStyle(sum > 0 ? Theme.inflow : Theme.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ViewLayout.listHeadingPadding)
             .padding(.vertical, 10)
             Rectangle().fill(Theme.border).frame(height: 1)
         }
@@ -187,42 +168,93 @@ struct PlannedPaymentsView: View {
     }
 }
 
+/// Planned payments and mandates share the booking list's selection and amount colours on Mac.
+struct PaymentRowStyle: ViewModifier {
+    let selected: Bool
+    let palette: ListSelectionPalette
+    var active = true
+    var hasOpenReturn = false
+
+    var selection: ListSelectionPalette? {
+        #if os(macOS)
+        selected ? palette : nil
+        #else
+        nil
+        #endif
+    }
+
+    // Keep an outstanding warning at full contrast. The pause icon still indicates inactivity.
+    var showsInactiveReturn: Bool {
+        #if os(macOS)
+        !active && hasOpenReturn
+        #else
+        false
+        #endif
+    }
+
+    var rowOpacity: Double { active || selection != nil || showsInactiveReturn ? 1 : 0.65 }
+    var returnWarning: Color { selection?.readable(hex: Theme.negativeSpec.light) ?? Theme.negative }
+
+    func icon(_ name: String) -> some View {
+        let tint = active ? Theme.accent : Theme.tertiary
+        return Image(systemName: name)
+            .foregroundStyle(selection?.primary ?? tint)
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(selection?.tagFill ?? tint.opacity(0.12)))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(rowOpacity)
+            #if os(macOS)
+            .foregroundStyle(selection?.primary ?? Color.primary)
+            .environment(\.onSelectedBookingRow, selected)
+            .background { if let selection { ListSelectionFill(palette: selection) } }
+            #else
+            .background(selected ? Theme.selection : Color.clear)
+            #endif
+    }
+}
+
 /// One planned payment as a slice of a month card (same look as a booking row).
 private struct PlannedRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.listSelectionPalette) private var palette
     let payment: PlannedPayment
     let isLast: Bool
 
     var body: some View {
         let p = payment
+        // all accounts: names like „Girokonto“ repeat across banks, so the bank comes along
+        let account = model.plannedAccountFilter == nil
+            ? p.accountLabel(bank: model.accountsByID[p.accountId]?.sidebarBankName)
+            : p.accountName
+        let row = PaymentRowStyle(selected: model.selectedPlannedID == p.id, palette: palette)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 12))
         VStack(spacing: 0) {
             layout {
                 HStack(spacing: 12) {
-                    Image(systemName: p.kindSymbol)
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Theme.accent.opacity(0.12)))
+                    row.icon(p.kindSymbol)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(p.counterparty).appFont(.body, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
-                        Text(p.purpose.isEmpty ? p.accountName : "\(p.purpose) · \(p.accountName)")
-                            .appFont(.callout).foregroundStyle(Theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
-                        Text(p.kindText).appFont(.caption).foregroundStyle(Theme.tertiary)
+                        Text(p.counterparty).appFont(.body, weight: ViewLayout.rowTitleWeight).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
+                        Text(p.purpose.isEmpty ? account : "\(p.purpose) · \(account)")
+                            .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
+                        Text(p.kindText).appFont(.caption).foregroundStyle(RowText.tertiary)
                     }
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                     AmountLabel(cents: p.amountCents).lineLimit(1).fixedSize()
-                    Text(DateText.medium(p.date)).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    Text(DateText.medium(p.date)).appFont(.caption, monospacedDigit: true).foregroundStyle(RowText.secondary)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ViewLayout.listRowPadding)
             .padding(.vertical, 5)
-            .background(model.selectedPlannedID == p.id ? Theme.selection : Color.clear)
+            .modifier(row)
             .contentShape(Rectangle())
             .onTapGesture {
                 model.selectedPlannedID = p.id
@@ -231,7 +263,7 @@ private struct PlannedRow: View {
                 #endif
             }
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(model.selectedPlannedID == p.id ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
             .contextMenu { PlannedActions(payment: p) }
             if !isLast {
                 Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64)
@@ -241,7 +273,18 @@ private struct PlannedRow: View {
     }
 }
 
+/// An account name with its bank („Girokonto bei DKB“), where names like „Girokonto“ repeat
+/// across banks; the name alone when there is no bank to show or the name already says it.
+func accountWithBank(_ name: String, bank: String?) -> String {
+    let bank = (bank ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !bank.isEmpty, !name.localizedCaseInsensitiveContains(bank) else { return name }
+    return String(localized: "\(name) bei \(bank)")
+}
+
 extension PlannedPayment {
+    /// The account with its bank, for the list of all accounts (see [`accountWithBank`]).
+    func accountLabel(bank: String?) -> String { accountWithBank(accountName, bank: bank) }
+
     var kindSymbol: String {
         switch kind {
         case .standingOrder: "repeat"

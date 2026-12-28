@@ -1,6 +1,6 @@
 # 0008 – The core names why a booking is a transfer
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-12-04\
 **Discussion** · #2211, #2401
 

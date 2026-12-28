@@ -76,7 +76,20 @@ Item {
         function load(url) { if (view) view.url = url }
         function evaluate(script, world, done) {
             if (!view) { if (done) done(undefined); return }
-            view.runJavaScript(script, world, r => { if (done) done(r) })
+            runScript(script, world, r => { if (done) done(r) })
+        }
+        /// Scripts whose answer is outstanding. The view must outlive them: QtWebEngine crashes when
+        /// an answer reaches a view that is gone (#3856), see `updateView`.
+        property int pendingScripts: 0
+        function runScript(script, world, done) {
+            const v = view
+            pendingScripts++
+            v.runJavaScript(script, world, r => {
+                pendingScripts = Math.max(0, pendingScripts - 1)
+                // the login was closed meanwhile: nobody waits for the answer
+                if (view === v) done(r)
+                if (pendingScripts === 0) Qt.callLater(updateView)
+            })
         }
 
         // `callAsyncJavaScript`: the body runs as an async function with `args` as its
@@ -93,7 +106,7 @@ Item {
                     + "(async function(" + names.join(",") + "){\n" + body + "\n})(" + names.map(n => JSON.stringify(args[n])).join(",") + ")"
                     + ".then(function(r){J[" + id + "]={done:true,ok:r};},function(e){J[" + id + "]={done:true,err:String(e&&e.message||e)};});return true;})()"
                 jobs[id] = { world: world, resolve: resolve, reject: reject, polling: false }
-                view.runJavaScript(src, world, started => {
+                runScript(src, world, started => {
                     if (started !== true && jobs[id]) { delete jobs[id]; reject(null) }
                 })
                 jobTimer.start()
@@ -106,16 +119,19 @@ Item {
                 const j = jobs[id]
                 if (j.polling) continue
                 j.polling = true
-                view.runJavaScript("(function(){var J=window.__gcJobs,j=J&&J[" + id + "];if(!j)return null;if(!j.done)return 0;delete J[" + id + "];return j;})()", j.world, r => {
+                runScript("(function(){var J=window.__gcJobs,j=J&&J[" + id + "];if(!j)return null;if(!j.done)return 0;delete J[" + id + "];return j;})()", j.world, r => {
                     j.polling = false
                     if (r === 0 || !jobs[id]) return
                     delete jobs[id]
                     if (r === null || r === undefined) j.reject(null)
                     else if (r.err !== undefined) j.reject(r.err)
-                    else j.resolve(r.ok)
+                    else j.resolve(plain(r.ok))
                 })
             }
         }
+        /// Qt hands an array over as a sequence wrapper, for which `Array.isArray` is false (#3856):
+        /// the flows get plain JS values.
+        function plain(value) { return value === undefined ? undefined : JSON.parse(JSON.stringify(value)) }
         function rejectJobs() {
             const all = jobs
             jobs = ({})
@@ -214,6 +230,23 @@ Item {
             s.runsOnSubFrames = false
             v.userScripts.insert(s)
         }
+        /// A page is due (the login is on screen, its cookies are back).
+        readonly property bool viewWanted: visible && cookiesRestored && !!flow && flow.readyToLoad
+        onViewWantedChanged: {
+            if (!viewWanted) { rejectJobs(); view = null }
+            updateView()
+        }
+        /// Creates the view, or drops it once its last script has answered. A page that never answers
+        /// (it hangs) is dropped after `viewTimeout`.
+        function updateView() {
+            if (viewLoader.active && !view) {
+                if (pendingScripts > 0) { viewTimeout.start(); return }
+                viewLoader.active = false
+            }
+            viewTimeout.stop()
+            if (viewWanted) viewLoader.active = true
+        }
+        Timer { id: viewTimeout; interval: 5000; onTriggered: { sheet.pendingScripts = 0; sheet.updateView() } }
         function startView(v) {
             view = v
             if (flow.captureTraffic) addScript(v, "girocrab-capture", captureHook, WebEngineScript.MainWorld)
@@ -298,8 +331,7 @@ Item {
                 Loader {
                     id: viewLoader
                     anchors.fill: parent
-                    active: sheet.visible && sheet.cookiesRestored && !!sheet.flow && sheet.flow.readyToLoad
-                    onActiveChanged: if (!active) { sheet.rejectJobs(); sheet.view = null }
+                    active: false   // updateView
                     sourceComponent: WebEngineView {
                         id: webView
                         profile: webProfile
@@ -307,12 +339,15 @@ Item {
                         settings.pdfViewerEnabled: !(sheet.flow && sheet.flow.takesDownloads)
                         Component.onCompleted: sheet.startView(webView)
                         Component.onDestruction: if (sheet.view === webView) sheet.view = null
-                        onUrlChanged: sheet.currentURL = url.toString()
+                        // a view retired while scripts finish must not touch the current login
+                        onUrlChanged: if (sheet.view === webView) sheet.currentURL = url.toString()
                         onLoadingChanged: info => {
+                            if (sheet.view !== webView) return
                             sheet.loading = webView.loading
                             // a job's result counts only from the document that started it
                             if (info.status === WebEngineView.LoadStartedStatus) sheet.rejectJobs()
                             if (info.status === WebEngineView.LoadSucceededStatus && sheet.flow) sheet.flow.pageLoaded(info.url.toString())
+                            if (info.status === WebEngineView.LoadFailedStatus && sheet.flow) sheet.flow.pageFailed()
                         }
                         // PortalNavigationGuard: any https page in the main frame (bank SSO may
                         // redirect to other domains), never http, file, javascript, data or app schemes.

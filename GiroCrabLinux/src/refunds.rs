@@ -31,14 +31,15 @@ pub fn seed(v: &Vault, args: &Value) -> R {
         };
         let original = booking(-10000, "Musterladen")?;
         let refund = booking(6000, "Musterladen")?;
-        for (amount, name) in [
+        let others = [
             (-4000, "Musterladen"),
             (-3000, "Versandhaus"),
             (-7000, "Buchhandlung"),
             (-8000, "Kaufhaus"),
-        ] {
-            booking(amount, name)?;
-        }
+        ]
+        .into_iter()
+        .map(|(amount, name)| booking(amount, name))
+        .collect::<Result<Vec<_>, _>>()?;
         v.set_transaction_splits(
             refund,
             vec![4000, 2000]
@@ -56,7 +57,7 @@ pub fn seed(v: &Vault, args: &Value) -> R {
             v.link_refund(refund, part.clone(), original, String::new())?;
         }
         Ok(
-            json!({"account":account,"category":category,"original":original,"refund":refund,"part":part}),
+            json!({"account":account,"category":category,"original":original,"refund":refund,"part":part,"others":others}),
         )
     };
     run().map_err(|e| e.to_string())
@@ -188,30 +189,8 @@ fn sheet_before_links(v: &Vault, args: &Value, before_links: impl FnOnce()) -> R
         .chain(raw_suggestions.iter().map(|s| s.candidate.transaction_id))
         .collect();
     let books = bookings_for(v, &ids)?;
-    let accounts: HashMap<_, _> = v
-        .list_account_groups()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .flat_map(|g| g.accounts)
-        .map(|a| (a.id, a.name))
-        .collect();
-    let decorate = |mut row: Value| {
-        let id = row["transaction_id"].as_i64().unwrap_or_default();
-        row["account_name"] = json!(
-            row["account_id"]
-                .as_i64()
-                .and_then(|id| accounts.get(&id))
-                .cloned()
-                .unwrap_or_default()
-        );
-        row["purpose"] = json!(
-            books
-                .get(&id)
-                .map(|b| b.purpose.clone())
-                .unwrap_or_default()
-        );
-        row
-    };
+    let accounts = account_names(v)?;
+    let decorate = |row| decorate_row(row, &books, &accounts);
     let mut current = Vec::new();
     let mut allocated = 0_i128;
     for link in links.iter().filter(|l| {
@@ -278,6 +257,151 @@ fn sheet_before_links(v: &Vault, args: &Value, before_links: impl FnOnce()) -> R
     Ok(
         json!({"booking":booking,"parts":parts,"own_part":own_part,"from_refund":from_refund,"own_open":open,"linked":current,"suggestions":suggestions,"candidates":candidates}),
     )
+}
+
+fn account_names(v: &Vault) -> Result<HashMap<i64, String>, String> {
+    Ok(v.list_account_groups()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .flat_map(|g| g.accounts)
+        .map(|a| (a.id, a.name))
+        .collect())
+}
+
+/// A row of the sheet with its account name and the purpose of its booking.
+fn decorate_row(
+    mut row: Value,
+    books: &HashMap<i64, girocrab_core::Booking>,
+    accounts: &HashMap<i64, String>,
+) -> Value {
+    let id = row["transaction_id"].as_i64().unwrap_or_default();
+    row["account_name"] = json!(
+        row["account_id"]
+            .as_i64()
+            .and_then(|id| accounts.get(&id))
+            .cloned()
+            .unwrap_or_default()
+    );
+    row["purpose"] = json!(
+        books
+            .get(&id)
+            .map(|b| b.purpose.clone())
+            .unwrap_or_default()
+    );
+    row
+}
+
+#[derive(Deserialize)]
+struct GroupRequest {
+    transaction_ids: Vec<i64>,
+    #[serde(default)]
+    query: String,
+}
+
+/// RefundGroupSheet (#3399): the bookings of a multiple selection in the given order, their
+/// sum when all share one currency (never across currencies, #569) and the counterparts the
+/// core offers for all of them. A selection the core cannot assign together (incomes and
+/// expenses, several currencies, a split booking) comes back with its reason in `error`.
+pub fn group_sheet(v: &Vault, args: &Value) -> R {
+    let req: GroupRequest = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+    let (candidates, error) =
+        match v.refund_group_candidates(req.transaction_ids.clone(), req.query, 200) {
+            Ok(rows) => (rows, None),
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+    let ids: Vec<_> = req
+        .transaction_ids
+        .iter()
+        .copied()
+        .chain(candidates.iter().map(|c| c.transaction_id))
+        .collect();
+    let books = bookings_for(v, &ids)?;
+    let accounts = account_names(v)?;
+    let bookings: Vec<_> = req
+        .transaction_ids
+        .iter()
+        .filter_map(|id| books.get(id))
+        .collect();
+    let sum_cents = bookings
+        .first()
+        .filter(|first| bookings.iter().all(|b| b.currency == first.currency))
+        .and_then(|_| {
+            bookings
+                .iter()
+                .try_fold(0_i64, |sum, b| sum.checked_add(b.amount_cents))
+        });
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .map(|c| decorate_row(json!(c), &books, &accounts))
+        .collect();
+    Ok(json!({"bookings":bookings,"sum_cents":sum_cents,"candidates":candidates,"error":error}))
+}
+
+/// RefundGroupSheet (#3399): `link` assigns the bookings to one counterpart in one core step
+/// (`link_refunds`, oldest first) and returns the pairs it created. `unlink` and `restore` take
+/// the pairs of an earlier answer, so one undo step removes exactly the new links and redo puts
+/// them back in their place of the allocation order. A pair that fails stops the run: the
+/// answer names the pairs done so far (still undoable) and the reason.
+pub fn edit_group(v: &Vault, args: &Value) -> R {
+    #[derive(Deserialize)]
+    struct Link {
+        transaction_ids: Vec<i64>,
+        counterpart_id: i64,
+        #[serde(default)]
+        counterpart_part: String,
+    }
+    match args["action"].as_str() {
+        Some("link") => {
+            let a: Link = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            let result = v
+                .link_refunds(
+                    a.transaction_ids,
+                    a.counterpart_id,
+                    a.counterpart_part.clone(),
+                )
+                .map_err(|e| e.to_string())?;
+            let counterpart = (a.counterpart_id, a.counterpart_part.as_str());
+            let links = v
+                .refund_links(a.counterpart_id)
+                .map_err(|e| e.to_string())?;
+            let pairs: Vec<_> = result
+                .linked
+                .iter()
+                .filter_map(|id| {
+                    links.iter().find(|l| {
+                        !l.inactive
+                            && ((l.refund_id, l.refund_part.as_str()) == counterpart
+                                && (l.original_id, l.original_part.as_str()) == (*id, "")
+                                || (l.original_id, l.original_part.as_str()) == counterpart
+                                    && (l.refund_id, l.refund_part.as_str()) == (*id, ""))
+                    })
+                })
+                .map(|l| json!({"refund_id":l.refund_id,"refund_part":l.refund_part,"original_id":l.original_id,"original_part":l.original_part,"changed_ms":l.changed_ms}))
+                .collect();
+            Ok(json!({"linked":result.linked,"skipped":result.skipped,"pairs":pairs}))
+        }
+        Some(action @ ("unlink" | "restore")) => {
+            let pairs = args["pairs"]
+                .as_array()
+                .ok_or_else(|| "Missing pairs".to_string())?;
+            let mut done = Vec::new();
+            for pair in pairs {
+                let mut call = pair.clone();
+                call["action"] = json!(action);
+                match edit(v, &call) {
+                    Ok(r) => {
+                        let mut pair = pair.clone();
+                        pair["token"] = r["token"].clone();
+                        pair["changed_ms"] = r["changed_ms"].clone();
+                        done.push(pair);
+                    }
+                    Err(error) => return Ok(json!({"pairs":done,"error":error})),
+                }
+            }
+            Ok(json!({"pairs":done}))
+        }
+        _ => Err("Unknown refund action".into()),
+    }
 }
 
 fn bookings_for(v: &Vault, ids: &[i64]) -> Result<HashMap<i64, girocrab_core::Booking>, String> {
@@ -683,5 +807,93 @@ mod tests {
         edit(&v, &pair).unwrap();
         pair["action"] = json!("restore");
         assert!(edit(&v, &pair).is_err());
+    }
+    /// #3399: the bookings of a multiple selection, their sum and the counterparts for all.
+    #[test]
+    fn group_sheet_lists_the_selection_with_its_sum_and_shared_candidates() {
+        let (_dir, v, f) = fixture();
+        let (versand, buch) = (f["others"][1].clone(), f["others"][2].clone());
+        let data = group_sheet(&v, &json!({"transaction_ids":[buch, versand]})).unwrap();
+        let ids: Vec<_> = data["bookings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].clone())
+            .collect();
+        assert_eq!(ids, [buch.clone(), versand.clone()], "in the order given");
+        assert_eq!(data["sum_cents"], -10000);
+        assert!(data["error"].is_null());
+        let candidates = data["candidates"].as_array().unwrap();
+        assert!(candidates.iter().any(|c| c["transaction_id"] == f["refund"]
+            && c["part"] == f["part"]
+            && c["account_name"] == "Erstattungen"));
+        assert!(
+            !candidates
+                .iter()
+                .any(|c| c["transaction_id"] == versand || c["transaction_id"] == buch)
+        );
+        let narrowed = group_sheet(
+            &v,
+            &json!({"transaction_ids":[buch, versand], "query":"no-such-merchant-xyz"}),
+        )
+        .unwrap();
+        assert!(narrowed["candidates"].as_array().unwrap().is_empty());
+        // an income and an expense: the core's reason, no candidates
+        let mixed = group_sheet(&v, &json!({"transaction_ids":[versand, f["refund"]]})).unwrap();
+        assert!(!mixed["error"].as_str().unwrap().is_empty());
+        assert!(mixed["candidates"].as_array().unwrap().is_empty());
+        assert_eq!(mixed["bookings"].as_array().unwrap().len(), 2);
+        assert!(group_sheet(&v, &json!({})).is_err());
+    }
+
+    /// #3399: one step links the selection; its undo removes only the new links (an earlier
+    /// one stays) and redo restores them in their place.
+    #[test]
+    fn group_link_undo_and_redo_touch_only_the_new_links() {
+        let (_dir, v, f) = fixture();
+        let (versand, buch) = (f["others"][1].clone(), f["others"][2].clone());
+        edit(&v, &json!({"action":"link","refund_id":f["refund"],"refund_part":f["part"],"original_id":versand,"original_part":""})).unwrap();
+        let linked_to = |id: &Value| {
+            v.refund_links(f["refund"].as_i64().unwrap())
+                .unwrap()
+                .into_iter()
+                .filter(|l| !l.inactive && l.original_id == id.as_i64().unwrap())
+                .map(|l| l.allocated_cents)
+                .collect::<Vec<_>>()
+        };
+        let link = edit_group(
+            &v,
+            &json!({"action":"link","transaction_ids":[versand, buch],"counterpart_id":f["refund"],"counterpart_part":f["part"]}),
+        )
+        .unwrap();
+        assert_eq!(link["linked"], json!([buch]));
+        assert_eq!(link["skipped"], json!([]));
+        let pairs = link["pairs"].as_array().unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0]["original_id"], buch);
+        assert_eq!(pairs[0]["refund_part"], f["part"]);
+        assert!(pairs[0]["changed_ms"].is_i64());
+        assert_eq!(linked_to(&buch), [1000], "what the part still had open");
+
+        let undo = edit_group(&v, &json!({"action":"unlink","pairs":link["pairs"]})).unwrap();
+        assert!(undo["error"].is_null());
+        assert!(linked_to(&buch).is_empty());
+        assert_eq!(linked_to(&versand), [3000], "the earlier link stays");
+        let redo = edit_group(&v, &json!({"action":"restore","pairs":undo["pairs"]})).unwrap();
+        assert_eq!(linked_to(&buch), [1000]);
+        assert!(redo["pairs"][0]["changed_ms"].is_i64());
+
+        // a pair whose link changed meanwhile stops the run; the pairs done so far are named
+        let mut stale = redo["pairs"][0].clone();
+        stale["changed_ms"] = json!(1);
+        let partial = edit_group(
+            &v,
+            &json!({"action":"unlink","pairs":[redo["pairs"][0], stale]}),
+        )
+        .unwrap();
+        assert_eq!(partial["pairs"].as_array().unwrap().len(), 1);
+        assert!(partial["error"].is_string());
+        assert!(edit_group(&v, &json!({"action":"unlink"})).is_err());
+        assert!(edit_group(&v, &json!({"action":"merge","pairs":[]})).is_err());
     }
 }

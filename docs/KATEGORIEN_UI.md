@@ -1,5 +1,8 @@
 # Kategorien bearbeiten (GitHub #2596)
 
+[Wie zählen meine Buchungen in den Auswertungen?](KATEGORIEROLLEN.md)
+Die Anleitung erklärt die sechs Rollen, ihre Vererbung und wie du eine falsche Einordnung korrigierst.
+
 Sheet **„Kategorien bearbeiten …“** (`CategoryManagerSheet` in `CategoryManager.swift`), gebaut wie „Kontogruppen
 bearbeiten …“ (`GroupManagerSheet`). Änderungen gelten sofort, „Fertig“ schließt nur das Sheet.
 

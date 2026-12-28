@@ -60,7 +60,7 @@ Rectangle {
                 currentIndex: DirectDebits.account ? DirectDebits.debitAccounts.findIndex(a => a.id === DirectDebits.account.id) : -1
                 onActivated: i => DirectDebits.setAccount(DirectDebits.debitAccounts[i].id)
                 Accessible.name: qsTr("Gläubigerkonto")
-                Sensitive { labels: true }
+                Sensitive {}
             }
             // Spacer + buttons, right-aligned; Linux: they wrap into a second line when the
             // column is narrow (listed right to left, so they read in the Mac's order)
@@ -74,7 +74,7 @@ Rectangle {
                     Button {
                         id: collectButton
                         anchors.fill: parent
-                        text: qsTr("Einzug vorbereiten …"); icon.name: SF.icon("arrow.down.doc"); highlighted: true
+                        text: qsTr("Einzug vorbereiten …"); icon.name: SF.icon("arrow.down.doc"); icon.color: palette.buttonText; highlighted: true
                         enabled: DirectDebits.activeCount > 0 && DirectDebits.creditorID !== ""
                         onClicked: DirectDebits.openCollection()
                     }

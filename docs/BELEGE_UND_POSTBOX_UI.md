@@ -86,12 +86,14 @@ wird nur ein einzeln gewähltes Dokument.
 Knopf „Alle exportieren …“. Ist ein Konto gewählt, legt der Export einen Ordner mit dem Kontonamen im gewählten Ordner
 an, sonst liegen die Jahresordner direkt darin. Eine leere Liste exportiert nichts (der Knopf ist dann ausgeschaltet;
 eine leere ID-Liste hieße im Core „alle“).
+Verlinkte Belege überspringt der Export: Es gibt keine Datei, die er schreiben könnte. Die gemeldete Anzahl zählt nur
+die geschriebenen Dateien.
 
 ## Mobile Ansicht (iPhone, kompakte Breite)
 
 Die Filter stehen untereinander ohne Beschriftungsspalte (die Auswahlfelder zeigen auf dem iPhone nur ihren Wert), die
 Filter „Nur …“ sind Schalter (iOS hat keine Ankreuzfelder), die Titel sind linksbündig und
-dürfen umbrechen. Bei einer Bedienungshilfen-Schriftgröße nutzt der Dokumenttitel die ganze Textspalte ohne
+dürfen umbrechen. Auf dem iPad brechen sie um, wenn die beiden Schalter nicht nebeneinander passen. Bei einer Bedienungshilfen-Schriftgröße nutzt der Dokumenttitel die ganze Textspalte ohne
 Zeilenlimit. Das Datum steht dann unter „Herkunft · Konto“. Überschrift, Filter und Aktionen sind die erste Zeile
 der Liste und scrollen mit ihr weg (#1526). So bleibt auch bei großer Schrift Platz für die Dokumente. Ein Tipp auf
 eine Zeile öffnet die Vorschau als Blatt und markiert das Dokument als gelesen. Die Auswahl wird danach zurückgesetzt,
@@ -106,6 +108,22 @@ den Knopf **„Aus dem Postfach abrufen“** (`AccountDocumentsSheet`). Er öffn
 „Übernommen: n, schon vorhanden: m“, unten „Fertig“. Anmelden, Postfach öffnen und Herunterladen
 macht die Nutzerin oder der Nutzer selbst; jedes heruntergeladene PDF landet im Tresor statt im
 Download-Ordner. Die Webansicht deckt der Problembericht selbst ab.
+
+## Verlinkte Belege (#590)
+
+Ein Beleg kann in einem eigenen Archiv bleiben und hängt dann nur als Link an der Buchung. GiroCrab speichert die
+Adresse (`http`/`https`), einen Titel und das Buchungsdatum, nie die Datei, und ruft die Adresse nie selbst ab.
+
+- **Anlegen (Inspektor, „Belege & Abrechnungen“):** „Link hinzufügen …“ öffnet ein Blatt mit Adresse und Titel
+  (`DocumentLinkSheet`); ohne Titel bildet der Kern ihn aus der Adresse. Ein auf die Ablagefläche gezogener
+  Web-Link wird weiterhin nicht angehängt (nur Dateien), ein Link entsteht nur über dieses Blatt.
+- **Zeile:** Symbol `link`, darunter Datum und Host der Adresse statt der Dateigröße (Host `.sensitive()`).
+  Statt der Vorschau öffnet der Knopf (und die Leertaste) den Link im Browser; das Menü hat „Link kopieren“ statt
+  „Im Finder anzeigen“ und „Pfad kopieren“. Es gibt keine Vorschau im Inspektor.
+- **Liste „Belege & Postbox“:** Ein Link erscheint dort wie ein eigener Beleg mit dem Symbol `link`. Statt der
+  Vorschau steht dort „Verlinkter Beleg“ mit „Im Browser öffnen“ (`LinkedDocumentView`); das Kontextmenü hat
+  „Im Browser öffnen“ und „Link kopieren“.
+- **Privatmodus oder gesperrter Tresor:** „Link kopieren“ ist aus, wie „Pfad kopieren“ bei Dateien.
 
 ## Regeln für Änderungen
 
@@ -122,7 +140,8 @@ Download-Ordner. Die Webansicht deckt der Problembericht selbst ab.
 - **Neue Filter auf dem Mac** als weitere Zeile in `filterRows` (Beschriftung über `filterRow` und in der Liste
   `labels`, die die Spaltenbreite bestimmt), nicht mit eigener Beschriftung im Picker: sonst beginnt das Feld an einer
   anderen Kante.
-- **Farben in der Zeile:** jede Farbe über `DocumentRow.tint`, damit sie auf der blauen Auswahl hell wird.
+- **Farben in der Zeile:** jede Farbe über `DocumentRow.tint`, damit sie auf der blauen Auswahl (macOS) hell wird.
+  iOS/iPadOS hinterlegen die gewählte Zeile wie die Buchungsliste nur sanft (`Theme.selection`), die Farben bleiben.
 
 ## Prüfen
 

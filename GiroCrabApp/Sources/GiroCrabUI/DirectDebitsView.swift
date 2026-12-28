@@ -56,6 +56,7 @@ struct DirectDebitsView: View {
             }
         }
         .padding(.top, 16)
+        .safeAreaInset(edge: .top, spacing: 0) { band }
         .background(Theme.canvas)
         .task(id: ReloadKey(account: model.effectiveMandateAccount?.id, version: model.mandatesVersion)) {
             creditorLoaded = false
@@ -68,7 +69,9 @@ struct DirectDebitsView: View {
             creditorLoaded = true
         }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) { CollectionSheet() }
+        .capturableSheet(isPresented: $model.showCollectionSheet) {
+            CollectionSheet().interactiveDismissDisabled(model.transferBusy)
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
             if case .success(let url) = result { model.importMandateFile(url) }
         }
@@ -90,13 +93,21 @@ struct DirectDebitsView: View {
         }
     }
 
+    private var band: some View {
+        let active = model.mandates.filter(\.active).count
+        let inactive = model.mandates.count - active
+        return PlainViewBand(title: Text("Lastschriften"),
+                             value: Text("\(active)"),
+                             caption: Text("aktive Mandate"),
+                             extra: inactive > 0 ? Text("\(inactive) inaktiv") : nil)
+    }
+
     private var overview: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Lastschriften").appFont(.title2, weight: .semibold)
-                Text("Mandate verwalten und Einzüge als SEPA-Lastschrift-Datei (pain.008) vorbereiten. Dateien lassen sich hierher ziehen.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            #if os(iOS)
+            Text("Mandate verwalten und Einzüge als SEPA-Lastschrift-Datei (pain.008) vorbereiten. Dateien lassen sich hierher ziehen.")
+                .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            #endif
             if !model.debitAccounts.isEmpty {
                 controls
                 if let error = model.mandateError {
@@ -109,7 +120,7 @@ struct DirectDebitsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ViewLayout.controlInset)
     }
 
     private var emptyMandates: some View {
@@ -254,7 +265,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty)
+            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
@@ -271,7 +282,7 @@ struct DirectDebitsView: View {
                             .id(m.id)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, ViewLayout.listInset)
                 .padding(.bottom, 18)
             }
             .focusable()
@@ -295,15 +306,12 @@ struct DirectDebitsView: View {
     }
 
     private var header: some View {
-        let active = model.mandates.filter(\.active).count
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             HStack {
                 Text("Mandate").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
                 Spacer()
-                Text("\(active) aktiv, \(model.mandates.count - active) inaktiv")
-                    .appFont(.subheadline).foregroundStyle(Theme.secondary)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ViewLayout.listHeadingPadding)
             .padding(.vertical, 10)
             Rectangle().fill(Theme.border).frame(height: 1)
         }
@@ -345,46 +353,49 @@ extension Mandate {
 
 private struct MandateRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.listSelectionPalette) private var palette
     let mandate: Mandate
     let isLast: Bool
     let onDelete: (Mandate) -> Void
 
     var body: some View {
         let m = mandate
+        let row = PaymentRowStyle(selected: model.selectedMandateID == m.id, palette: palette,
+                                  active: m.active, hasOpenReturn: !model.openReturns(of: m).isEmpty)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(m.active ? Theme.accent : Theme.tertiary)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill((m.active ? Theme.accent : Theme.tertiary).opacity(0.12)))
+                if row.showsInactiveReturn {
+                    row.icon("pause.circle").accessibilityLabel("Inaktiv")
+                } else {
+                    row.icon("doc.text")
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(m.debtorName).appFont(.body, weight: .medium).lineLimit(1).sensitive()
+                    Text(m.debtorName).appFont(.body, weight: ViewLayout.rowTitleWeight).lineLimit(1).sensitive()
                     Text("\(m.reference) · \(m.scheme.title) · \(m.typeText)")
-                        .appFont(.callout).foregroundStyle(Theme.secondary).lineLimit(1).sensitive()
+                        .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(1).sensitive()
                         .help(m.typeHelp)
-                    if !model.openReturns(of: m).isEmpty {
+                    if row.hasOpenReturn {
                         Label("Rücklastschrift – bitte prüfen", systemImage: "exclamationmark.triangle.fill")
-                            .appFont(.caption, weight: .semibold).foregroundStyle(Theme.negative)
+                            .appFont(.caption, weight: .semibold).foregroundStyle(row.returnWarning)
                     } else {
                         Text(m.active ? m.sequenceText : String(localized: "Inaktiv"))
-                            .appFont(.caption).foregroundStyle(Theme.tertiary)
+                            .appFont(.caption).foregroundStyle(RowText.tertiary)
                     }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
                     if m.defaultAmountCents > 0 {
                         Text(Money.format(m.defaultAmountCents))
-                            .appFont(.body, weight: .medium, monospacedDigit: true).fixedSize().sensitive(.amounts)
+                            .appFont(.body, weight: ViewLayout.rowTitleWeight, monospacedDigit: true).fixedSize().sensitive(.amounts)
                     }
                     Text(m.lastCollected.map { String(localized: "zuletzt \(DateText.medium($0))") } ?? String(localized: "noch nie eingezogen"))
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .appFont(.caption).foregroundStyle(RowText.secondary)
                 }
             }
             .frame(minHeight: 44, alignment: .top)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ViewLayout.listRowPadding)
             .padding(.vertical, 5)
-            .opacity(m.active ? 1 : 0.65)
-            .background(model.selectedMandateID == m.id ? Theme.selection : Color.clear)
+            .modifier(row)
             .contentShape(Rectangle())
             .onTapGesture {
                 model.selectedMandateID = m.id
@@ -394,7 +405,7 @@ private struct MandateRow: View {
             }
             .simultaneousGesture(TapGesture(count: 2).onEnded { model.editMandate(m) })
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(model.selectedMandateID == m.id ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
             .contextMenu {
                 Button("Bearbeiten …", systemImage: "pencil") { model.editMandate(m) }
                 Button(m.active ? "Deaktivieren" : "Aktivieren", systemImage: m.active ? "pause.circle" : "play.circle") {

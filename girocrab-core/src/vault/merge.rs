@@ -7,12 +7,14 @@ use zeroize::Zeroizing;
 
 use super::Vault;
 use crate::error::{CoreError, CoreResult};
+use crate::secret::raw_key_sql;
 
 impl Vault {
     // includes soft-deleted rows: the merge reads and matches every row of
     // both vaults, deleted ones too
     /// `legacy`: the other vault was written by a v7 build (no uuids).
-    fn merge_attached(conn: &Connection, legacy: bool) -> CoreResult<MergeStats> {
+    /// Returns also how many stored documents were added or changed.
+    fn merge_attached(conn: &Connection, legacy: bool) -> CoreResult<(MergeStats, u32)> {
         let mut st = MergeStats::default();
         let tx = conn.unchecked_transaction()?;
 
@@ -46,6 +48,9 @@ impl Vault {
         // user groups and account fields (newest edit wins)
         st.groups_updated = crate::user_groups::merge_attached(&tx, &acc_map, &acc_inserted)?;
 
+        // before anything keys on a booking's external id (#3705)
+        crate::sync_merge::align_reversal_ids(&tx, &acc_map)?;
+
         // categories and rules (newest edit wins, deletions stay deleted)
         let cat_map = crate::sync_merge::merge_categories(&tx, &mut st)?;
         let rule_map = crate::sync_merge::merge_rules(&tx, &cat_map, &acc_map, legacy, &mut st)?;
@@ -55,9 +60,12 @@ impl Vault {
 
         // tags (by uuid, newest edit wins), before the bookings that carry them
         crate::tags::merge::merge_attached(&tx)?;
+        // savings credits on both sides, before the bookings merge adds or changes them
+        let savings_sides = crate::savings::snapshot_merge(&tx, &acc_map)?;
         // bookings, splits and tag sets (newest edit per field wins, deletions stay)
         let booking_map =
             crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
+        crate::connectors::advanzia::matches::merge_attached(&tx, &booking_map)?;
         // refund links only write `refund_links`: the change delta is their count
         let before = tx.total_changes();
         crate::refunds::merge_attached(&tx, &booking_map)?;
@@ -65,7 +73,10 @@ impl Vault {
         crate::offline::loan_payments::merge_attached(&tx, &booking_map)?;
         // linked receipts (by uuid, newest edit wins), after the bookings they hang on
         st.documents_updated = crate::document_links::merge_attached(&tx, &acc_map, &booking_map)?;
+        // stored files (#2124), after the accounts and bookings they hang on
+        let stored_files = crate::documents::merge::merge_attached(&tx, &acc_map, &booking_map)?;
         crate::loans::merge_attached(&tx, &acc_map)?;
+        crate::savings::merge_attached(&tx, &acc_map, &savings_sides)?;
         crate::opening_balance::merge_attached(&tx, &acc_map)?;
         crate::assets::merge_attached(&tx, &acc_map)?;
         crate::crypto::merge_attached(&tx, &acc_map)?;
@@ -79,6 +90,8 @@ impl Vault {
         crate::mandates::merge_attached(&tx, &acc_map)?;
         crate::mandates::merge_ack(&tx, &acc_map)?;
         crate::recipients::merge_attached(&tx)?;
+        crate::security_symbols::merge_attached(&tx)?;
+        crate::security_prices::merge_attached(&tx)?;
         crate::merchants::custom::merge_attached(&tx)?;
         // one device's category or loan link next to the other's split (#1662)
         crate::planning::enforce_split_rules(&tx)?;
@@ -91,7 +104,8 @@ impl Vault {
             .unwrap_or(0);
         st.refund_links_changed = u64::try_from(refund_changes.max(0)).unwrap_or(0);
         tx.commit()?;
-        Ok(st)
+        st.documents_updated += stored_files;
+        Ok((st, stored_files))
     }
 }
 
@@ -112,8 +126,8 @@ pub struct MergeStats {
     #[uniffi(default = 0)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub refund_links_updated: u32,
-    /// Linked receipts (#590) whose row was added or changed, by the merge or
-    /// by a fold after it. A receipt that only lost its booking to a deletion
+    /// Stored documents the merge added or changed, and linked receipts (#590)
+    /// whose row was added or changed, by the merge or by a fold after it. A receipt that only lost its booking to a deletion
     /// is not among them: views reload on [`MergeStats::changes`], which
     /// counts the deleted booking.
     #[uniffi(default = 0)]
@@ -142,8 +156,8 @@ impl Vault {
     /// external id, else import fingerprint) take the newest edit per field
     /// (category, note, checked, text, splits, tags). Permanent deletions remain
     /// deleted. Advanzia holds follow the newest reported open/withdrawn state.
-    /// Linked receipts (#590) come over with their bookings; files stored in
-    /// the vault do not.
+    /// Linked receipts (#590) and files stored in the vault (#2124) come over with
+    /// their bookings; a deleted one stays deleted.
     pub fn merge_other_vault(
         &self,
         other_path: String,
@@ -174,7 +188,7 @@ impl Vault {
         let conn = self.db()?;
         let before = conn.total_changes();
         let links_before = crate::document_links::snapshot(&conn)?;
-        let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&*key)));
+        let raw_key = raw_key_sql("x'", &key, "'");
         conn.execute(
             "ATTACH DATABASE ?1 AS other KEY ?2",
             params![other_path, &*raw_key],
@@ -183,7 +197,7 @@ impl Vault {
         let detach_res = conn.execute_batch("DETACH DATABASE other");
         // MoneyMoney twins the merge brought in from a device that did not
         // fetch (best effort, like on open: the merge itself is committed)
-        let res = res.and_then(|mut st| {
+        let res = res.and_then(|(mut st, stored_files)| {
             detach_res?;
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
@@ -191,7 +205,7 @@ impl Vault {
             // linked receipts the merge took over and those a fold moved
             // after it, each once (best effort, like the folds)
             if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {
-                st.documents_updated = n;
+                st.documents_updated = n + stored_files;
             }
             Ok(st)
         });
@@ -411,9 +425,10 @@ mod merge_tests {
                 };
                 let on_a: Vec<i64> = docs(&a).into_iter().map(|d| d.0).collect();
                 assert!(on_a.contains(&link) && on_a.contains(&file), "{case}");
-                // the link travels, the stored file stays on its device
-                let on_b: Vec<String> = docs(&b).into_iter().map(|d| d.1).collect();
-                assert_eq!(on_b, ["Beleg B"], "{case}");
+                // the link and the stored file travel (#2124)
+                let mut on_b: Vec<String> = docs(&b).into_iter().map(|d| d.1).collect();
+                on_b.sort();
+                assert_eq!(on_b, ["Beleg B", "b"], "{case}");
                 crate::sync_merge::assert_converged(&a, &b);
                 let _ = std::fs::remove_dir_all(dir);
             }
@@ -589,6 +604,65 @@ mod merge_tests {
         let q = "SELECT count(*) FROM transactions";
         assert_eq!(count(&s, q), count(&a, q));
         assert_eq!(count(&s, "PRAGMA user_version"), SCHEMA_VERSION);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Tables, indexes and every row arrive, and the vault is not left inside a transaction.
+    #[test]
+    fn write_snapshot_copies_schema_and_all_rows() {
+        let dir = temp_dir("snap-all");
+        let a = Vault::open(path_in(&dir, "a.db"), vec![7u8; 32]).unwrap();
+        a.seed_demo_data().unwrap();
+        let snap = path_in(&dir, "snap.girocrab");
+        a.write_snapshot(snap.clone()).unwrap();
+        let content = |db: &Connection| -> Vec<(String, Option<String>, i64)> {
+            let objects: Vec<(String, String, Option<String>)> = db
+                .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let rows = |kind: &str, name: &str| match kind {
+                "table" => db
+                    .query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap(),
+                _ => 0,
+            };
+            objects
+                .into_iter()
+                .map(|(kind, name, sql)| (name.clone(), sql, rows(&kind, &name)))
+                .collect()
+        };
+        // read without `Vault::open`, which would add missing parts of the schema
+        let copy = Connection::open(&snap).unwrap();
+        Vault::apply_key(&copy, &[7u8; 32]).unwrap();
+        let db = a.db().unwrap();
+        assert!(db.is_autocommit());
+        assert_eq!(content(&copy), content(&db));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The export fails halfway: the vault stays usable and the next copy works.
+    #[test]
+    fn a_failed_export_leaves_no_transaction_behind() {
+        let dir = temp_dir("snap-fail");
+        let a = Vault::open(path_in(&dir, "a.db"), vec![7u8; 32]).unwrap();
+        {
+            let db = a.db().unwrap();
+            // the export cannot create a table that is already there
+            db.execute_batch(
+                "ATTACH DATABASE ':memory:' AS snap KEY ''; CREATE TABLE snap.accounts(x);",
+            )
+            .unwrap();
+            assert!(Vault::export_at_once(&db, "SELECT sqlcipher_export('snap')").is_err());
+            assert!(db.is_autocommit());
+            db.execute_batch("DETACH DATABASE snap").unwrap();
+        }
+        a.write_snapshot(path_in(&dir, "snap.girocrab")).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

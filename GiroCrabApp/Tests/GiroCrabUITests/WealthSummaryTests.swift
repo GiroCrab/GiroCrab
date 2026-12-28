@@ -340,6 +340,7 @@ final class WealthSummaryTests: XCTestCase {
             ("bankName", { $0.bankName += " (neu)" }),
             ("owner", { $0.owner += " Mustermann" }),
             ("inTotal", { $0.inTotal.toggle() }),
+            ("inHistory", { $0.inHistory.toggle() }),
             ("archivedUnix", { $0.archivedUnix = 1_700_000_000 }),
             ("userGroupUuid", { $0.userGroupUuid = "group-neu" }),
             ("kind", { $0.kind = $0.kind == .cash ? .savings : .cash }),
@@ -1003,6 +1004,79 @@ final class WealthSummaryTests: XCTestCase {
         let depotHistoryAfter = WealthSummary.historyAccounts(in: model.allAccounts, bucket: .securities, tangibleIds: tangibleIds)
         XCTAssertFalse(cashHistoryAfter.contains { $0.id == cash.id })
         XCTAssertFalse(depotHistoryAfter.contains { $0.id == depot.id })
+    }
+
+    /// #3835: the core lists an archived account on the days it still counted; the Stichtag shows it.
+    func testArchivedAccountsCountOnAStichtagBeforeTheirArchiveDay() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let base = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking && $0.inTotal && $0.currency == "EUR" })
+        func account(_ id: Int64, _ kind: AccountKind, archived: Bool) -> Account {
+            var a = base
+            a.id = id
+            a.kind = kind
+            a.inHistory = true
+            a.archivedUnix = archived ? 1_750_000_000 : nil
+            a.inTotal = !archived
+            return a
+        }
+        func row(_ id: Int64, _ cents: Int64, known: Bool = true) -> WealthAccountSnapshot {
+            WealthAccountSnapshot(accountId: id, currency: "EUR", balanceCents: cents, hasData: known,
+                                  valuationDate: known ? "2025-06-01" : "", positionsItemized: false, positionsComplete: false,
+                                  positions: [], tangibleItems: [])
+        }
+        let live = [account(1, .checking, archived: false), account(2, .checking, archived: true), account(3, .loan, archived: true),
+                    account(4, .brokerage, archived: true), account(5, .loan, archived: true), account(6, .checking, archived: true)]
+        // account 6 was archived before the Stichtag: the core leaves it out
+        let data = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-01",
+                                     accounts: [row(1, 100_000), row(2, 20_000), row(3, -500_000), row(4, 50_000), row(5, 0, known: false)],
+                                     missingAccountIds: [5], unitemizedDepotIds: [4], partiallyItemizedDepotIds: []),
+            liveAccounts: live)
+
+        let summary = WealthSummary(accounts: data.accounts)
+        XCTAssertEqual(summary.cents(.cash), 120_000)
+        XCTAssertEqual(summary.cents(.liabilities), -500_000)
+        XCTAssertEqual(summary.cents(.securities), 50_000)
+        XCTAssertFalse(data.accounts.contains { $0.id == 6 })
+        XCTAssertEqual(data.visibleMissingAccounts(owner: .all, scope: .all, tangibleIds: []).map(\.id), [5],
+                       "the banner names an archived account without data on the day")
+        XCTAssertEqual(data.visibleUnitemizedDepots(owner: .all, scope: .all, tangibleIds: []).map(\.id), [4])
+        // the distributions page loads the transactions of the depot archived since
+        XCTAssertEqual(data.archivedDepots(live: live, tangibleIds: []).map(\.id), [4])
+        XCTAssertTrue(data.archivedDepots(live: live, tangibleIds: [4]).isEmpty)
+        // their transactions count once they are read: pending or failed is unknown, not "no payments"
+        func dividend(_ id: Int64, depot: Int64) -> SecurityTransaction {
+            SecurityTransaction(id: id, accountId: depot, externalId: "e\(id)", bookingDate: "2025-03-01", settlementDate: "", isin: "", wkn: "",
+                                name: "", direction: .dividend, quantity: 0, priceCents: 0, currency: "EUR", valueCents: 1_000, feesCents: 0,
+                                taxesCents: 0, accruedInterestCents: 0, fxRate: nil, bookingText: "", cashTransactionId: nil)
+        }
+        var loaded = ArchivedDepotTransactions()
+        XCTAssertFalse(loaded.covers([4, 7], archived: [4]))
+        XCTAssertTrue(loaded.covers([7], archived: [4]), "another owner's depot does not matter")
+        XCTAssertEqual(loaded.feed([dividend(1, depot: 7)], archived: [4]).map(\.id), [1])
+        loaded.byDepot = [4: [dividend(2, depot: 4)]]
+        XCTAssertTrue(loaded.covers([4, 7], archived: [4]))
+        let feed = loaded.feed([dividend(1, depot: 7)], archived: [4])
+        XCTAssertEqual(WealthIncome.make(feed, accountIds: [4], since: "2024-06-01", to: "2025-06-01").dividendsCents, 1_000)
+        XCTAssertEqual(loaded.feed([dividend(1, depot: 7)], archived: []).map(\.id), [1], "today without them")
+        // archived a moment ago, today's rows not reloaded yet: counted once
+        XCTAssertEqual(loaded.feed([dividend(1, depot: 7), dividend(2, depot: 4)], archived: [4]).map(\.id), [1, 2])
+        // an owner who only has archived accounts can be chosen on that day, not today
+        var owned = live
+        for i in owned.indices { owned[i].owner = owned[i].id == 5 ? "Bob" : "Alice" }
+        let day = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-01", accounts: [row(1, 100_000), row(5, 0, known: false)],
+                                     missingAccountIds: [5], unitemizedDepotIds: [], partiallyItemizedDepotIds: []),
+            liveAccounts: owned)
+        func options(_ accounts: [Account]) -> [WealthOwnerFilter] {
+            let counted = WealthSummary(accounts: accounts)
+            return WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { counted.accounts($0) })
+        }
+        XCTAssertTrue(options(day.listedAccounts).contains(.owner("Bob")))
+        XCTAssertTrue(options(owned).isEmpty)
+        // today's figures stay without them
+        XCTAssertEqual(WealthSummary(accounts: live).cash.map(\.id), [1])
+        XCTAssertTrue(WealthSummary(accounts: live).liabilities.isEmpty)
     }
 
     func testMixedCurrencyGroupKeepsSingleNonEurAccountWhenArchivedEurAccountExists() throws {
