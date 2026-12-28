@@ -44,18 +44,11 @@ extension AppModel {
     }
 
     /// The open form shows what became of its mandates (a hint after an unclear outcome, the next sequence type);
-    /// ticks and entries stay, except that a line which newly gains a hint is unticked until deliberately re-checked.
+    /// ticks and entries stay.
     private func refreshCollectionLines() {
         let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
         for i in collectionLines.indices {
-            if let m = current[collectionLines[i].id] {
-                let previousHint = collectionLines[i].mandate.openCollectionHint
-                collectionLines[i].mandate = m
-                if previousHint == nil && m.openCollectionHint != nil, collectionLines[i].included {
-                    collectionLines[i].included = false
-                    collectionFiles = []
-                }
-            }
+            if let m = current[collectionLines[i].id] { collectionLines[i].mandate = m }
         }
     }
 

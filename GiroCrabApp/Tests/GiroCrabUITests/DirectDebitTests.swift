@@ -197,7 +197,6 @@ final class DirectDebitTests: XCTestCase {
         await model.reloadMandates()  // the page does it for the new `mandatesVersion`
         XCTAssertEqual(model.collectionLines.compactMap(\.mandate.openCollectionHint).count, 1)
         XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
-        XCTAssertFalse(model.collectionLines[i].included, "a newly held line is unticked")
         XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
     }
 
