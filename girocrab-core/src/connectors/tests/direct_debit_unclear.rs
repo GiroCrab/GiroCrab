@@ -908,3 +908,47 @@ async fn an_unclear_collection_is_kept_for_a_month_after_its_due_date() {
     let dues: Vec<&str> = stored.split(',').map(|entry| &entry[..10]).collect();
     assert_eq!(dues, [day(-30), day(-1), day(9)]);
 }
+
+/// A file with the mandate M-1, as another device or program wrote it.
+fn import(v: &Vault, due: i64) {
+    let acc = v.list_accounts().unwrap()[0].clone();
+    let file = format!(
+        "<Document><CstmrDrctDbtInitn><PmtInf><PmtTpInf><LclInstrm><Cd>CORE</Cd></LclInstrm><SeqTp>RCUR</SeqTp></PmtTpInf>\
+<ReqdColltnDt>{}</ReqdColltnDt><CdtrAcct><Id><IBAN>{}</IBAN></Id></CdtrAcct>\
+<DrctDbtTxInf><PmtId><EndToEndId>E1</EndToEndId></PmtId><InstdAmt Ccy=\"EUR\">12.50</InstdAmt>\
+<DrctDbtTx><MndtRltdInf><MndtId>M-1</MndtId><DtOfSgntr>2024-03-01</DtOfSgntr></MndtRltdInf></DrctDbtTx>\
+<Dbtr><Nm>Mia Beispiel</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>\
+</DrctDbtTxInf></PmtInf></CstmrDrctDbtInitn></Document>",
+        day(due),
+        acc.iban
+    );
+    let result = v.import_pain008(acc.id, file).unwrap();
+    assert_eq!((result.updated, result.failed), (1, vec![]));
+}
+
+#[tokio::test]
+async fn an_imported_file_collected_for_certain_on_another_device_is_not_unclear() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    submit(&b, "M-1", &day(5), Bank::Accepts).await.unwrap();
+    import(&a, 5);
+    assert_eq!(unclear(&a, "M-1"), Some(day(5)));
+    merge(&a, &b);
+    merge(&b, &a);
+    for v in [&a, &b] {
+        assert_eq!(unclear(v, "M-1"), None);
+        assert_eq!(mandate(v, "M-1").last_collected, Some(day(5)));
+    }
+}
+
+/// The app ends while a collection waits for its answer and a file with the same mandate was imported.
+#[tokio::test]
+async fn an_import_does_not_forget_the_collection_that_is_at_the_bank() {
+    let (v, _dir) = vault();
+    let id = mandate(&v, "M-1").id;
+    v.set_setting(format!("mandate.sending.{id}"), day(9))
+        .unwrap();
+    import(&v, 2);
+    assert_eq!(unclear(&v, "M-1"), Some(day(2)));
+    assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(9)));
+}

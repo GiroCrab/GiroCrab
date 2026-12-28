@@ -567,10 +567,8 @@ public final class AppModel {
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String { filterSymbol(direction: directionFilter) }
-
-    func filterSymbol(direction: BookingDirection) -> String {
-        statusFilter == .all && direction == .all && !excludesSubcategories
+    var filterSymbol: String {
+        statusFilter == .all && directionFilter == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.
@@ -765,8 +763,8 @@ public final class AppModel {
     /// The individual filters of the pinned categories, saved (#1469).
     @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
-    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
-        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
+        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
@@ -1382,6 +1380,9 @@ public final class AppModel {
     public init(options: LaunchOptions = .current) {
         self.options = options
         StartupClock.mark("AppModel.init begin")
+        #if os(macOS)
+        startSimpleIfNew() // before anything is written
+        #endif
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()

@@ -188,6 +188,33 @@ final class BookingListScrollTests: XCTestCase {
         }
     }
 
+    /// „Einfach“: the inspector shows the details, so the selected row stays on one line.
+    func testSimpleViewArrowKeysLeaveTheListInPlace() async throws {
+        defer { (ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey]).forEach(AppDefaults.store.removeObject) }
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(density: .compact, roomy: true, layoutHeight: 850)
+        model.switchView(to: .simple)
+        try await show(.allAccounts)
+        model.moveSelection(-.max)
+        try await scrollSettles()
+        for step in [1, 1, 1, -1] {
+            let start = try offset()
+            model.moveSelection(step)
+            var path = [start]
+            for _ in 0..<70 { // longer than all tries together
+                try await Task.sleep(for: .milliseconds(10))
+                let now = try offset()
+                if now != path.last { path.append(now) }
+            }
+            XCTAssertEqual(path, [start], "step \(step)")
+        }
+        model.moveSelectionToEnd()
+        try await wait(for: "last row") { // the rest of the list loads first
+            guard !self.model.hasMoreBookings, let last = self.model.visibleBookings.last?.id else { return false }
+            return self.model.selectedBookingID == last && self.visibleIDs.contains(last)
+        }
+    }
+
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
         // as tall as on a common Mac, whatever the screen allows the window (CI: 674 pt)
         try await checkCompactSelectionAfterResize(layoutHeight: 800)
