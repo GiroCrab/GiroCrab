@@ -1079,15 +1079,15 @@ impl Vault {
     /// "Ohne Gruppe" entry (`is_ungrouped`, empty uuid). `balance_cents`
     /// includes the subgroups; `accounts` are the group's own.
     pub fn list_user_groups(&self) -> Result<Vec<UserGroup>, CoreError> {
-        let accounts = self.list_accounts()?;
+        // one guard for all reads: a group deleted in between would take its accounts out of the list
+        let db = self.db()?;
+        let accounts = Self::list_accounts_locked(&db)?;
         let order: HashMap<i64, i64> = {
-            let db = self.db()?;
             let mut stmt = db.prepare("SELECT id, user_sort_order FROM accounts")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
         let groups: Vec<(String, String, String, i32, bool, Option<String>)> = {
-            let db = self.db()?;
             let mut stmt = db.prepare(
                 "SELECT uuid, name, sf_symbol, sort_order, include_in_total, color_hex FROM user_groups
                  WHERE deleted_ms IS NULL ORDER BY sort_order, name COLLATE NOCASE",
@@ -1198,10 +1198,8 @@ impl Vault {
             }));
             v
         };
-        let (parents, excluded) = {
-            let db = self.db()?;
-            (effective_parents(&db)?, excluded_from_total(&db)?)
-        };
+        let (parents, excluded) = (effective_parents(&db)?, excluded_from_total(&db)?);
+        drop(db);
         // children in list order (`groups` is sorted), then depth-first
         let mut children: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
         for (i, g) in groups.iter().enumerate() {

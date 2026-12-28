@@ -1945,6 +1945,36 @@ mod tests {
     }
 
     #[test]
+    fn dab_complete_sync_requires_currency_qualified_refs() {
+        let dir = crate::test_support::TempDir::new("dab_complete_fx");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        for currency in ["EUR", "USD"] {
+            let capture = json!({"product":"cash","currency":currency,"number":number,
+                "opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+            assert_eq!(
+                v.clone()
+                    .import_dab_snapshot_inner(id, token, capture.to_string())
+                    .unwrap()
+                    .accounts_updated,
+                1
+            );
+        }
+        assert!(
+            v.complete_dab_account_sync_inner(id, token, vec![format!("cash:{number}")])
+                .is_err()
+        );
+        v.complete_dab_account_sync_inner(
+            id,
+            token,
+            vec![format!("cash:{number}"), format!("cash:USD:{number}")],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn dab_rejects_future_balance_and_out_of_period_booking() {
         let mut c = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00",
             "balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});

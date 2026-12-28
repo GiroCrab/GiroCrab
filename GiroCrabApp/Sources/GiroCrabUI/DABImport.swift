@@ -312,7 +312,8 @@ enum DABTable {
         if (location.origin !== "https://b2b.dab-bank.de" ||
             !/^\/Tradingcenter\//i.test(location.pathname)) return {error:"D01"};
         function readDAB(root) {
-          const tables = root.querySelectorAll("table#depotOverviewTable");
+          const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+          const tables = Array.from(root.querySelectorAll("table#depotOverviewTable")).filter(visible);
           if (tables.length !== 1) return {error:"D02"};
           const rows = Array.from(tables[0].rows).filter(r => r.cells?.length !== 0);
           const text = node => (node?.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g,"").replace(/−/g,"-").replace(/\s+/g," ").trim();
@@ -407,8 +408,9 @@ enum DABTable {
         return {state:"moving"};
       }
       const depot = product === "depot";
+      const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
       const selected = Array.from(document.querySelectorAll('a[id$=":selectedItem"]'))
-        .filter(a=>a.getClientRects().length && (depot ? /secAccountNo:selectedItem$/i.test(a.id) :
+        .filter(a=>visible(a) && (depot ? /secAccountNo:selectedItem$/i.test(a.id) :
           /(?:account|konto)/i.test(a.id) && !/secAccount/i.test(a.id)));
       if (selected.length !== 1) return {state:"selector"};
       const current = selected[0].textContent.replace(/\s+/g,"");
@@ -424,8 +426,8 @@ enum DABTable {
       if (!numbers.includes(current) || numbers.length > 200 ||
           numbers.some(n=>!/^\d{6,16}$/.test(n || "")) || new Set(numbers).size !== numbers.length)
         return {state:"ambiguous"};
-      const tables = depot ? document.querySelectorAll("table#depotOverviewTable") :
-        Array.from(document.querySelectorAll("table")).filter(t=>t.getClientRects().length &&
+      const tables = depot ? Array.from(document.querySelectorAll("table#depotOverviewTable")).filter(visible) :
+        Array.from(document.querySelectorAll("table")).filter(t=>visible(t) &&
           /^Saldo\s+per\s/i.test(t.rows[0]?.cells[0]?.innerText.trim() || ""));
       const table = tables.length === 1 ? tables[0] : null;
       if (mode === "select" && current !== wanted) {
@@ -512,9 +514,15 @@ enum DABTable {
     static let snapshotScript = #"""
         (() => {
           if (location.origin !== "https://b2b.dab-bank.de" || !/^\/Tradingcenter\//i.test(location.pathname)) return null;
-          const depot = !!document.querySelector("table#depotOverviewTable");
+          const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible";
+          const depotTables = Array.from(document.querySelectorAll("table#depotOverviewTable")).filter(visible);
+          const cashTables = Array.from(document.querySelectorAll("table")).filter(t=>visible(t) &&
+            /^Saldo\s+per\s/i.test(t.rows[0]?.cells?.[0]?.innerText?.trim() || ""));
+          // A hidden table left by the bank's AJAX update proves no selection.
+          if (depotTables.length + cashTables.length !== 1) return null;
+          const depot = depotTables.length === 1;
           const selected = Array.from(document.querySelectorAll('a[id$=":selectedItem"]'))
-            .filter(a => a.getClientRects().length && (depot ? /secAccountNo:selectedItem$/i.test(a.id) : /(?:account|konto)/i.test(a.id) && !/secAccount/i.test(a.id)));
+            .filter(a => visible(a) && (depot ? /secAccountNo:selectedItem$/i.test(a.id) : /(?:account|konto)/i.test(a.id) && !/secAccount/i.test(a.id)));
           if (selected.length !== 1) return null;
           const number = selected[0].textContent.replace(/\s+/g,"");
           if (!/^\d{6,16}$/.test(number)) return null;
@@ -1070,7 +1078,7 @@ struct DABImportSheet: View {
             var manualContinuation = false
             var waits = 0
             var code = "L01"
-            func stillCurrent() -> Bool {
+            @MainActor func stillCurrent() -> Bool {
                 session.permitted && model.isCurrent(original) && model.vaultRevision == revision
                     && model.webLoginConnection?.id == c.id
                     && model.connections.contains(where: { $0.id == c.id && $0.connector == .dab })

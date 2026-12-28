@@ -24,7 +24,9 @@ public struct ReportRedaction: OptionSet, Sendable, Hashable {
     public static let amounts = ReportRedaction(rawValue: 1 << 2)
     /// Tag names. The core decides how private they are (`privacy.rs`, #3760).
     public static let tagNames = ReportRedaction(privacyLevel(data: .tagName))
-    static let categoryNames = ReportRedaction(privacyLevel(data: .categoryName))
+    public static let categoryNames = ReportRedaction(privacyLevel(data: .categoryName))
+    public static let groupNames = ReportRedaction(privacyLevel(data: .groupName))
+    public static let securityNames = ReportRedaction(privacyLevel(data: .securityName))
 
     private init(_ level: PrivacyLevel) {
         switch level {

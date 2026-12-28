@@ -207,6 +207,39 @@ final class DABImportTests: XCTestCase {
         XCTAssertTrue(DABTable.bookings(full15) == nil)
     }
 
+    func testSnapshotUsesOnlyVisibleProductTables() {
+        let js = JSContext()!
+        js.evaluateScript("""
+        const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/Konto/Kontouebersicht/"};
+        const getComputedStyle=e=>({visibility:e.hidden?"hidden":"visible"});
+        const show=(extra={})=>({...extra,getClientRects:()=>[1],hidden:false});
+        const cell=innerText=>({innerText});
+        const cash=show({rows:[
+          show({cells:["Saldo per 01.03.2026","0,00","EUR"].map(cell)}),
+          show({cells:["Buchungssaldo per 01.02.2026","0,00","EUR"].map(cell)})
+        ]});
+        const depot=show({rows:[]});
+        depot.hidden=true;
+        const cashSelector=show({id:"accountNo:selectedItem",textContent:"000000001234"});
+        const depotSelector=show({id:"secAccountNo:selectedItem",textContent:"000000005678"});
+        depotSelector.hidden=true;
+        const document={querySelectorAll:s=>s==="table#depotOverviewTable"?[depot]:
+            s==="table"?[cash,depot]:[cashSelector,depotSelector]};
+        """)
+        func result() -> [AnyHashable:Any]? {
+            js.evaluateScript(DABTable.snapshotScript)?.toDictionary()
+        }
+        XCTAssertEqual(result()?["number"] as? String, "000000001234")
+        XCTAssertNotNil(result()?["cash"] as? [[String]])
+        js.evaluateScript("depot.hidden=false")
+        XCTAssertTrue(js.evaluateScript(DABTable.snapshotScript)!.isNull)
+        js.evaluateScript("cash.hidden=true;cashSelector.hidden=true;depotSelector.hidden=false")
+        XCTAssertEqual(result()?["number"] as? String, "000000005678")
+        XCTAssertEqual((result()?["depot"] as? [String:Any])?["error"] as? String, "D03")
+        js.evaluateScript("depot.hidden=true")
+        XCTAssertTrue(js.evaluateScript(DABTable.snapshotScript)!.isNull)
+    }
+
     func testPortfolio() throws {
         let depot = JSContext()!
         depot.evaluateScript("""
@@ -220,7 +253,9 @@ final class DABImportTests: XCTestCase {
          cell({".betrag":[amount,"+35,00","+33,33%"]}), {}]});
         const footer = {classList:{contains:s=>s==="saldo_btm"},cells:[node("Summe in Wertpapierart (Alle):")],querySelectorAll:s=>[node("240,00 EUR")]};
         const rows=[{querySelector:()=>true},pos("TEST01","140,00","EUR"),pos("TEST02","100,00","CAD"),footer];
-        const document={querySelectorAll:()=>[{rows}]};
+        const getComputedStyle = el => ({visibility:el.hidden ? "hidden" : "visible"});
+        const table = {rows,getClientRects:()=>[1],hidden:false};
+        const document={querySelectorAll:()=>[table]};
         """)
         func snapshot() -> [[String]]? {
             (depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["positions"] as? [[String]])
@@ -264,6 +299,7 @@ final class DABImportTests: XCTestCase {
         batchContext.evaluateScript("""
         const location = {origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/"};
         let product="cash", mode="login", wanted="", auth=false, clicks=0;
+        const getComputedStyle=el=>({visibility:el.hidden?"hidden":"visible"});
         const selected = {id:"accountNo:selectedItem",textContent:"000000001111",getClientRects:()=>[1]};
         const link = {origin:location.origin,pathname:"/Tradingcenter/Konto/Kontouebersicht/index.xhtml",hasAttribute:()=>false,click(){clicks++;location.pathname=this.pathname}};
         const numbers=["000000001111","000000002222"];
@@ -302,6 +338,8 @@ final class DABImportTests: XCTestCase {
         stage("numbers.push(numbers[1])", "ambiguous")
         stage("numbers.pop();product='depot';mode='open';wanted='';link.pathname='/Tradingcenter/Depot/Depotuebersicht/index.xhtml'","moving")
         stage("mode='inspect';selected.id='secAccountNo:selectedItem';location.pathname='/Tradingcenter/Depot/Depotuebersicht/'", "ready")
+        stage("table.hidden=true", "empty")
+        stage("table.hidden=false", "ready")
         stage("mode='select';wanted=numbers[0]","moving")
         stage("mode='inspect'","ready")
         stage("const emptyFooter={isConnected:true};table.rows.splice(1,table.rows.length-1,emptyFooter);mode='select';wanted=numbers[1]", "moving")
