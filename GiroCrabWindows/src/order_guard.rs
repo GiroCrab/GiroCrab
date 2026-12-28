@@ -33,7 +33,7 @@ impl Locked {
 pub struct Orders {
     /// With the vault it was sent from (`true` = demo).
     running: Option<(Locked, bool)>,
-    /// Outcomes of orders that ended after a lock, for the next send from the same vault:
+    /// Outcomes of orders that ended after a lock or unseen, for the next send from the same vault:
     /// own vault and demo.
     notices: [Option<String>; 2],
 }
@@ -61,12 +61,12 @@ impl Orders {
     }
 
     /// The running order ended. `true` if the vault was locked meanwhile.
-    pub fn end(&mut self, result: &Result<String, String>) -> bool {
+    pub fn end(&mut self, result: &Result<String, String>, shown: bool) -> bool {
         let Some((locked, demo)) = self.running.take() else {
             return false;
         };
         let text = result.as_ref().unwrap_or_else(|e| e);
-        if locked.is_set() && text != CANCELLED_TRANSFER {
+        if (locked.is_set() || !shown) && text != CANCELLED_TRANSFER {
             self.notices[usize::from(demo)] = Some(text.clone());
         }
         locked.is_set()
@@ -143,7 +143,7 @@ mod tests {
             let mut orders = Orders::default();
             orders.begin(false).unwrap();
             orders.lock();
-            assert!(orders.end(&result));
+            assert!(orders.end(&result, false));
             let text = result.unwrap_or_else(|e| e);
             let told = orders.begin(false).err().unwrap();
             assert!(told.starts_with("Noch nicht gesendet."), "{told}");
@@ -158,21 +158,29 @@ mod tests {
         let mut orders = Orders::default();
         orders.begin(false).unwrap();
         orders.lock();
-        orders.end(&Ok("Referenz: GC1".into()));
+        orders.end(&Ok("Referenz: GC1".into()), false);
         // the demo is told nothing and does not use the notice up
         orders.begin(true).unwrap();
-        orders.end(&Ok("Demo".into()));
+        orders.end(&Ok("Demo".into()), true);
         assert!(orders.begin(false).unwrap_err().contains("GC1"));
+    }
+
+    #[test]
+    fn an_outcome_not_shown_after_a_vault_switch_is_told_later() {
+        let mut orders = Orders::default();
+        orders.begin(false).unwrap();
+        assert!(!orders.end(&Ok("Referenz: GC2".into()), false));
+        assert!(orders.begin(false).unwrap_err().contains("GC2"));
     }
 
     #[test]
     fn nothing_to_tell_without_a_lock_or_after_a_safe_cancel() {
         let mut orders = Orders::default();
         orders.begin(false).unwrap();
-        assert!(!orders.end(&Err("Ergebnis unklar.".into())));
+        assert!(!orders.end(&Err("Ergebnis unklar.".into()), true));
         orders.begin(false).unwrap();
         orders.lock();
-        assert!(orders.end(&Err(CANCELLED_TRANSFER.into())));
+        assert!(orders.end(&Err(CANCELLED_TRANSFER.into()), false));
         orders.begin(false).unwrap();
         assert!(!Orders::default().lock(), "no order, nothing to stop");
     }

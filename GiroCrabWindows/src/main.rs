@@ -3897,18 +3897,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 // after a lock the window is closed already, and a newer dialog may be open
                 bridge.for_order(&locked).hide();
                 let _ = weak.upgrade_in_event_loop(move |win| {
+                    // the status line never carries an outcome into another vault or onto the
+                    // lock screen; the next send from the sending vault then tells it
+                    let shown = win.get_unlocked() && *demo_active.lock().unwrap() == demo;
                     // after a lock only the outcome is shown: `busy` may belong to a newer run
-                    if !orders.lock().unwrap().end(&result) {
+                    if !orders.lock().unwrap().end(&result, shown) {
                         let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                         views_ui::invalidate_planned_count();
                         show(&win, &v, sel);
                         win.set_busy(false);
                     }
-                    // after a lock the status line never carries an outcome into another
-                    // vault (or onto the lock screen); the next send there still tells it
-                    if !locked.is_set()
-                        || (win.get_unlocked() && *demo_active.lock().unwrap() == demo)
-                    {
+                    if shown {
                         win.set_sync_status(result.unwrap_or_else(|e| e).into());
                     }
                 });
