@@ -21408,13 +21408,13 @@
         }
       }
     },
-    "Gerade läuft ein Abruf. Bitte danach erneut freigeben. Es wurde nichts gesendet." : {
+    "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A fetch is running. Please approve again afterwards. Nothing was sent."
+            "value" : "A fetch is running. This order was not sent. Please approve it again afterwards."
           }
         }
       }
@@ -25973,6 +25973,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Retrieval"
+          }
+        }
+      }
+    },
+    "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No fetch while an order form is open. Please fetch again afterwards."
           }
         }
       }

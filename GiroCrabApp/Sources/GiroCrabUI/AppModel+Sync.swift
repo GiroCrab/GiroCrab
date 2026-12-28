@@ -83,20 +83,31 @@ extension AppModel {
     }
 
     /// Waits for the banking policy with a fetch asked for by hand: not beside an order, neither now nor after the wait.
+    /// `connection`: nil for "Alle abrufen".
     private func startFetch(_ connection: BankConnection?, _ action: @escaping @MainActor () -> Void) {
-        if refusesFetch(connection) { return }
+        let refused = { [self] in refusesFetch(connection) || (connection == nil && refusesRunBehindOrderForm()) }
+        if refused() { return }
         fetchesStarting += 1
         withFreshBankingPolicy { [self] in
             fetchesStarting -= 1
-            if !refusesFetch(connection) { action() }
+            if !refused() { action() }
         }
+    }
+
+    /// The window of a run cannot show over an order form: its PIN prompt would wait unseen while the run keeps the
+    /// order from being approved. Not `showCollectionSheet`: it can be true without a form on screen.
+    private func refusesRunBehindOrderForm() -> Bool {
+        guard showTransferSheet || showBatchSheet || showStandingSheet else { return false }
+        showToast(String(localized: "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen."), notice: true)
+        return true
     }
 
     /// No fetch beside an order. Says so and drops what was asked for; a login of a run is left out with this
     /// reason and the run goes on. `connection`: nil for a run that has not begun.
     func refusesFetch(_ connection: BankConnection?) -> Bool {
         guard orderUsesBankDialog else { return false }
-        if let connection, quietSyncConnectionID == connection.id {  // scheduled: silent, a later tick tries again
+        // scheduled and not started yet: silent, a later tick tries again
+        if let connection, quietSyncConnectionID == connection.id, syncingConnectionID != connection.id {
             quietSyncConnectionID = nil
             return true
         }
@@ -555,7 +566,7 @@ extension AppModel {
     /// Cancel button of the TAN sheet. In a batch it drops this login and goes
     /// on with the next one (on the last one it ends the batch with its notice).
     func skipCurrentSync() {
-        guard syncRunActive, orderToCancel == nil else { cancelSync(); return }
+        guard syncRunActive, promptedOrder == nil else { cancelSync(); return }
         if let id = activeChallenge?.connection.id ?? syncingConnectionID {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
@@ -860,6 +871,7 @@ extension AppModel {
         syncGeneration &+= 1
         let generation = syncGeneration
         Task {
+            guard syncGeneration == generation else { return }  // cancelled before it began: no session for it
             var started: SyncSession?
             do {
                 let session: SyncSession
@@ -874,6 +886,7 @@ extension AppModel {
                     }
                     guard syncingConnectionID == cid, syncGeneration == generation, self.vault === vault else {
                         await session.cancel()
+                        dropFetch(generation)
                         return
                     }
                 } else if let accountID = accountOnly {
@@ -894,7 +907,7 @@ extension AppModel {
                 }
                 self.handle(step, connection: connection)
             } catch {
-                if strict, self.syncGeneration != generation || self.vault !== vault { return }
+                if strict, self.syncGeneration != generation || self.vault !== vault { dropFetch(generation); return }
                 if let started, self.activeSession !== started { return }
                 // Kept for the "use GiroCrab's registration" retry of a rejected product ID,
                 // so the login is not asked again; finishSync takes it and clears it.
@@ -902,6 +915,14 @@ extension AppModel {
                 self.finishSync(error: error)
             }
         }
+    }
+
+    /// The vault was swapped under a fetch: nothing to report, but without this it would count as running for good.
+    private func dropFetch(_ generation: Int) {
+        guard syncGeneration == generation else { return }  // a cancel or a newer fetch owns the state
+        activeSession = nil
+        endFetchPrompt()
+        syncingConnectionID = nil
     }
 
     func handle(_ step: SyncStep, connection: BankConnection) {
@@ -963,7 +984,7 @@ extension AppModel {
                     outcome: s.warnings.isEmpty ? .ok : .partial,
                     message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
                     imported: Int(s.transactionsImported))
-            if activeChallenge?.forOrder != true { activeChallenge = nil }
+            if promptedOrder == nil { activeChallenge = nil }
             syncingConnectionID = nil
             activeSession = nil
             // Only a sync of the whole login in this vault tells the history's state: one account
@@ -1077,7 +1098,7 @@ extension AppModel {
 
     func schedulePoll(connection: BankConnection, interval: UInt32) {
         pollTask?.cancel()
-        let login = activeTransfer == nil && activeChallenge?.canSkipOrder == false
+        let login = promptedOrder == nil && activeChallenge?.canSkipOrder == false
             && activeChallenge?.challenge.kind == .decoupledPush
         if login, activeChallenge?.pollDeadline == nil, let seconds = activeChallenge?.challenge.expiresInSeconds {
             activeChallenge?.pollDeadline = ContinuousClock.now + .seconds(Int(seconds))
@@ -1090,8 +1111,7 @@ extension AppModel {
                 try? await Task.sleep(nanoseconds: UInt64(max(interval, 1)) * 1_000_000_000)
             }
             guard !Task.isCancelled, let self else { return }
-            if self.activeChallenge?.forOrder == true {
-                guard let transfer = self.activeTransfer else { return }
+            if let transfer = self.promptedOrder {
                 do {
                     let step = try await transfer.poll()
                     guard self.activeTransfer === transfer else { return }  // cancelled meanwhile
@@ -1141,8 +1161,7 @@ extension AppModel {
     }
 
     func submitCode(_ code: String) {
-        if let ch = activeChallenge, ch.forOrder {
-            guard let transfer = activeTransfer else { return }
+        if let transfer = promptedOrder, let ch = activeChallenge {
             activeChallenge?.busy = true
             activeChallenge?.error = nil
             Task {
@@ -1195,12 +1214,13 @@ extension AppModel {
         }
     }
 
-    /// The order "Abbrechen" gives up: not when the prompt on screen is a fetch's.
-    private var orderToCancel: TransferSession? { activeChallenge?.forOrder == false ? nil : activeTransfer }
+    /// The running order, unless the prompt on screen is a fetch's. The one rule for whom a poll, a code, a cancel and
+    /// the end of a fetch are for. Without a prompt it is the order: its approval may still come in the bank's app.
+    private var promptedOrder: TransferSession? { activeChallenge?.forOrder == false ? nil : activeTransfer }
 
     func cancelSync() {
         pollTask?.cancel()
-        if let t = orderToCancel {
+        if let t = promptedOrder {
             endOrder(t, message: activeTransferIsDebit
                 ? String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
                 : activeTransferIsBatch
@@ -1247,7 +1267,7 @@ extension AppModel {
     }
 
     private func endFetchPrompt() {
-        guard activeChallenge?.forOrder != true else { return }
+        guard promptedOrder == nil else { return }
         pollTask?.cancel()
         activeChallenge = nil
     }

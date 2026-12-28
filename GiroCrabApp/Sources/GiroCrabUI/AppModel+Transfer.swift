@@ -291,10 +291,13 @@ extension AppModel {
         }
     }
 
-    /// No order beside a fetch: says so in the form, which stays filled.
+    /// No order beside a fetch: says so in the form, which stays filled. A warning already there stays too
+    /// (files of a collection that went out before this one).
     private func refusesOrder() -> Bool {
         guard fetchUsesBankDialog else { return false }
-        tellInOrderForm(String(localized: "Gerade läuft ein Abruf. Bitte danach erneut freigeben. Es wurde nichts gesendet."))
+        let text = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
+        let shown = (showCollectionSheet ? mandateError : transferError) ?? ""
+        if !shown.contains(text) { tellInOrderForm(shown.isEmpty ? text : shown + " " + text) }
         return true
     }
 

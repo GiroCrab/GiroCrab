@@ -14,6 +14,7 @@ final class FetchOrOrderTests: XCTestCase {
     private var model: AppModel!
     private var fetcher: HeldFetcher?
     private let iban = "DE89370400440532013000"
+    private let notSent = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
     private var orders: [OrderSession] { BankVault.orders }
     private var fetches: [FetchSession] { BankVault.fetches }
 
@@ -216,7 +217,7 @@ final class FetchOrOrderTests: XCTestCase {
         model.demoActive = true
         fillTransfer()
         model.startTransfer()
-        XCTAssertTrue(orders.count == 2 && model.transferError?.contains("Es wurde nichts gesendet") == true)
+        XCTAssertTrue(orders.count == 2 && model.transferError?.hasSuffix(notSent) == true)
     }
 
     // MARK: an order during a fetch
@@ -229,7 +230,7 @@ final class FetchOrOrderTests: XCTestCase {
             model.startTransfer()
             try await settle()
             XCTAssertEqual(orders.count, before, "nothing is sent (\(how))")
-            XCTAssertEqual(model.transferError, String(localized: "Gerade läuft ein Abruf. Bitte danach erneut freigeben. Es wurde nichts gesendet."))
+            XCTAssertEqual(model.transferError, notSent)
             XCTAssertTrue(model.showTransferSheet && model.transferDraft.iban == iban && !model.transferBusy, "\(how)")
             model.showCollectionSheet = true
             model.startOrder { XCTFail("a collection starts") }
@@ -245,16 +246,61 @@ final class FetchOrOrderTests: XCTestCase {
 
     func testAnOrderDuringThePolicyWaitOfAFetchIsRefusedAndTheFetchStarts() async throws {
         for all in [false, true] {
-            fillTransfer()
             try holdPolicy()
             let before = fetches.count
             if all { model.requestSyncAll() } else { model.requestSync(try login) }
+            fillTransfer()
             model.startTransfer()
-            XCTAssertTrue(model.waitingOrderStart == nil && !model.transferBusy && model.transferError != nil)
+            XCTAssertTrue(model.waitingOrderStart == nil && !model.transferBusy && model.transferError == notSent)
+            model.showTransferSheet = false
             try await releasePolicy()
             XCTAssertTrue(orders.isEmpty && fetches.count == before + 1, "all: \(all)")
             if !all { try await end(fetches[before], .finished) }
         }
+    }
+
+    /// File 1 of a collection went out, file 2 was cancelled: the click during a fetch says nothing about file 1 and
+    /// leaves the warning about it in the form, however often it is made.
+    func testAClickDuringAFetchKeepsTheWarningInTheForm() async throws {
+        _ = await model.reloadMandates()
+        model.openCollection()
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 5, to: Date()))
+        model.buildCollection(dueDate: due)
+        try await waitUntil("the files") { !model.collectionFiles.isEmpty }
+        model.collectionFiles = [model.collectionFiles[0], model.collectionFiles[0]]
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("file 1") { orders.count == 1 }
+        orders[0].answer.open(.success(.finished(outcome: TransferOutcome(instant: false, endToEndId: "GC1", recordError: nil))))
+        try await waitUntil("file 2") { orders.count == 2 }
+        try await end(orders[1], .cancelled)
+        let warning = try XCTUnwrap(model.mandateError)
+        XCTAssertFalse(warning.isEmpty)
+        let fetch = try await runFetch()
+        for _ in 0..<2 {
+            model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+            XCTAssertEqual(model.mandateError, warning + " " + notSent)
+        }
+        try await end(fetch, .finished)
+        XCTAssertEqual(orders.count, 2)
+        model.showCollectionSheet = false
+    }
+
+    /// An earlier transfer may have gone out and nobody has read it: the click during a fetch does not use that notice up.
+    func testAClickDuringAFetchLeavesTheUnreadNotice() async throws {
+        let order = try await runOrder()
+        model.cancelSync()
+        order.cancelled.open(.cancellationUnknown(reason: "Ausgang unklar"))
+        try await waitUntil("the notice") { model.transferCancelNotice != nil }
+        let notice = try XCTUnwrap(model.transferCancelNotice?.formMessage)
+        let fetch = try await runFetch()
+        fillTransfer()
+        model.transferError = "Hinweis"
+        model.startTransfer()
+        XCTAssertEqual(model.transferError, "Hinweis " + notSent)
+        XCTAssertNotNil(model.transferCancelNotice)
+        try await end(fetch, .finished)
+        model.startTransfer()
+        XCTAssertTrue(orders.count == 1 && model.transferError == notice && model.transferCancelNotice == nil)
     }
 
     /// Whatever sets the fetch going during the wait: the order asks again when it really starts.
@@ -320,6 +366,46 @@ final class FetchOrOrderTests: XCTestCase {
         try await waitUntil("the order") { orders.count == 1 }
     }
 
+    /// Nothing is at the bank while the run waits for a PIN; it still has the dialog.
+    func testARunThatWaitsForAPINKeepsOrdersOut() async throws {
+        model.demoActive = false  // the demo asks for no PIN; nothing gets past the prompt
+        model.requestSyncAll()
+        model.demoActive = true
+        XCTAssertTrue(model.pendingLogin != nil && model.syncRunActive && model.syncingConnectionID == nil && model.fetchesStarting == 0)
+        fillTransfer()
+        model.startTransfer()
+        try await settle()
+        XCTAssertTrue(orders.isEmpty && model.transferError == notSent)
+        model.cancelAllSync()
+        model.startTransfer()
+        try await waitUntil("the order after the run") { orders.count == 1 }
+    }
+
+    /// Its window could not show over the form, and the form could not be approved during the run.
+    func testARunDoesNotStartBehindAnOrderForm() async throws {
+        let forms: [ReferenceWritableKeyPath<AppModel, Bool>] = [\.showTransferSheet, \.showBatchSheet, \.showStandingSheet]
+        for form in forms {
+            for duringTheWait in [false, true] {
+                model.toast = nil
+                if duringTheWait { try holdPolicy() } else { model[keyPath: form] = true }
+                model.requestSyncAll()
+                if duringTheWait {
+                    XCTAssertNil(model.toast)
+                    model[keyPath: form] = true
+                    try await releasePolicy()
+                }
+                try await settle()
+                XCTAssertTrue(fetches.isEmpty && model.syncRun == nil && !model.fetchUsesBankDialog, "\(form) \(duringTheWait)")
+                XCTAssertEqual(model.toast, String(localized: "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen."))
+                model[keyPath: form] = false
+            }
+        }
+        model.showCollectionSheet = true  // can be left over without a form
+        model.requestSyncAll()
+        try await waitUntil("the run") { fetches.count == 1 }
+        model.showCollectionSheet = false
+    }
+
     /// "Status erneut prüfen" of an earlier order during a run: the rest is named as left out and can be retried.
     func testARunThatMeetsAnOrderEndsWithAReason() async throws {
         model.requestSyncAll()
@@ -336,7 +422,63 @@ final class FetchOrOrderTests: XCTestCase {
         try await waitUntil("the retry") { fetches.count == 2 }
     }
 
+    // MARK: a fetch that is over leaves nothing behind
+
+    /// Cancelled in the turn it was asked for: it must not come up later and take the order's prompt.
+    func testAFetchCancelledBeforeItBeganNeverBegins() async throws {
+        model.requestSync(try login)
+        model.cancelSync()
+        let order = try await runOrder()
+        try await settle()
+        XCTAssertTrue(fetches.isEmpty && model.activeSession == nil && model.activeTransfer === order)
+    }
+
+    /// "Status erneut prüfen" during a scheduled fetch, and its login is asked for by hand: the user is told, and the
+    /// fetch stays a silent one.
+    func testAScheduledFetchStaysSilentWhenItsLoginIsAskedFor() async throws {
+        let c = try login
+        model.quietSyncConnectionID = c.id
+        model.startSync(c, secret: "")
+        try await waitUntil("the scheduled fetch") { fetches.count == 1 }
+        model.orderEnding = true
+        model.requestSync(c)
+        XCTAssertTrue(model.quietSyncConnectionID == c.id && model.toast == AppModel.skippedByOrder)
+        model.orderEnding = false
+        fetches[0].answer.open(.failure(Refused()))
+        try await waitUntil("its end") { model.syncingConnectionID == nil }
+        XCTAssertNil(model.errorMessage)
+    }
+
+    /// The vault is swapped while a single-account fetch starts, or while it runs and then fails.
+    func testAVaultSwapDoesNotLeaveAFetchRunning() async throws {
+        for running in [false, true] {
+            let c = try login
+            let before = fetches.count
+            model.syncAccountID = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived }).id
+            model.strictAccountSyncConnectionID = c.id
+            model.startSync(c, secret: "demo")
+            if running { try await waitUntil("the session") { model.activeSession != nil } }
+            else { try await Task.sleep(for: .milliseconds(50)) }  // `beginStrictAccountSync` takes 200 ms
+            XCTAssertEqual(model.activeSession != nil, running, "control")
+            model.useVault(BankVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle()), demo: true)
+            try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
+            if running { fetches[before].answer.open(.failure(Refused())) }
+            try await waitUntil("nothing runs (\(running))") { model.syncingConnectionID == nil && model.activeSession == nil }
+            try await end(try await runOrder(), .finished)
+        }
+    }
+
     // MARK: each prompt has its owner, even if both ran
+
+    /// The prompt is gone without a button: the approval can still come in the bank's app, so the asking goes on.
+    func testAnOrderIsPolledWithoutItsPrompt() async throws {
+        let order = try await runOrder()
+        order.answer.open(.success(.needsChallenge(challenge: challenge(.decoupledPush))))
+        try await waitUntil("the approval") { model.activeChallenge != nil }
+        model.activeChallenge = nil
+        try await waitUntil("the bank's answer") { model.activeTransfer == nil }
+        XCTAssertEqual(order.polls, 1)
+    }
 
     func testTheEndOfAFetchLeavesTheOrdersPromptAndItsPolling() async throws {
         for fails in [false, true] {
@@ -430,6 +572,14 @@ private final class BankVault: Vault, @unchecked Sendable {
     }
     override func beginTransfer(request: SepaTransferRequest, secret: String, demo: Bool) throws -> TransferSession {
         MainActor.assumeIsolated { let s = OrderSession(); Self.orders.append(s); return s }
+    }
+    override func beginDirectDebit(request: DirectDebitRequest, secret: String, demo: Bool) throws -> TransferSession {
+        MainActor.assumeIsolated { let s = OrderSession(); Self.orders.append(s); return s }
+    }
+    /// Called off the main thread; takes long enough for a vault swap.
+    override func beginStrictAccountSync(accountId: Int64, connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession {
+        Thread.sleep(forTimeInterval: 0.2)
+        return DispatchQueue.main.sync { fetch() }
     }
     override func beginSync(connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession { fetch() }
     override func beginQuietSync(connectionId: Int64, secret: String, demo: Bool) throws -> SyncSession { fetch() }
