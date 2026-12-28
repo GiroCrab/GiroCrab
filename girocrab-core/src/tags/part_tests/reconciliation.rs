@@ -354,6 +354,49 @@ fn later_edits_of_two_replaced_parts_change_nothing_in_any_merge_order() {
     );
 }
 
+/// Replaces the parts of the booking by `lines` (kept uuid or a new part, amount) at the stamp
+/// `splits_ms`.
+fn resplit(v: &Vault, splits_ms: i64, lines: &[(Option<&str>, i64)]) {
+    let lines = lines
+        .iter()
+        .map(|&(uuid, amount_cents)| super::part(uuid, None, amount_cents))
+        .collect();
+    v.set_transaction_splits(BOOKING, lines).unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "UPDATE transactions SET splits_ms=?2 WHERE id=?1",
+        [BOOKING, splits_ms],
+    )
+    .unwrap();
+}
+
+/// #3974: B replaces the first part, C keeps it in a later split, A changes its tag last. The
+/// part is still there in the end, so its newest tag edit must be too.
+#[test]
+fn a_tag_edit_survives_a_device_that_had_replaced_the_part() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", 400);
+            resplit(&v[1], 200, &[(None, -7000), (Some("second"), -3000)]);
+            resplit(
+                &v[2],
+                300,
+                &[(Some("first"), -6000), (Some("second"), -4000)],
+            );
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -4000), (WORK, -6000)],
+            )
+        },
+    );
+}
+
 #[test]
 fn equal_stamps_of_a_part_and_the_whole_booking_do_not_depend_on_the_order() {
     let state = |entry: &str, ms: i64, tag: &str| {
