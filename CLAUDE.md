@@ -113,7 +113,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
     planned, direct debits and subscriptions open (not every `--view` value), the sidebar opens, the settings menu is reachable and the booking list scrolls. iPhone ~7 min; needs the iOS
     simulator slice (`./build-xcframework.sh`, not `--no-sim`). A new tab or page gets a test in `NavigationTests.swift`
-    (helpers in `NavigationSupport.swift`). Exit code 1 = a test failed, 2 = setup, 3 = no simulator, 4 = no test ran; results and full logs in `build/ui-nav-check/`.
+    (helpers in `NavigationSupport.swift`). Exit code 1 = a test failed, 2 = setup, 3 = no simulator, 4 = no test ran, 64 = wrong call; results and full logs in `build/ui-nav-check/`.
   - The package tests must also build for iOS: `cd GiroCrabApp && xcodebuild build-for-testing -scheme GiroCrabApp-Package -destination 'generic/platform=iOS Simulator' ARCHS=arm64`.
     Tests of macOS-only types or tools (`Process`, `NSWindow`) go into `#if os(macOS)`.
   - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
