@@ -20,6 +20,7 @@ extension AppModel {
         let all = Perf.signposter.beginInterval("reloadAll")
         defer { Perf.signposter.endInterval("reloadAll", all) }
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         refreshSalaryCycle()
         refreshRecurring()
@@ -40,12 +41,14 @@ extension AppModel {
     /// the background and replaces the shown data in one go.
     func reloadAllInBackground() {
         guard isUnlocked else { return }
+        advanziaHoldRevision &+= 1
         // a sync can change the effective total set: supersede edit snapshots
         // that still carry the pre-sync totals (#337), like `reloadAll` does
         invalidateTotals()
         assetClassificationVersion += 1
         merchantSettingsRevision += 1
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         mirrorDocumentsIfEnabled()
         reloadRules()
@@ -60,6 +63,8 @@ extension AppModel {
         merchantStatsCache = [:]
         // iCloud may bring only a new scheduled transfer: reload an open „Geplant“ page (#1745)
         plannedVersion += 1
+        // a merge can bring or delete stored documents (#2124): reload an open list
+        documentsVersion += 1
         // the contracts `refreshRecurring` reads besides the series (a setting, no booking scan)
         loadSubscriptionData()
         startSelectionLoad(keepingShown: true)
@@ -117,9 +122,16 @@ extension AppModel {
 
     func applyAccountGroups(_ groups: [AccountGroup], _ userGroups: [UserGroup]) {
         self.groups = groups
+        if !isDemo && !options.freshVault {
+            UsedCreditDisplay.migrateAmazonVisa(accounts: allAccounts, defaults: AppDefaults.store)
+        }
         self.userGroups = userGroups
         // a group removed or combined (also via sync) can't stay selected
         if case .userGroup(let u) = sidebarSelection, !userGroups.contains(where: { $0.uuid == u }) {
+            sidebarSelection = .allAccounts
+        }
+        // `allAccounts` holds the incoming ones; the index behind `account(for:)` is rebuilt below
+        if case .accounts(let ids) = sidebarSelection, !Set(ids).isSubset(of: allAccounts.map(\.id)) {
             sidebarSelection = .allAccounts
         }
         if case .bank(let key) = sidebarSelection, bankGroup(for: key) == nil {
@@ -412,17 +424,21 @@ extension AppModel {
         return true
     }
 
-    /// Loads the list far enough back to contain `day` (plus some older context).
-    func loadBookings(through day: String) {
-        guard let vault, let total = page?.totalCount, UInt32(bookings.count) < total else { return }
-        if let oldest = dayGroups.last?.date, day >= oldest { return }
+    /// Loads the list in the background far enough back to contain `day` (plus some older context),
+    /// then runs `done`. False: it is loaded already, or nothing can be fetched now.
+    private func loadBookings(through day: String, then done: @escaping @MainActor () -> Void) -> Bool {
+        guard let vault, hasMoreBookings, var f = shownListFilter else { return false }
+        // loaded, with a screenful of older rows below it: without them it cannot reach the top edge
+        if let row = bookings.suffix(50).first, row.bookingDate < day { return false }
         // count the bookings from that day on
-        var f = currentFilter
         if f.dateFrom.map({ $0 < day }) ?? true { f.dateFrom = day }
-        if let newer = try? vault.countTransactions(filter: f) {
-            listLimit = max(listLimit, newer + 200)
-            reloadBookings()
-        }
+        guard let newer = try? vault.countTransactions(filter: f) else { return false }
+        let missing = max(0, Int(newer) - loadedMatchingCount)
+        guard appendBookings(limit: UInt32(missing + 200), then: { _ in done() }) else { return false }
+        // their load is cancelled, its completion never clears the flags
+        pendingEndMove = false
+        isSelectingAllBookings = false
+        return true
     }
 
     /// Raises the list limit to everything matching the current filter.
@@ -439,7 +455,7 @@ extension AppModel {
     /// filters by themselves: „Alle Konten“, groups, banks, accounts and „Neue Umsätze“.
     var showsCategorySumsSwitch: Bool {
         switch shownSelection {
-        case .account, .allAccounts, .group, .bank, .userGroup, .newBookings: true
+        case .account, .accounts, .allAccounts, .group, .bank, .userGroup, .newBookings: true
         default: false
         }
     }
@@ -449,7 +465,7 @@ extension AppModel {
 
     static func offersAccountFilter(_ selection: SidebarItem?) -> Bool {
         switch selection {
-        case .category, .uncategorized, .allAccounts, .group, .bank, .userGroup, .newBookings: true
+        case .category, .uncategorized, .allAccounts, .group, .bank, .userGroup, .accounts, .newBookings: true
         case .account, .documents, .planned, .directDebits, .subscriptions, .wealth, .none: false
         }
     }
@@ -471,6 +487,7 @@ extension AppModel {
         case .group(let gid): ids = groups.first(where: { $0.id == gid })?.accounts.map(\.id)
         case .bank(let key): ids = bankGroup(for: key)?.accounts.map(\.id)
         case .userGroup(let uuid): ids = userGroupAccountIDs(uuid)
+        case .accounts(let picked): ids = picked
         default: ids = nil
         }
         guard let ids else { return allAccounts }
@@ -532,7 +549,7 @@ extension AppModel {
     /// (`accountFilterCandidates`), so the filter menu does not group its accounts again.
     private var accountFilterIsRestrictedBySidebar: Bool {
         switch sidebarSelection {
-        case .group, .bank, .userGroup: true
+        case .group, .bank, .userGroup, .accounts: true
         default: false
         }
     }
@@ -564,7 +581,7 @@ extension AppModel {
         switch sidebarSelection {
         case .account(let id)?: accounts = [id]
         // an empty picker means every account of the group, bank or user group, as in the list
-        case .group?, .bank?, .userGroup?: if accounts.isEmpty { accounts = accountFilterCandidates.map(\.id) }
+        case .group?, .bank?, .userGroup?, .accounts?: if accounts.isEmpty { accounts = accountFilterCandidates.map(\.id) }
         default: break
         }
         return CategorySumFilter(accounts: accounts, status: statusFilter, direction: directionFilter, amount: amountFilter, tags: tagFilter)
@@ -857,11 +874,12 @@ extension AppModel {
         case .group(let gid): accountIDs = chosen.isEmpty ? groups.first(where: { $0.id == gid })?.accounts.map(\.id) ?? [] : chosen
         case .bank(let key): accountIDs = chosen.isEmpty ? bankGroup(for: key)?.accounts.map(\.id) ?? [] : chosen
         case .userGroup(let uuid): accountIDs = chosen.isEmpty ? userGroupAccountIDs(uuid) : chosen
+        case .accounts(let ids): accountIDs = chosen.isEmpty ? ids : chosen
         case .category(let id): category = id; accountIDs = chosen
         case .uncategorized:
             uncategorized = true
-            (accountIDs, excludeArchivedAccounts) = uncategorizedAccountScope(chosen)
-        case .allAccounts: accountIDs = chosen
+            (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
+        case .allAccounts: (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
         case .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth, .none: break
         }
         // Everything new, whatever the other list filters say; only the account and amount filters narrow it.
@@ -985,6 +1003,7 @@ extension AppModel {
         }
         // a failed reload ends a ⌘A waiting for it (#1696); on success `publish` has taken it
         selectAllAfterReload = false
+        if loadMoreTask == nil { pendingDayJump = nil }
         // a failed load published nothing: the switch is over (#1808)
         viewSwitchPending = false
         reloadSelectionKPIs()
@@ -1017,6 +1036,11 @@ extension AppModel {
     /// inspector after an edit moved it out of the filter). `held`: the held bookings
     /// read in the same load; a read taken since the load started stays (#2710).
     func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
+        // a waiting day belongs to the list wanted at the click; more rows or balances are still that list
+        if var list = pendingDayJump?.list {
+            (list.limit, list.offset, list.withBalances) = (filter.limit, filter.offset, filter.withBalances)
+            if list != filter { pendingDayJump = nil }
+        }
         shownListFilter = filter
         if let found = held.found, held.generation == heldReadGeneration {
             applyHeldBookings(ids: held.ids, found: found)
@@ -1024,7 +1048,7 @@ extension AppModel {
             heldReadGeneration &+= 1
         }
         // taken first: the fallback selection below would otherwise cancel it
-        let selectAll = selectAllAfterReload
+        let (selectAll, jump) = (selectAllAfterReload, pendingDayJump)
         selectAllAfterReload = false
         page = p
         if viewSwitchPending {
@@ -1055,7 +1079,7 @@ extension AppModel {
         }
         viewSwitchPending = false
         pruneMultiSelection()
-        if selectAll { selectAllShownBookings() }
+        if selectAll { selectAllShownBookings() } else if let jump { goToDay(jump.day, in: jump.list) }
     }
 
     /// Running balances (#577) fit only a selection of accounts (one account, a
@@ -1063,12 +1087,12 @@ extension AppModel {
     /// from accounts the view does not name. The list and the CSV export share it.
     var selectionHasBalances: Bool {
         switch sidebarSelection {
-        case .account, .group, .bank, .userGroup, .allAccounts: true
+        case .account, .accounts, .group, .bank, .userGroup, .allAccounts: true
         default: false
         }
     }
 
-    /// The list shows running balances: Ansicht › Saldo anzeigen and a selection of accounts.
+    /// The list shows running balances: „Saldo anzeigen“ and a selection of accounts.
     var listHasBalances: Bool {
         AppDefaults.store.bool(forKey: ViewLayout.runningBalanceKey) && selectionHasBalances
     }
@@ -1093,7 +1117,7 @@ extension AppModel {
         }
     }
 
-    /// Ansicht › Saldo anzeigen changed (also from the settings window): switching it on
+    /// „Saldo anzeigen“ changed (also from the settings window): switching it on
     /// reloads a list that can show balances; switching it off only drops them.
     func runningBalanceSettingChanged(on: Bool) {
         if on, selectionHasBalances {
@@ -1176,6 +1200,7 @@ extension AppModel {
                 guard !Task.isCancelled, let self else { return }
                 // no new list: a ⌘A waiting for it ends with the error (#1696)
                 self.selectAllAfterReload = false
+                self.pendingDayJump = nil
                 self.errorMessage = describe(error)
             }
         }
@@ -1288,21 +1313,32 @@ extension AppModel {
         settlePendingSelectionLoad()
         guard let vault else { return }
         let (ids, days, aggregate) = historyRequest
+        let credit = historyCreditContext(for: ids)
         let (from, to) = periodRange
         runCore {
-            let pts = aggregate
-                ? try vault.balanceHistoryAggregate(accountIds: ids, days: days)
-                : try vault.balanceHistory(accountIds: ids, days: days)
-            publishHistory(pts, accounts: ids, from: from, to: to)
+            let pts = try vault.balanceHistoryWithVisa(accountIds: ids, days: days, aggregate: aggregate)
+            publishHistory(pts, accounts: ids, from: from, to: to, credit: credit)
         }
     }
 
     /// The chart's points and their currency change together: the currency is that of the series
     /// the core returned for `ids` (one account its own, several the EUR sum), never that of a
     /// selection whose points are still loading (#2781).
-    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?) {
-        history = Self.trimmedHistory(points, from: from, to: to)
-        historyCurrency = sumCurrency(forAccounts: ids)
+    func publishHistory(_ response: BalanceHistoryWithVisa, accounts ids: [Int64], from: String?, to: String?,
+                        credit: UsedCreditDisplay.HistorySnapshot? = nil) {
+        history = Self.trimmedHistory(response.points, from: from, to: to)
+        historyCurrency = credit?.currency ?? sumCurrency(forAccounts: ids)
+        // The display selection can change after publication. Validate issuer values at display time.
+        if let credit, credit.matchesSelection(historyCreditContext(for: historyRequest.ids)) {
+            historyCreditSnapshot = .init(context: credit, core: response)
+        } else {
+            historyCreditSnapshot = nil
+        }
+    }
+
+    func historyCreditContext(for ids: [Int64]) -> UsedCreditDisplay.HistorySnapshot {
+        UsedCreditDisplay.HistorySnapshot(ids: ids, currency: sumCurrency(forAccounts: ids),
+                                          date: DateText.iso(Date()), accounts: allAccounts)
     }
 
     /// Accounts, day count and aggregate flag of the balance chart for the current selection and period.
@@ -1349,6 +1385,9 @@ extension AppModel {
         case .userGroup(let uuid):
             let g = userGroupHistoryAccounts(uuid)
             ids = Self.historySelectionIDs(active: g.active, historyEligible: g.eligible)
+        case .accounts(let picked):
+            let accs = picked.compactMap { account(for: $0) }
+            ids = Self.historySelectionIDs(active: accs, historyEligible: accs.filter(\.inHistory))
         default:
             ids = Self.historySelectionIDs(
                 active: liquidAccounts,
@@ -1370,6 +1409,7 @@ extension AppModel {
         case .group(let gid): ids = groups.first(where: { $0.id == gid })?.accounts.filter(\.inTotal).map(\.id) ?? []
         case .bank(let key): ids = bankGroup(for: key)?.accounts.filter(\.inTotal).map(\.id) ?? []
         case .userGroup(let uuid): ids = userGroupBalanceAccountIDs(uuid)
+        case .accounts(let picked): ids = picked
         default: ids = liquidAccounts.map(\.id)
         }
         return ids.isEmpty ? [-1] : ids
@@ -1421,10 +1461,23 @@ extension AppModel {
     var newBookingSections: [NewBookingsSection] { NewBookings.sections(bookings: bookings, accounts: allAccounts, keeping: lingeringBookingID) }
 
     /// Jump to `date` in the booking stream: that day, or the nearest earlier
-    /// day with bookings (the balance of a quiet day comes from there).
-    func jumpToDay(_ date: Date) {
-        let day = DateText.iso(date)
-        loadBookings(through: day)
+    /// day with bookings (the balance of a quiet day comes from there). A day further back than the
+    /// loaded pages follows once they are in, unless the user did something else meanwhile.
+    func jumpToDay(_ date: Date) { goToDay(DateText.iso(date), in: listFilter) }
+
+    private func goToDay(_ day: String, in list: BookingFilter) {
+        pendingDayJump = (day, list)
+        let loading = loadBookings(through: day) { [weak self] in
+            guard let self, self.pendingDayJump?.day == day, !self.isReloadingList else { return }
+            self.scrollToLoadedDay(day)
+        }
+        // a new list on its way replaces the fetched bookings again: `publish` goes on from there
+        if loading || isReloadingList && dayGroups.last.map({ $0.date > day }) ?? true { return }
+        scrollToLoadedDay(day)
+    }
+
+    private func scrollToLoadedDay(_ day: String) {
+        pendingDayJump = nil
         let groups = dayGroups // newest first
         guard let target = groups.first(where: { $0.date <= day }) ?? groups.last else { return }
         scrollToDay = DayJump(day: target.date)
@@ -1588,6 +1641,7 @@ extension AppModel {
     /// the derived fields follow from the read. A read of a vault that was locked or swapped
     /// meanwhile, or that a later write's read superseded, is dropped (`publishHeldRead`).
     func refreshHeldBookings() {
+        advanziaHoldRevision &+= 1
         let ids = heldBookingIDs
         guard !ids.isEmpty else { return }
         heldReadGeneration &+= 1
@@ -1665,11 +1719,17 @@ extension AppModel {
             accounts = bankGroup(for: key)?.accounts
         case .userGroup(let uuid):
             accounts = userGroupSubtree(uuid).flatMap(\.accounts)
+        case .accounts(let ids):
+            accounts = ids.compactMap { account(for: $0) }
         default:
             return nil
         }
         guard let accs = accounts, !accs.isEmpty, accs.allSatisfy({ $0.kind == .order }) else { return nil }
-        return accs.map(\.id)
+        // the "Konten" filter narrows the picked accounts, empty = all of them
+        let chosen = categoryAccountIDs
+        let ids = accs.map(\.id)
+        let narrowed = ids.filter(chosen.contains)
+        return chosen.isEmpty || narrowed.isEmpty ? ids : narrowed
     }
 
     /// The shown selection displays order evidence instead of money KPIs —
@@ -1714,7 +1774,7 @@ extension AppModel {
     var uncategorizedPillAccounts: [Int64]? {
         guard governingKey(for: "u") == nil else { return nil }
         switch sidebarSelection {
-        case .account?, .group?, .bank?, .userGroup?, .allAccounts?:
+        case .account?, .accounts?, .group?, .bank?, .userGroup?, .allAccounts?:
             let accounts = liveSumFilter.accounts
             return accounts.isEmpty ? nil : accounts
         default: return nil
@@ -1775,7 +1835,7 @@ extension AppModel {
 
     func uncategorizedCountFilter(_ query: CategorySumQuery) -> BookingFilter {
         let (from, to, sums) = (query.from, query.to, query.filter)
-        let (accountIDs, excludeArchivedAccounts) = uncategorizedAccountScope(sums.accounts)
+        let (accountIDs, excludeArchivedAccounts) = shownAccountScope(sums.accounts)
         return BookingFilter(
             accountIds: accountIDs, categoryId: nil, includeSubcategories: true, uncategorizedOnly: true,
             search: nil, dateFrom: from, dateTo: to, limit: 1, offset: 0, scope: .all,
@@ -1785,17 +1845,17 @@ extension AppModel {
             excludeArchivedAccounts: excludeArchivedAccounts)
     }
 
-    /// The accounts „Ohne Kategorie“ lists and counts: the chosen ones; with none chosen, while the sidebar
-    /// hides archived accounts (switched off, no longer fetched), only the active ones (#2317).
-    /// Empty = all accounts, as before, also when every account is archived.
-    private func uncategorizedAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
+    /// The accounts „Alle Konten“ and „Ohne Kategorie“ list and count: the chosen ones; with none chosen, while
+    /// the sidebar hides archived accounts (switched off, no longer fetched), only the active ones (#2317, #3378).
+    /// The core treats an empty ID list as all accounts, so keep the exclusion even when none are active (#3485).
+    private func shownAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
         guard chosen.isEmpty, !showArchivedAccounts, hasArchivedAccounts else { return (chosen, false) }
         let active = allAccounts.filter { !$0.isArchived }.map(\.id)
         // The owner check also excludes archived bookings matched through an active loan.
-        return (active, !active.isEmpty)
+        return (active, true)
     }
 
-    /// Everyday spending this month (never includes ETF plans / perks).
+    /// Everyday spending this month (never includes ETF plans or other investments).
     /// The tiles have no figures for the shown selection: it is loading, or its load failed
     /// (`selectionFlow` may still hold the previous selection's).
     var selectionFiguresMissing: Bool { isLoadingSelection || page == nil }
@@ -1818,6 +1878,7 @@ extension AppModel {
         case .bank(let key): return bankGroup(for: key)?.name ?? String(localized: "Bank")
         case .userGroup(let uuid): return userGroups.first { $0.uuid == uuid }?.name ?? String(localized: "Gruppe")
         case .account(let id): return allAccounts.first { $0.id == id }?.name ?? String(localized: "Konto")
+        case .accounts(let ids): return String(localized: "\(ids.count) Konten")
         case .category(let id): return categories.first { $0.id == id }?.path ?? String(localized: "Kategorie")
         case .uncategorized: return uncategorizedLabel
         case .documents: return String(localized: "Belege & Postbox")
@@ -1837,6 +1898,7 @@ extension AppModel {
         case .allAccounts, .none: return liquidAccounts
         case .group(let id): return groups.first { $0.id == id }?.accounts.filter(\.inTotal)
         case .bank(let key): return bankGroup(for: key)?.accounts.filter(\.inTotal)
+        case .accounts(let ids): return (categoryAccountIDs.isEmpty ? ids : categoryAccountIDs).compactMap { account(for: $0) }
         default: return nil
         }
     }
@@ -1845,13 +1907,15 @@ extension AppModel {
     /// the core's sums per currency (`UserGroup.balances`): they follow the rules of its EUR sum
     /// (order accounts, an excluded group's own sum), so the split never shows another total.
     var headerTotalSplit: HeaderTotal.Split? {
-        let items: [(currency: String, cents: Int64)]
+        var items: [(currency: String, cents: Int64)]
         if case .userGroup(let uuid) = shownSelection {
             guard let group = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
             items = group.balances.map { ($0.currency, $0.cents) }
         } else {
             guard let accounts = headerTotalAccounts else { return nil }
             items = accounts.map { ($0.currency, $0.balanceCents) }
+            // several picked accounts sum in EUR like the list (`sumCurrency`), even without a EUR account
+            if case .accounts = shownSelection, accounts.count > 1 { items.append(("EUR", 0)) }
         }
         let split = HeaderTotal.split(items)
         return split.others.isEmpty ? nil : split
@@ -1882,10 +1946,53 @@ extension AppModel {
         return split.cents
     }
 
+    /// Display-only totals: the underlying headerBalance and Core sums stay booked.
+    private var displayHeaderAccounts: [Account] {
+        if case .userGroup(let uuid) = shownSelection {
+            return userGroupBalanceAccounts(uuid)
+        }
+        return headerTotalAccounts ?? []
+    }
+
+    func displayHeaderTotalSplit(showUsedCredit: Set<Int64>) -> HeaderTotal.Split? {
+        guard var split = headerTotalSplit else { return nil }
+        let accounts = displayHeaderAccounts
+        split.cents = UsedCreditDisplay.adjust(split.cents, currency: split.currency, accounts: accounts, enabled: showUsedCredit)
+        split.others = split.others.map { .init(currency: $0.currency,
+            cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: showUsedCredit)) }
+        return split
+    }
+
+    func displayHeaderBalance(showUsedCredit: Set<Int64>) -> (label: String, cents: Int64)? {
+        guard let hb = headerBalance else { return nil }
+        guard !isOrderSelection else { return hb }
+        if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
+        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: balanceCurrency,
+                                                 accounts: displayHeaderAccounts, enabled: showUsedCredit))
+    }
+
+    func displayHeaderOverallTotal(showUsedCredit: Set<Int64>) -> Int64? {
+        switch shownSelection {
+        case .allAccounts, .none: break
+        default: return nil
+        }
+        guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
+        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
+        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        return split.cents
+    }
+
+    /// Only today's point can reflect today's authorizations; never rewrite past history.
+    func displayHistory(showUsedCredit: Set<Int64>) -> [DailyBalance] {
+        guard !showUsedCredit.isEmpty, !selectionFiguresMissing, shownSelection == sidebarSelection,
+              let snapshot = historyCreditSnapshot else { return history }
+        return snapshot.display(history, current: historyCreditContext(for: historyAccountIDs(shownSelection)), enabled: showUsedCredit)
+    }
+
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {
         // A group's or all accounts' total covers every account: no figure while accounts are filtered (#357).
         switch shownSelection {
-        case .group, .bank, .userGroup, .allAccounts: if !categoryAccountIDs.isEmpty { return nil }
+        case .group, .bank, .userGroup, .accounts, .allAccounts: if !categoryAccountIDs.isEmpty { return nil }
         default: break
         }
         switch shownSelection {
@@ -1902,6 +2009,10 @@ extension AppModel {
         case .group(let id): return groups.first { $0.id == id }.map { (String(localized: "Summe"), $0.balanceCents) }
         case .bank(let key): return bankGroup(for: key).map { (String(localized: "Summe"), $0.balanceCents) }
         case .userGroup(let uuid): return userGroups.first { $0.uuid == uuid }.map { (String(localized: "Summe"), $0.balanceCents) }
+        case .accounts:
+            // EUR only; further currencies are listed by `headerTotalSplit` (#569)
+            let eur = (headerTotalAccounts ?? []).filter { $0.currency.isEmpty || $0.currency.uppercased() == "EUR" }
+            return (String(localized: "Summe"), eur.reduce(0) { $0 + $1.balanceCents })
         case .allAccounts, .none: return (String(localized: "Verfügbar (Giro, Tagesgeld, Karten)"), liquidBalance)
         // The category total covers all accounts: no figure while accounts are filtered (#406).
         case .category(let id): return categoryAccountIDs.isEmpty ? categories.first { $0.id == id }.map { (String(localized: "Summe im Zeitraum"), $0.totalCents) } : nil
@@ -1914,6 +2025,60 @@ extension AppModel {
         guard let latest else { return String(localized: "Noch nie aktualisiert") }
         let relative = Self.relativeSyncText(latest)
         return String(localized: "Aktualisiert \(relative)")
+    }
+
+    /// Last fetch shown in the header of a group, bank or "Alle Konten": only the active online accounts of the
+    /// selection count, each with its own time (connection sync or its own single fetch, #1716), so fetching one
+    /// bank does not make every other group look fresh. `nil` when the selection has no fetched accounts
+    /// (offline only). Views that are not an account list (categories, "Neue Umsätze", …) keep the vault-wide
+    /// `lastSyncText`.
+    var headerSyncText: (text: String, help: String?)? {
+        let accounts: [Account]
+        switch shownSelection {
+        // Order evidence (e.g. shop orders) is no bank account: its import must not mark "Alle Konten" stale.
+        case .allAccounts, .none: accounts = allAccounts.filter { $0.kind != .order }
+        case .group(let id): accounts = groups.first { $0.id == id }?.accounts ?? []
+        case .bank(let key): accounts = bankGroup(for: key)?.accounts ?? []
+        case .userGroup(let uuid): let ids = Set(userGroupAccountIDs(uuid)); accounts = allAccounts.filter { ids.contains($0.id) }
+        case .accounts(let ids): accounts = ids.compactMap { account(for: $0) }
+        default: return (lastSyncText, nil)
+        }
+        let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.
+        var fetched: [Int64: Int64?] = [:]
+        for a in accounts where !a.isArchived && !isOffline(a.id) {
+            guard let cid = a.connectionId, let c = byID[cid] else { continue }
+            let time = [c.lastSyncUnix, a.lastFetchUnix].compactMap { $0 }.max()
+            // A never fetched account keeps its connection at "never" (`updateValue`: `= nil` would drop the key).
+            if let prev = fetched[cid] {
+                fetched.updateValue(prev.flatMap { p in time.map { min(p, $0) } }, forKey: cid)
+            } else {
+                fetched.updateValue(time, forKey: cid)
+            }
+        }
+        return Self.syncSpanText(fetched.compactMap { id, t in byID[id].map { ($0.displayName, t) } })
+    }
+
+    /// "Aktualisiert vor 2 Minuten", or the span from the oldest to the newest fetch when the connections differ;
+    /// the help lists each connection's exact time, newest first.
+    static func syncSpanText(_ fetches: [(name: String, unix: Int64?)], now: Date = Date()) -> (text: String, help: String?)? {
+        guard !fetches.isEmpty else { return nil }
+        let times = fetches.compactMap(\.unix)
+        guard let oldest = times.min(), let newest = times.max() else {
+            return (String(localized: "Noch nie aktualisiert"), nil)
+        }
+        let help = fetches
+            .sorted { ($0.unix ?? 0, $1.name) > ($1.unix ?? 0, $0.name) }
+            .map { f in
+                let when = f.unix.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted(date: .abbreviated, time: .shortened) }
+                    ?? String(localized: "Noch nie abgerufen")
+                return "\(f.name): \(when)"
+            }
+            .joined(separator: "\n")
+        if times.count < fetches.count { return (String(localized: "Teilweise noch nie aktualisiert"), help) }
+        let from = relativeSyncText(oldest, now: now), to = relativeSyncText(newest, now: now)
+        if from == to { return (String(localized: "Aktualisiert \(to)"), help) }
+        return (String(localized: "Aktualisiert \(from) bis \(to)"), help)
     }
 
     /// Last fetch of the account (#815, #1716): the later of the connection's last full sync and the account's
@@ -1940,11 +2105,11 @@ extension AppModel {
         return (absolute ? time : String(localized: "Abgerufen \(time)"), help)
     }
 
-    private static func relativeSyncText(_ unix: Int64) -> String {
+    private static func relativeSyncText(_ unix: Int64, now: Date = Date()) -> String {
         let f = RelativeDateTimeFormatter()
         f.locale = .autoupdatingCurrent
         f.unitsStyle = .full
-        return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(unix)), relativeTo: Date())
+        return f.localizedString(for: Date(timeIntervalSince1970: TimeInterval(unix)), relativeTo: now)
     }
 
     func account(for id: Int64) -> Account? { accountsByID[id] }
@@ -1979,6 +2144,7 @@ extension AppModel {
         case .group(let id): (groups.first { $0.id == id }?.accounts.count ?? 0) > 1
         case .bank(let key): (bankGroup(for: key)?.accounts.count ?? 0) > 1
         case .userGroup(let uuid): userGroupAccountIDs(uuid).count > 1
+        case .accounts: true
         case .newBookings: false // the card header names the account
         default: accountMarkers.count > 1
         }
@@ -2005,6 +2171,7 @@ extension AppModel {
 
     func rebuildAccountIndex() {
         reloadLoans()
+        reloadSavings()
         reloadAssets()
         reloadCryptoAccounts()
         reloadOfflineAccounts()

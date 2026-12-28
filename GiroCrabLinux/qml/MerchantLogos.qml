@@ -157,10 +157,11 @@ QtObject {
         accountDomains[k] = d
         return d
     }
-    /// AppModel.sidebarLogoDomain: the logo an account row shows, null for its symbol. Not under
-    /// „Nach Bank“: there the group header names the bank and every account would repeat it.
+    /// AppModel.sidebarLogoDomain: the logo an account row shows, null for its symbol. A symbol the
+    /// user picked stays (#3237). Not under „Nach Bank“: there the group header names the bank and every
+    /// account would repeat it.
     function sidebarLogoDomain(a, accountView) {
-        return accountLogos && accountView !== "byBank" ? accountDomain(a) : null
+        return accountLogos && accountView !== "byBank" && !(a && a.custom_symbol) ? accountDomain(a) : null
     }
 
     function reset() {

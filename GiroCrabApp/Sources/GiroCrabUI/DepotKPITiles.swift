@@ -6,7 +6,7 @@ struct DepotMetricTile: View {
     let title: LocalizedStringKey
     let value: String?
     let detail: String?
-    let tint: Color
+    let tint: BandText
     let footnote: String
     let missing: String
     let help: String
@@ -31,7 +31,7 @@ struct DepotMetricTile: View {
                     .lineLimit(1).minimumScaleFactor(0.75)
                 if let detail {
                     Text(detail).sensitive(.amounts)
-                        .appFont(.caption, monospacedDigit: true).foregroundStyle(tint == Theme.text ? AnyShapeStyle(BandText.secondary) : AnyShapeStyle(tint))
+                        .appFont(.caption, monospacedDigit: true).foregroundStyle(tint.spec == Theme.textSpec ? BandText.secondary : tint)
                         .lineLimit(2)
                 }
                 Text(footnote).appFont(.caption2).foregroundStyle(BandText.tertiary).lineLimit(3).padding(.top, 2)
@@ -86,6 +86,15 @@ enum DepotKPIs {
     }
 
     /// Unrealized P&L and day change of the current holdings; distributions and costs of the period.
+    /// „+1.234,56 € unrealisiert (+7,5 %)“ under a depot's value on the header band; nil without cost data.
+    static func gainLine(_ assets: [ClassifiedAsset], currency: String) -> String? {
+        guard let gain = DepotMetrics.unrealized(assets) else { return nil }
+        let amount = Money.signed(gain.amountCents, currency: currency)
+        let line = String(localized: "\(amount) unrealisiert")
+        let withPercent = gain.percent.map { "\(line) (\(DepotFormat.percent($0, signed: true)))" } ?? line
+        return DepotFormat.coverage(gain).map { "\(withPercent) · \($0)" } ?? withPercent
+    }
+
     static func securities(assets: [ClassifiedAsset], transactions: [SecurityTransaction], currency: String,
                            periodTitle period: String, from: String?, to: String?,
                            showDistributions: (() -> Void)? = nil) -> [DepotMetricTile] {
@@ -97,7 +106,7 @@ enum DepotKPIs {
                 title: "Unrealisierte GuV",
                 value: unrealized.map { Money.signed($0.amountCents, currency: currency) },
                 detail: unrealized?.percent.map { DepotFormat.percent($0, signed: true) },
-                tint: unrealized.map { DepotFormat.tint($0.amountCents) } ?? Theme.text,
+                tint: unrealized.map { BandText.amount($0.amountCents) } ?? .text,
                 footnote: [String(localized: "Aktueller Bestand seit Einstand"),
                            unrealized.flatMap(DepotFormat.coverage),
                            (unrealized?.calculated ?? 0) > 0 ? String(localized: "teils berechnet") : nil].compactMap { $0 }.joined(separator: " · "),
@@ -107,7 +116,7 @@ enum DepotKPIs {
                 title: "Tagesveränderung",
                 value: day.map { Money.signed($0.amountCents, currency: currency) },
                 detail: day?.percent.map { DepotFormat.percent($0, signed: true) },
-                tint: day.map { DepotFormat.tint($0.amountCents) } ?? Theme.text,
+                tint: day.map { BandText.amount($0.amountCents) } ?? .text,
                 footnote: [String(localized: "Aktueller Bestand zum Vortag"), day.flatMap(DepotFormat.coverage)].compactMap { $0 }.joined(separator: " · "),
                 missing: String(localized: "Keine Vortagswerte geliefert"),
                 help: String(localized: "Aus den Vortageswerten der Bank. Käufe und Verkäufe von heute sind nicht herausgerechnet.")),
@@ -115,7 +124,7 @@ enum DepotKPIs {
                 title: "Ausschüttungen",
                 value: totals.isEmpty ? nil : Money.format(totals.distributionsCents, currency: currency),
                 detail: totals.isEmpty ? nil : String(localized: "\(totals.distributionCount) Zahlungen"),
-                tint: Theme.inflow,
+                tint: .inflow,
                 footnote: String(localized: "Zeitraum: \(period)") + otherCurrencyNote(totals),
                 missing: String(localized: "Keine Aktivitäten im Zeitraum erfasst"),
                 help: String(localized: "Summe der erfassten Ausschüttungen. Gilt für den gewählten Zeitraum, nicht für den Bestand. Fehlende Einträge bedeuten nicht, dass es keine Ausschüttungen gab."),
@@ -124,7 +133,7 @@ enum DepotKPIs {
                 title: "Gebühren & Steuern",
                 value: totals.isEmpty ? nil : Money.format(-totals.costsCents, currency: currency),
                 detail: totals.isEmpty ? nil : String(localized: "Gebühren \(Money.format(totals.feesCents, currency: currency)) · Steuern \(Money.format(totals.taxesCents, currency: currency))"),
-                tint: totals.costsCents > 0 ? Theme.negative : Theme.text,
+                tint: totals.costsCents > 0 ? .negative : .text,
                 footnote: String(localized: "Zeitraum: \(period)") + otherCurrencyNote(totals),
                 missing: String(localized: "Keine Aktivitäten im Zeitraum erfasst"),
                 help: String(localized: "Gebühren und Steuern aus den erfassten Wertpapieraktivitäten, eigene Zeilen und eingebettete Beträge ohne Doppelzählung. Fehlende Einträge bedeuten nicht, dass keine Kosten anfielen.")),
@@ -163,7 +172,7 @@ enum DepotKPIs {
                 title: "Einstandswert",
                 value: covered > 0 ? Money.format(cost, currency: currency) : nil,
                 detail: nil,
-                tint: Theme.text,
+                tint: .text,
                 footnote: [String(localized: "Aktueller Bestand"), coverage(covered, count)].compactMap { $0 }.joined(separator: " · "),
                 missing: String(localized: "Keine Einstandsdaten vorhanden"),
                 help: String(localized: "Summe der Einstandswerte der gehaltenen Objekte, soweit bekannt.")),
@@ -171,7 +180,7 @@ enum DepotKPIs {
                 title: "Unrealisierte GuV",
                 value: unrealized.map { Money.signed($0.amountCents, currency: currency) },
                 detail: unrealized?.percent.map { DepotFormat.percent($0, signed: true) },
-                tint: unrealized.map { DepotFormat.tint($0.amountCents) } ?? Theme.text,
+                tint: unrealized.map { BandText.amount($0.amountCents) } ?? .text,
                 footnote: [String(localized: "Aktueller Bestand seit Einstand"), coverage(covered, count)].compactMap { $0 }.joined(separator: " · "),
                 missing: String(localized: "Keine Einstandsdaten vorhanden"),
                 help: String(localized: "Wert heute gegenüber dem Einstand, nicht realisiert. Nur Objekte mit bekanntem Einstandspreis.")),
@@ -179,7 +188,7 @@ enum DepotKPIs {
                 title: "Tagesveränderung",
                 value: days.isEmpty ? nil : Money.signed(dayCents, currency: currency),
                 detail: days.isEmpty || dayBase <= 0 ? nil : DepotFormat.percent(Double(dayCents) / Double(dayBase) * 100, signed: true),
-                tint: days.isEmpty ? Theme.text : DepotFormat.tint(dayCents),
+                tint: days.isEmpty ? .text : BandText.amount(dayCents),
                 footnote: [String(localized: "Aktueller Bestand zum Vortag"), coverage(days.count, automaticCount)].compactMap { $0 }.joined(separator: " · "),
                 missing: String(localized: "Keine Tagespreise vorhanden"),
                 help: String(localized: "Nur automatisch bepreiste Objekte (Edelmetalle) haben einen Tagespreis; manuelle Bewertungen ändern sich nicht täglich.")),
@@ -187,7 +196,7 @@ enum DepotKPIs {
                 title: "Größte Position",
                 value: largestShare.map { DepotFormat.percent($0.percent, digits: 1) },
                 detail: largestShare?.name,
-                tint: Theme.text,
+                tint: .text,
                 footnote: String(localized: "Anteil am gesamten Sachwert"),
                 missing: String(localized: "Noch keine Sachwerte"),
                 help: String(localized: "Das Objekt mit dem höchsten Wert und sein Anteil am gesamten Sachwert.")),

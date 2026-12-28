@@ -8,6 +8,7 @@ struct CommandPaletteView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     #endif
     @State private var query = ""
     @State private var index = 0
@@ -29,6 +30,31 @@ struct CommandPaletteView: View {
         var runsAfterDismiss = false
         let action: () -> Void
     }
+
+    #if os(macOS)
+    /// „Ansicht anpassen“ and one entry per option of its directory (`ViewOption`).
+    static func customizeItems(_ model: AppModel, open: @escaping () -> Void) -> [Item] {
+        let window = String(localized: "Ansicht anpassen")
+        func item(_ title: String, _ subtitle: String, _ tab: ViewTab) -> Item {
+            Item(title: title, subtitle: subtitle, symbol: "slider.horizontal.3") {
+                model.viewTab = tab
+                open()
+            }
+        }
+        return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
+            + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
+               item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
+            + ViewOption.all.map { item($0.name, "\(window) › \($0.tab.title)", $0.tab) }
+    }
+
+    /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
+    static func uncategorizedItem(_ model: AppModel) -> Item {
+        Item(title: model.uncategorizedLabel, subtitle: String(localized: "Kategorien"), symbol: "questionmark.folder", hides: .labels) {
+            model.selectScope(.all) // the entry covers every booking, like the sidebar's row and its count
+            model.interactiveSidebarSelection = .uncategorized
+        }
+    }
+    #endif
 
     private var items: [Item] {
         var out: [Item] = []
@@ -89,11 +115,25 @@ struct CommandPaletteView: View {
         #else
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: action, symbol: "gearshape") { model.showSettings = true })
         #endif
+        #if os(macOS)
+        for mode in ViewMode.allCases where mode != model.viewMode {
+            out.append(Item(title: mode.menuTitle, subtitle: String(localized: "Ansicht") + " · ⌥⌘E", symbol: "switch.2") {
+                model.switchView(to: mode)
+            })
+        }
+        out += Self.customizeItems(model) { openWindow(id: ViewCustomizeWindow.id) }
+        #endif
         out.append(Item(title: String(localized: "Alle Konten"), subtitle: String(localized: "Konten"), symbol: "square.grid.2x2") { model.interactiveSidebarSelection = .allAccounts })
         out.append(Item(title: String(localized: "Neue Umsätze"), subtitle: String(localized: "Konten"), symbol: "tray.full") { model.interactiveSidebarSelection = .newBookings })
+        #if os(macOS)
+        out.append(Item(title: String(localized: "Vermögen"), subtitle: String(localized: "Konten"), symbol: "chart.pie") { model.interactiveSidebarSelection = .wealth })
+        #endif
         out.append(Item(title: String(localized: "Geplant"), subtitle: String(localized: "Konten"), symbol: "calendar.badge.clock") { model.interactiveSidebarSelection = .planned })
         out.append(Item(title: String(localized: "Lastschriften"), subtitle: String(localized: "Konten"), symbol: "arrow.down.left.arrow.up.right.square") { model.interactiveSidebarSelection = .directDebits })
         out.append(Item(title: String(localized: "Abos & Verträge"), subtitle: String(localized: "Konten"), symbol: "repeat.circle") { model.interactiveSidebarSelection = .subscriptions })
+        #if os(macOS)
+        out.append(Item(title: String(localized: "Belege & Postbox"), subtitle: String(localized: "Konten"), symbol: "doc.on.doc") { model.interactiveSidebarSelection = .documents })
+        #endif
         out.append(Item(title: String(localized: "Neue Kontogruppe"), subtitle: "\(action) · ⇧⌘N", symbol: "folder.badge.plus") { model.groupDialog = .create() })
         out.append(Item(title: String(localized: "Kontogruppen bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openGroupManager() })
         out.append(Item(title: String(localized: "Kategorien bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openCategoryManager() })
@@ -140,6 +180,9 @@ struct CommandPaletteView: View {
         for a in model.allAccounts {
             out.append(Item(title: a.name, subtitle: String(localized: "Konto · \(a.bankName)"), symbol: a.sfSymbol, hides: .personal) { model.interactiveSidebarSelection = .account(a.id) })
         }
+        #if os(macOS)
+        out.append(Self.uncategorizedItem(model))
+        #endif
         for c in model.categories {
             out.append(Item(title: c.name, subtitle: String(localized: "Kategorie · \(c.path)"), symbol: c.sfSymbol, hides: .labels, subtitleHides: .labels) { model.interactiveSidebarSelection = .category(c.id) })
         }
@@ -219,6 +262,35 @@ struct CommandPaletteView: View {
     }
 }
 
+/// The sheet needs only the balance per currency, independent of the async KPI shares.
+struct CategorizerAmounts: View {
+    @Environment(\.reportRedaction) private var redaction
+    let amounts: [String]
+
+    init(_ bookings: [Booking]) {
+        amounts = SelectionTotal.grouped(bookings, shares: [:]).map {
+            Money.format($0.cents, currency: $0.currency)
+        }
+    }
+
+    /// The texts as drawn. Hidden ones are all alike: mask widths and line breaks must not depend on the values.
+    func shown(_ redaction: ReportRedaction) -> [String] {
+        amounts.map { redaction.masking($0, .amounts) }
+    }
+
+    var body: some View {
+        let shown = shown(redaction)
+        TagFlow(spacing: 8) {
+            ForEach(shown.indices, id: \.self) { index in
+                Text(shown[index])
+                    .appFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(Theme.secondary)
+                    .sensitive(.amounts)
+            }
+        }
+    }
+}
+
 /// "C": pick a category for the selected booking (type to filter).
 struct CategorizerSheet: View {
     @Environment(AppModel.self) private var model
@@ -228,6 +300,22 @@ struct CategorizerSheet: View {
     /// "Neue Kategorie „…“ anlegen" (#3053): shown over this sheet, so the selection stays.
     @State private var newCategory: NewCategoryRequest?
     @State private var created = false
+    @State private var highlighted: Choice?
+
+    /// Arrow keys follow the visible chips in reading order, skipping headers.
+    /// Keep the keyboard cursor separate from the category already assigned.
+    enum Choice: Hashable {
+        case category(Int64)
+        case create
+
+        /// With no offset, Return confirms the cursor or the first result.
+        static func target(from current: Choice?, by step: Int = 0, in choices: [Choice]) -> Choice? {
+            guard let current, let index = choices.firstIndex(of: current) else {
+                return step < 0 ? choices.last : choices.first
+            }
+            return choices[min(max(index + step, 0), choices.count - 1)]
+        }
+    }
 
     /// The name a new category would get from `query`: nil when it is empty or a
     /// category already has that name or path (ignoring case).
@@ -286,23 +374,22 @@ struct CategorizerSheet: View {
 
     var body: some View {
         let groups = groups
-        let first = groups.first?.items.first
         let newName = Self.newCategoryName(for: query, among: model.categories)
+        let choices: [Choice] = groups.flatMap { $0.items.map { Choice.category($0.id) } }
+            + (newName == nil ? [] : [.create])
         VStack(alignment: .leading, spacing: 12) {
             if model.isMultiSelection {
                 let many = model.selectedBookings
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(many.count) Buchungen kategorisieren").appFont(.headline)
-                    Text(Money.format(many.reduce(0) { $0 + $1.amountCents })).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                        .sensitive(.amounts)
+                    CategorizerAmounts(many)
                 }
             } else if let b = model.selectedBooking {
                 HStack(spacing: 10) {
                     MerchantSignet(merchant: b.merchant, categorySymbol: b.categorySymbol)
                     VStack(alignment: .leading) {
                         Text(b.merchant.name).appFont(.headline).sensitive()
-                        Text(Money.format(b.amountCents)).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                            .sensitive(.amounts)
+                        CategorizerAmounts([b])
                     }
                     Spacer()
                 }
@@ -310,38 +397,39 @@ struct CategorizerSheet: View {
             TextField("Kategorie suchen …", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
+                #if os(macOS)
+                .onKeyPress(keys: [.downArrow, .upArrow, .leftArrow, .rightArrow]) { press in
+                    guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
+                          !choices.isEmpty else { return .ignored }
+                    if !query.isEmpty && (press.key == .leftArrow || press.key == .rightArrow) { return .ignored }
+                    let forward = press.key == .downArrow || press.key == .rightArrow
+                    highlighted = Choice.target(from: highlighted, by: forward ? 1 : -1, in: choices)
+                    return .handled
+                }
+                .onChange(of: query) { _, _ in highlighted = nil }
+                #endif
                 .onSubmit {
-                    if let first { pick(first.id) } else if let newName { create(newName) }
-                }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(groups) { group in
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let root = group.root {
-                                Label(root.name, systemImage: root.sfSymbol)
-                                    .appFont(.caption, weight: .semibold)
-                                    .foregroundStyle(Theme.secondary)
-                                    .sensitive(.labels)
-                                    .accessibilityAddTraits(.isHeader)
-                            }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
-                                ForEach(group.items) { c in
-                                    CategoryChip(category: c, selected: currentCategory == c.id, title: title(for: c)) { pick(c.id) }
-                                        .help(c.path)
-                                        .accessibilityLabel(c.path)
-                                }
-                            }
-                        }
-                    }
-                    if let newName {
-                        Button { create(newName) } label: {
-                            Label("Neue Kategorie „\(newName)“ anlegen …", systemImage: "plus.circle")
-                                .appFont(.body)
-                                .sensitive(.labels)
-                        }
-                        .buttonStyle(.borderless)
+                    switch Choice.target(from: highlighted, in: choices) {
+                    case .category(let id): pick(id)
+                    case .create: if let newName { create(newName) }
+                    case nil: break
                     }
                 }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    results(groups, newName: newName)
+                        .id("results")
+                }
+                #if os(macOS)
+                .onChange(of: highlighted) { _, choice in
+                    switch choice {
+                    case .category(let id): proxy.scrollTo(id)
+                    case .create: proxy.scrollTo(Choice.create)
+                    case nil: break
+                    }
+                }
+                .onChange(of: query) { _, _ in proxy.scrollTo("results", anchor: .top) }
+                #endif
             }
             .frame(height: 300)
             HStack {
@@ -355,6 +443,51 @@ struct CategorizerSheet: View {
         .onAppear { focused = true }
         .capturableSheet(item: $newCategory, onDismiss: { if created { dismiss() } }) { request in
             NewCategorySheet(request: request, onCreate: { created = true }).environment(model)
+        }
+    }
+
+    private func results(_ groups: [Group], newName: String?) -> some View {
+        let assigned = currentCategory
+        // Keep every group's grid reachable by scrollTo, even when its header
+        // is offscreen. Each grid still creates its chips lazily.
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: 6) {
+                    if let root = group.root {
+                        Label(root.name, systemImage: root.sfSymbol)
+                            .appFont(.caption, weight: .semibold)
+                            .foregroundStyle(Theme.secondary)
+                            .sensitive(.labels)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
+                        ForEach(group.items) { c in
+                            CategoryChip(category: c, selected: assigned == c.id, title: title(for: c)) { pick(c.id) }
+                                .help(c.path)
+                                .accessibilityLabel(c.path)
+                                .overlay { cursor(.category(c.id)) }
+                        }
+                    }
+                }
+            }
+            if let newName {
+                Button { create(newName) } label: {
+                    Label("Neue Kategorie „\(newName)“ anlegen …", systemImage: "plus.circle")
+                        .appFont(.body)
+                        .sensitive(.labels)
+                }
+                .buttonStyle(.borderless)
+                .overlay { cursor(.create) }
+                .id(Choice.create)
+            }
+        }
+    }
+
+    @ViewBuilder private func cursor(_ choice: Choice) -> some View {
+        if highlighted == choice {
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [4, 2]))
+                .allowsHitTesting(false)
         }
     }
 

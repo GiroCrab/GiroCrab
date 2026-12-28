@@ -74,6 +74,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
+    crate::test_support::fast_password_hashing();
     let path = temp("src.sqlite");
     let c = Connection::open(&path).unwrap();
     c.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
@@ -81,6 +82,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
     if compat3 {
         c.execute_batch("PRAGMA cipher_compatibility = 3;").unwrap();
     }
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     c.execute_batch(extra).unwrap();
@@ -90,6 +92,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
 fn fake_db_unencrypted() -> String {
     let path = temp("plain-src.sqlite");
     let c = Connection::open(&path).unwrap();
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     path.to_string_lossy().to_string()
@@ -2740,6 +2743,162 @@ fn two_imported_accounts_with_one_iban_are_not_guessed() {
     );
 }
 
+/// A bank whose depot and depot cash account share one IBAN (the import
+/// stores it on both): a depot, a cash account, both on the import's FinTS login.
+fn depot_with_cash_account(v: &Vault) -> (i64, i64, i64) {
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, name, kind, number) in [
+        (1, "Depot", "brokerage", "200000001"),
+        (2, "Depotkonto", "checking", "0200000001"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, account_number, iban, currency)
+             VALUES (?1, (SELECT id FROM account_groups LIMIT 1), ?2, ?3, ?4, ?5, 'DE00000000004000000001', 'EUR')",
+            params![conn, format!("moneymoney-db:{n}"), name, kind, number],
+        )
+        .unwrap();
+        ids.push(db.last_insert_rowid());
+    }
+    (conn, ids[0], ids[1])
+}
+
+/// MoneyMoney import of a depot and its cash account, which carry the same
+/// IBAN, then the first FinTS fetch: the fetched cash account is taken over
+/// by the imported cash account, not left as a twin because the imported
+/// depot has the same IBAN.
+#[test]
+fn a_fetched_cash_account_takes_the_imported_one_when_the_depot_shares_its_iban() {
+    let v = vault();
+    let (conn, _depot, cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "DE00000000004000000001",
+            "DE00000000004000000001",
+            "0200000001",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        Some(cash)
+    );
+}
+
+/// The same import: the fetched depot comes without an IBAN and is taken
+/// over by the imported depot by its number, although that one carries the
+/// IBAN of the cash account.
+#[test]
+fn a_fetched_depot_without_iban_takes_the_imported_depot_that_carries_one() {
+    let v = vault();
+    let (conn, depot, _cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "200000001-Depot",
+            "",
+            "200000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["200000001"]
+        )
+        .unwrap(),
+        Some(depot)
+    );
+}
+
+/// The imported depot carries an IBAN and another number than the fetched
+/// depot: it is not taken over by guess, only by its number.
+#[test]
+fn a_fetched_depot_never_guesses_an_imported_depot_with_iban() {
+    let v = vault();
+    let (conn, _depot, _cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "300000001-Depot",
+            "",
+            "300000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["300000001"]
+        )
+        .unwrap(),
+        None
+    );
+}
+
+/// #2283 layout: the cash account imported as a depot, with the IBAN and the
+/// same digits as the depot. The fetched depot takes the imported depot
+/// without an IBAN, not neither of them.
+#[test]
+fn a_fetched_depot_prefers_the_imported_depot_without_iban_by_number() {
+    let v = vault();
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, number, iban) in [
+        (1, "200000001", ""),
+        (2, "0200000001", "DE00000000004000000001"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, account_number, iban, currency)
+             VALUES (?1, (SELECT id FROM account_groups LIMIT 1), ?2, 'Depot', 'brokerage', ?3, ?4, 'EUR')",
+            params![conn, format!("moneymoney-db:{n}"), number, iban],
+        )
+        .unwrap();
+        ids.push(db.last_insert_rowid());
+    }
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "200000001-Depot",
+            "",
+            "200000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["200000001"]
+        )
+        .unwrap(),
+        Some(ids[0])
+    );
+}
+
 /// An imported account parked on a PSD2 connection that never synced is
 /// taken over by a direct connector with the same IBAN; once the PSD2
 /// connection synced, its accounts stay where they are.
@@ -2900,24 +3059,20 @@ fn comdirect_can_be_connected_via_fints() {
     assert_eq!(giro.connection_id, Some(fints.id));
 }
 
-/// #1377: the FinTS endpoint URL MoneyMoney stores in `banks.server` is
-/// taken over to `fints.url.<blz>`. Without this the connection settings
-/// show an empty URL field and the user has to copy it from the DK list by
-/// hand. The server URL wins over GiroCrab's built-in directory entry, so a
-/// bank that moved to a new host keeps the MoneyMoney address.
+/// #1377: the import stores the FinTS endpoint as `fints.url.<blz>`. Without
+/// this the connection settings show an empty URL field and the user has to
+/// copy it from the DK list by hand. For a bank in GiroCrab's directory it is
+/// the directory's address, as for a login added by hand, whatever
+/// `banks.server` holds.
 #[test]
-fn fints_server_url_is_imported_from_moneymoney() {
+fn fints_url_of_a_directory_bank_comes_from_the_directory() {
     // Sparkasse Rosenheim-Bad/Aibling (BLZ 71150000) is in the FinTS directory,
-    // so it maps to `ConnectorKind::FinTsGeneric`. MoneyMoney stores its own
-    // URL which may differ from the bundled directory (bank-side migrations).
-    const MM_URL: &str = "https://banking-by2.s-fints-pt-by.de/fints30";
-    let extra = format!(
-        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
-         VALUES (4, 'DE', '71150000', 'max.m', 'max.m', 'GEHEIM-4', 'Sparkasse Rosenheim', '{MM_URL}', 'SYS', 'LS');
+    // so it maps to `ConnectorKind::FinTsGeneric`.
+    let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+         VALUES (4, 'DE', '71150000', 'max.m', 'max.m', 'GEHEIM-4', 'Sparkasse Rosenheim', 'https://fints.example.org/fints30', 'SYS', 'LS');
          INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
-         VALUES (5, 4, '4713', '71150000', 0, '', 'EUR', 'Sparkassen-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');"
-    );
-    let path = fake_db_with(false, &extra);
+         VALUES (5, 4, '4713', '71150000', 0, '', 'EUR', 'Sparkassen-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');";
+    let path = fake_db_with(false, extra);
     let v = vault();
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
@@ -2930,9 +3085,53 @@ fn fints_server_url_is_imported_from_moneymoney() {
         v.get_setting("fints.url.71150000".into())
             .unwrap()
             .as_deref(),
-        Some(MM_URL),
-        "MoneyMoney's banks.server URL must be stored as fints.url.<blz>"
+        crate::connectors::fints_directory::url_for_blz("71150000"),
     );
+}
+
+/// A Postbank bank code the directory does not list: the address comes from
+/// `banks.server`, but only for a login the import creates. The setting is per
+/// bank code, so a login of that bank code that is already set up keeps its
+/// address (here: none yet).
+#[test]
+fn fints_url_from_the_file_only_for_a_new_login() {
+    const BLZ: &str = "80010090";
+    assert!(crate::connectors::fints_directory::url_for_blz(BLZ).is_none());
+    const MM_URL: &str = "https://fints.example.org/fints30";
+    let extra = format!(
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+         VALUES (4, 'DE', '{BLZ}', 'max.m', 'max.m', 'GEHEIM-4', 'Postbank', '{MM_URL}', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+         VALUES (5, 4, '4713', '{BLZ}', 0, '', 'EUR', 'Postbank-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');"
+    );
+    let url = |v: &Vault| v.get_setting(format!("fints.url.{BLZ}")).unwrap();
+
+    let path = fake_db_with(false, &extra);
+    let v = vault();
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+             VALUES (?1, 'Postbank', 'erika', ?2)",
+            [ConnectorKind::fints_key(BLZ), BLZ.to_string()],
+        )
+        .unwrap();
+    }
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    assert_eq!(url(&v), None);
+
+    let path = fake_db_with(false, &extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    assert_eq!(url(&v).as_deref(), Some(MM_URL));
 }
 
 /// A bogus or http URL in `banks.server` must not be written through. The
@@ -3755,6 +3954,211 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, curre
     );
 }
 
+fn amazon_visa_capture_body() -> &'static str {
+    // The portal has the imported subscription plus one more purchase, but no IBAN.
+    r#"{"elements":[
+        {"id":"T1","date":"2024-02-29","description":"Streaming AG","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+        {"id":"T2","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}]}
+    ],"cards":[{"currentBalance":-25.49}]}"#
+}
+
+fn sync_amazon_visa(v: &Arc<Vault>, login: i64) {
+    v.clone()
+        .import_portal_capture(login, vec![amazon_visa_capture_body().into()], "[]".into())
+        .unwrap();
+}
+
+/// #2817: deleting the only card also deletes the login. Importing the same
+/// database restores that login, so the portal reports the same account key.
+fn reimported_amazon_visa() -> (Arc<Vault>, i64, i64) {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'Openbank', bankcode = '50034200', username = 'card-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '50034200', bic = 'OPENDEFF',
+            iban = 'DE12 5003 4200 0000 0000 01', account = '', name = 'Amazon Visa' WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amazon Visa");
+        assert_eq!(card.connector, Some(ConnectorKind::AmazonVisa));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    let (login, first) = import();
+    sync_amazon_visa(&v, login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    (v, login, card)
+}
+
+#[test]
+fn amazon_visa_portal_adopts_the_reimported_card_after_deletion() {
+    let (v, login, card) = reimported_amazon_visa();
+    sync_amazon_visa(&v, login);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(accounts[0].balance_cents, -2549);
+    let txs = bookings(&v, card);
+    assert_eq!(txs.len(), 2);
+    assert_eq!((txs[0].amount_cents, txs[1].amount_cents), (-550, -1999));
+}
+
+#[test]
+fn amex_portal_adopts_the_reimported_card_after_deletion() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'American Express', bankcode = '', username = 'amex-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '', account = 'xxxx-31003',
+            name = 'Amex Aktiv', refresh = 3 WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amex Aktiv");
+        assert_eq!(card.connector, Some(ConnectorKind::AmericanExpress));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    // The single-card capture carries neither a card key nor a number.
+    let sync = |login| {
+        let body = r#"{"summary":{"total_balance":{"amount":"32,33"}},"transactions":[{"post_date":"2026-11-01","billing_amount":"12,34","description":"Shop","reference_number":"R1"}]}"#;
+        v.clone()
+            .import_portal_capture(login, vec![body.into()], "[]".into())
+            .unwrap();
+    };
+    let (login, first) = import();
+    sync(login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    sync(restored);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(bookings(&v, card).len(), 2);
+}
+
+#[test]
+fn amazon_visa_portal_does_not_adopt_for_a_key_without_a_card_number() {
+    let (v, login, card) = reimported_amazon_visa();
+    let body = r#"{"elements":[{"id":"other","date":"2024-03-01","description":"Other","amounts":[{"currency":"EUR","totalAmount":-5.50}]}]}"#;
+    v.clone()
+        .import_portal_capture_cards(
+            login,
+            vec![body.into()],
+            vec!["other-card".into()],
+            vec![],
+            "[]".into(),
+        )
+        .unwrap();
+    assert_eq!(bookings(&v, card).len(), 1);
+}
+
+#[test]
+fn amazon_visa_portal_skips_mismatched_or_switched_cards() {
+    for change in [
+        "UPDATE accounts SET iban = 'DE12 5003 4200 0000 0000 02' WHERE id = ?1",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN 'xxxx-12345' ELSE 'xxxx-98765' END",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN '5232 xxxx 1234' ELSE '4254 xxxx 1234' END",
+        "UPDATE accounts SET currency = 'USD' WHERE id = ?1",
+        "UPDATE accounts SET external_ref = 'moneymoney-db:switch:other' WHERE id = ?1",
+    ] {
+        let (v, login, card) = reimported_amazon_visa();
+        v.db().unwrap().execute(change, [card]).unwrap();
+        sync_amazon_visa(&v, login);
+        assert_eq!(bookings(&v, card).len(), 1, "{change}");
+    }
+}
+
+#[test]
+fn amazon_visa_portal_does_not_guess_between_two_imported_cards() {
+    let (v, login, card) = reimported_amazon_visa();
+    let other = v.db().unwrap().query_row(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, currency, kind, name)
+         SELECT connection_id, group_id, 'moneymoney-db:other', currency, kind, 'Other' FROM accounts WHERE id = ?1
+         RETURNING id",
+        [card],
+        |r| r.get::<_, i64>(0),
+    ).unwrap();
+    // Without a card key, the import must fail closed instead of guessing an
+    // existing account or creating a third account for an unidentified card.
+    let account_snapshot = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .map(|a| {
+                (
+                    a.id,
+                    a.connection_id,
+                    a.balance_cents,
+                    a.balance_date,
+                    a.credit_limit_cents,
+                    a.available_credit_cents,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = account_snapshot();
+    assert_eq!(before.len(), 2);
+    for body in [
+        amazon_visa_capture_body(),
+        r#"{"currentBalance":0,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}"#,
+        r#"{"elements":[{"id":"H1","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}],"transactionStatusCode":"AUTHORIZED"}]}"#,
+    ] {
+        let result = crate::i18n::with_language(crate::i18n::Lang::De, || {
+            v.clone()
+                .import_portal_capture(login, vec![body.into()], "[]".into())
+        });
+        let Err(CoreError::InvalidInput { message }) = result else {
+            panic!("ambiguous card import must be rejected");
+        };
+        assert_eq!(
+            message,
+            "Kartenzuordnung nicht eindeutig. Keine Daten übernommen."
+        );
+        assert_eq!(account_snapshot(), before);
+        assert_eq!(bookings(&v, card).len(), 1);
+        assert!(bookings(&v, other).is_empty());
+    }
+}
+
+#[test]
+fn amazon_visa_portal_leaves_another_logins_import_alone() {
+    let (v, login, card) = reimported_amazon_visa();
+    let other = v
+        .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "other".into())
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+            params![other, card],
+        )
+        .unwrap();
+    sync_amazon_visa(&v, login);
+    assert_eq!(account_by_id(&v, card).connection_id, Some(other));
+    assert_eq!(bookings(&v, card).len(), 1);
+}
+
 #[test]
 fn starter_categories_are_replaced_in_an_empty_vault() {
     let v = vault();
@@ -4366,6 +4770,7 @@ fn brand_banks_with_pseudo_bank_code_map_to_their_connector() {
             "{name}"
         );
     }
+    assert_eq!(connector_for("", "Bitpanda"), Some(ConnectorKind::Bitpanda));
 }
 
 /// Banks without FinTS that GiroCrab reaches through their own login (#2695):
@@ -4390,6 +4795,8 @@ fn own_logins_are_recognised_by_bank_code_or_brand_name() {
         ("", "finpension", ConnectorKind::Finpension),
         ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
         ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "LBS Baden-Württemberg", ConnectorKind::LbsSued),
+        ("", "LBS Süd", ConnectorKind::LbsSued),
         ("", "Advanzia Bank", ConnectorKind::Advanzia),
         ("", "Opel Bank", ConnectorKind::OpelDirektbank),
         ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
@@ -4413,6 +4820,8 @@ fn product_words_and_namesakes_get_no_own_login() {
         ("", "easybank"),
         ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
         ("", "Bitcoin"),
+        // another Landesbausparkasse with its own portal
+        ("", "LBS Hessen-Thüringen"),
     ] {
         assert_eq!(connector_for(code, name), None, "{code} {name}");
     }
@@ -6076,6 +6485,106 @@ fn banks_without_own_connector_are_set_up_through_enable_banking() {
         .filter(|c| c.connector == ConnectorKind::EnableBanking)
         .count();
     assert_eq!(eb, 1);
+}
+
+#[test]
+fn dab_import_does_not_link_by_local_access_label() {
+    let v = vault();
+    // Simulate a live DAB login from a shared vault, including before activation.
+    let id = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name)
+             VALUES ('dab', 'DAB', 'shared-label')",
+            [],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let path = fake_db_with(
+        false,
+        "INSERT INTO banks (rowid, country, bankcode, username, name)
+             VALUES (90, 'DE', '', 'shared-label', 'DAB BNP Paribas');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban,
+                               currency, name, owner, kind, type, sort, initial_balance, group_key)
+             VALUES (90, 90, '9876543210', '', 0, '', 'EUR', 'DAB import', 'Sample', 0, 0, 90, 12.34, 0);",
+    );
+    let preview = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let bank = preview.banks.iter().find(|b| b.mm_id == 90).unwrap();
+    assert!(
+        bank.connection_options
+            .iter()
+            .all(|o| o.connector != ConnectorKind::Dab)
+    );
+    let mut options = options_from(&preview, true);
+    options.accounts.retain(|a| a.mm_id == 90);
+    // Even an explicit stale DAB option must not attach an account by label.
+    options.bank_choices = vec![MoneyMoneyDbBankChoice {
+        mm_bank_id: 90,
+        connection: Some(MoneyMoneyDbConnectionOption::direct(
+            ConnectorKind::Dab,
+            "dab".into(),
+        )),
+    }];
+    let result = v
+        .import_moneymoney_database(path, PW.into(), options)
+        .unwrap();
+    assert_eq!(result.connections_created, 0);
+    assert_eq!(result.connections_existing, 0);
+    let imported = account_by_name(&v, "DAB import");
+    assert_eq!(imported.connection_id, None);
+    assert_eq!(v.list_bank_connections().unwrap()[0].id, id);
+
+    // A subsequently authenticated, differently labelled access can adopt
+    // the imported product by its exact bank, number, kind and currency.
+    let (actual_login, incarnation) = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name)
+             VALUES ('dab', 'DAB', 'actual-label')",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        (
+            id,
+            db.query_row(
+                "SELECT created_ms FROM bank_connections WHERE id=?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+        )
+    };
+    crate::connectors::store_dab_fetch(
+        &v,
+        actual_login,
+        incarnation,
+        crate::connectors::FetchResult {
+            bank_name: Some("DAB BNP Paribas".into()),
+            single_account: true,
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: "cash:9876543210".into(),
+                name: "DAB Verrechnungskonto".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: "9876543210".into(),
+                currency: "EUR".into(),
+                kind: AccountKind::Checking,
+                balance_cents: 1500,
+                balance_date: "2026-02-03".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        account_by_id(&v, imported.id).connection_id,
+        Some(actual_login)
+    );
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
 }
 
 #[test]
@@ -8642,6 +9151,72 @@ fn login_with_imported_depots(numbers: &[&str]) -> (Arc<Vault>, i64, Vec<i64>) {
     (v, login, ids)
 }
 
+#[test]
+fn bitpanda_wallets_adopt_the_imported_cash_accounts_by_currency() {
+    // MoneyMoney's import files "Bitpanda Cash (EUR)" as cash (its name); the
+    // connector reports the wallet as a checking account. Two wallets: the
+    // currency decides, the depot finds the imported depot.
+    let _p_dir = crate::test_support::TempDir::new("girocrab-bitpanda-adopt");
+    let v = Vault::open(
+        _p_dir.join("v.db").to_string_lossy().to_string(),
+        vec![3u8; 32],
+    )
+    .unwrap();
+    let conn_id = v
+        .add_bank_connection(ConnectorKind::Bitpanda, String::new(), String::new())
+        .unwrap();
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "Krypto", "bitcoinsign.circle", 1).unwrap();
+    for (ext, name, currency, kind) in [
+        ("moneymoney-db:bp-eur", "Bitpanda Cash (EUR)", "EUR", "cash"),
+        ("moneymoney-db:bp-usd", "Bitpanda Cash (USD)", "USD", "cash"),
+        (
+            "moneymoney-db:bp-depot",
+            "Bitpanda Depot",
+            "EUR",
+            "brokerage",
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+             VALUES (?1, ?2, ?3, ?4, 'Bitpanda', '', ?5, ?6, 0, '2026-11-01', 'banknote', 1, 1000)",
+            params![conn_id, gid, ext, name, currency, kind],
+        )
+        .unwrap();
+    }
+    let adopt = |ext: &str, currency: &str, kind: AccountKind| {
+        let id = super::adopt_account(&db, conn_id, ext, "", "", currency, kind, &[]).unwrap();
+        id.map(|id| {
+            db.query_row(
+                "SELECT name FROM accounts WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        })
+    };
+    assert_eq!(
+        adopt("bitpanda:fiat:USD", "USD", AccountKind::Checking).as_deref(),
+        Some("Bitpanda Cash (USD)")
+    );
+    assert_eq!(
+        adopt("bitpanda:fiat:EUR", "EUR", AccountKind::Checking).as_deref(),
+        Some("Bitpanda Cash (EUR)")
+    );
+    assert_eq!(
+        adopt("bitpanda:depot", "EUR", AccountKind::Brokerage).as_deref(),
+        Some("Bitpanda Depot")
+    );
+    // other connectors still need the same kind: a cash account is no checking account
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, iban, currency, kind, balance_cents, balance_date, sf_symbol, sort_order, created_ms)
+         VALUES (?1, ?2, 'moneymoney-db:bp-chf', 'Bitpanda Cash (CHF)', 'Bitpanda', '', 'CHF', 'cash', 0, '2026-11-01', 'banknote', 1, 1000)",
+        params![conn_id, gid],
+    )
+    .unwrap();
+    assert_eq!(adopt("other:chf", "CHF", AccountKind::Checking), None);
+}
+
 /// #2112: a depot number matches without leading zeros and spaces, never when
 /// nothing but zeros is left.
 #[test]
@@ -9900,6 +10475,137 @@ fn adopt_account_rejects_ambiguous_unlinked_scalable_accounts() {
         .unwrap(),
         None
     );
+}
+
+/// Nothing shows which depot an import is: a Wealth portfolio never takes it over, neither
+/// on the first fetch nor for a deleted duplicate, also as the only one fetched.
+#[test]
+fn scalable_wealth_never_takes_over_an_import() {
+    use crate::connectors::scalable::push_wealth;
+    use serde_json::{Value, json};
+    for (deleted_duplicate, portfolios) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, balance_cents)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage', 4200)",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:wealth:w1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let mut fetch = crate::connectors::FetchResult::default();
+        let value = json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
+        push_wealth(&mut fetch, "w1", &json!({}), &value);
+        if portfolios == 2 {
+            push_wealth(&mut fetch, "w2", &json!({}), &Value::Null);
+        }
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let kept: (String, i64) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref, balance_cents FROM accounts WHERE id = ?1",
+                [original],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            ("moneymoney-db:original".to_string(), 4200),
+            "deleted duplicate: {deleted_duplicate}, portfolios: {portfolios}"
+        );
+    }
+}
+
+/// A broker depot takes the only imported depot over, but not when the list of Wealth
+/// portfolios failed: the import may be one of them.
+#[test]
+fn scalable_broker_leaves_an_import_alone_when_depots_are_missing() {
+    for (deleted_duplicate, incomplete) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage')",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:depot:p1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let fetch = crate::connectors::FetchResult {
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: "sc:depot:p1".into(),
+                name: "Depot".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Brokerage,
+                balance_cents: 100_00,
+                balance_date: crate::dates::today_iso(),
+            }],
+            depots_incomplete: incomplete,
+            ..Default::default()
+        };
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let reference: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected = if incomplete {
+            "moneymoney-db:original"
+        } else {
+            "sc:depot:p1"
+        };
+        assert_eq!(
+            reference, expected,
+            "deleted duplicate: {deleted_duplicate}, incomplete: {incomplete}"
+        );
+    }
 }
 
 /// The German easybank cards (bank code of the former issuer, listed as BAWAG)

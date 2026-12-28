@@ -11,12 +11,13 @@ use crate::error::CoreError;
 use crate::i18n::{tr, trf};
 use crate::iban::normalize_iban;
 use crate::merchants::{
-    FlowKind, MerchantKind, MerchantResolver, MerchantRules, TransferReason, classify_with_reason,
-    clean_purpose, payment_method,
+    FlowKind, MerchantKind, MerchantResolver, MerchantRules, TextSignals, TransferReason,
+    classify_with_reason, clean_purpose, payment_method, text_signals,
 };
 use crate::models::*;
 use crate::money::parse_cents;
 use crate::planning::entry_sql;
+use crate::salary::SalaryInput;
 
 /// Compact search text that is an IBAN (CCdd…) or a digit-only account number.
 fn is_account_number_query(compact: &str) -> bool {
@@ -523,7 +524,7 @@ impl BookingFinisher {
                 .map(|&(role, _)| role),
         );
         (t.flow, t.transfer_reason, t.is_salary) = self.entry_flow(
-            t,
+            &SalaryInput::from(&*t),
             (t.flow, t.transfer_reason),
             t.amount_cents,
             t.category_id,
@@ -545,13 +546,14 @@ impl BookingFinisher {
             t.merchant.domain_source = "override".into();
             t.merchant_domain = Some(d.clone());
         }
-        if t.flow == FlowKind::Investment
-            && self.merchants.enabled()
-            && !t.merchant.key.starts_with("u:")
-            && ((t.amount_cents < 0 && is_imported_security_purchase_category(&t.category_path))
-                || (t.amount_cents > 0 && is_security_sale_category(&t.category_path)))
-            && let Some(name) = security_display_name(&t.purpose)
-        {
+        if let Some(name) = security_name(
+            t.flow,
+            self.merchants.enabled(),
+            &t.merchant.key,
+            t.amount_cents,
+            &t.category_path,
+            &t.purpose,
+        ) {
             t.merchant.name = name.to_owned();
             t.merchant_name = name.to_owned();
             if !t.merchant.known && t.merchant.domain_source != "override" {
@@ -636,7 +638,7 @@ impl BookingFinisher {
         let classified = text_flow(t, part.amount_cents, role, kind);
         let loan = self.entry_loan(t.id, &part.uuid);
         self.entry_flow(
-            t,
+            &SalaryInput::from(t),
             classified,
             part.amount_cents,
             part.category_id,
@@ -667,14 +669,14 @@ impl BookingFinisher {
         })
     }
 
-    /// The flow of one entry of the booking `t` (the whole booking or one of its parts) from
+    /// The flow of one entry of the booking (the whole booking or one of its parts) from
     /// its amount and category. `classified`: what the booking's text alone says
     /// (`text_flow`); the category may correct it. `facts`: what the caller knows about
     /// the entry in this booking (`EntryFacts`). Returns the flow, its transfer
     /// reason and whether the entry is salary.
     fn entry_flow(
         &self,
-        t: &Booking,
+        salary: &SalaryInput<'_>,
         (mut flow, mut transfer_reason): (FlowKind, Option<TransferReason>),
         amount_cents: i64,
         category_id: Option<i64>,
@@ -694,8 +696,8 @@ impl BookingFinisher {
         // booking is marked as not salary (ADR 0003 rule 3); a part without that category is not
         let into_salary =
             amount_cents > 0 && (category_role == Some(CategoryRole::Salary) || facts.salary_part);
-        let is_salary = crate::salary::is_salary_amount(t, amount_cents, &self.salary_ibans)
-            || (into_salary && t.salary_flag.is_none());
+        let is_salary = salary.is_salary(amount_cents, &self.salary_ibans)
+            || (into_salary && salary.flag.is_none());
         // A salary without a category stays income although its booking text names a transfer
         // (comdirect: "Übertrag / Überweisung"); with a category its role decides below.
         if is_salary && flow == FlowKind::Transfer && category_id.is_none() {
@@ -733,20 +735,18 @@ impl BookingFinisher {
         // transfer wording in the booking text (MoneyMoney types internal transfers
         // "Umbuchung", comdirect "Übertrag / Überweisung") — only apply to bookings
         // the user has not categorised and that `classify()` did not already see as
-        // investment / perk: an explicit category ("Sonstige Einnahmen" on a child's
+        // investment: an explicit category ("Sonstige Einnahmen" on a child's
         // account) or an ETF savings plan on a depot settlement account must keep its
         // flow (Issue #94).
         let own_transfer = transfer_category
-            || (category_id.is_none()
-                && !matches!(flow, FlowKind::Investment | FlowKind::Perk)
-                && {
-                    // normalised only here: most entries are categorised
-                    let iban = normalize_iban(&t.counterparty_iban);
-                    !iban.is_empty() && self.own_ibans.contains(&iban)
-                });
-        let pair = facts.pair.filter(|_| {
-            category_id.is_none() && !matches!(flow, FlowKind::Investment | FlowKind::Perk)
-        });
+            || (category_id.is_none() && flow != FlowKind::Investment && {
+                // normalised only here: most entries are categorised
+                let iban = normalize_iban(salary.iban);
+                !iban.is_empty() && self.own_ibans.contains(&iban)
+            });
+        let pair = facts
+            .pair
+            .filter(|_| category_id.is_none() && flow != FlowKind::Investment);
         if own_transfer || pair.is_some() {
             flow = FlowKind::Transfer;
             transfer_reason = if transfer_category {
@@ -825,6 +825,11 @@ impl Vault {
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<FilterSql, CoreError> {
+        if filter.cursor.is_some() && filter.offset > 0 {
+            return Err(CoreError::invalid(tr(
+                "Ein Buchungs-Cursor darf nicht zusammen mit einem Offset verwendet werden.",
+            )));
+        }
         // linked refunds netted when the user chose so (#714), for links whose other booking
         // lies in the accounts this filter sums (`totals_set` in a totals context)
         let refund_scope = if self.refund_offsets_ready(db)? {
@@ -838,7 +843,7 @@ impl Vault {
             None
         };
         let mut wh: Vec<String> = vec![LIVE_BOOKINGS_SQL.into()];
-        if filter.exclude_archived_accounts {
+        if filter.exclude_archived_accounts && filter.account_ids.is_empty() {
             wh.push("a.archived_unix IS NULL".into());
         }
         let mut args: Vec<Box<dyn ToSql>> = vec![];
@@ -854,6 +859,11 @@ impl Vault {
                 })
                 .collect();
             let mut clause = format!("t.account_id IN ({})", ph.join(","));
+            if filter.exclude_archived_accounts {
+                // Only direct selections may include archived owners. Capture the predicate
+                // before loan references and manual links widen the account scope (#3485).
+                wh.push(format!("(a.archived_unix IS NULL OR {clause})"));
+            }
             // Loan view: also surface bookings of other accounts (e.g. the Girokonto's
             // monthly "Zins / Tilgung" debits) that reference the loan's IBAN / account number.
             // Only for loans without bookings of their own (#1783): a loan whose bank delivers
@@ -1106,6 +1116,15 @@ impl Vault {
             ));
         }
         let parts_as_stored = part_condition.is_empty() && refund_scope.is_none();
+        if let Some(cursor) = &filter.cursor {
+            let p_date = args.len() + 1;
+            let p_id = args.len() + 2;
+            args.push(Box::new(cursor.booking_date.clone()));
+            args.push(Box::new(cursor.id));
+            wh.push(format!(
+                "(t.booking_date < ?{p_date} OR (t.booking_date = ?{p_date} AND t.id < ?{p_id}))"
+            ));
+        }
         Ok(FilterSql {
             cte,
             where_sql: wh.join(" AND "),
@@ -1147,12 +1166,13 @@ impl Vault {
         ids: &[i64],
         checked: bool,
     ) -> Result<(), CoreError> {
-        let now = crate::dates::now_ms();
         for chunk in ids.chunks(500) {
             let ph = vec!["?"; chunk.len()].join(",");
-            let sql =
-                format!("UPDATE transactions SET checked = ?1, checked_ms = ?2 WHERE id IN ({ph})");
-            let mut owned: Vec<Box<dyn ToSql>> = vec![Box::new(checked as i64), Box::new(now)];
+            let sql = format!(
+                "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms)
+                 WHERE id IN ({ph})"
+            );
+            let mut owned: Vec<Box<dyn ToSql>> = vec![Box::new(checked as i64)];
             owned.extend(chunk.iter().map(|id| Box::new(*id) as Box<dyn ToSql>));
             tx.execute(&sql, params_from_iter(owned.iter().map(|b| b.as_ref())))?;
         }
@@ -1241,6 +1261,24 @@ impl Vault {
             return Ok(Vec::new());
         }
         self.bookings_where(db, &format!("t.id IN ({})", sql_int_list(ids)), [])
+    }
+
+    /// One enriched live booking, masking unshared loans outside `visible` like `booking_page_after`.
+    pub(crate) fn booking_by_id_visible(
+        &self,
+        db: &rusqlite::Connection,
+        id: i64,
+        visible: &[i64],
+    ) -> Result<Option<Booking>, CoreError> {
+        let sql = booking_select(
+            "",
+            &format!("{LIVE_BOOKINGS_SQL} AND t.id = ?1"),
+            "t.amount_cents",
+        );
+        Ok(self
+            .finished_bookings(db, &sql, [id], Some(visible))?
+            .into_iter()
+            .next())
     }
 
     /// Finishes every booking of `filter` newest first and hands it to `visit`
@@ -1479,7 +1517,13 @@ pub(crate) fn write_manual_category(
 ) -> Result<(), CoreError> {
     let n = conn.execute(
         // never behind the stamp a split or another device's clock left (#1662)
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = MAX(category_ms + 1, ?3) WHERE id = ?2",
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
+            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
+            category_ms = MAX(category_ms + 1, ?3),
+            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
+                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
+                THEN MAX(category_ms + 1, ?3) ELSE advanzia_category_clear_ms END
+          WHERE id = ?2",
         params![category_id, transaction_id, crate::dates::now_ms()],
     )?;
     if n == 0 {
@@ -1500,8 +1544,8 @@ pub(crate) fn filters_by_class(filter: &BookingFilter) -> bool {
 fn keeps(filter: &BookingFilter, flow: FlowKind, merchant: &str) -> bool {
     let in_scope = match filter.scope {
         BookingScope::All => true,
-        BookingScope::Everyday => !matches!(flow, FlowKind::Investment | FlowKind::Perk),
-        BookingScope::Investments => matches!(flow, FlowKind::Investment | FlowKind::Perk),
+        BookingScope::Everyday => flow != FlowKind::Investment,
+        BookingScope::Investments => flow == FlowKind::Investment,
     };
     // Detected own transfers are no open work for "Ohne Kategorie" (#302).
     let hidden_transfer = filter.uncategorized_only && flow == FlowKind::Transfer;
@@ -2102,7 +2146,6 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
-    perk: i64,
     flow: SelectionFlow,
 }
 
@@ -2118,7 +2161,6 @@ impl PageSums {
         match flow {
             FlowKind::Consumption => self.consumption += share,
             FlowKind::Investment => self.investment += share,
-            FlowKind::Perk => self.perk += share,
             _ => {}
         }
         self.flow.add(flow, share);
@@ -2132,10 +2174,89 @@ impl PageSums {
             expense_cents: self.expense,
             consumption_cents: self.consumption,
             investment_cents: self.investment,
-            perk_cents: self.perk,
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
+            next_cursor: None,
+        }
+    }
+}
+
+/// The displayed name can depend on the *current* category and direction (#3090).
+fn security_name<'a>(
+    flow: FlowKind,
+    enabled: bool,
+    key: &str,
+    amount: i64,
+    path: &str,
+    purpose: &'a str,
+) -> Option<&'a str> {
+    if flow == FlowKind::Investment
+        && enabled
+        && !key.starts_with("u:")
+        && ((amount < 0 && is_imported_security_purchase_category(path))
+            || (amount > 0 && is_security_sale_category(path)))
+    {
+        security_display_name(purpose)
+    } else {
+        None
+    }
+}
+
+fn intern(shared: &mut HashSet<Arc<str>>, value: &str) -> Arc<str> {
+    if let Some(s) = shared.get(value) {
+        return s.clone();
+    }
+    let s: Arc<str> = value.into();
+    shared.insert(s.clone());
+    s
+}
+
+/// Reuse only recognition, never decisions. Length framing distinguishes field
+/// boundaries even for imported text containing NULs. A digest avoids retaining
+/// another copy of raw bank text. Reading the inputs on every scan covers sync,
+/// restores, row-id reuse and updates made through another connection too.
+type TextMap = HashMap<[u8; 32], ClassText>;
+
+fn text_key(counterparty: &str, purpose: &str, booking_text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for field in [counterparty, purpose, booking_text] {
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    hash.finalize().into()
+}
+
+struct TextCache {
+    rules: Arc<MerchantRules>,
+    language: crate::i18n::Lang,
+    entries: TextMap,
+}
+
+struct ClassText {
+    used: bool,
+    signals: TextSignals,
+    kind: MerchantKind,
+    merchant: Arc<str>,
+    name: Arc<str>,
+}
+
+impl ClassText {
+    fn read(
+        rules: &MerchantRules,
+        counterparty: &str,
+        purpose: &str,
+        booking_text: &str,
+        shared: &mut HashSet<Arc<str>>,
+    ) -> Self {
+        let (info, kind) = rules.for_classification(counterparty, purpose);
+        Self {
+            used: false,
+            signals: text_signals(counterparty, purpose, booking_text),
+            kind,
+            merchant: intern(shared, &info.key),
+            name: intern(shared, &info.name.to_lowercase()),
         }
     }
 }
@@ -2153,15 +2274,18 @@ struct ListCacheState {
     stamp: DataStamp,
     finisher: Option<Arc<BookingFinisher>>,
     classes: Option<BookingClasses>,
+    // Unlike the decisions, text recognition can survive a write.
+    texts: Option<TextCache>,
 }
 
 impl ListCache {
-    /// The entries built at `stamp`; emptied first when the data changed since.
+    /// Discard decisions on every write. Text hits require an exact input digest.
     fn at(&self, stamp: DataStamp) -> MutexGuard<'_, ListCacheState> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if state.stamp != stamp {
             *state = ListCacheState {
                 stamp,
+                texts: state.texts.take(),
                 ..Default::default()
             };
         }
@@ -2210,8 +2334,8 @@ impl Vault {
         Ok(finisher)
     }
 
-    /// Flow and merchant key of every live booking. Built once with the full enrichment
-    /// (the cost `list_transactions` used to pay on every call) and reused until a write
+    /// Flow and merchant key of every live booking. Built from just the classification
+    /// columns, without allocating display bookings. Reused until a write
     /// changes the vault: switching account, period, filter or scrolling then reads ids and
     /// amounts only.
     pub(crate) fn booking_classes(
@@ -2225,56 +2349,128 @@ impl Vault {
         let finisher = self.booking_finisher(db)?;
         let f = self.filter_sql(db, &BookingFilter::default())?;
         let sql = format!(
-            "{}SELECT {} {BOOKING_FROM_SQL} WHERE {}",
-            f.cte,
-            booking_columns(&f.share_sql),
-            f.where_sql
+            "SELECT t.id, t.amount_cents, cat.id, a.kind, t.salary_flag, t.counterparty_iban,
+                    t.purpose_code, t.gvc, t.counterparty, t.purpose, t.booking_text
+             {LIST_FROM_SQL} WHERE {LIVE_BOOKINGS_SQL}"
         );
         let mut stmt = db.prepare(&sql)?;
-        let rows = stmt.query_map(
-            params_from_iter(f.args.iter().map(|b| b.as_ref())),
-            booking_from_row,
-        )?;
-        // Thousands of bookings share a few hundred merchants: one key and name each.
-        let mut shared: HashSet<Arc<str>> = HashSet::new();
-        let mut intern = |s: String| -> Arc<str> {
-            shared.get(s.as_str()).cloned().unwrap_or_else(|| {
-                let s: Arc<str> = s.into();
-                shared.insert(s.clone());
-                s
-            })
-        };
+        let mut rows = stmt.query([])?;
         let split = Self::split_parts(db, &f)?;
         let mut classes = HashMap::new();
-        for row in rows {
-            let (_, mut t) = row?;
-            let own = split.get(&t.id).map_or(&[][..], Vec::as_slice);
-            let parts: Box<[_]> = finisher
-                .finish_with_parts(&mut t, own, None, None)
-                .into_iter()
-                .map(|(p, flow)| (p.uuid.as_str().into(), flow, p.amount_cents))
-                .collect();
-            let name = intern(t.merchant.name.to_lowercase());
-            let merchant = intern(t.merchant.key);
+        let mut shared = HashSet::new();
+        let mut texts = self
+            .list_cache
+            .at(stamp)
+            .texts
+            .take()
+            .filter(|t| {
+                t.language == finisher.language && Arc::ptr_eq(&t.rules, &finisher.merchants)
+            })
+            .map(|t| t.entries)
+            .unwrap_or_default();
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let amount: i64 = row.get(1)?;
+            let category: Option<i64> = row.get(2)?;
+            let field = |i| row.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
+            let account = AccountKind::from_str(field(3)?);
+            let salary = SalaryInput {
+                flag: row.get::<_, Option<i64>>(4)?.map(|v| v != 0),
+                iban: field(5)?,
+                purpose_code: field(6)?,
+                gvc: field(7)?,
+                purpose: field(9)?,
+                booking_text: field(10)?,
+            };
+            let counterparty = field(8)?;
+            let key = text_key(counterparty, salary.purpose, salary.booking_text);
+            let text = texts.entry(key).or_insert_with(|| {
+                ClassText::read(
+                    &finisher.merchants,
+                    counterparty,
+                    salary.purpose,
+                    salary.booking_text,
+                    &mut shared,
+                )
+            });
+            text.used = true;
+            let classify = |amount, category: Option<i64>, uuid: &str, salary_part| {
+                let role = category
+                    .and_then(|c| finisher.category_roles.get(&c))
+                    .map(|&(role, _)| role);
+                finisher
+                    .entry_flow(
+                        &salary,
+                        text.signals.decide(amount, text.kind, role, account),
+                        amount,
+                        category,
+                        EntryFacts {
+                            salary_part,
+                            pair: finisher.pair_transfers.get(&id).copied(),
+                            loan: finisher.entry_loan(id, uuid),
+                        },
+                        None,
+                    )
+                    .0
+            };
+            let flow = classify(amount, category, "", finisher.salary_parts.contains(&id));
+            let entries = if let Some(parts) = split.get(&id) {
+                ClassEntries::Parts(
+                    parts
+                        .iter()
+                        .map(|p| {
+                            let flow = classify(p.amount_cents, p.category_id, &p.uuid, false);
+                            (p.uuid.as_str().into(), flow, p.amount_cents)
+                        })
+                        .collect(),
+                )
+            } else if finisher
+                .refunds
+                .summaries
+                .get(&id)
+                .is_some_and(|s| s.split_count > 0)
+            {
+                // A split without a loaded part must never count as a whole (#2345).
+                ClassEntries::Parts(Box::default())
+            } else {
+                ClassEntries::Whole(flow)
+            };
+            let path = category
+                .and_then(|c| finisher.paths.get(&c))
+                .map_or("", |v| v.1.as_str());
+            let name = security_name(
+                flow,
+                finisher.merchants.enabled(),
+                &text.merchant,
+                amount,
+                path,
+                salary.purpose,
+            )
+            .map_or_else(
+                || text.name.clone(),
+                |name| intern(&mut shared, &name.to_lowercase()),
+            );
             classes.insert(
-                t.id,
+                id,
                 BookingClass {
-                    flow: t.flow,
-                    merchant,
+                    flow,
+                    merchant: text.merchant.clone(),
                     name,
-                    // a split booking without a loaded part has no entry and is never kept
-                    // (#2345), never counted as unsplit
-                    entries: if parts.is_empty() && t.split_count == 0 {
-                        ClassEntries::Whole(t.flow)
-                    } else {
-                        ClassEntries::Parts(parts)
-                    },
+                    entries,
                 },
             );
         }
+        // Keep only inputs seen in this scan, without a second full map.
+        texts.retain(|_, text| std::mem::take(&mut text.used));
         let classes = Arc::new(classes);
-        self.list_cache
-            .keep(db, stamp, |s| s.classes = Some(classes.clone()));
+        self.list_cache.keep(db, stamp, |s| {
+            s.classes = Some(classes.clone());
+            s.texts = Some(TextCache {
+                language: finisher.language,
+                rules: finisher.merchants.clone(),
+                entries: texts,
+            });
+        });
         Ok(classes)
     }
 
@@ -2302,12 +2498,18 @@ impl Vault {
     }
 
     /// `booking_classes` if no write happened since they were built. For callers
-    /// that only use them to skip work: building them finishes every booking.
+    /// that only use them to skip work: building them scans every booking.
     pub(crate) fn cached_booking_classes(
         &self,
         db: &rusqlite::Connection,
     ) -> Option<BookingClasses> {
-        self.list_cache.at(self.data_stamp(db)).classes.clone()
+        let state = self.list_cache.at(self.data_stamp(db));
+        state.classes.clone().filter(|_| {
+            state
+                .texts
+                .as_ref()
+                .is_some_and(|t| t.language == crate::i18n::current())
+        })
     }
 
     /// `list_transactions`; `with_rows: false` returns the sums and counts without rows
@@ -2334,6 +2536,16 @@ impl Vault {
         if filter.with_balances {
             (page.running_balances, page.day_balances) =
                 super::balances::page_balances(&db, &filter.account_ids, &page.transactions)?;
+        }
+        if filter.limit > 0 {
+            let len = page.transactions.len() as u32;
+            let has_more = filter.offset.saturating_add(len) < page.total_count;
+            if has_more {
+                page.next_cursor = page.transactions.last().map(|b| BookingCursor {
+                    booking_date: b.booking_date.clone(),
+                    id: b.id,
+                });
+            }
         }
         Ok(page)
     }
@@ -2598,8 +2810,8 @@ impl Vault {
         checked: bool,
     ) -> Result<(), CoreError> {
         self.db()?.execute(
-            "UPDATE transactions SET checked = ?1, checked_ms = ?3 WHERE id = ?2",
-            params![checked as i64, transaction_id, crate::dates::now_ms()],
+            "UPDATE transactions SET checked = ?1, checked_ms = next_version_stamp(checked_ms) WHERE id = ?2",
+            params![checked as i64, transaction_id],
         )?;
         Ok(())
     }
@@ -2635,8 +2847,8 @@ impl Vault {
         note: String,
     ) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE transactions SET note = ?1, note_ms = ?3 WHERE id = ?2",
-            params![note.trim(), transaction_id, crate::dates::now_ms()],
+            "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
+            params![note.trim(), transaction_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -2897,6 +3109,78 @@ mod paging_tests {
         assert_eq!(third.income_cents, all.income_cents);
         assert_eq!(third.expense_cents, all.expense_cents);
         assert!(page(all.total_count + 1, true).transactions.is_empty());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_cursor_walk_matches_the_full_list() {
+        let (v, p) = demo();
+        let all = v.list_transactions(BookingFilter::default()).unwrap();
+        for whole_days in [false, true] {
+            let mut walked = Vec::new();
+            let mut cursor = None;
+            let mut pages = 0;
+            loop {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        limit: 5,
+                        cursor: cursor.clone(),
+                        whole_days,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let last = page.transactions.last().map(|b| BookingCursor {
+                    booking_date: b.booking_date.clone(),
+                    id: b.id,
+                });
+                if page.next_cursor.is_some() {
+                    assert_eq!(page.next_cursor, last);
+                }
+                walked.extend(page.transactions);
+                pages += 1;
+                if page.next_cursor.is_none() || pages > all.total_count {
+                    assert!(page.next_cursor.is_none(), "final page ends the walk");
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            assert_eq!(debug(&walked), debug(&all.transactions));
+        }
+        let err = v
+            .list_transactions(BookingFilter {
+                limit: 5,
+                offset: 1,
+                cursor: Some(BookingCursor {
+                    booking_date: "2026-01-01".into(),
+                    id: 1,
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_cursor_page_that_ends_the_list_carries_no_cursor() {
+        let (v, p) = demo();
+        let all = v.list_transactions(BookingFilter::default()).unwrap();
+        let first = v
+            .list_transactions(BookingFilter {
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        // exactly the rest of the list: a full page, but nothing after it
+        let rest = v
+            .list_transactions(BookingFilter {
+                limit: all.total_count - 5,
+                cursor: first.next_cursor,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rest.transactions.len() as u32, all.total_count - 5);
+        assert!(rest.next_cursor.is_none());
         let _ = std::fs::remove_file(p);
     }
 
@@ -3236,6 +3520,45 @@ mod paging_tests {
         assert!(hidden.transactions.iter().all(|b| b.account_id != checking));
         assert!(hidden.total_count < included.total_count);
         assert_eq!(v.count_transactions(filter).unwrap(), hidden.total_count);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn archived_export_keeps_only_explicitly_selected_archived_owners() {
+        let (v, p) = demo();
+        let accounts = v.list_accounts().unwrap();
+        let id = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
+        let checking = id("Musterbank Girokonto");
+        let card = id("Visa Gold Kreditkarte");
+        let loan = id("Immobilien-Darlehen");
+        v.set_account_archived(checking, true).unwrap();
+        v.set_account_archived(card, true).unwrap();
+
+        // The loan also matches instalments owned by the unselected checking account.
+        let mut filter = BookingFilter {
+            account_ids: vec![loan, card],
+            ..Default::default()
+        };
+        let all = v.list_transactions(filter.clone()).unwrap();
+        assert!(all.transactions.iter().any(|b| b.account_id == checking));
+        let selected = all
+            .transactions
+            .iter()
+            .filter(|b| b.account_id == card)
+            .count();
+        assert!(selected > 0);
+
+        filter.exclude_archived_accounts = true;
+        let page = v.list_transactions(filter.clone()).unwrap();
+        assert_eq!(
+            page.transactions
+                .iter()
+                .filter(|b| b.account_id == card)
+                .count(),
+            selected
+        );
+        assert!(page.transactions.iter().all(|b| b.account_id != checking));
+        assert_eq!(v.count_transactions(filter).unwrap(), page.total_count);
         let _ = std::fs::remove_file(p);
     }
 
@@ -4966,7 +5289,6 @@ mod list_cache_tests {
             "{filter:?}"
         );
         assert_eq!(light.investment_cents, full.investment_cents, "{filter:?}");
-        assert_eq!(light.perk_cents, full.perk_cents, "{filter:?}");
         let flows = |p: &BookingPage| p.transactions.iter().map(|b| b.flow).collect::<Vec<_>>();
         assert_eq!(flows(&light), flows(&full), "{filter:?}");
         let shown = |p: &BookingPage| {
@@ -6178,6 +6500,78 @@ mod list_cache_tests {
         )
         .unwrap();
         assert_eq!(read().category_name, "Umbenannt");
+    }
+
+    #[test]
+    fn narrow_scan_matches_display_for_demo_and_merchant_table() {
+        let (v, _dir) = demo("class-display");
+        let db = v.db().unwrap();
+        // Exercise every bundled merchant, including its type-specific flow.
+        let mut insert = db
+            .prepare(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+             amount_cents, counterparty, purpose)
+             SELECT id, ?1, '2026-01-02', '2026-01-02', -123, ?2, ?3
+             FROM accounts WHERE deleted_ms IS NULL LIMIT 1",
+            )
+            .unwrap();
+        for (i, [_, name, needles, ..]) in
+            crate::data_tables::rows::<9>(include_str!("../../data/merchants.tsv")).enumerate()
+        {
+            insert
+                .execute(params![format!("class-{i}"), name, needles])
+                .unwrap();
+        }
+        let classes = v.booking_classes(&db).unwrap();
+        let displayed = v.bookings_where(&db, "1", []).unwrap();
+        assert_eq!(classes.len(), displayed.len());
+        for b in displayed {
+            let class = &classes[&b.id];
+            assert_eq!(class.flow, b.flow, "booking {}", b.id);
+            assert_eq!(&*class.merchant, b.merchant.key);
+            assert_eq!(&*class.name, b.merchant.name.to_lowercase());
+        }
+    }
+
+    #[test]
+    fn recognition_survives_note_writes_but_tracks_each_text_field() {
+        let (v, _dir) = demo("class-text");
+        let db = v.db().unwrap();
+        let id: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE deleted_ms IS NULL LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute("UPDATE transactions SET category_id=NULL, counterparty='Demo', purpose='', booking_text='',
+                    salary_flag=0, counterparty_iban='', amount_cents=-123 WHERE id=?1", [id]).unwrap();
+        let before = v.booking_classes(&db).unwrap();
+        db.execute("UPDATE transactions SET note='Test' WHERE id=?1", [id])
+            .unwrap();
+        let after = v.booking_classes(&db).unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(Arc::ptr_eq(&before[&id].merchant, &after[&id].merchant));
+        for (column, value, flow) in [
+            ("counterparty", "Umbuchung", FlowKind::Transfer),
+            ("booking_text", "Darlehen", FlowKind::Loan),
+            ("purpose", "Sparplan", FlowKind::Investment),
+        ] {
+            db.execute(
+                &format!("UPDATE transactions SET {column}=?1 WHERE id=?2"),
+                params![value, id],
+            )
+            .unwrap();
+            assert_eq!(v.booking_classes(&db).unwrap()[&id].flow, flow);
+        }
+        assert_ne!(text_key("a", "bc", ""), text_key("ab", "c", ""));
+        crate::i18n::with_language(crate::i18n::Lang::En, || {
+            let en = v.booking_classes(&db).unwrap();
+            crate::i18n::with_language(crate::i18n::Lang::De, || {
+                assert!(v.cached_booking_classes(&db).is_none());
+                assert!(!Arc::ptr_eq(&en, &v.booking_classes(&db).unwrap()));
+            });
+        });
     }
 
     #[test]

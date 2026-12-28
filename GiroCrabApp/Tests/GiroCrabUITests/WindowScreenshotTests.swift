@@ -45,6 +45,20 @@ final class WindowScreenshotTests: XCTestCase {
             "screenshot target key=false, main=false; parent key=false, main=true")
     }
 
+    func testScreenshotWindowSelectsOnlyTheNamedWindow() {
+        let ids = ["main-1", "com_apple_SwiftUI_Settings_window", "rule-editor", "bug-report"]
+        func picked(_ named: String?, settings: Bool = false) -> [String] {
+            ids.filter { WindowScreenshot.isWanted(identifier: $0, width: 900, named: named, settings: settings) }
+        }
+        XCTAssertEqual(picked("rules"), ["rule-editor"])
+        XCTAssertEqual(picked("report"), ["bug-report"])
+        XCTAssertEqual(picked("unknown"), [], "a typo must not capture another window")
+        XCTAssertEqual(picked(nil), ["main-1"])
+        XCTAssertEqual(picked(nil, settings: true), ["com_apple_SwiftUI_Settings_window"])
+        let options = LaunchOptions(arguments: ["--screenshot-window", "Rules"], environment: [:])
+        XCTAssertEqual(options.screenshotWindow, "rules")
+    }
+
     func testCaptureStateLogDoesNotExposeWindowTitles() {
         let parent = CaptureWindow(), target = CaptureWindow()
         parent.title = "Max Mustermann – DE89370400440532013000"

@@ -28,8 +28,9 @@ final class TagsModelTests: XCTestCase {
         return try XCTUnwrap(page.transactions.first { $0.id == id }).tags.map(\.name)
     }
 
+    /// Untagged bookings that are not split (a split booking's tags are on its parts, #2773).
     private func untagged(_ n: Int) throws -> [Booking] {
-        let found = Array(model.bookings.filter(\.tags.isEmpty).prefix(n))
+        let found = Array(model.bookings.filter { $0.tags.isEmpty && $0.splitCount == 0 }.prefix(n))
         XCTAssertEqual(found.count, n)
         return found
     }
@@ -139,4 +140,150 @@ final class TagsModelTests: XCTestCase {
         let plain = try untagged(1)[0]
         XCTAssertNil(BookingInlineDetails.fields(for: plain).first { $0.id == "tags" })
     }
+
+    // MARK: Split bookings (#2773): their tags are on their parts
+
+    private func splitRow() throws -> Booking {
+        try XCTUnwrap(model.bookings.first { $0.splitCount > 1 && $0.parts.count == Int($0.splitCount) })
+    }
+
+    func testWholeBookingChangesLeaveASplitBookingAloneAndSaySo() throws {
+        let split = try splitRow()
+        let plain = try untagged(1)[0]
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.addTag(auto.id, to: [split.id, plain.id])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 2))
+        XCTAssertFalse(try row(split.id).tags.contains { $0.id == auto.id })
+        XCTAssertTrue(try row(plain.id).tags.contains { $0.id == auto.id })
+
+        // only the split booking: the core changes nothing, no alert
+        model.toast = nil
+        model.toggleTag(auto.id, on: [try row(split.id)])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 1))
+        XCTAssertFalse(try stored(split.id).contains("Auto"))
+    }
+
+    /// Nothing was tagged: the toast has no success checkmark, and it names nobody, so
+    /// hidden personal data leaves it readable.
+    func testTheSkippedSplitToastIsANoticeAndStaysReadableWhenRedacted() throws {
+        let split = try splitRow()
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.addTag(auto.id, to: [split.id])
+        let toast = try XCTUnwrap(model.toast)
+        XCTAssertEqual(model.toastSymbol, "info.circle.fill")
+        XCTAssertEqual(ToastText.shown(toast, hiding: model.toastHiding, redaction: .personal), toast)
+
+        model.toast = "Gespeichert"
+        XCTAssertEqual(model.toastSymbol, "checkmark.circle.fill", "the next toast is a success again")
+    }
+
+    func testAPartTagShowsOnThatPartAndOnTheBooking() throws {
+        let split = try splitRow()
+        let part = split.parts[0]
+        model.addPartTag(named: "Steuer", to: part, of: split)
+        XCTAssertNil(model.errorMessage)
+        let tagged = try row(split.id)
+        XCTAssertEqual(tagged.parts.first { $0.uuid == part.uuid }?.tags.contains { $0.name == "Steuer" }, true)
+        XCTAssertFalse(tagged.parts.contains { $0.uuid != part.uuid && $0.tags.contains { $0.name == "Steuer" } })
+        XCTAssertTrue(tagged.tags.contains { $0.name == "Steuer" }, "the booking shows the tags of its parts")
+        XCTAssertTrue(try stored(split.id).contains("Steuer"))
+
+        let steuer = try XCTUnwrap(model.tags.first { $0.name == "Steuer" })
+        let taggedPart = try XCTUnwrap(tagged.parts.first { $0.uuid == part.uuid })
+        model.removePartTag(steuer.id, from: taggedPart, of: tagged)
+        XCTAssertFalse(try row(split.id).tags.contains { $0.name == "Steuer" })
+        XCTAssertFalse(try stored(split.id).contains("Steuer"))
+    }
+
+    #if os(macOS)
+    /// Runs `body` with the undo manager of a window; `step` makes one undo step.
+    private func withUndo(_ body: (UndoManager, _ step: (() throws -> Void) throws -> Void) throws -> Void) throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let undo = try XCTUnwrap(model.windowUndoManager)
+        undo.removeAllActions()
+        undo.groupsByEvent = false
+        defer { undo.groupsByEvent = true; undo.removeAllActions() }
+        try body(undo) { change in
+            undo.beginUndoGrouping()
+            defer { undo.endUndoGrouping() }
+            try change()
+        }
+    }
+
+    func testUndoAndRedoOfAPartTag() throws {
+        let split = try splitRow()
+        try withUndo { undo, step in
+            try step { model.addPartTag(named: "Auto", to: split.parts[0], of: split) }
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+            undo.undo()
+            XCTAssertFalse(try stored(split.id).contains("Auto"))
+            undo.redo()
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+
+            let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+            try step { model.removePartTag(auto.id, from: split.parts[0], of: split) }
+            XCTAssertFalse(try stored(split.id).contains("Auto"))
+            undo.undo()
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+            XCTAssertTrue(try row(split.id).parts[0].tags.contains { $0.name == "Auto" })
+        }
+        XCTAssertNil(model.errorMessage)
+    }
+
+    /// Undo takes back its own tag only: the tag it was merged into in „Tags verwalten“ stays.
+    func testUndoOfAPartTagKeepsTheTagItWasMergedInto() throws {
+        try checkUndoAfterMerge {}
+    }
+
+    func testUndoOfAPartTagKeepsTheMergedTagWhenTheListNoLongerShowsTheBooking() throws {
+        try checkUndoAfterMerge {
+            model.searchText = "gibt es nicht"
+            model.reloadBookings()
+            XCTAssertTrue(model.bookings.isEmpty)
+        }
+    }
+
+    private func checkUndoAfterMerge(_ beforeUndo: () -> Void) throws {
+        let split = try splitRow()
+        let target = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        try withUndo { undo, step in
+            try step { model.addPartTag(named: "Quelle", to: split.parts[0], of: split) }
+            let source = try XCTUnwrap(model.tags.first { $0.name == "Quelle" })
+            model.mergeTags([source.id], into: target.id)
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+            beforeUndo()
+            undo.undo()
+        }
+        XCTAssertNil(model.errorMessage)
+        let booking = try XCTUnwrap(model.vault).listBookingsByIds(ids: [split.id]).first
+        XCTAssertEqual(booking?.parts[0].tags.contains { $0.name == "Auto" }, true)
+    }
+    #endif
+
+    func testNoNewTagWhenEveryTargetIsSplit() throws {
+        let split = try splitRow()
+        let count = model.tags.count
+        model.addTag(named: "Nur Teile", to: [split])
+        XCTAssertEqual(model.tags.count, count, "no tag that nothing would carry")
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 1))
+    }
+
+    func testATypedNewTagReachesTheOthersOfAMixedSelection() throws {
+        let split = try splitRow()
+        let plain = try untagged(1)[0]
+        model.addTag(named: " Ausflug ", to: [split, plain])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 2))
+        XCTAssertTrue(model.tags.contains { $0.name == "Ausflug" })
+        XCTAssertTrue(try row(plain.id).tags.contains { $0.name == "Ausflug" }, "the row shows the new tag at once")
+        XCTAssertFalse(try stored(split.id).contains("Ausflug"))
+    }
+
 }

@@ -13,13 +13,15 @@
 //! (later bookings are added); a computed one (`balance_derived`) counts
 //! pending bookings, only the account currency and, with an opening balance
 //! (#212), only bookings from its date on. Before that date the balance is
-//! unknown: those days get none.
+//! unknown: those days get none. A card balance calculated by the connector
+//! has a date like a bank balance, but includes active holds (#3420).
 
 use std::collections::HashMap;
 
 use rusqlite::{Connection, params, params_from_iter};
 
 use super::PENDING_SQL;
+use crate::bank_balance::REPORTED_CARD_ZERO;
 use crate::error::CoreError;
 use crate::models::{Booking, BookingBalance, DailyBalance};
 use crate::opening_balance::DERIVED_SQL;
@@ -29,6 +31,12 @@ use crate::vault::accounts::IN_TOTAL_SQL;
 pub(crate) const COUNTED_FROM: &str = "FROM transactions t JOIN accounts a ON a.id = t.account_id
      LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL";
 
+/// Moving a dated balance forward and walking it back must count the same
+/// rows. Only the calculated card amount already includes pending holds.
+fn counts_for_synced_balance_sql() -> String {
+    format!("(NOT ({PENDING_SQL}) OR (a.kind = 'credit_card' AND a.card_balance_derived = 1))")
+}
+
 /// SQL condition over `COUNTED_FROM`: booking `t` moves the balance of its account.
 /// Only bookings in the account's own currency (or empty currency) ever move its balance (#2335).
 pub(crate) fn counts_sql() -> String {
@@ -36,11 +44,15 @@ pub(crate) fn counts_sql() -> String {
         "((t.currency = '' OR upper(t.currency) = upper(a.currency))
           AND CASE WHEN {DERIVED_SQL}
                    THEN (o.opening_date IS NULL OR o.opening_date = '' OR t.booking_date >= o.opening_date)
-                   ELSE NOT ({PENDING_SQL}) END)"
+                   ELSE {} END
+          AND NOT (t.external_id LIKE 'pending-%' AND EXISTS (
+              SELECT 1 FROM bank_connections c WHERE c.id = a.connection_id
+                  AND c.connector = 'enablebanking:amazonvisa')))",
+        counts_for_synced_balance_sql()
     )
 }
 
-/// Sum of the booked (not pending) bookings after a bank balance's date: what
+/// Sum of the counted bookings after a synced balance's date: what
 /// moves that balance to the newest booking the list shows. 0 without a full date.
 pub(crate) fn booked_after(
     db: &Connection,
@@ -52,6 +64,8 @@ pub(crate) fn booked_after(
 
 /// As [`booked_after`], up to `until` (inclusive): what moves a bank balance to that day. The
 /// histories end today, so a booking the bank dates later must not be part of today's value.
+/// Older rows can include a time. Compare against the next day's start so the whole
+/// balance day is already covered and the whole last day is included.
 pub(crate) fn booked_between(
     db: &Connection,
     account_id: i64,
@@ -66,9 +80,11 @@ pub(crate) fn booked_between(
         &format!(
             "SELECT COALESCE(SUM(t.amount_cents), 0)
                FROM transactions t JOIN accounts a ON a.id = t.account_id
-              WHERE t.account_id = ?1 AND t.booking_date > ?2 AND (?3 IS NULL OR t.booking_date <= ?3)
-                AND t.deleted_ms IS NULL AND NOT ({PENDING_SQL})
-                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))"
+              WHERE t.account_id = ?1 AND t.booking_date >= date(?2, '+1 day')
+                AND (?3 IS NULL OR t.booking_date < date(?3, '+1 day'))
+                AND t.deleted_ms IS NULL AND {}
+                AND (t.currency = '' OR upper(t.currency) = upper(a.currency))",
+            counts_for_synced_balance_sql()
         ),
         params![account_id, date, until],
         |r| r.get(0),
@@ -92,10 +108,11 @@ pub(crate) fn booked_per_day(
         .collect::<Vec<_>>()
         .join(",");
     let mut stmt = db.prepare(&format!(
-        "SELECT t.booking_date, SUM(t.amount_cents) {COUNTED_FROM}
-          WHERE t.account_id IN ({list}) AND t.booking_date > ?1 AND (?2 IS NULL OR t.booking_date <= ?2)
+        "SELECT substr(t.booking_date, 1, 10), SUM(t.amount_cents) {COUNTED_FROM}
+          WHERE t.account_id IN ({list}) AND t.booking_date >= date(?1, '+1 day')
+            AND (?2 IS NULL OR t.booking_date < date(?2, '+1 day'))
             AND t.deleted_ms IS NULL AND {}
-          GROUP BY t.booking_date",
+          GROUP BY substr(t.booking_date, 1, 10)",
         counts_sql()
     ))?;
     let args: Vec<rusqlite::types::Value> =
@@ -126,7 +143,8 @@ pub(crate) fn sum_counted_per_account(
         .join(",");
     let mut stmt = db.prepare(&format!(
         "SELECT t.account_id, COALESCE(SUM(t.amount_cents), 0) {COUNTED_FROM}
-          WHERE t.account_id IN ({list}) AND t.booking_date > ?1 AND (?2 IS NULL OR t.booking_date <= ?2)
+          WHERE t.account_id IN ({list}) AND t.booking_date >= date(?1, '+1 day')
+            AND (?2 IS NULL OR t.booking_date < date(?2, '+1 day'))
             AND t.deleted_ms IS NULL AND {}
           GROUP BY t.account_id",
         counts_sql()
@@ -162,7 +180,7 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
         "SELECT a.id, a.kind = 'credit_card', a.currency = 'EUR', a.balance_cents, a.balance_date,
                 {DERIVED_SQL}, o.opening_cents IS NOT NULL,
                 CASE WHEN {DERIVED_SQL} THEN IFNULL(o.opening_date, '') ELSE '' END,
-                {IN_TOTAL_SQL}, a.user_group_uuid, a.card_balance_derived
+                {IN_TOTAL_SQL}, a.user_group_uuid, a.card_balance_derived OR {REPORTED_CARD_ZERO}
            FROM accounts a
            LEFT JOIN opening_balances o ON o.account_id = a.id AND o.opening_cents IS NOT NULL
            LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
@@ -184,13 +202,12 @@ fn chosen(db: &Connection, ids: &[i64]) -> Result<Vec<Chosen>, CoreError> {
         if !wanted || !(single || r.get::<_, bool>(2)?) {
             continue;
         }
-        let (derived, has_opening, card_derived): (bool, bool, bool) =
+        let (derived, has_opening, dated_card_balance): (bool, bool, bool) =
             (r.get(5)?, r.get(6)?, r.get(10)?);
         let mut balance: i64 = r.get(3)?;
-        // as `list_accounts`: a card stored with balance 0 shows its open amount, unless
-        // `store_fetch` already derived a dated zero (`card_balance_derived = 1`) which
-        // `booked_after` below moves forward from `balance_date`.
-        if r.get::<_, bool>(1)? && balance == 0 && !card_derived && !(derived && has_opening) {
+        // A dated zero (derived or reported) moves forward from its date below.
+        if r.get::<_, bool>(1)? && balance == 0 && !dated_card_balance && !(derived && has_opening)
+        {
             balance = crate::connectors::card_open_balance(db, id)?.unwrap_or(0);
         }
         if !derived {

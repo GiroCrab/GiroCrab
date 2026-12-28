@@ -80,7 +80,7 @@ pub fn validate_server_url(url: &str) -> CoreResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn is_local_host(host: &str) -> bool {
+pub(crate) fn is_local_host(host: &str) -> bool {
     if host == "localhost"
         || host.ends_with(".local")
         || host.ends_with(".lan")
@@ -627,6 +627,7 @@ pub fn to_fetch(
                 }
                 .into(),
                 cash_transaction_id: None,
+                net_only: false,
             },
         });
     }

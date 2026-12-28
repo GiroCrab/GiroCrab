@@ -68,7 +68,7 @@ Die Demodaten haben dafür zwei Inhaber und ein Konto ohne Inhaber.
 Im Depot stehen Anlageklasse und Instrument direkt in der Detailzeile der
 Position; in der Vermögensübersicht stehen Stückzahl, ISIN/Ticker, Konto und Instrument kompakt unter
 dem Positionsnamen. In der Klassensicht das Stift-Symbol verwenden oder im Depot über
-das Kontextmenü **Klassifizierung bearbeiten** öffnen. Zwei Merkmale lassen sich
+das Kontextmenü **Stammdaten bearbeiten** (Linux: **Klassifizierung bearbeiten**) öffnen. Zwei Merkmale lassen sich
 unabhängig zuordnen:
 
 | Merkmal | Werte |
@@ -109,6 +109,11 @@ Kontoansicht. Negative Differenzen bleiben in den Summen; der Donut zeigt nur
 positive Klassenwerte. Verbindlichkeiten werden separat ausgewiesen.
 Die Klassen sind als Bruttowerte gekennzeichnet; eine Erklärung bei den
 Verbindlichkeiten verbindet sie mit dem darüber gezeigten Nettovermögen.
+
+In der macOS- und iOS-App (unter Linux heißt der Menüpunkt noch **Klassifizierung bearbeiten**, ohne dieses Feld) hat
+derselbe Dialog für Wertpapiere mit ISIN das Feld **Tickersymbol** (leer = keins; nicht für direkt gehaltene Coins). Das Symbol steht in der
+Positionsliste hinter der ISIN und lässt sich über das Kontextmenü kopieren. **Ermitteln** sucht es auf Klick bei
+OpenFIGI und Yahoo Finance (dabei gehen die ISIN und die gefundenen Ticker an diese Dienste).
 
 ## Importquellen
 

@@ -40,7 +40,6 @@ const POLL_DELAY: Duration = Duration::from_secs(4);
 /// Attempts per HTTP request on transient network errors, with exponential backoff.
 const NET_ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct IbkrConnector {
     client: Option<reqwest::Client>,
@@ -73,7 +72,6 @@ impl IbkrConnector {
         }
         // The Flex token is in the query: no redirect to another origin, no Referer.
         let c = super::client_builder(Duration::from_secs(60))
-            .connect_timeout(CONNECT_TIMEOUT)
             .redirect(super::same_host_redirects())
             .referer(false)
             .build()

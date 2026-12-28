@@ -23,8 +23,19 @@ class GiroCrabApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Sweep once per process, before any Activity/ViewModel can stage a merge copy.
+        // A ViewModel-scoped sweep would delete the staged file of another live Activity,
+        // while missing copies left behind by process death until a new ViewModel appeared.
+        sweepStaleMergeCopies()
         if (loadCore()) {
             initTlsPlatform(applicationContext)
+            de.girocrab.app.security.BankingPolicy.init(applicationContext)
+        }
+    }
+
+    private fun sweepStaleMergeCopies() {
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.name.startsWith("girocrab-merge-")) file.delete()
         }
     }
 

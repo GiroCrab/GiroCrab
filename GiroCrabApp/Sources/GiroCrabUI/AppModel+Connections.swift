@@ -24,11 +24,18 @@ extension AppModel {
         reloadSettings()
     }
 
-    func saveSetting(_ key: String, _ value: String) {
-        guard let vault else { return }
-        runCore { try vault.setSetting(key: key, value: value) }
+    /// False when the write failed (the error is shown).
+    @discardableResult
+    func saveSetting(_ key: String, _ value: String) -> Bool {
+        guard let vault else { return false }
+        var saved = false
+        runCore {
+            try vault.setSetting(key: key, value: value)
+            saved = true
+        }
         reloadSettings()
         enableBankingSettingSaved(key)
+        return saved
     }
 
     /// Same as `saveSetting`, but the write and the list reload run off the main
@@ -150,20 +157,22 @@ extension AppModel {
     }
 
     /// Adds a login at any FinTS 3.0 bank (BLZ + https URL), then starts setup / PIN entry.
-    func addFinTsConnection(name: String, blz: String, url: String, login: String, tanMedium: String = "") {
+    func addFinTsConnection(name: String, blz: String, url: String, login: String, tanMedium: String = "", customerID: String = "") {
         let history = newLoginHistory
         withFreshBankingPolicy { [self] in
             guard Self.isMagicDemoLogin(login) || bankingAllowsAdding(bankingGate(forNewFinTS: blz)) else { return }
-            addFinTsConnectionChecked(name: name, blz: blz, url: url, login: login, tanMedium: tanMedium, history: history)
+            addFinTsConnectionChecked(name: name, blz: blz, url: url, login: login, tanMedium: tanMedium, customerID: customerID, history: history)
         }
     }
 
-    private func addFinTsConnectionChecked(name: String, blz: String, url: String, login: String, tanMedium: String, history: String?) {
+    private func addFinTsConnectionChecked(name: String, blz: String, url: String, login: String, tanMedium: String, customerID: String, history: String?) {
         runInOwnVault(allowDemo: Self.isMagicDemoLogin(login)) { [self] in
             guard let vault else { return }
             var newID: Int64?
             runCore {
                 let id = try vault.addFintsConnection(blz: blz, url: url, displayName: name, loginName: login, tanMedium: tanMedium)
+                let customer = customerID.trimmingCharacters(in: .whitespaces)
+                if !customer.isEmpty { try vault.setSetting(key: "fints.customer_id.\(id)", value: customer) }
                 try Self.requestNewLoginHistory(history, for: id, in: vault)
                 newID = id
             }
@@ -477,17 +486,40 @@ extension AppModel {
         if connections.first(where: { $0.id == id })?.connector == .tradeRepublic {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
+        let portal = portalSignedOut(byRemoving: id)
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
         if deleted { Task { await removeDeletedPortalStores() } }
+        // a sign-in still open in the main window would write the session back
+        if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
+        if deleted, let portal { Task { await clearPortalSession(portal) } }
         reloadAll()
+    }
+
+    /// The portal whose session in the shared browser store goes with login `id`: a portal
+    /// with a sheet of its own keeps one there, until its last login is removed. None in
+    /// the demo: that store is the user's own.
+    func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
+        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        return kind
     }
 
     // MARK: - Connection details
 
     func connectionStatus(_ id: Int64) -> ConnectionStatus? {
         try? vault?.connectionStatus(connectionId: id)
+    }
+
+    func exportConnectionCapabilities(_ id: Int64) -> String? {
+        guard exportAllowed, let vault else { return nil }
+        do {
+            return try vault.exportConnectionCapabilities(connectionId: id)
+        } catch {
+            errorMessage = describe(error)
+            return nil
+        }
     }
 
     func updateConnection(_ id: Int64, name: String, login: String) {
@@ -498,10 +530,19 @@ extension AppModel {
 
     /// comdirect: switches the login between FinTS and comdirect's own API,
     /// keeping accounts, categories and notes (see `Vault.switchComdirectAccess`).
-    func switchComdirectAccess(_ id: Int64) {
-        guard let vault else { return }
+    /// False when it did not run: the settings sheet then keeps its draft.
+    @discardableResult
+    func switchComdirectAccess(_ id: Int64) -> Bool {
+        guard let vault else { return false }
+        // A fetch still running the old way would store its result after the switch and
+        // could clear the full fetch the switch asks for (#3252).
+        guard syncingConnectionID == nil else {
+            errorMessage = String(localized: "Während eines Abrufs lässt sich der Abrufweg nicht umstellen.")
+            return false
+        }
         runCore { _ = try vault.switchComdirectAccess(connectionId: id) }
         reloadAll()
+        return true
     }
 
     /// Whether a portal supports storing its username and password in the vault.
@@ -513,6 +554,29 @@ extension AppModel {
     /// (`setConnectionPin`). `pin.` keys are stored as secrets.
     static func portalLoginKey(_ id: Int64) -> String { "pin.conn.\(id).login" }
     static func portalLoginAutofillDisabledKey(_ id: Int64) -> String { "portal.login.autofill.disabled.\(id)" }
+
+    /// Amazon Visa's connection login is a card label, not a portal credential.
+    /// Ignore legacy card labels written to the portal secret by older versions.
+    static func amazonVisaPortalEmail(_ value: String) -> String? {
+        let email = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),
+              !email.contains(where: { $0.isWhitespace }) else { return nil }
+        return email
+    }
+
+    /// Like the PIN write, report failure so autofill stays disabled until saved.
+    func setPortalLoginUser(_ id: Int64, _ user: String) -> Bool {
+        guard let vault else { return false }
+        do {
+            try vault.setSetting(key: Self.portalLoginKey(id), value: user)
+            reloadSettings()
+            return true
+        } catch {
+            errorMessage = describe(error)
+            return false
+        }
+    }
 
     /// Stores or clears a connection PIN and reports whether the vault write succeeded.
     @discardableResult
@@ -644,6 +708,15 @@ extension AppModel {
 
     func revealSetting(_ key: String) -> String {
         ((try? vault?.getSetting(key: key)) ?? nil) ?? ""
+    }
+
+    /// Browser store of a login, read while the vault is open before asynchronous
+    /// cleanup starts ("Sitzung löschen" must not lose the identifier to a lock).
+    func portalStoreID(_ connectionID: Int64) -> UUID? {
+        guard let stored = (try? vault?.getSetting(key: Self.portalStoreKey(connectionID))) ?? nil else {
+            return nil
+        }
+        return UUID(uuidString: stored)
     }
 
     /// Cookies from the in-app browser login -> vault -> sync without 2FA.

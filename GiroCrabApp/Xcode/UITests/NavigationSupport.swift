@@ -9,11 +9,13 @@ extension XCTestCase {
     /// Abschnitt `initialView`: alle, vermoegen, belege, geplant, lastschriften, abos …) und
     /// wartet, bis eine Navigationsleiste steht. Ein Sperr- oder Ladebildschirm hat keine.
     @discardableResult
-    func launchApp(view: String = "alle", file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
+    func launchApp(view: String = "alle", extraArguments: [String] = [], file: StaticString = #filePath, line: UInt = #line) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         // Deutsch erzwingen: die Tests suchen deutsche Beschriftungen, egal in welcher Sprache der Simulator läuft
-        app.launchArguments = ["--demo-seed", "--view", view, "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
+        app.launchArguments = ["--demo-seed", "--view", view, "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-sidebar.hiddenParts", "()", "-sidebar.accountView", "byGroup",
+                               "-sidebar.showArchived", "YES"] + extraArguments // jeder Test beginnt mit der ganzen Seitenleiste
         app.launchEnvironment["GIROCRAB_DEMO_SEED"] = "1"
         app.launchEnvironment["GIROCRAB_NO_KEYCHAIN"] = "1"
         app.launch()
@@ -22,14 +24,18 @@ extension XCTestCase {
         return app
     }
 
-    /// Öffnet die Seitenleiste: iPhone über „Zurück“, iPad über den Schalter links in der Navigationsleiste.
+    /// Auf breiten iPad-Querformatfenstern steht die Seitenleiste bereits neben der Hauptansicht.
     func showSidebar(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let back = app.buttons["BackButton"]
-        let toggle = back.exists ? back : app.navigationBars.buttons.firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "kein Schalter zur Seitenleiste", file: file, line: line)
-        toggle.tap()
-        XCTAssertTrue(app.staticTexts["Alle Konten"].waitForExistence(timeout: 10),
+        let accounts = app.buttons["navigation.accounts"].firstMatch
+        let newBookings = app.staticTexts["Neue Umsätze"].firstMatch
+        if !newBookings.exists && accounts.waitForExistence(timeout: 8) { accounts.tap() }
+        XCTAssertTrue(newBookings.waitForExistence(timeout: 10),
                       "Seitenleiste erscheint nicht", file: file, line: line)
+    }
+
+    func mainTab(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        let tab = app.tabBars.buttons[title].firstMatch
+        return tab.exists ? tab : app.buttons[title].firstMatch
     }
 
     /// Wischt `scrollView` nach oben, bis sich der sichtbare Inhalt nicht mehr ändert.
@@ -37,12 +43,24 @@ extension XCTestCase {
     /// `reachedEnd`: false, wenn `maxSwipes` ausgeschöpft wurde, ohne dass der Inhalt stillstand.
     @discardableResult
     func scrollToEnd(of scrollView: XCUIElement, maxSwipes: Int = 60) -> (moved: Int, reachedEnd: Bool) {
-        func state() -> String { scrollView.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "|") }
+        // Eine Momentaufnahme je Wisch statt einer Abfrage je Text der Liste
+        func labels(_ element: XCUIElementSnapshot) -> [String] {
+            (element.elementType == .staticText ? [element.label] : []) + element.children.flatMap(labels)
+        }
+        func state() -> String {
+            do { return labels(try scrollView.snapshot()).joined(separator: "|") }
+            catch { XCTFail("keine Momentaufnahme: \(error)"); return "" }
+        }
         var moved = 0
         var last = state()
         for _ in 0..<maxSwipes {
             scrollView.swipeUp(velocity: .fast)
-            let now = state()
+            var now = state()
+            // Der Simulator verschluckt gelegentlich einen Wisch: erst ein zweiter ohne Wirkung heißt Ende
+            if now == last {
+                scrollView.swipeUp(velocity: .fast)
+                now = state()
+            }
             if now == last { return (moved, true) }
             moved += 1
             last = now

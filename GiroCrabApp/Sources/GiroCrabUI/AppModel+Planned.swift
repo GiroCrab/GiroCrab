@@ -1,6 +1,12 @@
 import Foundation
 import GiroCrabCore
 
+struct PlannedRequest: Equatable {
+    let account: Int64?
+    let horizon: PlannedHorizon
+    let version: Int
+}
+
 /// How far ahead „Geplant“ looks.
 enum PlannedHorizon: String, CaseIterable, Identifiable {
     case days30, days90, year1, all
@@ -58,25 +64,32 @@ struct PlannedMonth: Identifiable, Equatable {
 extension AppModel {
     // MARK: - „Geplant“ (GitHub #240)
 
+    var plannedRequest: PlannedRequest {
+        PlannedRequest(account: plannedAccountFilter, horizon: plannedHorizon, version: plannedVersion)
+    }
+
+    var currentPlannedTotals: PlannedTotals? {
+        guard let loadedPlannedTotals, loadedPlannedTotals.request == plannedRequest else { return nil }
+        return loadedPlannedTotals.totals
+    }
+
     /// Reloads the list and the sums for the current filters. Core work runs
     /// off the main thread; a result of a swapped vault or of an older filter
     /// state is dropped.
     func reloadPlanned() async {
-        let accounts = plannedAccountFilter.map { [$0] } ?? []
-        let to = plannedHorizon.endISO
-        let version = plannedVersion
-        let account = plannedAccountFilter
-        let horizon = plannedHorizon
+        let request = plannedRequest
+        let accounts = request.account.map { [$0] } ?? []
+        let to = request.horizon.endISO
         guard let result = try? await vaultOffMain({ v in
             (try v.listPlannedPayments(from: nil, to: to, accountIds: accounts),
              try v.plannedPaymentTotals(from: nil, to: to, accountIds: accounts),
              try v.listStandingOrders(accountIds: []))
         }) else { return }
-        guard account == plannedAccountFilter, horizon == plannedHorizon, version == plannedVersion else { return }
+        guard request == plannedRequest else { return }
         standingOrders = result.2
         plannedPayments = result.0
         plannedMonths = PlannedMonth.group(result.0)
-        plannedTotals = result.1
+        loadedPlannedTotals = (request, result.1)
         if let id = selectedPlannedID, !result.0.contains(where: { $0.id == id }) { selectedPlannedID = nil }
     }
 

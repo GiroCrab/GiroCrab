@@ -1,3 +1,7 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -173,6 +177,78 @@ final class MerchantRecognitionTests: XCTestCase {
         XCTAssertEqual(AppModel.merchantNeedles(AppModel.merchantNeedlesText(["a b", "c"])), ["a b", "c"])
         XCTAssertEqual(AppModel.merchantNeedles(" , \n"), [])
     }
+
+    #if os(macOS)
+    /// The list knows all merchants from the start (scroll bar, VoiceOver, arrow keys) but builds only
+    /// the rows in view: building all of them blocked the window for seconds.
+    func testTheListHoldsAllMerchantsAndBuildsOnlyTheRowsInView() async throws {
+        let loaded = try await model.merchantRecognition()
+        let merchants = try XCTUnwrap(loaded).builtin.count
+        XCTAssertGreaterThan(merchants, 200)
+        for size in AppTextSize.allCases {
+            let (window, content, table) = try await openSettings(size)
+            defer { window.orderOut(nil) }
+            XCTAssertLessThan(all(NSSwitch.self, in: content).count, 60)
+            // one more row holds the headings and „Eigenen Händler hinzufügen …“
+            XCTAssertEqual(table.numberOfRows, merchants + 1)
+
+            // the scroll bar is right from the start: a row never built counts as much as one in view
+            XCTAssertEqual(table.rect(ofRow: 200).height, table.rect(ofRow: 3).height, accuracy: 0.5, "\(size)")
+        }
+    }
+
+    /// The scroll bar stays right and the list stays where it is when its rows change while it is scrolled
+    /// down, with both headings out of view: a search and back, new own merchants.
+    func testTheListKeepsItsLengthAndPositionWhenItsRowsChangeWhileScrolledDown() async throws {
+        let (window, content, table) = try await openSettings(.standard)
+        defer { window.orderOut(nil) }
+        let (rows, height) = (table.numberOfRows, table.frame.height)
+        func position() -> CGFloat { table.enclosingScrollView?.contentView.bounds.minY ?? -1 }
+        func settle(_ done: (Int) -> Bool) async throws {
+            for _ in 0..<300 where !done(table.numberOfRows) { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(table.numberOfRows))
+            try await Task.sleep(for: .milliseconds(400))
+        }
+
+        table.scrollRowToVisible(150)
+        try await Task.sleep(for: .milliseconds(400))
+        let resting = position()
+        XCTAssertGreaterThan(resting, 5000)
+        let search = try XCTUnwrap(all(NSTextField.self, in: content).first { $0.isEditable })
+        for text in ["e", ""] {
+            window.makeFirstResponder(search)
+            let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await settle { text.isEmpty ? $0 == rows : $0 < rows }
+        }
+        XCTAssertEqual(table.frame.height, height, accuracy: height / 100, "after a search")
+        XCTAssertEqual(position(), resting, accuracy: 65, "after a search") // one row
+
+        for i in 0..<5 { try await model.saveCustomMerchant(uuid: nil, name: "Eigen \(i)", needles: ["eigen\(i)"], basedOn: nil) }
+        try await settle { $0 == rows + 5 }
+        XCTAssertEqual(table.frame.height, height + 5 * 65, accuracy: height / 100, "own merchants added above the rows in view")
+    }
+
+    private func openSettings(_ size: AppTextSize) async throws -> (NSWindow, NSView, NSTableView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderFront(nil)
+        let content = NSHostingView(rootView: MerchantRecognitionSettings().appTextSize(size).environment(model))
+        window.contentView = content
+        for _ in 0..<500 where all(NSSwitch.self, in: content).count < 3 { // the master switch and the first rows
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        return (window, content, try XCTUnwrap(all(NSTableView.self, in: content).first))
+    }
+
+    private func all<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
+        (view as? V).map { [$0] } ?? view.subviews.flatMap { all(type, in: $0) }
+    }
+    #endif
 
     func testTheLogoSettingsOpenOnTheAppearanceTab() {
         // The old demo route still reaches the shared logo provider (docs/LOGOS_UI.md).

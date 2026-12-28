@@ -5,7 +5,8 @@ import QtQuick.Layouts
 // DepotKPITiles.swift › DepotMetricGrid / DepotMetricTile (#564): a row of figure tiles – one row
 // when wide, rows of two otherwise, one per row where even two do not fit. The tiles of a row share
 // their height. A missing figure says so; it is never shown as 0. Tiles come from
-// DepotMetrics.securitiesTiles / tangibleTiles.
+// DepotMetrics.securitiesTiles / tangibleTiles. A tile with an `action` (the distributions tile) is a
+// button that opens the view behind its figure.
 GridLayout {
     id: grid
     property var tiles: []
@@ -25,6 +26,8 @@ GridLayout {
             color: Theme.card
             border.color: Theme.border
             readonly property bool hasValue: modelData.value !== null
+            readonly property bool actionable: typeof modelData.action === "function"
+            function activate() { if (actionable) modelData.action() }
             ColumnLayout {
                 id: col
                 x: 10; y: 6
@@ -54,10 +57,17 @@ GridLayout {
                     Layout.fillWidth: true; Layout.topMargin: 2; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
                 }
             }
-            HoverHandler { id: tileHover }
+            HoverHandler { id: tileHover; cursorShape: tile.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor }
+            TapHandler { enabled: tile.actionable; onTapped: tile.activate() }
+            activeFocusOnTab: actionable
+            Keys.onSpacePressed: activate()
+            Keys.onReturnPressed: activate()
+            Rectangle { visible: tile.activeFocus; anchors.fill: parent; radius: parent.radius
+                        color: "transparent"; border.color: Theme.accent; border.width: 2 }
             ToolTip.visible: tileHover.hovered; ToolTip.delay: 600; ToolTip.text: modelData.help
-            Accessible.role: Accessible.StaticText
+            Accessible.role: actionable ? Accessible.Button : Accessible.StaticText
             Accessible.name: modelData.title
+            Accessible.onPressAction: activate()
         }
     }
 }

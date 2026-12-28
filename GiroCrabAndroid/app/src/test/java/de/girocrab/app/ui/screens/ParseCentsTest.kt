@@ -54,9 +54,50 @@ class ParseCentsTest {
     }
 
     @Test
+    fun balanceParserAcceptsZeroAndNegativeCents() {
+        assertEquals(0L, parseBalanceCents("0"))
+        assertEquals(0L, parseBalanceCents("0,00"))
+        assertEquals(-1250L, parseBalanceCents("-12,50"))
+        assertEquals(-125000L, parseBalanceCents("-1.250,00"))
+        assertEquals(-1234500L, parseBalanceCents("-12.345"))
+        assertEquals(1250L, parseBalanceCents("12,50"))
+        assertNull(parseBalanceCents(""))
+        assertNull(parseBalanceCents("abc"))
+    }
+
+    @Test
+    fun oversizedAmountsAndExponentsReturnNullInsteadOfWrappingOrThrowing() {
+        // `BigDecimal.toLong()` wrapped this to 1 cent and passed the SEPA maximum check.
+        assertNull(parseCents("184467440737095516,17"))
+        assertNull(parseCents("184467440737095516.17"))
+        assertNull(parseCents("92233720368547758.08"))
+        assertEquals(Long.MAX_VALUE, parseCents("92233720368547758.07"))
+        // `movePointRight(2)` threw ArithmeticException while the sheet's getter rendered.
+        assertNull(parseCents("1e2147483647"))
+        assertNull(parseCents("1e2"))
+    }
+
+    @Test
     fun epcFallbackKeepsDotDecimalAmount() {
         // Public example IBAN, no real account data.
         val payload = listOf("BCD", "002", "1", "SCT", "", "Beispiel GmbH", "DE89370400440532013000", "EUR12.50").joinToString("\n")
         assertEquals(1250L, parseEpcQr(payload)?.amountCents)
+    }
+
+    @Test
+    fun openingBalanceDraftFormatsExactCentsWithoutDoubleLoss() {
+        // Oberhalb von 2^53 Cent verliert `cents / 100.0` einzelne Cent.
+        val exact = listOf(
+            0L to "0,00",
+            -1250L to "-12,50",
+            1250L to "12,50",
+            -9007199254740993L to "-90071992547409,93",
+            9007199254740993L to "90071992547409,93",
+            Long.MIN_VALUE to "-92233720368547758,08",
+        )
+        exact.forEach { (cents, text) ->
+            assertEquals(text, centsInput(cents))
+            assertEquals(cents, parseBalanceCents(centsInput(cents)))
+        }
     }
 }

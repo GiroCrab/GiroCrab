@@ -60,6 +60,54 @@ Regeln, keine echten Werte.
   Abrechnungsliste (nur HTTPS) und lädt nur eine `https:`-`documentUri`.
   Cookie- und Header-Werte werden nie geloggt oder gespeichert.
 
+## Kartensaldo und Kreditrahmen
+
+Die aktuelle Kartenübersicht enthält `currentBalance` (gebuchter Saldo mit
+seinem Vorzeichen), `currentAmountAuthorized` (Verbraucht, einschließlich
+Autorisierungen), `availableAmount` (Verfügbar) und `limit` (Kreditkartenlimit)
+im selben Objekt. Die Zuordnung wurde im Portal geprüft. Verbraucht entspricht
+dort Kreditkartenlimit minus Verfügbar. Der gebuchte Saldo enthält die noch
+nicht gebuchten Autorisierungen nicht.
+
+Der Portal-Import übernimmt den gebuchten Saldo aus dieser gemeinsamen Position,
+auch wenn er null ist. Kreditrahmen und verfügbare Beträge werden in den bereits
+vorhandenen Feldern `credit_limit_cents` und `available_credit_cents` gespeichert.
+Die bestehende Kartenanzeige kann den von der Bank gemeldeten verfügbaren Betrag anzeigen.
+Historische Abrechnungen (`composeData`), lose Saldenfelder und andere
+Zyklusbeträge gelten nicht als aktuelle Kartenposition. Unter mehreren
+Antworten zählt die letzte lesbare Position; fehlt der Saldo, bleibt ein
+bereits bestätigter Banksaldo erhalten.
+
+In den Umsätzen bedeutet `transactionStatusCode=AUTHORIZED` eine Vormerkung
+und `LIQUIDATED` eine gebuchte Transaktion. Eine aus einer älteren Version
+fälschlich als gebucht übernommene, weiterhin autorisierte Transaktion wird bei identischer Bank-ID, Konto-, Datums-,
+Betrags- und Währungszuordnung als Vormerkung übernommen. Unter der alten
+Buchungs-ID bleibt ein reversibler Löschmarker für den Geräteabgleich bestehen.
+Nur vereinbare Nutzerbearbeitungen werden übernommen; widersprüchliche
+Bearbeitungen und Verknüpfungen schützen die Kopie. Verspätet synchronisierte
+Bearbeitungen der alten ID verbleiben zunächst auf dem Löschmarker und werden
+bei einem weiteren passenden Abruf nur dann auf die Vormerkung übernommen,
+wenn sie mit ihr vereinbar sind.
+Wird dieselbe Bank-ID später tatsächlich gebucht, wird die Vormerkung erst
+nach Speicherung der Buchung und innerhalb derselben Transaktion abgeglichen.
+Abweichende Bankbeträge und Buchungsdaten sind zulässig, soweit keine
+manuellen Änderungen oder betroffenen Verknüpfungen entgegenstehen.
+Vormerkungen mit anderer oder fehlender Bank-ID werden nicht anhand eines
+ähnlichen Betrags automatisch gelöscht.
+
+Auch ein Abruf nur mit Vormerkungen oder nur mit einer gültigen Kartenposition
+ist zulässig. Fehlt die Position, entscheidet die Speicherung je aufgelöstem
+Konto: Ein bestätigter Bankwert einschließlich Nullsaldo und verfügbarer
+Kreditbetrag bleiben bestehen; andernfalls wird der Saldo aus gebuchten
+Umsätzen (und gegebenenfalls dem Startsaldo) berechnet, ohne Vormerkungen.
+Beträge in unterstützten deutschen Zahlenformaten sind zulässig.
+Bei mehreren Karten werden Antworten ohne sichere Kartenzuordnung nicht
+einer beliebigen Karte zugeschlagen. Sind keine eindeutig zugeordneten Antworten
+vorhanden, meldet der Abruf die unklare Kartenzuordnung und übernimmt weder
+Umsätze noch Salden; auch ein zusätzliches Konto wird nicht angelegt.
+Innerhalb einer Karte gilt die Reihenfolge des Abrufs für die zuletzt gültige
+Position.
+
 ## Abrechnungsliste
 
 * Die SPA lädt die Kontoauszugs-Liste von der Portal-API. Jeder Eintrag enthält

@@ -172,18 +172,29 @@ fn whole_booking_tag_edits_leave_a_split_booking_alone() {
         v.set_booking_tags(ids[2], vec![trip]),
         Err(CoreError::InvalidInput { .. })
     ));
+    // a selection leaves the split booking out and says so
+    let added = v.add_tag_to_bookings(vec![ids[0], ids[2]], trip).unwrap();
     assert_eq!(
-        v.add_tag_to_bookings(vec![ids[0], ids[2]], trip).unwrap(),
-        [ids[0]]
+        (added.changed, added.skipped_split),
+        (vec![ids[0]], vec![ids[2]])
     );
-    assert!(matches!(
-        v.add_tag_to_bookings(vec![ids[2]], trip),
-        Err(CoreError::InvalidInput { .. })
-    ));
-    assert!(matches!(
-        v.remove_tag_from_bookings(vec![ids[2]], trip),
-        Err(CoreError::InvalidInput { .. })
-    ));
+    let only_split = v.add_tag_to_bookings(vec![ids[2]], trip).unwrap();
+    assert_eq!(
+        (only_split.changed, only_split.skipped_split),
+        (vec![], vec![ids[2]])
+    );
+    let removed = v
+        .remove_tag_from_bookings(vec![ids[0], ids[2]], trip)
+        .unwrap();
+    assert_eq!(
+        (removed.changed, removed.skipped_split),
+        (vec![ids[0]], vec![ids[2]])
+    );
+    let removed = v.remove_tag_from_bookings(vec![ids[2]], trip).unwrap();
+    assert_eq!(
+        (removed.changed, removed.skipped_split),
+        (vec![], vec![ids[2]])
+    );
     assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
     assert!(matches!(
         v.set_part_tags(ids[2], "unknown".into(), vec![trip]),
@@ -206,6 +217,71 @@ fn whole_booking_tag_edits_leave_a_split_booking_alone() {
         ),
         [ids[0], ids[1]]
     );
+}
+
+#[test]
+fn a_typed_tag_is_created_only_for_a_booking_that_can_carry_it() {
+    let dir = TempDir::new("part-tags-named");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 3);
+    split(&v, ids[2], &[-100, -200]);
+    let tag_names =
+        |v: &Vault| -> Vec<String> { v.list_tags().unwrap().into_iter().map(|t| t.name).collect() };
+
+    // nothing that could carry it (no booking, only split ones): the new tag is not created
+    let none = v
+        .add_tag_named_to_bookings(vec![], "Urlaub".into(), String::new())
+        .unwrap();
+    assert_eq!((none.tag_id, none.changed), (None, vec![]));
+    let none = v
+        .add_tag_named_to_bookings(vec![ids[2]], "Urlaub".into(), "#FF9500".into())
+        .unwrap();
+    assert_eq!(none.tag_id, None);
+    assert_eq!((none.changed, none.skipped_split), (vec![], vec![ids[2]]));
+    assert!(tag_names(&v).is_empty());
+
+    // a selection with one that can carry it: created with the colour, the split one reported
+    let added = v
+        .add_tag_named_to_bookings(vec![ids[0], ids[2]], " Urlaub ".into(), "#ff9500".into())
+        .unwrap();
+    let trip = added.tag_id.unwrap();
+    let stamped: Vec<i64> = v
+        .db()
+        .unwrap()
+        .prepare("SELECT id FROM transactions WHERE tags_ms > 0 ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(stamped.contains(&ids[0]) && !stamped.contains(&ids[1]));
+    assert_eq!(
+        (added.changed, added.skipped_split),
+        (vec![ids[0]], vec![ids[2]])
+    );
+    let tags = v.list_tags().unwrap();
+    assert_eq!(
+        (
+            tags[0].id,
+            tags[0].name.as_str(),
+            tags[0].color_hex.as_str()
+        ),
+        (trip, "Urlaub", "#FF9500")
+    );
+
+    // a known name in another case is that tag, also for only split bookings; its colour stays
+    let known = v
+        .add_tag_named_to_bookings(vec![ids[1], ids[2]], "urlaub".into(), "#000000".into())
+        .unwrap();
+    assert_eq!(known.tag_id, Some(trip));
+    assert_eq!(known.changed, [ids[1]]);
+    let again = v
+        .add_tag_named_to_bookings(vec![ids[2]], "URLAUB".into(), String::new())
+        .unwrap();
+    assert_eq!((again.tag_id, again.changed), (Some(trip), vec![]));
+    assert_eq!(tag_names(&v), ["Urlaub"]);
+    assert_eq!(v.list_tags().unwrap()[0].color_hex, "#FF9500");
+    assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
 }
 
 #[test]
@@ -345,7 +421,7 @@ fn a_part_keeps_its_tags_when_an_import_derives_its_identity() {
 }
 
 #[test]
-fn a_merge_keeps_the_tags_of_parts_the_other_device_replaced() {
+fn a_merge_does_not_transfer_tags_to_unrelated_replacement_parts() {
     let dir = TempDir::new("part-tags-merge-parts");
     let a = open(&dir, "a.db");
     let b = open(&dir, "b.db");
@@ -382,8 +458,8 @@ fn a_merge_keeps_the_tags_of_parts_the_other_device_replaced() {
             .map(|p| p.uuid)
             .collect();
         assert_eq!(parts, parts_b);
-        // B's parts win; A's tag stays on the booking, on every part
-        assert_eq!(part_names(v, id), [["Urlaub"], ["Urlaub"]]);
+        // Both devices split independently. Neither winning part carried A's tag.
+        assert!(part_names(v, id).iter().all(Vec::is_empty));
     }
 }
 
@@ -501,4 +577,154 @@ fn a_tag_edit_wins_over_a_stamp_from_a_clock_ahead() {
     v.set_part_tags(ids[2], uuids[0].clone(), vec![trip])
         .unwrap();
     assert!(tags_ms() > ahead);
+}
+
+#[test]
+fn editor_saves_new_parts_and_tag_edits_atomically() {
+    use crate::models::TaggedSplitInput;
+    let dir = TempDir::new("editor-part-tags");
+    let v = open(&dir, "a.db");
+    let id = seed(&v, 1)[0];
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    v.set_booking_tags(id, vec![trip]).unwrap();
+    let initial = v.split_editor_state(id).unwrap();
+    assert_eq!(initial.common_tag_ids, [trip]);
+    assert!(initial.parts.is_empty());
+    let rows = |tags| {
+        vec![
+            TaggedSplitInput {
+                part: part(None, None, -70),
+                tag_ids: None,
+            },
+            TaggedSplitInput {
+                part: part(None, None, -30),
+                tag_ids: Some(tags),
+            },
+        ]
+    };
+    let state = initial.split_state;
+    assert!(state.is_empty());
+    assert!(
+        v.save_tagged_splits(id, rows(vec![-1]), state.clone())
+            .is_err()
+    );
+    assert!(v.split_editor_state(id).unwrap().parts.is_empty());
+    v.save_tagged_splits(id, rows(vec![]), state).unwrap();
+    let saved = v.split_editor_state(id).unwrap();
+    assert!(saved.common_tag_ids.is_empty());
+    assert_eq!(saved.tags_by_uuid[&saved.parts[0].uuid], [trip]);
+    assert!(!saved.tags_by_uuid.contains_key(&saved.parts[1].uuid));
+    assert!(totals(&v, BookingFilter::default()).contains(&(Some(trip), 1, -70)));
+
+    // a failed save also leaves existing parts as they were
+    let state = || {
+        let s = v.split_editor_state(id).unwrap();
+        let parts: Vec<_> = s
+            .parts
+            .into_iter()
+            .map(|p| (p.uuid, p.amount_cents))
+            .collect();
+        (parts, s.tags_by_uuid)
+    };
+    let before = state();
+    let edit = |i: usize, amount, tag_ids| TaggedSplitInput {
+        part: part(Some(&saved.parts[i].uuid), None, amount),
+        tag_ids,
+    };
+    let edits = vec![edit(0, -60, Some(vec![])), edit(1, -40, Some(vec![-1]))];
+    assert!(
+        v.save_tagged_splits(id, edits, saved.split_state.clone())
+            .is_err()
+    );
+    assert_eq!(state(), before);
+}
+
+#[test]
+fn editor_tag_edits_follow_the_part_when_rows_are_reordered() {
+    use crate::models::TaggedSplitInput;
+    let dir = TempDir::new("editor-reorder-tags");
+    let v = open(&dir, "a.db");
+    let id = seed(&v, 1)[0];
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let family = v.create_tag("Familie".into(), String::new()).unwrap().id;
+    let uuids = split(&v, id, &[-60, -40]);
+    v.set_part_tags(id, uuids[0].clone(), vec![trip]).unwrap();
+
+    // the second part moves to the top and gets a tag, a new part comes in between,
+    // the first part moves to the end with its tags untouched
+    let row = |uuid: Option<&str>, amount, tag_ids| TaggedSplitInput {
+        part: part(uuid, None, amount),
+        tag_ids,
+    };
+    v.save_tagged_splits(
+        id,
+        vec![
+            row(Some(&uuids[1]), -40, Some(vec![family])),
+            row(None, -10, None),
+            row(Some(&uuids[0]), -50, None),
+        ],
+        v.split_editor_state(id).unwrap().split_state,
+    )
+    .unwrap();
+
+    let saved = v.split_editor_state(id).unwrap();
+    let parts: Vec<_> = saved
+        .parts
+        .iter()
+        .map(|p| (p.uuid.as_str(), p.amount_cents))
+        .collect();
+    let new = saved.parts[1].uuid.as_str();
+    assert_eq!(
+        parts,
+        [
+            (uuids[1].as_str(), -40),
+            (new, -10),
+            (uuids[0].as_str(), -50)
+        ]
+    );
+    assert_eq!(saved.tags_by_uuid[&uuids[1]], [family]);
+    assert_eq!(saved.tags_by_uuid[&uuids[0]], [trip]);
+    assert!(!saved.tags_by_uuid.contains_key(new));
+    let sums = totals(&v, BookingFilter::default());
+    assert!(sums.contains(&(Some(family), 1, -40)));
+    assert!(sums.contains(&(Some(trip), 1, -50)));
+}
+
+mod reconciliation;
+
+/// #4049: the other device's edit arrives while the editor is open.
+#[test]
+fn editor_does_not_overwrite_a_split_that_changed_since_it_was_opened() {
+    use crate::models::TaggedSplitInput;
+    let dir = TempDir::new("editor-outdated");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = seed(&a, 1)[0];
+    seed(&b, 1);
+    let uuids = split(&a, id, &[-60, -40]);
+    merge(&b, &a);
+    let row = |uuid: &str, amount| TaggedSplitInput {
+        part: part(Some(uuid), None, amount),
+        tag_ids: None,
+    };
+    let mine = || vec![row(&uuids[0], -70), row(&uuids[1], -30)];
+
+    let opened = a.split_editor_state(id).unwrap().split_state;
+    let on_b = listed(&b, BookingFilter::default())[0];
+    let mut theirs = vec![
+        part(Some(&uuids[0]), None, -60),
+        part(Some(&uuids[1]), None, -40),
+    ];
+    theirs[1].note = "Garantie bis 2029".into();
+    b.set_transaction_splits(on_b, theirs).unwrap();
+    merge(&a, &b);
+
+    assert!(a.save_tagged_splits(id, mine(), opened).is_err());
+    let now = a.split_editor_state(id).unwrap();
+    assert_eq!(now.parts[1].note, "Garantie bis 2029");
+    assert_eq!(now.parts[0].amount_cents, -60);
+
+    // a merge that brings nothing new leaves the editor usable
+    merge(&a, &b);
+    a.save_tagged_splits(id, mine(), now.split_state).unwrap();
+    assert_eq!(a.list_transaction_splits(id).unwrap()[0].amount_cents, -70);
 }

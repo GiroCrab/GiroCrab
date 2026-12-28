@@ -9,6 +9,7 @@ import GiroCrabCore
 /// The access token is shown once, only its hash is stored.
 struct ExternalAccessSettings: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.privacyModeRedaction) private var privacyMode
     @State private var confirmRevoke = false
     /// The bundled MCP helper, looked up when the pane appears (not on every redraw).
     @State private var helper: URL?
@@ -63,7 +64,7 @@ struct ExternalAccessSettings: View {
     private func accessSection(_ scope: ShareScope) -> some View {
         Section {
             Toggle("Lesenden Zugriff für Programme auf diesem Mac erlauben", isOn: field(\.enabled))
-            Text("Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist.")
+            Text("Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen, Aufteilungen ändern und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist.")
                 .appFont(.callout).foregroundStyle(.secondary)
             Label("Programme wie KI-Assistenten können die geteilten Daten an einen Cloud-Dienst übertragen. Teilen Sie nur, was dort verarbeitet werden darf.", systemImage: "exclamationmark.triangle")
                 .appFont(.callout)
@@ -81,8 +82,8 @@ struct ExternalAccessSettings: View {
                 ForEach(group.accounts, id: \.id) { account in
                     Toggle(isOn: accountBinding(account.id)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(account.name)
-                            Text(group.name).appFont(.caption).foregroundStyle(.secondary)
+                            Text(account.name).sensitive()
+                            Text(group.name).appFont(.caption).foregroundStyle(.secondary).sensitive(.labels)
                         }
                     }
                 }
@@ -108,10 +109,21 @@ struct ExternalAccessSettings: View {
             Toggle("Kategorien und Tags ändern erlauben", isOn: field(\.allowEdits))
             Text("Programme können dann Buchungen der geteilten Konten eine Kategorie zuweisen und Tags hinzufügen oder entfernen, auch neue Tags anlegen. So gesetzte Kategorien gelten als von Ihnen gesetzt: Regeln ändern sie nicht mehr, außer Sie wenden eine Regel mit „Speichern & anwenden › Alle Buchungen“ an. Kategorien, die Sie selbst gesetzt haben, bleiben, außer das Programm verlangt ausdrücklich das Überschreiben. Beträge, Texte, Konten und Regeln bleiben unverändert.")
                 .appFont(.callout).foregroundStyle(.secondary)
+            Toggle("Aufteilungen ändern erlauben", isOn: field(\.allowSplitEdits))
+            Text("Programme können dann Buchungen der geteilten Konten aufteilen, Teile ändern (einschließlich ihrer Notizen) oder Aufteilungen aufheben. Von Hand gesetzte Kategorien bleiben, außer das Programm verlangt ausdrücklich das Überschreiben. Nicht geteilte Teil-Notizen bleiben erhalten, wenn das Programm keine Notiz mitgibt.")
+                .appFont(.callout).foregroundStyle(.secondary)
             Toggle("Regeln anlegen erlauben", isOn: field(\.allowRuleEdits))
             Text("Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Dafür müssen auch IBANs und Kontonummern geteilt sein, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.")
                 .appFont(.callout).foregroundStyle(.secondary)
         } header: { Text("Änderungen").appSectionHeader() }
+    }
+
+    /// Secrets must not be copied while privacy mode hides them or the vault is
+    /// locked (.coderabbit.yaml: GiroCrabApp privacy rule). Any privacy scope counts,
+    /// `--privacy` / `--redact` included.
+    private var privacyOn: Bool { !privacyMode.isEmpty }
+    private var secretActionsOff: Bool {
+        SecretClipboard.actionsBlocked(privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
     }
 
     private var tokenSection: some View {
@@ -119,10 +131,13 @@ struct ExternalAccessSettings: View {
             if let newToken = model.localApiNewToken {
                 LabeledContent("Neuer Schlüssel") {
                     HStack {
-                        Text(newToken).appFont(.caption, design: .monospaced).textSelection(.enabled)
+                        SecretText(text: newToken).appFont(.caption, design: .monospaced)
                             .lineLimit(1).truncationMode(.middle)
-                        Button("Kopieren", systemImage: "doc.on.doc") { VaultKeyManager.copyToPasteboard(newToken) }
+                        Button("Kopieren", systemImage: "doc.on.doc") {
+                            SecretClipboard.copy(newToken, privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
+                        }
                             .labelStyle(.iconOnly)
+                            .disabled(secretActionsOff)
                     }
                 }
                 Text("Der Schlüssel wird nur jetzt angezeigt. Tragen Sie ihn im Programm ein, das zugreifen soll. Kopiert bleibt er 60 Sekunden in der Zwischenablage.")
@@ -183,9 +198,8 @@ struct ExternalAccessSettings: View {
                 }
                 let token = model.localApiNewToken
                 let config = AppModel.localApiClientConfig(helper: helper, token: token)
-                Text(config)
+                SecretText(text: config, hasSecret: token != nil)
                     .appFont(.caption, design: .monospaced)
-                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
@@ -194,8 +208,13 @@ struct ExternalAccessSettings: View {
                 HStack {
                     Button("Eintrag kopieren") {
                         // With the key in it: cleared from the clipboard after 60 s.
-                        if token != nil { VaultKeyManager.copyToPasteboard(config) } else { copyToPasteboard(config) }
+                        if token != nil {
+                            SecretClipboard.copy(config, privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
+                        } else {
+                            copyToPasteboard(config)
+                        }
                     }
+                    .disabled(token != nil && secretActionsOff)
                     Button("Programmpfad kopieren") { copyToPasteboard(helper.path) }
                     Button("Verbindung testen") { startCheck(helper) }
                         .disabled(check == .running)

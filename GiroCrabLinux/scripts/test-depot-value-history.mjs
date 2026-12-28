@@ -27,7 +27,7 @@ function load(file, names, globals = {}) {
 }
 
 const history = load("DepotValueHistory.qml", ["sameCoverage", "isBreak", "drawn", "segments", "drawnSegments", "valued", "valueOn", "hoveredOn",
-                                               "change", "changeIn"]);
+                                               "change", "changeIn", "percentChange", "axisDigits"]);
 /// Dates of points from the other context, as an array of this one.
 const dates = (points) => Array.from(points, p => p.date);
 const point = (date, value, covered, total = 2) => ({ date, value_cents: value, covered_depots: covered, total_depots: total });
@@ -412,10 +412,12 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
         history: [],
         historyCurrency: "EUR",
         historySelection: "",
+        historyCreditSnapshot: null,
         bankGroup: (k) => bankMap[k] || null,
         userGroupHistoryAccounts: () => ({ active: [usdCheck], eligible: [usdCheck, archEur] }),
         periodRange: () => ["2026-01-01", "2026-03-01"],
-        Fmt: { date: (s) => new Date(`${s}T00:00:00`) },
+        // Use the same pure Fmt functions as AppModel, not a second implementation.
+        Fmt: load("Fmt.qml", ["date", "iso", "visaUsedCredit", "usedCreditHistorySnapshot", "sameUsedCreditHistorySnapshot"]),
     };
     const ctx = {
         get sidebarSelection() { return state.sidebarSelection; },
@@ -425,6 +427,8 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
         set historyCurrency(v) { state.historyCurrency = v; },
         get historySelection() { return state.historySelection; },
         set historySelection(v) { state.historySelection = v; },
+        get historyCreditSnapshot() { return state.historyCreditSnapshot; },
+        set historyCreditSnapshot(v) { state.historyCreditSnapshot = v; },
         groups: state.groups,
         allAccounts: state.allAccounts,
         liquidAccounts: state.liquidAccounts,
@@ -467,6 +471,9 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
     assert.equal(singleReq.aggregate, false);
     assert.equal(singleReq.currency, "USD");
     assert.equal(singleReq.selection, "account:4");
+    assert.deepEqual(Array.from(singleReq.credit.ids), [4]);
+    assert.equal(singleReq.credit.currency, "USD");
+    assert.equal(singleReq.credit.entries.length, 0);
 
     state.sidebarSelection = "bank:mixed";
     const bankReq = app.historyRequest();
@@ -474,13 +481,17 @@ test("AppModel activeInHeader, chartAccountIDs, historyRequest and publishHistor
     assert.deepEqual(Array.from(bankReq.ids), [1, 6]);
     assert.equal(bankReq.currency, "EUR");
     assert.equal(bankReq.selection, "bank:mixed");
+    assert.deepEqual(Array.from(bankReq.credit.ids), [1, 6]);
 
     // publishHistory keeps the request's currency & selection even after sidebarSelection moved elsewhere.
+    // Previously retained issuer metadata must not survive the mismatched publication.
+    state.historyCreditSnapshot = singleReq.credit;
     state.sidebarSelection = "bank:mixed";
-    app.publishHistory([{ date: "2026-02-01", balance_cents: 12300 }], ["2026-01-01", "2026-03-01"], singleReq);
+    app.publishHistory({points: [{ date: "2026-02-01", balance_cents: 12300 }], active_account_ids: [4], contributions: []}, ["2026-01-01", "2026-03-01"], singleReq);
     assert.equal(state.historyCurrency, "USD");
     assert.equal(state.historySelection, "account:4");
     assert.equal(state.history.length, 1);
+    assert.equal(state.historyCreditSnapshot, null);
 });
 
 test("DepotValueChart accessibleSummary handles unknown-only, covered zero and amount redaction toggles", () => {
@@ -527,4 +538,32 @@ test("HeaderPieChart queryCurrency and entryDescription preserve single-account 
     assert.equal(pie.entryDescription(4500, "EUR", "50,0 %", 1), "45.00 EUR · 50,0 %");
     redacted = true;
     assert.equal(pie.entryDescription(4500, "USD", "50,0 %", 1), "•••");
+});
+
+// Wertverlauf in % (#2908, DepotValueHistory.percentChange): the change since the start of the period
+test("the % line continues across a joining depot instead of jumping", () => {
+    const points = [point("2026-01-01", 10000, 1), point("2026-01-02", 11000, 1),
+                    point("2026-01-03", 31000, 2), point("2026-01-04", 31000 * 1.1, 2)];
+    const p = history.percentChange(points);
+    assert.equal(p["2026-01-01"], 0);
+    assert.ok(Math.abs(p["2026-01-02"] - 10) < 1e-9);
+    // the second depot joins: the line goes on from +10 %, not from +210 %
+    assert.ok(Math.abs(p["2026-01-03"] - 10) < 1e-9, String(p["2026-01-03"]));
+    assert.ok(Math.abs(p["2026-01-04"] - 21) < 1e-9, String(p["2026-01-04"]));
+    // the amount of change stops at the join: that step is the new depot's value
+    assert.equal(history.changeIn(points[2], points), null);
+});
+
+test("no % line when a stretch starts at zero or below; unvalued days are skipped", () => {
+    assert.equal(history.percentChange([point("2026-01-01", 0, 1, 1), point("2026-01-02", 500, 1, 1)]), null);
+    const p = history.percentChange([point("2026-01-01", 0, 0, 1), point("2026-01-02", 2000, 1, 1), point("2026-01-03", 1000, 1, 1)]);
+    assert.equal(p["2026-01-01"], undefined, "a day without a value has no percentage");
+    assert.equal(p["2026-01-03"], -50);
+});
+
+test("percent axis labels get the decimals that tell neighbouring ticks apart", () => {
+    assert.equal(history.axisDigits([0, 5, 10]), 0);
+    assert.equal(history.axisDigits([0, 2.5, 5]), 1);
+    assert.equal(history.axisDigits([0.25, 0.5, 0.75]), 2);
+    assert.equal(history.axisDigits([3]), 0);
 });

@@ -22,6 +22,9 @@ QtObject {
     /// The position whose removal is being asked (same shape), or null.
     property var deleting: null
     property bool refreshing: false
+    /// The account a backfill runs for, or null: here and not in the sheet, so closing and
+    /// reopening it never starts a second backfill of the same gaps.
+    property var backfilling: null
     /// Counts the changes, so the depot view reloads even when its value stays the same
     /// (a position without a price is worth 0).
     property int revision: 0
@@ -62,6 +65,32 @@ QtObject {
             if (gen !== AppModel.vaultGeneration) return
             refreshing = false
             AppModel.toast = AppModel.parseCoreError(err).message
+        })
+    }
+    /// "Fehlende Kurse nachladen" (#2888, AppModel+Crypto.swift › backfillCryptoHistory): loads the
+    /// daily prices of the gaps of a crypto depot; the outcome shows as a toast. `done` runs in any
+    /// case (also locked or swapped meanwhile).
+    function backfill(accountId, done) {
+        if (backfilling !== null) return
+        backfilling = accountId
+        const gen = AppModel.vaultGeneration
+        AppModel.coreAsync("backfill_crypto_history", { account_id: accountId }, r => {
+            backfilling = null
+            pricesLogged()
+            if (gen === AppModel.vaultGeneration) {
+                changed()
+                const parts = [qsTr("Kurse für %1 Tage nachgeladen").arg(r.filled_days)]
+                if (r.remaining_days > 0) parts.push(qsTr("%1 Tage noch offen").arg(r.remaining_days))
+                if (r.unknown && r.unknown.length) parts.push(qsTr("Kein Euro-Kurs für %1").arg(r.unknown.join(", ")))
+                if (r.error) parts.push(qsTr("Kurse konnten nicht geladen werden: %1").arg(r.error))
+                AppModel.toast = parts.join(" · ")
+            }
+            if (done) done()
+        }, err => {
+            backfilling = null
+            pricesLogged()
+            if (gen === AppModel.vaultGeneration) AppModel.toast = AppModel.parseCoreError(err).message
+            if (done) done()
         })
     }
     /// An unknown ticker and a failed fetch can come together: both are named.

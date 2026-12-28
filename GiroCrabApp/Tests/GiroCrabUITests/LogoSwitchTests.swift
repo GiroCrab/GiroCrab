@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 @testable import GiroCrabUI
 import GiroCrabCore
@@ -38,6 +37,17 @@ final class LogoSwitchTests: XCTestCase {
         model.settings = [entry("logos.accounts", "0")]
         model.accountView = .byGroup
         XCTAssertNil(model.sidebarLogoDomain(account), "switch off: the symbol")
+    }
+
+    func testASymbolTheUserPickedStaysInPlaceOfTheLogo() throws {
+        let model = model()
+        model.accountView = .byGroup
+        let account = try XCTUnwrap(model.allAccounts.first { $0.logoDomain != nil }, "a demo bank with a known website")
+        model.setAccountSymbol(account.id, symbol: "car")
+        XCTAssertNil(model.sidebarLogoDomain(try XCTUnwrap(model.account(for: account.id))), "the user's symbol")
+        model.resetAccountSymbol(account.id)
+        XCTAssertEqual(model.sidebarLogoDomain(try XCTUnwrap(model.account(for: account.id))), account.logoDomain,
+                       "back to the standard symbol, so back to the logo")
     }
 
     func testWithoutAProviderTheSwitchShowsNoLogo() {

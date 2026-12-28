@@ -7,6 +7,7 @@ import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.BookingDirection
 import uniffi.girocrab_core.BookingFilter as CoreFilter
@@ -28,8 +29,10 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleField as CoreRuleField
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
+import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransferReason as CoreTransferReason
+import uniffi.girocrab_core.UserGroup as CoreUserGroup
 
 /**
  * Translates the core's own types into the app's [VaultSnapshot] (#1429, 3.1).
@@ -37,17 +40,16 @@ import uniffi.girocrab_core.TransferReason as CoreTransferReason
  * Only names and units are translated here: categorisation, rule application, balances and sums
  * stay in Rust. Nothing in this file decides what a booking is — it copies what the core says.
  *
- * The pages are read in one go for now; cursor paging over `listTransactions` is 3.3, and the
- * analysis sums from the core's balance history are 3.4. Until then this mapper must not grow a
- * second opinion about money.
+ * The pages are read leaf-wise over the core's keyset cursor (3.3); the analysis sums from the
+ * core's balance history are 3.4. Until then this mapper must not grow a second opinion about
+ * money.
  */
 object VaultSnapshotMapper {
 
     /**
-     * Rows per query, not the size of the list: [BookingsPaging] reads page after page until the
-     * core's own count is covered. The size stays fixed so that memory and query cost per step
-     * are predictable; a vault above [BookingsPaging.MAX_PAGES] pages says what is missing
-     * instead of truncating silently.
+     * Rows per query, not the size of the list: [BookingsPaging] follows the core's cursor until
+     * every row is read. The size stays fixed so that memory and query cost per step are
+     * predictable, and no page cap cuts off large vaults.
      */
     const val PAGE_SIZE: UInt = 1000u
 
@@ -75,6 +77,41 @@ object VaultSnapshotMapper {
     )
 
     /**
+     * Keyset filter for one snapshot page: no offset, no day split, and the position of the last
+     * row of the previous page when continuing the read. Passing both a cursor and a non-zero
+     * offset is rejected by the core.
+     */
+    fun pageFilter(cursor: CoreCursor? = null, limit: UInt = PAGE_SIZE): CoreFilter =
+        firstPageFilter(offset = 0, limit = limit).copy(cursor = cursor)
+
+    /**
+     * Filter für die Kernabfrage hinter der Teilbetragsanzeige der Splitbuchung (#3148): nur die Konten der Ansicht
+     * und die gewählte Kategorie bzw. den gewählten Tag, alle Zeilen (`limit = 0`). `shown_cents`
+     * setzt der Kern nur, wenn der Filter Teile einer Splitbuchung eingrenzt (`narrows_parts`);
+     * Datum, Richtung, Suche und Betragsgrenzen ändern daran nichts und bleiben deshalb offen.
+     */
+    fun splitBadgeFilter(accountIds: List<Long>, categoryId: Long?, tagId: Long?): CoreFilter = CoreFilter(
+        accountIds = accountIds,
+        categoryId = categoryId,
+        // Die lokale Liste filtert genau die gewählte Kategorie (nicht ihre Unterkategorien);
+        // die Kernabfrage muss dieselben Teile zählen, sonst nennt die Teilbetragsanzeige einen anderen Betrag.
+        includeSubcategories = false,
+        uncategorizedOnly = false,
+        search = null,
+        dateFrom = null,
+        dateTo = null,
+        limit = 0u,
+        offset = 0u,
+        scope = BookingScope.ALL,
+        merchantKey = null,
+        direction = BookingDirection.ALL,
+        checked = null,
+        wholeDays = false,
+        tagIds = listOfNotNull(tagId),
+        untaggedOnly = false,
+    )
+
+    /**
      * Single-page call. Kept so callers that hold one `BookingPage` (tests, spot reads) do not
      * have to unwrap it; the app itself goes through the list variant below.
      */
@@ -88,6 +125,7 @@ object VaultSnapshotMapper {
         holdingsByAccount: Map<Long, List<CoreHolding>>,
         assets: List<CoreAssetItem>,
         loans: List<CoreManualLoan> = emptyList(),
+        userGroups: List<CoreUserGroup> = emptyList(),
     ): VaultSnapshot = map(
         groups = groups,
         accounts = accounts,
@@ -99,6 +137,7 @@ object VaultSnapshotMapper {
         holdingsByAccount = holdingsByAccount,
         assets = assets,
         loans = loans,
+        userGroups = userGroups,
     )
 
     fun map(
@@ -115,6 +154,7 @@ object VaultSnapshotMapper {
         standingOrders: List<CoreStandingOrder> = emptyList(),
         planned: List<CorePlannedPayment> = emptyList(),
         loans: List<CoreManualLoan> = emptyList(),
+        userGroups: List<CoreUserGroup> = emptyList(),
     ): VaultSnapshot {
         // Holdings come back in the currency of their account; that is the label for their prices.
         val quoteCurrencies = accounts.associate { it.id to it.currency.ifBlank { "EUR" } }
@@ -127,6 +167,7 @@ object VaultSnapshotMapper {
         }.sortedBy { it.date }
         return VaultSnapshot(
             groups = groups.map { group(it, accounts) },
+            userGroups = userGroups.map(::userGroup),
             bookingsTotal = bookingsTotal,
             accounts = accounts.map(::account),
             bookings = bookings.map(::booking),
@@ -165,6 +206,7 @@ object VaultSnapshotMapper {
     private fun account(row: CoreAccount): Account = Account(
         id = row.id.toString(),
         groupId = row.groupId.toString(),
+        connectionId = row.connectionId,
         bankName = row.bankName,
         name = row.name,
         iban = row.iban.ifBlank { null },
@@ -172,7 +214,37 @@ object VaultSnapshotMapper {
         balanceCents = row.balanceCents,
         currency = row.currency,
         holder = row.owner,
-        includeInTotal = row.inTotal,
+        // Der eigene Schalter, nicht `inTotal`: das ist der wirksame Wert aus Gruppe/Archiv und
+        // würde den Schalter in der Kontobearbeitung falsch vorbelegen.
+        includeInTotal = row.includeInTotal,
+        effectiveInTotal = row.inTotal,
+        ibanEditable = row.ibanEditable,
+        note = row.note,
+        colorHex = color(row.colorHex, 0xFF607D8B),
+        archived = row.archivedUnix != null,
+        openingBalanceCents = row.openingBalanceCents,
+        openingBalanceDate = row.openingBalanceDate,
+        balanceDerived = row.balanceDerived,
+        connector = row.connector?.let(::connector),
+        userGroupUuid = row.userGroupUuid,
+    )
+
+    /**
+     * Eine Nutzergruppe aus `list_user_groups`. Namen, Farbe, Schalter und Baum kommen unverändert
+     * aus dem Kern; [UserGroup.accountIds] hält die eigenen Konten in der Reihenfolge des Kerns.
+     */
+    fun userGroup(row: CoreUserGroup): UserGroup = UserGroup(
+        uuid = row.uuid,
+        name = row.name,
+        sfSymbol = row.sfSymbol.ifBlank { "folder" },
+        colorHex = row.colorHex,
+        sortOrder = row.sortOrder,
+        includeInTotal = row.includeInTotal,
+        inTotal = row.inTotal,
+        isUngrouped = row.isUngrouped,
+        parentUuid = row.parentUuid,
+        depth = row.depth.toInt(),
+        accountIds = row.accounts.map { it.id.toString() },
     )
 
     private fun booking(row: CoreBooking): Booking = Booking(
@@ -181,14 +253,27 @@ object VaultSnapshotMapper {
         bookingDate = date(row.bookingDate),
         valueDate = date(row.valueDate.ifBlank { row.bookingDate }),
         amountCents = row.amountCents,
+        // `#3148`: shown_cents ist ein Kernwert (anders als der alte, lokal aus `showLiquid`
+        // gerechnete Betrag). null bleibt null — die Screens entscheiden selbst, was sie zeigen.
+        shownCents = row.shownCents,
         counterparty = row.counterparty,
         purpose = row.purpose,
+        cleanPurpose = row.cleanPurpose,
+        merchantName = row.merchantName,
+        // 4.8a: Schlüssel und Domain der Kern-Erkennung; der Schlüssel ist die Eingabe für
+        // `merchant_history`, die Domain steht auf der Händler-Historie-Karte.
+        merchantKey = row.merchant.key,
+        merchantDomain = row.merchant.domain,
+        merchantDomainSource = row.merchant.domainSource,
+        merchantIsPerson = row.merchant.isPerson,
+        paymentMethod = row.paymentMethod,
         categoryId = row.categoryId?.toString(),
         categoryByRule = row.categorySource == CoreCategorySource.RULE,
         currency = row.currency,
         checked = row.checked,
         counterpartyIban = row.counterpartyIban,
         bookingText = row.bookingText,
+        recurrenceKey = row.recurrenceKey,
         // Existing data has to arrive too, or a search by note finds nothing on this device.
         note = row.note,
         tagIds = row.tags.map { it.id.toString() }.toSet(),
@@ -227,6 +312,8 @@ object VaultSnapshotMapper {
         monthlyBudgetCents = row.budgetCents,
         role = row.role?.let { role(it) },
         inheritedRole = role(row.inheritedRole),
+        // Der Pfad trennt gleichnamige Blätter („Travel/Food" vs. „Home/Food"); CodeRabbit #3189.
+        path = row.path,
     )
 
     /** Core-Rolle → App-Rolle; die Namen sind dieselben, die Zuordnung steht an einer Stelle. */
@@ -284,6 +371,7 @@ object VaultSnapshotMapper {
             CoreMatchKind.KEYWORD -> MatchKind.Keyword
             CoreMatchKind.REGEX -> MatchKind.Regex
             CoreMatchKind.EXPRESSION -> MatchKind.Expression
+            CoreMatchKind.COUNTER_BOOKING -> MatchKind.CounterBooking
         },
         pattern = row.pattern,
         // 0 means "no category" in the core, not category 0.
@@ -318,6 +406,7 @@ object VaultSnapshotMapper {
             MatchKind.Keyword -> CoreMatchKind.KEYWORD
             MatchKind.Regex -> CoreMatchKind.REGEX
             MatchKind.Expression -> CoreMatchKind.EXPRESSION
+            MatchKind.CounterBooking -> CoreMatchKind.COUNTER_BOOKING
         },
         pattern = rule.pattern,
         caseSensitive = rule.caseSensitive,
@@ -479,18 +568,28 @@ object VaultSnapshotMapper {
     private fun accountKind(kind: CoreAccountKind): AccountKind = when (kind) {
         CoreAccountKind.CHECKING -> AccountKind.Giro
         CoreAccountKind.SAVINGS -> AccountKind.Savings
-        // Festgeld (#1002) und Bausparen gibt es in der App-Kind-Liste nicht; beide zählen zu den
-        // Sparformen.
-        CoreAccountKind.TIME_DEPOSIT -> AccountKind.Savings
-        CoreAccountKind.BUILDING_SAVINGS -> AccountKind.Savings
+        CoreAccountKind.TIME_DEPOSIT -> AccountKind.TimeDeposit
+        CoreAccountKind.BUILDING_SAVINGS -> AccountKind.BuildingSavings
         CoreAccountKind.CREDIT_CARD -> AccountKind.CreditCard
         CoreAccountKind.BROKERAGE -> AccountKind.Depot
         CoreAccountKind.LOAN -> AccountKind.Loan
         CoreAccountKind.CASH -> AccountKind.Cash
         CoreAccountKind.PAYMENT_SERVICE -> AccountKind.Wallet
-        // Ein Bestellkonto (#337) ist ein Zahlungsdienst in Nachweisform; einen eigenen App-Kind
-        // gibt es dafür nicht. Ob es in den Summen zählt, entscheidet weiterhin `includeInTotal`.
-        CoreAccountKind.ORDER -> AccountKind.Wallet
+        CoreAccountKind.ORDER -> AccountKind.Order
+    }
+
+    /** Rückweg für die Kontoart beim Schreiben (4.2). */
+    fun coreAccountKind(kind: AccountKind): CoreAccountKind = when (kind) {
+        AccountKind.Giro -> CoreAccountKind.CHECKING
+        AccountKind.Savings -> CoreAccountKind.SAVINGS
+        AccountKind.TimeDeposit -> CoreAccountKind.TIME_DEPOSIT
+        AccountKind.BuildingSavings -> CoreAccountKind.BUILDING_SAVINGS
+        AccountKind.CreditCard -> CoreAccountKind.CREDIT_CARD
+        AccountKind.Depot -> CoreAccountKind.BROKERAGE
+        AccountKind.Loan -> CoreAccountKind.LOAN
+        AccountKind.Cash -> CoreAccountKind.CASH
+        AccountKind.Wallet -> CoreAccountKind.PAYMENT_SERVICE
+        AccountKind.Order -> CoreAccountKind.ORDER
     }
 
     /**
@@ -534,6 +633,17 @@ object VaultSnapshotMapper {
         else -> kind.name.split('_')
             .joinToString(" ") { word -> word.lowercase().replaceFirstChar { it.uppercase() } }
     }
+
+    /** Eine Protokollzeile: die Meldung bleibt unverändert, der Kern hat sie beim Schreiben bereinigt. */
+    fun syncLogEntry(row: CoreSyncLogEntry): SyncLogEntry = SyncLogEntry(
+        id = row.id,
+        timestampMs = row.timestampMs,
+        connectionName = row.connectionName,
+        source = SyncLogSource.valueOf(row.source.name),
+        outcome = SyncLogOutcome.valueOf(row.outcome.name),
+        message = row.message,
+        imported = row.imported.toInt(),
+    )
 
     private fun connector(kind: CoreConnector): ConnectorKind = when (kind) {
         CoreConnector.PAY_PAL -> ConnectorKind.PayPal

@@ -38,4 +38,31 @@ class AppViewModelLockTest {
 
         assertTrue("imported data has to start locked", vm.state.value.backgroundLocked)
     }
+
+    /**
+     * Der kurze Wechsel in die Bank-App (Freigabe einer pushTAN) und zurück lässt die Oberfläche
+     * offen — wie im Apple-Client, der erst nach 60 s im Hintergrund sperrt.
+     */
+    @Test
+    fun aShortVisitInTheBackgroundKeepsTheWindowOpen() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot())
+
+        vm.appWentToBackground(1_000)
+        vm.appCameToForeground(1_000 + 30_000)
+
+        assertFalse("nach 30 s bleibt die Oberfläche offen", vm.state.value.backgroundLocked)
+    }
+
+    /** Nach der Frist sperrt die Rückkehr das Fenster (weiterhin weich: der Tresor bleibt offen). */
+    @Test
+    fun aVisitOfAMinuteInTheBackgroundLocksTheWindow() {
+        val vm = AppViewModel()
+        vm.adoptOwnVault(VaultSnapshot())
+
+        vm.appWentToBackground(1_000)
+        vm.appCameToForeground(1_000 + 60_000)
+
+        assertTrue("nach 60 s kehrt die Sperre zurück", vm.state.value.backgroundLocked)
+    }
 }

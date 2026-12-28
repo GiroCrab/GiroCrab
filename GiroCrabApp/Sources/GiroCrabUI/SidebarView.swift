@@ -17,28 +17,40 @@ enum SidebarInput {
 }
 
 #if os(macOS)
-/// Handles double-clicks on collapsible sidebar rows via AppKit instead of a
-/// SwiftUI `TapGesture` on `List` rows, so single-click selection, `DropSlot`
-/// overlays and `.draggable` remain completely untouched (#2631).
-private struct SidebarDoubleClickMonitor: NSViewRepresentable {
+/// Handles sidebar double-clicks and select-all without changing row gestures.
+private struct SidebarInputMonitor: NSViewRepresentable {
     let chevronIndent: () -> CGFloat?
     let onDoubleClick: (Bool) -> Void
+    let onSelectAll: () -> Bool
 
     final class Coordinator {
         var chevronIndent: () -> CGFloat?
         var onDoubleClick: (Bool) -> Void
+        var onSelectAll: () -> Bool
         weak var hostView: NSView?
         private var monitor: Any?
 
-        init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void) {
+        init(chevronIndent: @escaping () -> CGFloat?, onDoubleClick: @escaping (Bool) -> Void,
+             onSelectAll: @escaping () -> Bool) {
             self.chevronIndent = chevronIndent
             self.onDoubleClick = onDoubleClick
+            self.onSelectAll = onSelectAll
         }
 
         func install() {
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                self?.handle(event)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+                guard let self else { return event }
+                if event.type == .keyDown {
+                    guard event.charactersIgnoringModifiers?.lowercased() == "a",
+                          event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                          let window = self.hostView?.window, event.window === window,
+                          window.isKeyWindow, window.attachedSheet == nil,
+                          window.firstResponder is NSTableView,
+                          self.onSelectAll() else { return event }
+                    return nil
+                }
+                self.handle(event)
                 return event
             }
         }
@@ -90,7 +102,7 @@ private struct SidebarDoubleClickMonitor: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick)
+        Coordinator(chevronIndent: chevronIndent, onDoubleClick: onDoubleClick, onSelectAll: onSelectAll)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -104,6 +116,7 @@ private struct SidebarDoubleClickMonitor: NSViewRepresentable {
         context.coordinator.hostView = nsView
         context.coordinator.chevronIndent = chevronIndent
         context.coordinator.onDoubleClick = onDoubleClick
+        context.coordinator.onSelectAll = onSelectAll
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -121,6 +134,8 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
@@ -159,33 +174,41 @@ struct SidebarView: View {
             // Pages across all accounts that are opened daily or as a starting point stay above the
             // account tree: with many accounts they must not end up below the visible part.
             // „Neue Umsätze“ (#352)
+            if model.showsInSidebar(.newBookings) {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "tray.full")
-                Text("Neue Umsätze").fontWeight(.medium).appDefaultFont()
+                Text("Neue Umsätze").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
                 #if os(macOS)
-                if model.newCount > 0 { AccentCountBadge(count: model.newCount) }
+                if model.newCount > 0 {
+                    SidebarCountBadge(count: model.newCount, tint: Theme.accent)
+                        .accessibilityLabel(Text("\(model.newCount) neu"))
+                }
                 #endif
             }
             #if !os(macOS)
             .badge(model.newCount)
             #endif
-            .tag(SidebarItem.newBookings)
+            .sidebarItem(.newBookings)
             .listRowInsets(Self.rowInsets)
             .contextMenu {
                 Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") { model.markAllChecked(accountIDs: model.allAccounts.map(\.id)) }
                     .disabled(model.newCount == 0)
             }
+            }
             // „Vermögen“ (#348): the counterpart of „Alle Konten“
+            if model.showsInSidebar(.wealth) {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "chart.pie")
-                Text("Vermögen").fontWeight(.medium).appDefaultFont()
+                Text("Vermögen").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
-            .tag(SidebarItem.wealth)
+            .sidebarOptionsMenu(model)
+            .sidebarItem(.wealth)
             .listRowInsets(Self.rowInsets)
+            }
             if !model.allAccounts.isEmpty {
                 AccountsSectionHeader(open: !accountsCollapsed) {
                     let recursive = SidebarInput.isOptionPressed
@@ -205,7 +228,7 @@ struct SidebarView: View {
             AllAccountsRow()
                 .modifier(SidebarRowMinHeight())
                 .listRowInsets(Self.rowInsets)
-                .tag(SidebarItem.allAccounts)
+                .sidebarItem(.allAccounts)
                 .contextMenu {
                     Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") { model.markAllChecked(accountIDs: model.allAccounts.map(\.id)) }
                         .disabled(model.newCount == 0)
@@ -222,53 +245,60 @@ struct SidebarView: View {
             }
             }
             // payments and documents are used less often: below the accounts, each under its heading
+            if model.showsInSidebar(.payments) {
             SidebarCaption("Zahlungen", open: !paymentsCollapsed, toggle: toggler($paymentsCollapsed))
             if !paymentsCollapsed {
             // „Geplant“ (#240): ordered at the bank, not booked yet
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "calendar.badge.clock")
-                Text("Geplant").fontWeight(.medium).appDefaultFont()
+                Text("Geplant").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
-            .badge(model.plannedCount)
-            .tag(SidebarItem.planned)
+            .modifier(SidebarBadge(count: model.plannedCount))
+            .sidebarOptionsMenu(model)
+            .sidebarItem(.planned)
             .listRowInsets(Self.rowInsets)
             // „Lastschriften“ (#143): mandates and collections
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "arrow.down.left.arrow.up.right.square")
-                Text("Lastschriften").fontWeight(.medium).appDefaultFont()
+                Text("Lastschriften").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
-            .badge(model.mandateCount)
-            .tag(SidebarItem.directDebits)
+            .modifier(SidebarBadge(count: model.mandateCount))
+            .sidebarOptionsMenu(model)
+            .sidebarItem(.directDebits)
             .listRowInsets(Self.rowInsets)
             // „Abos“ (#1787): marked recurring expenses
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "repeat.circle")
-                Text("Abos & Verträge").fontWeight(.medium).appDefaultFont()
+                Text("Abos & Verträge").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
-            .tag(SidebarItem.subscriptions)
+            .sidebarOptionsMenu(model)
+            .sidebarItem(.subscriptions)
             .listRowInsets(Self.rowInsets)
             }
+            }
+            if model.showsInSidebar(.documents) {
             SidebarCaption("Dokumente", open: !documentsCollapsed, toggle: toggler($documentsCollapsed))
             if !documentsCollapsed {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "doc.on.doc")
-                Text("Belege & Postbox").fontWeight(.medium).appDefaultFont()
+                Text("Belege & Postbox").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
-            .badge(model.unseenDocumentCount)
+            .modifier(SidebarBadge(count: model.unseenDocumentCount))
             .contextMenu {
                 Button("Alle als gelesen markieren") { model.markAllDocumentsSeen() }
                     .disabled(model.unseenDocumentCount == 0)
             }
-            .tag(SidebarItem.documents)
+            .sidebarItem(.documents)
             .listRowInsets(Self.rowInsets)
+            }
             }
             // The MoneyMoney import is an action, not a place: it lives in
             // Ablage › Vorhandene Daten importieren …, the command palette and
@@ -277,7 +307,7 @@ struct SidebarView: View {
 
             let pending = model.connections.filter { c in !model.allAccounts.contains { $0.connectionId == c.id } }
             if !pending.isEmpty {
-                Section("Neue Bankzugänge") {
+                Section {
                 ForEach(pending) { c in
                     HStack(spacing: 9) {
                         SymbolTile(symbol: c.sfSymbol, tint: c.tint, size: 24)
@@ -297,9 +327,12 @@ struct SidebarView: View {
                         Button("Bankzugang entfernen …", systemImage: "trash", role: .destructive) { dialog = .removeConnection(c.id) }
                     }
                 }
+                } header: {
+                    Text("Neue Bankzugänge").sidebarOptionsMenu(model)
                 }
             }
 
+            if model.showsInSidebar(.categories) {
             // a plain row styled like the group headers (not a List section
             // header, whose small caption style can't match them)
             CategoriesHeader()
@@ -329,7 +362,7 @@ struct SidebarView: View {
                             SidebarLeadingSlot()
                             HStack(spacing: CategoryRow.symbolGap) { // same gap as the rows below (#1534)
                                 Image(systemName: "questionmark.folder")
-                                    .foregroundStyle(Theme.warning)
+                                    .foregroundStyle(SidebarInk(Theme.warning))
                                     .modifier(SidebarIconColumn())
                                 let pinned = model.pinnedCategoryKeys.contains("u")
                                 HStack(spacing: 4) {
@@ -340,14 +373,14 @@ struct SidebarView: View {
                                 Spacer()
                             }
                         }
+                        .modifier(SidebarBadge(count: model.uncategorizedCount))
                         .contextMenu {
                             Button("Umbenennen …", systemImage: "pencil") { model.groupDialog = .renameUncategorized }
                             if !model.uncategorizedName.isEmpty {
                                 Button("Standardbezeichnung", systemImage: "arrow.uturn.backward") { model.setUncategorizedName("") }
                             }
                         }
-                        .badge(model.uncategorizedCount)
-                        .tag(SidebarItem.uncategorized)
+                        .sidebarItem(.uncategorized)
                         .listRowInsets(Self.rowInsets)
                     }
                     // Only `.all` shows the full tree. With a filter on, a missing set (still loading or
@@ -360,6 +393,7 @@ struct SidebarView: View {
                     )
                 }
             }
+            }
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
@@ -367,11 +401,21 @@ struct SidebarView: View {
         .navigationTitle("GiroCrab")
         #if os(iOS)
         .modifier(AppMenuToolbar())
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    creationActions
+                } label: {
+                    Label("Hinzufügen", systemImage: "plus")
+                }
+                .disabled(!model.isUnlocked)
+            }
+        }
         #endif
         .safeAreaInset(edge: .bottom, spacing: footerSpacing) {
             HStack(spacing: 6) {
                 // Marketing screenshots (`--screenshot`) look like a real vault: no demo banner.
-                if model.isDemo && LaunchOptions.current.screenshotPath == nil {
+                if model.isDemo && !LaunchOptions.current.hidesDemoBanner {
                     Image(systemName: "theatermasks")
                     Text("Demo-Daten – keine echte Bank verbunden")
                     Button(model.hasOwnVault ? "Eigener Tresor" : "Tresor öffnen") { model.showOwnVault() }
@@ -381,14 +425,10 @@ struct SidebarView: View {
                     Text("Verschlüsselt · \(model.lastSyncText)")
                 }
                 Spacer(minLength: 0)
+                #if os(macOS)
+                SidebarOptionsButton(model: model)
                 Menu {
-                    Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
-                    Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
-                    Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
-                    Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
-                    Divider()
-                    Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
-                    Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+                    creationActions
                 } label: {
                     Image(systemName: "plus").frame(width: 24, height: 18).contentShape(Rectangle())
                 }
@@ -398,12 +438,16 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #else
+                SidebarOptionsButton(model: model)
+                #endif
             }
             .appFont(.caption)
             .foregroundStyle(Theme.secondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+            .sidebarOptionsMenu(model)
             #if os(macOS)
             .background(Theme.sidebar)
             .overlay(alignment: .top) { Divider() }
@@ -439,6 +483,17 @@ struct SidebarView: View {
         .capturableSheet(item: $budgetCategory) { box in BudgetEditorSheet(categoryID: box.id).environment(model) }
     }
 
+    @ViewBuilder
+    private var creationActions: some View {
+        Button("Neues Konto …", systemImage: "building.columns") { model.showAddBank = true }
+        Button("Neues Offline-Konto …", systemImage: "banknote") { model.runInOwnVault { model.offlineStore.showNewAccount = true } }
+        Button("Neuer Crypto-Bestand …", systemImage: "bitcoinsign.circle") { model.runInOwnVault { model.cryptoStore.showNewAccount = true } }
+        Button("Neue Kontengruppe …", systemImage: "folder.badge.plus") { model.groupDialog = .create() }
+        Divider()
+        Button("Neue Kategorie …", systemImage: "tag") { model.newCategoryRequest = NewCategoryRequest(parent: selectedCategoryID) }
+        Button("Neue Hauptkategorie", systemImage: "tag.circle") { model.newCategoryRequest = NewCategoryRequest(parent: nil) }
+    }
+
     /// A selected category becomes the parent of „Neue Kategorie“; otherwise a main category.
     private var selectedCategoryID: Int64? {
         if case .category(let id) = model.sidebarSelection { id } else { nil }
@@ -461,7 +516,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
+                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -480,7 +535,7 @@ struct SidebarView: View {
             ForEach(open ? listed : []) { account in
                 accountRow(account)
                     // one step in from the section header's icon, as under „Gruppen“ and „Banken“
-                    .padding(.leading, DisclosureChevron.accountInset)
+                    .padding(.leading, accountInset)
             }
             }
         }
@@ -499,7 +554,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: group.balanceCents,
+                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -520,7 +575,7 @@ struct SidebarView: View {
                 ForEach(open ? listed : []) { account in
                     accountRow(account)
                         // one step in from the bank header's icon, as under „Gruppen“ and „Kontoart“
-                        .padding(.leading, DisclosureChevron.accountInset)
+                        .padding(.leading, accountInset)
                 }
             }
         }
@@ -595,7 +650,7 @@ struct SidebarView: View {
                         handleDrop(items, into: group, row: i, edge: edge)
                     }, intoKey: "g:" + group.uuid))
                         // one step in from the group header's icon, like a subgroup
-                        .padding(.leading, DisclosureChevron.accountInset + indent)
+                        .padding(.leading, accountInset + indent)
                         .draggable(GroupDrag.account(account.id))
                 }
             }
@@ -603,7 +658,17 @@ struct SidebarView: View {
     }
 
     /// Leading offset of the „no accounts“ hint of an empty group: on the accounts' indent, like the rows it stands for.
-    private var emptyHintInset: CGFloat { DisclosureChevron.accountInset + 4 }
+    private var emptyHintInset: CGFloat { accountInset + 4 }
+
+    /// Compact Mac rows carry no symbol: they start on the icon axis of their header, so that the list
+    /// has two leading edges instead of three. Rows with a symbol sit one step in.
+    private var accountInset: CGFloat {
+        #if os(macOS)
+        density == .compact ? DisclosureChevron.iconInset : DisclosureChevron.accountInset
+        #else
+        DisclosureChevron.accountInset
+        #endif
+    }
 
     /// The account a confirmation dialog is about: its row stays highlighted (#668).
     private var dialogAccountID: Int64? {
@@ -654,11 +719,11 @@ struct SidebarView: View {
             .dropSlot(drop)
             .background {
                 if dialogAccountID == account.id {
-                    RoundedRectangle(cornerRadius: 6).fill(Theme.accent.opacity(0.22)).allowsHitTesting(false)
+                    SidebarTargetHighlight(isDrop: false).allowsHitTesting(false)
                 }
             }
             .listRowInsets(Self.rowInsets)
-            .tag(SidebarItem.account(account.id))
+            .sidebarItem(.account(account.id))
             .contextMenu { accountMenu(account) }
             .capturablePopover(isPresented: model.iconColorBinding(.account(account.id)), arrowEdge: IconColorPopover.arrowEdge) {
                 IconColorPopover(target: .account(account.id)).environment(model)
@@ -730,7 +795,7 @@ struct SidebarView: View {
                         DisclosureChevron(open: open)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SidebarInk.secondary)
                     .accessibilityLabel(open ? "„\(node.category.name)“ einklappen" : "„\(node.category.name)“ ausklappen")
                     .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
                     CategoryRow(category: node.category)
@@ -741,7 +806,7 @@ struct SidebarView: View {
                 // a category dragged here goes above this row, or into it (lower half)
                 .modifier(categoryDropSlot(node, indent: indent, takesBookings: false, chevron: true))
                 #endif
-                .tag(SidebarItem.category(node.id))
+                .sidebarItem(.category(node.id))
                 .contextMenu { categoryMenu(node.category) }
                 .modifier(CategoryIconColorPopover(id: node.id))
                 #if os(macOS)
@@ -763,7 +828,7 @@ struct SidebarView: View {
                 // A dragged category goes above or below, or into a main category (#977)
                 .modifier(categoryDropSlot(node, indent: indent, takesBookings: model.categoryTree.node(node.id)?.children == nil))
                 #endif
-                .tag(SidebarItem.category(node.id))
+                .sidebarItem(.category(node.id))
                 .contextMenu { categoryMenu(node.category) }
                 .modifier(CategoryIconColorPopover(id: node.id))
                 #if os(macOS)
@@ -790,7 +855,8 @@ struct SidebarView: View {
                 return model.dropCategory(items, onto: node.id, place: edge == .into ? .into : edge == .below ? .after : .before)
             }
             return takesBookings && model.dropBookings(items, onCategory: node.id)
-        }, freeLeading: chevron ? indent + DisclosureChevron.width : 0, takesBookings: takesBookings, takesCategories: true)
+        }, freeLeading: chevron ? indent + DisclosureChevron.width : 0, takesBookings: takesBookings, takesCategories: true,
+           bookingBranch: chevron ? node.id : nil)
     }
     #endif
 
@@ -857,6 +923,107 @@ private struct SidebarRowMinHeight: ViewModifier {
     }
 }
 
+extension EnvironmentValues {
+    /// Only set inside a selected Mac sidebar row. Booking selection is independent.
+    @Entry var selectedSidebarPalette: ListSelectionPalette? = nil
+    @Entry var sidebarListFocused = false
+}
+
+/// Keep the original colour (including hierarchical styles) everywhere else.
+struct SidebarInk: ShapeStyle {
+    private let normal: AnyShapeStyle
+    private let secondaryInk: Bool
+
+    init(_ normal: some ShapeStyle, secondary: Bool = false) {
+        self.normal = AnyShapeStyle(normal)
+        secondaryInk = secondary
+    }
+
+    static let primary = SidebarInk(.primary)
+    static let secondary = SidebarInk(.secondary, secondary: true)
+
+    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
+        guard let palette = environment.selectedSidebarPalette else { return normal }
+        return AnyShapeStyle(secondaryInk ? palette.secondary : palette.primary)
+    }
+}
+
+/// Native Mac badges may draw a separate background. Keep digits and capsule
+/// inside the row, just like the count of new bookings, also when focus moves.
+private struct SidebarBadge: ViewModifier {
+    let count: Int
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        HStack(spacing: DisclosureChevron.gap) {
+            content
+            if count > 0 { SidebarCountBadge(count: count) }
+        }
+        #else
+        content.badge(count)
+        #endif
+    }
+}
+
+#if os(macOS)
+/// Keep List's selection, keyboard navigation and accessibility. Only suppress the
+/// system highlight that AppKit paints above the row background, in this table alone.
+struct SidebarHighlightOverride: NSViewRepresentable {
+    final class Probe: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            guard window != nil, let table = enclosingScrollView?.documentView as? NSTableView,
+                  table.selectionHighlightStyle != .none else { return }
+            table.selectionHighlightStyle = .none
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.apply() }
+}
+
+private struct SidebarRowFill: View {
+    @Environment(\.sidebarListFocused) private var focused
+    @Environment(\.controlActiveState) private var activeState
+    let palette: ListSelectionPalette
+
+    var body: some View {
+        ListSelectionFill(palette: palette)
+            .overlay {
+                if focused && activeState == .key {
+                    Rectangle().strokeBorder(palette.marker, lineWidth: 1)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Observe selection per row so changing it does not rebuild the whole outline.
+private struct SidebarItemStyle: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.listSelectionPalette) private var palette
+    let item: SidebarItem
+
+    func body(content: Content) -> some View {
+        let selected = model.sidebarRowSelection(for: item).isSelected
+        content
+            .foregroundStyle(SidebarInk.primary)
+            .environment(\.selectedSidebarPalette, selected ? palette : nil)
+            .background {
+                if selected { SidebarHighlightOverride().allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            .listRowBackground(selected ? SidebarRowFill(palette: palette) : nil)
+    }
+}
+#endif
+
 /// The sidebar `List` and its selection. Reading the selection binding made the reading view
 /// depend on `sidebarSelection`: in `SidebarView` every click re-ran its whole body and rebuilt
 /// the outline. Here only this wrapper re-runs; its rows are the value `SidebarView` built last,
@@ -866,28 +1033,33 @@ private struct SidebarSelectionList<Content: View>: View {
     #if os(macOS)
     @FocusState private var focused: Bool
     @State private var sidebarWidth: CGFloat = 0
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
 
     private var valueColumns: SidebarValueColumns {
-        let amountStyle: Font.TextStyle = density == .compact ? .subheadline : .callout
+        if density == .compact {
+            let largest = SidebarValueColumns.largestCount(in: model.allAccounts, includeArchived: model.showArchivedAccounts)
+            return SidebarValueColumns(compactMaxCount: largest, textScale: textScale)
+        }
         let amountFont = NSFont.monospacedDigitSystemFont(
-            ofSize: amountStyle.macSize(scale: textScale), weight: .semibold)
+            ofSize: Font.TextStyle.callout.macSize(scale: textScale), weight: .semibold)
         func amountWidth(_ value: Int64, currency: String = "EUR") -> CGFloat {
             (Money.format(value, currency: currency) as NSString).size(withAttributes: [.font: amountFont]).width
         }
         // Only a badge on the same row competes with the amount for space.
         let accountWidths = model.allAccounts.lazy.filter { !$0.isArchived }
             .map { account in
-                let width = amountWidth(account.displayBalanceCents, currency: account.currency)
+                let width = amountWidth(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs),
+                                        currency: account.currency)
                 return SidebarValueColumns.accountValueWidth(width, newCount: Int(account.newCount), textScale: textScale)
             }
-        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts)
+        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: usedCreditIDs)
             .map { amountWidth($0.cents, currency: $0.currency) }
         let groupWidths = model.userGroups.flatMap { group in
-            group.balances.isEmpty ? [amountWidth(group.balanceCents)] :
-                group.balances.map { amountWidth($0.cents, currency: $0.currency) }
+            model.displayUserGroupBalances(group, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth($0.balanceCents) }
-            + model.bankGroups.map { amountWidth($0.balanceCents) }
+        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
+            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
@@ -895,11 +1067,15 @@ private struct SidebarSelectionList<Content: View>: View {
             }
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
-                         sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
+                         sectionWidths.max() ?? 0,
+                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree))
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
     @Environment(\.textScale) private var textScale
+    #if os(iOS)
+    @Environment(\.sidebarPicked) private var sidebarPicked
+    #endif
     let density: SidebarDensity
     let content: Content
 
@@ -910,7 +1086,13 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        let list = List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectFromSidebar($0) })) {
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        let list = List(selection: Binding(
+            get: { Set(model.sidebarSelection?.rows ?? []) },
+            set: { rows in
+                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                model.selectFromSidebar(item)
+            })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
             // just below the toolbar, which also keeps the traffic lights / sidebar toggle clear.
             // The list's own top margin does that; an extra row (the earlier 28 pt one) could not be
@@ -919,10 +1101,15 @@ private struct SidebarSelectionList<Content: View>: View {
             // AppKit shows once the list is scrolled sat below the toolbar line, with a band above it.
             content.listRowSeparator(.hidden)
         }
+        // free area only: a menu returned for rows here would replace the rows' own ones
+        .contextMenu(forSelectionType: SidebarItem.self) { items in
+            if items.isEmpty { CustomizeViewButton(model: model, tab: .sidebar) }
+        }
         .contentMargins(.top, 14, for: .scrollContent)
         .contentMargins(.top, 14, for: .scrollIndicators)
         .contentMargins(.bottom, 4, for: .scrollIndicators)
         .environment(\.sidebarValueColumns, valueColumns)
+        .environment(\.sidebarListFocused, focused)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         .focused($focused)
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
@@ -932,12 +1119,18 @@ private struct SidebarSelectionList<Content: View>: View {
         // coloured rim around the account tree (#932). Compact only lowers the row height.
         let styled = list
             .listStyle(.plain)
-            .background(SidebarDoubleClickMonitor(
+            .background(SidebarInputMonitor(
                 chevronIndent: { model.selectedSidebarChevronIndent() },
                 onDoubleClick: { recursive in
                     withAnimation(Motion.animation(.easeInOut(duration: 0.15))) {
                         model.toggleSelectedSidebarNode(recursive: recursive)
                     }
+                },
+                onSelectAll: {
+                    guard model.sidebarHasKeyboardFocus, MainColumn(model.sidebarSelection) == .bookings else { return false }
+                    if case .account(let id)? = model.sidebarSelection, model.depotKind(of: id) != nil { return false }
+                    model.selectAllBookings()
+                    return true
                 }
             ))
         if density.usesTighterAccountSpacing {
@@ -946,8 +1139,9 @@ private struct SidebarSelectionList<Content: View>: View {
             styled
         }
         #else
-        @Bindable var model = model
-        List(selection: $model.interactiveSidebarSelection) { content }
+        // A tap on the entry that is already selected also sets the binding: the sidebar sheet closes on every pick.
+        List(selection: Binding(get: { model.interactiveSidebarSelection },
+                                set: { model.interactiveSidebarSelection = $0; sidebarPicked?() })) { content }
             .listStyle(.sidebar)
         #endif
     }
@@ -1003,16 +1197,35 @@ struct SidebarValueColumns: Equatable {
     static let spacing: CGFloat = 6
     static let countSpacing: CGFloat = 4
     let stacked: Bool
+    let countWidth: CGFloat?
 
-    @MainActor static func accountValueWidth(_ amountWidth: CGFloat, newCount: Int, textScale: CGFloat) -> CGFloat {
-        guard let label = NewCountBadge.label(for: newCount) else { return amountWidth }
+    @MainActor private static func badgeWidth(_ count: Int, textScale: CGFloat) -> CGFloat {
+        guard let label = NewCountBadge.label(for: count) else { return 0 }
         let badgeFont = NSFont.monospacedDigitSystemFont(
             ofSize: Font.TextStyle.caption2.macSize(scale: textScale), weight: .semibold)
         let labelWidth = ceil((label as NSString).size(withAttributes: [.font: badgeFont]).width)
-        return amountWidth + countSpacing + labelWidth + 2 * NewCountBadge.horizontalPadding
+        return labelWidth + 2 * NewCountBadge.horizontalPadding
     }
 
+    @MainActor static func accountValueWidth(_ amountWidth: CGFloat, newCount: Int, textScale: CGFloat) -> CGFloat {
+        let width = badgeWidth(newCount, textScale: textScale)
+        return width == 0 ? amountWidth : amountWidth + countSpacing + width
+    }
+
+    /// Include collapsed groups and search misses, but respect the archive preference.
+    static func largestCount(in accounts: [Account], includeArchived: Bool) -> Int {
+        accounts.lazy.filter { includeArchived || !$0.isArchived }.map { Int($0.newCount) }.max() ?? 0
+    }
+
+    /// Compact never stacks (#3502). Keep a two-digit slot even as the last badge disappears.
+    @MainActor init(compactMaxCount: Int, textScale: CGFloat) {
+        stacked = false
+        countWidth = Self.badgeWidth(max(99, compactMaxCount), textScale: textScale)
+    }
+
+    /// In spacious mode only an actual badge contributes to wrapping (#3163).
     init(sidebarWidth: CGFloat, valueWidth: CGFloat, textScale: CGFloat) {
+        countWidth = nil
         // Leave room for list insets, disclosure, symbol and one level of
         // indentation, plus a readable name column at the current text size.
         let leadingSpace = 72 * textScale + SidebarIconColumn.titleInset(textScale: textScale)
@@ -1029,6 +1242,7 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
     @Environment(\.sidebarValueColumns) private var columns
     let hasAmount: Bool
     let hasCount: Bool
+    var reservesCount = true
     @ViewBuilder let title: Title
     @ViewBuilder let amount: Amount
     @ViewBuilder let count: Count
@@ -1046,7 +1260,10 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
             HStack(alignment: .center, spacing: SidebarValueColumns.countSpacing) {
                 amount
                 if hasCount {
-                    count
+                    count.frame(width: columns.countWidth)
+                } else if reservesCount, hasAmount, let width = columns.countWidth {
+                    Color.clear.frame(width: width, height: 0)
+                        .accessibilityHidden(true).allowsHitTesting(false)
                 }
             }
         }
@@ -1055,14 +1272,17 @@ struct SidebarValueRow<Title: View, Amount: View, Count: View>: View {
 }
 
 extension SidebarValueRow where Count == EmptyView {
-    init(hasAmount: Bool = true, @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
-        self.init(hasAmount: hasAmount, hasCount: false, title: title, amount: amount, count: { EmptyView() })
+    init(hasAmount: Bool = true, reservesCount: Bool = true,
+         @ViewBuilder title: () -> Title, @ViewBuilder amount: () -> Amount) {
+        self.init(hasAmount: hasAmount, hasCount: false, reservesCount: reservesCount,
+                  title: title, amount: amount, count: { EmptyView() })
     }
 }
 #endif
 
 struct SectionHeader: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let name: String
     let sfSymbol: String
     let balanceCents: Int64
@@ -1081,8 +1301,6 @@ struct SectionHeader: View {
     var open: Bool = true
     var toggle: () -> Void = {}
 
-    /// Selected header: hierarchical styles so macOS can draw them light on the
-    /// accent-coloured selection (fixed theme colours stay dark there).
     private var selected: Bool { model.sidebarRowSelection(for: item).isSelected }
 
     private var sumColor: AnyShapeStyle {
@@ -1101,7 +1319,7 @@ struct SectionHeader: View {
                 DisclosureChevron(open: open)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .accessibilityLabel(open ? "„\(name)“ einklappen" : "„\(name)“ ausklappen")
             .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             // styled like the "Gruppen" headers (UserGroupHeader), so both
@@ -1111,12 +1329,12 @@ struct SectionHeader: View {
                     InstitutionLogoIcon(domain: logoDomain) {
                         Image(systemName: sfSymbol)
                             .appFont(.body, weight: .semibold)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(SidebarInk.secondary)
                     }
                 } else {
                     Image(systemName: sfSymbol)
                         .appFont(.body, weight: .semibold)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SidebarInk.secondary)
                 }
             }
             .modifier(SidebarIconColumn())
@@ -1134,15 +1352,15 @@ struct SectionHeader: View {
             #endif
         }
         .appFont(.body, weight: .semibold) // as big as the account names
-        .foregroundStyle(.secondary)
+        .foregroundStyle(SidebarInk.secondary)
     }
 
     private var groupTitle: some View {
         Text(name)
             .sensitive(nameRedaction)
-            .lineLimit(2)
+            .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(.primary)
+            .foregroundStyle(SidebarInk.primary)
     }
 
     private var groupAmount: some View {
@@ -1150,7 +1368,7 @@ struct SectionHeader: View {
             .sensitive(.amounts)
             .appFont(.footnote, weight: .semibold, monospacedDigit: true)
             .fixedSize()
-            .foregroundStyle(selected ? AnyShapeStyle(.primary) : sumColor)
+            .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor)
     }
 
 }
@@ -1197,7 +1415,7 @@ struct SidebarNavigationIcon: View {
 
     var body: some View {
         Image(systemName: systemName)
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(SidebarInk(Theme.secondary, secondary: true))
             .modifier(SidebarIconColumn())
             .accessibilityHidden(true)
     }
@@ -1236,14 +1454,14 @@ extension EnvironmentValues {
 
 struct AccountRow: View {
     @Environment(AppModel.self) private var model
-    /// Selected row: the amount uses the hierarchical `.primary` style, which
-    /// macOS turns white on the accent-coloured selection (fixed theme colours
-    /// stay dark there). `backgroundProminence` is not set in a macOS sidebar.
+    @Environment(\.selectedSidebarPalette) private var selection
     private var onSelection: Bool { model.sidebarRowSelection(for: .account(account.id)).isSelected }
     @Environment(\.reportRedaction) private var redaction
     @Environment(\.textScale) private var textScale
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     let account: Account
     var syncing: Bool = false
 
@@ -1257,21 +1475,37 @@ struct AccountRow: View {
         let base = density == .compact ? DisclosureChevron.gap : 9
         return base + SidebarIconColumn.titleInset(textScale: textScale)
     }
-    private var detailIndent: CGFloat { signetSize * textScale + signetGap }
+    private var detailIndent: CGFloat { namesOnly ? 0 : signetSize * textScale + signetGap }
+    /// Compact Mac rows start with the name (Golden Gate, #1866). While bank logos are on, the slot
+    /// stays, so that names with and without a logo share one axis.
+    private var namesOnly: Bool {
+        #if os(macOS)
+        density == .compact && !(model.accountLogos && model.accountView != .byBank)
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         let line2 = secondLine
+        // Keep the text legible on a selected row. The eye icon and archive line keep their meaning.
+        let normalOpacity = account.isArchived ? 0.55 : (account.showsTotalExclusionIndicator ? 0.6 : 1)
+        let dimming = selection == nil ? normalOpacity : 1
+        // Keep the compact count legible even when the rest of the account is dimmed.
+        let dimContent = density.usesTighterAccountSpacing
+        let contentOpacity = dimContent ? dimming : 1
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: accountRowAlignment, spacing: signetGap) {
-                accountIcon
+            HStack(alignment: accountRowAlignment, spacing: namesOnly ? 0 : signetGap) {
+                if !namesOnly { accountIcon.opacity(contentOpacity) }
                 #if os(macOS)
                 SidebarValueRow(hasAmount: !account.isArchived, hasCount: account.newCount > 0) {
                     HStack(alignment: .center, spacing: 4) {
                         accountName
                         indicators(line2)
                     }
+                    .opacity(contentOpacity)
                 } amount: {
-                    accountBalance
+                    accountBalance.opacity(contentOpacity)
                 } count: {
                     NewCountBadge(count: Int(account.newCount), onSelection: onSelection)
                 }
@@ -1304,11 +1538,11 @@ struct AccountRow: View {
                 }
                 #endif
             }
-            detailLine(line2)
+            detailLine(line2).opacity(contentOpacity)
         }
         // spacious: more air between two-line rows than between name and bank line, so the bank stays with its name
         .padding(.vertical, density == .spacious ? 1 : 0)
-        .opacity(account.isArchived ? 0.55 : (account.showsTotalExclusionIndicator ? 0.6 : 1))
+        .opacity(dimContent ? 1 : dimming)
         // reachable explanation (#337): why the account stays out of the totals
         // although its own switch is on — the group that wins, or archiving
         .helpIfPresent(model.totalExclusionReason(account, redaction: redaction))
@@ -1324,13 +1558,16 @@ struct AccountRow: View {
     }
 
     /// The bank's logo instead of the account's symbol when „Bank-Logos in der Seitenleiste“ is on, the
-    /// accounts are not grouped by bank and the bank is known; the symbol shows while the logo loads or is
-    /// missing (`docs/LOGOS_UI.md`).
+    /// accounts are not grouped by bank, the bank is known and the user picked no symbol of their own; the
+    /// symbol shows while the logo loads or is missing (`docs/LOGOS_UI.md`).
     @ViewBuilder private var accountIcon: some View {
         #if os(macOS)
         Group {
             if let domain = model.sidebarLogoDomain(account) {
                 InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+            } else if density == .compact {
+                // no logo for this bank: the empty slot keeps the name beside the others
+                Color.clear.frame(height: 1).accessibilityHidden(true)
             } else {
                 accountSymbol
             }
@@ -1351,7 +1588,7 @@ struct AccountRow: View {
         #if os(macOS)
         Image(systemName: account.sfSymbol)
             .appFont(.body, weight: .semibold)
-            .foregroundStyle(onSelection ? Color.primary : model.accountColor(account.id))
+            .foregroundStyle(selection?.primary ?? model.accountColor(account.id))
         #else
         AccountSignet(account: account, size: signetSize, color: model.accountColor(account.id), onSelection: onSelection)
         #endif
@@ -1359,9 +1596,13 @@ struct AccountRow: View {
 
     private var accountName: some View {
         Text(account.name)
-            .appFont(density == .compact ? .callout : .body, weight: .medium)
             #if os(macOS)
-            .lineLimit(2)
+            .appFont(density == .compact ? .callout : .body, weight: density == .compact ? .regular : .medium)
+            #else
+            .appFont(density == .compact ? .callout : .body, weight: .medium)
+            #endif
+            #if os(macOS)
+            .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
             #else
             .lineLimit(usesLargeText ? nil : 1)
@@ -1375,9 +1616,10 @@ struct AccountRow: View {
         if density == .spacious && SidebarDensity.hasSeveralOwners(model.allAccounts.map(\.owner)) && showsInitials(line2) {
             Text(verbatim: SidebarDensity.initials(of: account.owner))
                 .appFont(.caption2, weight: .semibold)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SidebarInk(.secondary))
                 .padding(.horizontal, 4)
-                .background(.secondary.opacity(0.15), in: Capsule())
+                .background(selection.map { AnyShapeStyle($0.tagFill) } ?? AnyShapeStyle(.secondary.opacity(0.15)),
+                            in: Capsule())
                 .fixedSize()
                 .sensitive()
         }
@@ -1426,7 +1668,7 @@ struct AccountRow: View {
             HStack(spacing: 6) {
                 ProgressView(value: repaid)
                     .progressViewStyle(.linear)
-                    .tint(Theme.loan.opacity(0.7))
+                    .tint(selection?.secondary ?? Theme.loan.opacity(0.7))
                     .controlSize(.mini)
                     .frame(maxWidth: density == .compact ? 44 : 110)
                     .sensitive(.amounts)
@@ -1438,7 +1680,7 @@ struct AccountRow: View {
                     Text(repaidText(repaid))
                         .sensitive(.amounts)
                         .appFont(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SidebarInk.secondary)
                         .lineLimit(density == .compact ? 2 : 1)
                         .fixedSize(horizontal: density == .spacious, vertical: true)
                 }
@@ -1460,7 +1702,7 @@ struct AccountRow: View {
         if account.accessRevoked {
             Image(systemName: "lock.slash")
                 .appFont(.caption2)
-                .foregroundStyle(Theme.warning)
+                .foregroundStyle(SidebarInk(Theme.warning))
                 .help("Zugriff entzogen: Die Bank liefert dieses Konto nicht mehr. Buchungen bleiben erhalten.")
                 .accessibilityLabel(Text("Zugriff entzogen"))
         }
@@ -1477,7 +1719,7 @@ struct AccountRow: View {
 
     private func archivedLabel(_ date: Date) -> some View {
         Text("Archiviert \(date.formatted(.dateTime.day(.twoDigits).month(.twoDigits).year(.twoDigits)))")
-            .appFont(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            .appFont(.caption2).foregroundStyle(SidebarInk.secondary).lineLimit(1)
             .help("Archiviert – wird nicht mehr abgerufen")
     }
 
@@ -1487,7 +1729,7 @@ struct AccountRow: View {
         Text(text)
             .sensitive(text == account.bankName && account.bankLabel == nil ? [] : .personal)
             .appFont(.caption2, design: model.isSidebarAccountSearching && text == formatIBAN(account.iban) ? .monospaced : .default)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .lineLimit(usesLargeText ? nil : 1)
             .fixedSize(horizontal: false, vertical: usesLargeText)
     }
@@ -1496,17 +1738,32 @@ struct AccountRow: View {
     /// their own calm tone, an order account's negative balance is the evidence value
     /// (sum of the orders) — plain text colour, no alarm (#337).
     private var balanceColor: Color {
+        if let used = account.usedCreditForDisplay(enabled: usedCreditIDs) {
+            return used > 0 ? Theme.negative : Theme.text
+        }
         if account.kind == .loan { return Theme.loan }
         if account.kind == .order || account.balanceCents >= 0 { return Theme.text }
         return Theme.negative
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        Text(Money.format(account.displayBalanceCents, currency: account.currency))
+        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
+        let used = account.usedCreditForDisplay(enabled: usedCreditIDs) != nil
+        return Text(amount)
+            .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)
-            .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(balanceColor))
+            .foregroundStyle(onSelection ? AnyShapeStyle(SidebarInk.primary) : quietAmount ? AnyShapeStyle(SidebarInk.secondary) : AnyShapeStyle(balanceColor))
+    }
+
+    /// Compact Mac rows: ordinary balances step back behind the names; negative and loan ones keep their colour.
+    private var quietAmount: Bool {
+        #if os(macOS)
+        density == .compact && balanceColor == Theme.text
+        #else
+        false
+        #endif
     }
 
     /// The initials chip, unless the subtitle the row shows already names the owner
@@ -1548,7 +1805,7 @@ struct PinnedFilterMark: View {
     var body: some View {
         Image(systemName: "pin.fill")
             .appFont(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .accessibilityLabel("Eigene Filter")
     }
 }
@@ -1563,6 +1820,8 @@ struct CategoryRow: View {
         #endif
     }()
     @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @Environment(\.selectedSidebarPalette) private var selection
     let category: GiroCrabCore.Category
 
     var body: some View {
@@ -1570,12 +1829,13 @@ struct CategoryRow: View {
             .map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
         HStack(alignment: .sidebarTreeTitle, spacing: Self.symbolGap) {
             Image(systemName: category.sfSymbol)
-                .foregroundStyle(Color.readable(hex: category.colorHex).opacity(0.85))
+                .foregroundStyle(selection?.readable(hex: category.colorHex)
+                                 ?? Color.readable(hex: category.colorHex).opacity(0.85))
                 .modifier(SidebarIconColumn())
             #if os(macOS)
             VStack(alignment: .trailing, spacing: 2) {
                 if category.totalCents != 0 {
-                    SidebarValueRow {
+                    SidebarValueRow(reservesCount: false) {
                         categoryTitle
                     } amount: {
                         categoryAmount
@@ -1609,7 +1869,7 @@ struct CategoryRow: View {
         return HStack(spacing: 4) {
             Text(category.name)
                 #if os(macOS)
-                .lineLimit(2)
+                .lineLimit(density.nameLineLimit)
                 .fixedSize(horizontal: false, vertical: true)
                 #else
                 .lineLimit(1)
@@ -1625,29 +1885,56 @@ struct CategoryRow: View {
             .sensitive(.amounts)
             .appFont(.caption, monospacedDigit: true)
             .fixedSize()
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
     }
 
     private func otherAmounts(_ text: String) -> some View {
         Text("Zusätzlich: \(text)")
             .sensitive(.amounts)
             .appFont(.caption2, monospacedDigit: true)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
     }
 }
 
 private extension View {
+    @ViewBuilder
+    func sidebarItem(_ item: SidebarItem) -> some View {
+        #if os(macOS)
+        modifier(SidebarItemStyle(item: item)).tag(item)
+        #else
+        tag(item)
+        #endif
+    }
+
     /// macOS: clicking the header selects the group (the chevron collapses).
     /// iOS: the whole header collapses/expands – a bigger target than the
     /// chevron; the group overview is in the long-press menu.
     @ViewBuilder
     func groupHeaderTap(_ item: SidebarItem, toggle: @escaping () -> Void) -> some View {
         #if os(macOS)
-        self.tag(item)
+        self.sidebarItem(item)
         #else
         self.contentShape(Rectangle()).onTapGesture(perform: toggle)
         #endif
+    }
+}
+
+/// A drop or a confirmation dialog can target an already selected row. Outline
+/// that target without tinting the surface its text colours were computed for.
+private struct SidebarTargetHighlight: View {
+    @Environment(\.selectedSidebarPalette) private var selection
+    let isDrop: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: isDrop ? 5 : 6)
+        if let selection {
+            shape.strokeBorder(selection.primary, lineWidth: 1.5)
+        } else if isDrop {
+            shape.fill(Theme.accent.opacity(0.18)).strokeBorder(Theme.accent, lineWidth: 1.5)
+        } else {
+            shape.fill(Theme.accent.opacity(0.22))
+        }
     }
 }
 
@@ -1668,6 +1955,7 @@ private struct DropLine: Equatable {
 /// pointer; the drops go through `MoveStringDrop` (a `DropDelegate` that
 /// proposes `.move`, so no green "+" shows, #659).
 private struct DropSlot: ViewModifier {
+    @Environment(AppModel.self) private var model
     let key: String
     /// Where the line starts, so it lines up with the row's content.
     let inset: CGFloat
@@ -1686,6 +1974,10 @@ private struct DropSlot: ViewModifier {
     var takesBookings = false
     /// Also mark a category drag (#977; category rows).
     var takesCategories = false
+    /// A collapsed branch hides all its drop targets. Open it after a short
+    /// hover, without assigning anything to the branch itself (#3368).
+    var bookingBranch: Int64?
+    @State private var bookingHover: Set<DropLine.Edge> = []
 
     /// Whether the drag in progress is one this row marks: bookings only on
     /// `takesBookings` rows, categories only on `takesCategories` rows, else only
@@ -1707,13 +1999,22 @@ private struct DropSlot: ViewModifier {
                     zone(.below)
                 }
                 .padding(.leading, freeLeading)
+                #if os(macOS)
+                .background {
+                    if !bookingHover.isEmpty, let bookingBranch {
+                        Color.clear.task {
+                            await model.expandCategoryForBookingDrag(bookingBranch, hoveredPayload: {
+                                bookingHover.isEmpty ? nil : GroupDrag.draggedString
+                            })
+                        }
+                    }
+                }
+                #endif
             }
             .background {
                 // dropping into the row: a highlight, like Finder on a folder
                 if line?.key == key, line?.edge == .into {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Theme.accent.opacity(0.18))
-                        .strokeBorder(Theme.accent, lineWidth: 1.5)
+                    SidebarTargetHighlight(isDrop: true)
                         .padding(.leading, inset - 4)
                         .padding(.vertical, -2)
                         .allowsHitTesting(false)
@@ -1746,6 +2047,10 @@ private struct DropSlot: ViewModifier {
     }
 
     private func setTargeted(_ targeted: Bool, _ half: DropLine.Edge) {
+        if bookingBranch != nil {
+            if targeted && BookingDrag.isDragged { bookingHover.insert(half) }
+            else { bookingHover.remove(half) }
+        }
         // SwiftUI reports a quick off/on while the pointer moves within a
         // zone: write only real changes and clear a tick later, unless the
         // zone came back meanwhile, so the mark doesn't flicker.
@@ -1805,6 +2110,7 @@ private struct CategoryIconColorPopover: ViewModifier {
 /// (`UserGroupHeader`), the „+“ for a new main category on the right.
 /// Heading of a group of sidebar pages, in the style of the „Konten“ heading. Not selectable.
 private struct SidebarCaption: View {
+    @Environment(AppModel.self) private var model
     let title: LocalizedStringKey
     let open: Bool
     let toggle: () -> Void
@@ -1829,6 +2135,7 @@ private struct SidebarCaption: View {
         .padding(.top, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
         .listRowInsets(SidebarView.captionInsets)
         .selectionDisabled()
     }
@@ -1876,14 +2183,48 @@ private struct CategoriesHeader: View {
         .padding(.top, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
         .listRowInsets(SidebarView.captionInsets)
         .selectionDisabled()
     }
 }
 
+#if os(macOS)
+/// An opaque tint keeps the same contrast on the sidebar and on the native selection.
+struct CompactCountStyle: ViewModifier {
+    @Environment(\.self) private var environment
+
+    static func colors(accent: Color, contrast: ColorSchemeContrast,
+                       in environment: EnvironmentValues) -> (ink: Color, fill: Color) {
+        let surface = Theme.surfaces(environment.surfaceStyle).sidebar.color
+        let fill = surface.mix(with: accent, by: 0.18)
+        let background = TileInk.luminance(of: fill, in: environment)
+        let target = contrast == .increased ? 7.0 : 4.6
+        // Respect custom system accents. Move towards the theme text only as far as needed.
+        for fraction in [0.0, 0.2, 0.35, 0.5, 0.75] {
+            let ink = accent.mix(with: Theme.text, by: fraction)
+            let foreground = TileInk.luminance(of: ink, in: environment)
+            if (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05) >= target {
+                return (ink, fill)
+            }
+        }
+        return (Theme.text, fill)
+    }
+
+    func body(content: Content) -> some View {
+        let pair = Self.colors(accent: Theme.accent, contrast: environment.colorSchemeContrast, in: environment)
+        content.foregroundStyle(pair.ink).background(pair.fill, in: Capsule())
+    }
+}
+#endif
+
 /// Small bubble with the number of new bookings for an account.
 struct NewCountBadge: View {
     static let horizontalPadding: CGFloat = 5
+    #if os(macOS)
+    @Environment(\.sidebarValueColumns) private var columns
+    @Environment(\.selectedSidebarPalette) private var selection
+    #endif
     let count: Int
     var onSelection = false
 
@@ -1895,16 +2236,35 @@ struct NewCountBadge: View {
 
     var body: some View {
         if let text = Self.label(for: count) {
-            Text(verbatim: text)
+            let digits = Text(verbatim: text)
                 .appFont(.caption2, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent))
                 .padding(.horizontal, Self.horizontalPadding)
                 .padding(.vertical, 1)
-                .background(Capsule().fill(Theme.accent.opacity(onSelection ? 0.35 : 0.18)))
-                .overlay(Capsule().strokeBorder(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent), lineWidth: 1))
                 .fixedSize() // the name truncates, never the count
                 .accessibilityLabel(Text("\(count) neue Buchungen"))
+            #if os(macOS)
+            if let selection {
+                digits.foregroundStyle(selection.primary)
+                    .background(selection.tagFill, in: Capsule())
+                    .overlay {
+                        if columns.countWidth == nil { Capsule().strokeBorder(selection.secondary, lineWidth: 1) }
+                    }
+            } else if columns.countWidth != nil {
+                digits.modifier(CompactCountStyle())
+            } else {
+                outlined(digits)
+            }
+            #else
+            outlined(digits)
+            #endif
         }
+    }
+
+    private func outlined(_ digits: some View) -> some View {
+        digits
+            .foregroundStyle(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent))
+            .background(Capsule().fill(Theme.accent.opacity(onSelection ? 0.35 : 0.18)))
+            .overlay(Capsule().strokeBorder(onSelection ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.accent), lineWidth: 1))
     }
 }
 
@@ -1947,18 +2307,32 @@ extension View {
 }
 
 #if os(macOS)
-/// The count of new bookings: accent digits on a light accent capsule.
-struct AccentCountBadge: View {
+/// Only new bookings use the accent outside selection. Other navigation counts stay neutral.
+private struct SidebarCountBadge: View {
+    @Environment(\.selectedSidebarPalette) private var selection
     let count: Int
+    var tint = Theme.secondary
 
     var body: some View {
         Text(count, format: .number)
             .appFont(.caption2, weight: .semibold, monospacedDigit: true)
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(selection?.primary ?? tint)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
-            .background(Capsule().fill(Theme.accent.opacity(0.18)))
-            .accessibilityLabel(Text("\(count) neu"))
+            .fixedSize()
+            .background(Capsule().fill(selection?.tagFill ?? tint.opacity(0.18)))
+    }
+}
+#endif
+
+#if os(iOS)
+private struct SidebarPickedKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+
+extension EnvironmentValues {
+    /// iPhone and iPad sheet: called when the user picks a sidebar entry, also the one that is already selected.
+    var sidebarPicked: (() -> Void)? {
+        get { self[SidebarPickedKey.self] }
+        set { self[SidebarPickedKey.self] = newValue }
     }
 }
 #endif

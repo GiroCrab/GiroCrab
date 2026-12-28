@@ -1,6 +1,6 @@
 # 0007 – Application log outside the vault
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-30\
 **Discussion** · [#2171](https://github.com/GiroCrab/GiroCrab/issues/2171), [#2206](https://github.com/GiroCrab/GiroCrab/pull/2206)
 
@@ -74,6 +74,9 @@ sanitization pass with that vault's known terms. The report preview lets the
 user remove the log before sending. Without an unlocked vault, the log is
 unchecked by default and the preview explains that the second pass is
 unavailable. The user can explicitly include the log in that case.
+
+In demo mode, reports never read the device's log. They contain invented entries,
+each marked as demo.
 
 ## Alternatives considered
 

@@ -40,13 +40,36 @@ static KEYWORDS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("salary keyword regex")
 });
 
+/// Inputs needed by both display bookings and the list's narrow scan.
+pub(crate) struct SalaryInput<'a> {
+    pub flag: Option<bool>,
+    pub iban: &'a str,
+    pub purpose_code: &'a str,
+    pub gvc: &'a str,
+    pub purpose: &'a str,
+    pub booking_text: &'a str,
+}
+
+impl<'a> From<&'a Booking> for SalaryInput<'a> {
+    fn from(b: &'a Booking) -> Self {
+        Self {
+            flag: b.salary_flag,
+            iban: &b.counterparty_iban,
+            purpose_code: &b.purpose_code,
+            gvc: &b.gvc,
+            purpose: &b.purpose,
+            booking_text: &b.booking_text,
+        }
+    }
+}
+
 /// Pure signal check without user context (flag / marked IBANs).
 pub fn salary_signal(b: &Booking) -> bool {
-    salary_signal_amount(b, b.amount_cents)
+    salary_signal_amount(&b.into(), b.amount_cents)
 }
 
 /// [`salary_signal`] for an amount other than the booking's: one part of a split booking.
-fn salary_signal_amount(b: &Booking, amount_cents: i64) -> bool {
+fn salary_signal_amount(b: &SalaryInput<'_>, amount_cents: i64) -> bool {
     if amount_cents <= 0 {
         return false;
     }
@@ -57,7 +80,7 @@ fn salary_signal_amount(b: &Booking, amount_cents: i64) -> bool {
     if SALARY_GVCS.contains(&b.gvc.trim()) {
         return true;
     }
-    KEYWORDS.is_match(&b.purpose) || KEYWORDS.is_match(&b.booking_text)
+    KEYWORDS.is_match(b.purpose) || KEYWORDS.is_match(b.booking_text)
 }
 
 /// Full decision incl. the user's flag and IBANs the user marked as salary source.
@@ -71,13 +94,19 @@ pub(crate) fn is_salary_amount(
     amount_cents: i64,
     marked_ibans: &HashSet<String>,
 ) -> bool {
-    match b.salary_flag {
-        Some(f) => f && amount_cents > 0,
-        None => {
-            salary_signal_amount(b, amount_cents)
-                || (amount_cents > 0
-                    && !b.counterparty_iban.is_empty()
-                    && marked_ibans.contains(&normalize_iban(&b.counterparty_iban)))
+    SalaryInput::from(b).is_salary(amount_cents, marked_ibans)
+}
+
+impl SalaryInput<'_> {
+    pub(crate) fn is_salary(&self, amount_cents: i64, marked_ibans: &HashSet<String>) -> bool {
+        match self.flag {
+            Some(f) => f && amount_cents > 0,
+            None => {
+                salary_signal_amount(self, amount_cents)
+                    || (amount_cents > 0
+                        && !self.iban.is_empty()
+                        && marked_ibans.contains(&normalize_iban(self.iban)))
+            }
         }
     }
 }

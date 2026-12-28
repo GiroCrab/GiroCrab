@@ -21,6 +21,8 @@ struct DepotActivitiesView: View {
     let query: String
     let periodTitle: String
     let wide: Bool
+    /// The row a jump led to, tinted for a moment.
+    var revealedID: Int64?
 
     /// Years with at least one activity in the chosen period, newest first: a year outside the period
     /// would only give an empty table.
@@ -175,6 +177,7 @@ struct DepotActivitiesView: View {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, t in
                     Group { if wide { wideRow(t) } else { narrowRow(t) } }
                         .contextMenu { IsinCopyMenuItem(isin: t.isin) }
+                        .background { if t.id == revealedID { Theme.selection.transition(.opacity) } }
                         // alternating row tints of the colour style, like the booking list
                         .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                 }
@@ -288,7 +291,12 @@ struct DepotActivitiesView: View {
             }
             .frame(width: kindW, alignment: .leading)
             Text(quantityText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: qtyW, alignment: .trailing)
-            Text(valueText(t)).sensitive(.amounts).foregroundStyle(Theme.text).frame(width: valueW, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(valueText(t)).sensitive(.amounts).foregroundStyle(Theme.text)
+                // the column says gross
+                if t.netOnly { Text("netto").appFont(.caption2).foregroundStyle(Theme.tertiary) }
+            }
+            .frame(width: valueW, alignment: .trailing)
             Text(feeText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
             Text(taxText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
             // the column stays without a button: a frame around nothing takes no space and shifts the row
@@ -329,7 +337,8 @@ struct DepotActivitiesView: View {
                 Text(narrowAmountText(t)).sensitive(.amounts).appFont(.body, weight: .medium, monospacedDigit: true)
                     .foregroundStyle(Theme.text).lineLimit(1).fixedSize()
                 #if os(macOS)
-                jump(t)   // a narrow window keeps the jump at hand; on iPhone it is in the details
+                // Reserve the action column even when there is no linked booking.
+                Color.clear.frame(width: linkW, height: 1).overlay { jump(t) }
                 #endif
                 Button {
                     withAnimation(Motion.animation(.easeInOut(duration: 0.2))) {
@@ -369,7 +378,7 @@ struct DepotActivitiesView: View {
                 line("Valuta", DateText.medium(t.settlementDate))
             }
             if t.quantity != 0 { line("Menge", quantityText(t)) }
-            if !isCostLine(t) { line("Bruttobetrag", valueText(t)) }
+            if !isCostLine(t) { line(t.netOnly ? "Nettobetrag" : "Bruttobetrag", valueText(t)) }
             if feeText(t) != "–" { line("Gebühren", feeText(t)) }
             if taxText(t) != "–" { line("Steuern", taxText(t)) }
             IdentifierDetailLine(isin: t.isin, wkn: t.wkn)

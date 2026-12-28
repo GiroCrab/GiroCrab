@@ -1,3 +1,6 @@
+mod rule_results;
+mod stored_files;
+
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};
@@ -1176,6 +1179,160 @@ fn bank_balance_sync_same_day_both_orders() {
         assert_eq!(n(&new, "SELECT balance_cents FROM accounts"), 0);
         merge(&old, &new);
         assert_eq!(n(&old, "SELECT balance_cents FROM accounts"), 0);
+    }
+}
+
+fn fetch_card_zero(v: &Vault, day: &str, id: &str, reported: bool) {
+    let mut card = remote_account("card");
+    card.kind = crate::models::AccountKind::CreditCard;
+    card.balance_date = day.into();
+    let mut tx = remote_tx("card", id);
+    tx.booking_date = if day.is_empty() {
+        crate::dates::today_iso()
+    } else {
+        day.into()
+    };
+    tx.value_date = tx.booking_date.clone();
+    crate::connectors::store_fetch(
+        v,
+        ConnectorKind::Comdirect,
+        n(v, "SELECT id FROM bank_connections"),
+        crate::connectors::FetchResult {
+            accounts: vec![card],
+            transactions: vec![tx],
+            balances_reported: if reported {
+                vec!["card".into()]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn empty_card_fetch_updates_only_a_placeholder_date() {
+    let v = open(&temp_dir("empty-card"), "a.db");
+    let connection = v
+        .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let fetch = |day: &str, reported: bool| {
+        let mut card = remote_account("card");
+        card.kind = crate::models::AccountKind::CreditCard;
+        card.balance_date = day.into();
+        let mut data = crate::connectors::FetchResult {
+            accounts: vec![card],
+            ..Default::default()
+        };
+        if reported {
+            data.balances_reported.push("card".into());
+        }
+        crate::connectors::store_fetch(&v, ConnectorKind::Comdirect, connection, data).unwrap();
+        let card = v.list_accounts().unwrap().remove(0);
+        assert_eq!(card.balance_cents, 0);
+        card.balance_date
+    };
+    // No bookings, no bank balance: a placeholder can replace another placeholder.
+    assert_eq!(fetch("2026-11-10", false), "2026-11-10");
+    assert_eq!(fetch("2026-11-11", false), "2026-11-11");
+    assert_eq!(n(&v, "SELECT count(*) FROM bank_balance_observations"), 0);
+    // Once the bank actually reports zero, an empty fetch must leave its date alone.
+    assert_eq!(fetch("2026-11-12", true), "2026-11-12");
+    assert_eq!(fetch("2026-11-13", false), "2026-11-12");
+    assert_eq!(n(&v, "SELECT count(*) FROM bank_balance_observations"), 1);
+}
+
+#[test]
+fn reported_card_zero_survives_merge_and_a_fetch_without_a_balance() {
+    let dir = temp_dir("reported-card-zero");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    a.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    let today = crate::dates::today();
+    let yesterday = crate::dates::iso(today.yesterday().unwrap());
+    let today = crate::dates::iso(today);
+    // The bank confirms zero despite a purchase in the incomplete booking history.
+    fetch_card_zero(&a, &yesterday, "old", true);
+    merge(&b, &a);
+    let check = |v: &Vault, current| {
+        let card = &v.list_accounts().unwrap()[0];
+        assert_eq!(card.balance_cents, 0);
+        assert_eq!(card.balance_date, yesterday);
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                account_ids: vec![card.id],
+                with_balances: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.running_balances[0].balance_cents, current);
+        let history = v.balance_history(vec![card.id], 2).unwrap();
+        assert_eq!(history[0].balance_cents, 0);
+        assert_eq!(history[1].balance_cents, current);
+        let snapshot = v.wealth_snapshot_on(today.clone(), vec![card.id]).unwrap();
+        assert_eq!(snapshot.accounts[0].balance_cents, current);
+    };
+    check(&a, 0);
+    check(&b, 0);
+    // A new purchase moves the running balance once, not the bank's reference date.
+    fetch_card_zero(&b, &today, "new", false);
+    check(&b, -500);
+    merge(&a, &b);
+    check(&a, -500);
+}
+
+#[test]
+fn reported_card_zero_without_a_date_is_still_a_bank_balance() {
+    let v = open(&temp_dir("undated-card-zero"), "a.db");
+    v.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+        .unwrap();
+    fetch_card_zero(&v, "", "old", true);
+    fetch_card_zero(&v, &crate::dates::today_iso(), "new", false);
+    let card = &v.list_accounts().unwrap()[0];
+    assert_eq!(card.balance_cents, 0);
+    assert!(card.balance_date.is_empty());
+    assert_eq!(
+        v.balance_history(vec![card.id], 1).unwrap()[0].balance_cents,
+        0
+    );
+}
+
+#[test]
+fn reported_card_zero_must_still_match_the_stored_balance() {
+    let today = crate::dates::today_iso();
+    for change in [
+        "UPDATE accounts SET balance_date = ''",
+        "UPDATE accounts SET currency = 'USD'; UPDATE transactions SET currency = ''",
+        "UPDATE accounts SET card_balance_derived = 1",
+        "UPDATE accounts SET balance_derived = 1",
+        "UPDATE bank_balance_observations SET currency = 'USD'",
+        "UPDATE bank_balance_observations SET balance_cents = 1",
+    ] {
+        let dir = temp_dir("stale-card-zero");
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        a.add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .unwrap();
+        fetch_card_zero(&a, &today, "old", true);
+        a.db().unwrap().execute_batch(change).unwrap();
+        assert_eq!(
+            a.list_accounts().unwrap()[0].balance_cents,
+            -500,
+            "{change}"
+        );
+        merge(&b, &a);
+        assert_eq!(
+            n(&b, "SELECT count(*) FROM bank_balance_observations"),
+            0,
+            "{change}"
+        );
+        // A placeholder with the observation's date must not make it current again.
+        fetch_card_zero(&a, &today, "new", false);
+        assert_eq!(
+            a.list_accounts().unwrap()[0].balance_cents,
+            -1_000,
+            "{change}"
+        );
     }
 }
 
@@ -6375,6 +6532,78 @@ fn folded_twin_hands_over_its_loan_conditions() {
 }
 
 #[test]
+fn folded_twin_hands_over_the_payments_linked_to_the_loan() {
+    let dir = temp_dir("twin-loan-payments");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    let payer = wallet(&v, Some(c), "PAYER", "", "EUR");
+    booking(&v, payer, "rate", "rate");
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank}, {twin})"),
+    );
+    let rate = n(&v, "SELECT id FROM transactions WHERE external_id = 'rate'");
+    v.set_booking_loan(rate, Some(twin)).unwrap();
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(n(&v, "SELECT loan_account_id FROM loan_links"), bank);
+}
+
+#[test]
+fn a_payment_linked_to_a_twin_on_another_device_reaches_the_folded_bank_loan() {
+    let dir = temp_dir("twin-loan-payments-merge");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let twin = wallet(&a, None, "moneymoney-db:25:ba5a6b58", FINOM_IBAN, "EUR");
+    booking(&a, twin, "mm-1", "one");
+    let payer = wallet(&a, None, "PAYER", "", "EUR");
+    booking(&a, payer, "rate", "rate");
+    exec(
+        &a,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {twin}"),
+    );
+    merge(&b, &a);
+
+    let c = comdirect(&a);
+    let bank = wallet(&a, Some(c), FINOM_IBAN, FINOM_IBAN, "EUR");
+    booking(&a, bank, "bank-1", "one");
+    exec(
+        &a,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {bank}"),
+    );
+    assert_eq!(super::twins::fold_twins(&a.db().unwrap()).unwrap(), 1);
+
+    // the other device still has the twin and links a payment to it
+    let rate = "SELECT id FROM transactions WHERE external_id = 'rate'";
+    let old_loan = n(&b, "SELECT id FROM accounts WHERE kind = 'loan'");
+    b.set_booking_loan(n(&b, rate), Some(old_loan)).unwrap();
+    merge(&a, &b);
+    assert_eq!(n(&a, "SELECT loan_account_id FROM loan_links"), bank);
+}
+
+#[test]
+fn folding_drops_the_links_of_bookings_that_move_onto_a_loan_account() {
+    let dir = temp_dir("twin-loan-source");
+    let v = open(&dir, "a.db");
+    let c = comdirect(&v);
+    let bank = giro(&v, c, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&v, c, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &v,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {bank}"),
+    );
+    let paid = n(
+        &v,
+        &format!("SELECT id FROM transactions WHERE account_id = {twin} AND external_id = 'mm-1'"),
+    );
+    v.set_booking_loan(paid, Some(bank)).unwrap();
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(n(&v, "SELECT count(*) FROM loan_links"), 0);
+}
+
+#[test]
 fn newer_loan_conditions_win_when_a_twin_is_folded() {
     let stamp = |v: &Vault, bank: i64| {
         n(
@@ -6447,6 +6676,38 @@ fn loan_conditions_of_an_unfolded_twin_reach_the_bank_account_in_a_merge() {
         v.loan_conditions(bank).unwrap().interest_rate_ppm,
         Some(20_000)
     );
+}
+
+#[test]
+fn a_twin_hands_its_loan_search_expression_to_the_bank_account() {
+    let (a, bank, dir) = fold_loan_twin("twin-match-rule", None, None);
+    let rows = "SELECT count(*) FROM loan_match_rules";
+    assert_eq!(n(&a, rows), 0);
+    let b = open(&dir, "b.db");
+    let twin = giro(&b, comdirect(&b), MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &b,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {twin}"),
+    );
+    b.set_loan_match_expr(twin, "Autobank".into()).unwrap();
+    // merged into the folded device: the row lands on the bank account
+    merge(&a, &b);
+    assert_eq!(a.loan_match_expr(bank).unwrap(), "Autobank");
+    assert_eq!(n(&a, rows), 1);
+    // folded on its own device: the twin hands the row over
+    let c = open(&dir, "c.db");
+    let cc = comdirect(&c);
+    let bank_c = giro(&c, cc, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&c, cc, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &c,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank_c}, {twin})"),
+    );
+    c.set_loan_match_expr(twin, "Autobank".into()).unwrap();
+    drop(c);
+    let c = open(&dir, "c.db");
+    assert_eq!(c.loan_match_expr(bank_c).unwrap(), "Autobank");
+    assert_eq!(n(&c, rows), 1);
 }
 
 #[test]
@@ -7673,6 +7934,76 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
             .as_deref(),
         Some(format!("{store_c}\n{store_other}").as_str())
     );
+}
+
+/// Queueing and forgetting app-removed stores are single core calls on the same
+/// list the purge writes, so neither path overwrites an entry of the other.
+#[test]
+fn portal_store_removals_are_appended_and_forgotten_without_losing_others() {
+    let dir = temp_dir("portalstore_queue");
+    let v = open(&dir, "a.db");
+    let removed = || v.get_setting("web.portal_store.removed".into()).unwrap();
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    v.queue_portal_store_removal("store-b".into()).unwrap();
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    assert_eq!(removed().as_deref(), Some("store-a\nstore-b"));
+
+    v.forget_portal_store_removals(vec!["store-b".into()])
+        .unwrap();
+    assert_eq!(removed().as_deref(), Some("store-a"));
+    v.queue_portal_store_removal("store-c".into()).unwrap();
+    v.forget_portal_store_removals(vec!["store-a".into()])
+        .unwrap();
+    assert_eq!(removed().as_deref(), Some("store-c"));
+
+    v.forget_portal_store_removals(vec!["store-c".into()])
+        .unwrap();
+    assert_eq!(removed(), None, "an empty list removes the setting");
+}
+
+/// Claiming and confirming a portal store couple liveness and the mapping in one
+/// transaction: a live login keeps its UUID, a different store is queued, and a
+/// deleted login never gets a new store.
+#[test]
+fn portal_store_claim_and_confirm_stay_bound_to_the_live_login() {
+    let dir = temp_dir("portalstore_claim");
+    let v = open(&dir, "a.db");
+    let (c, _, _, _) = bank_fixture(&v);
+    let first = "11111111-1111-4111-8111-111111111111";
+    let second = "22222222-2222-4222-8222-222222222222";
+    let other = "33333333-3333-4333-8333-333333333333";
+    let store_key = format!("web.portal_store.{c}");
+    let removed = || v.get_setting("web.portal_store.removed".into()).unwrap();
+
+    assert_eq!(
+        v.claim_portal_store(c, first.into()).unwrap().as_deref(),
+        Some(first)
+    );
+    assert_eq!(
+        v.claim_portal_store(c, second.into()).unwrap().as_deref(),
+        Some(first),
+        "an existing mapping is reused"
+    );
+    assert!(v.confirm_portal_store(c, first.into()).unwrap());
+
+    // A different store for a live login is not mapped: queue it, keep the mapping.
+    assert!(!v.confirm_portal_store(c, other.into()).unwrap());
+    assert_eq!(
+        v.get_setting(store_key.clone()).unwrap().as_deref(),
+        Some(first)
+    );
+    assert_eq!(removed().as_deref(), Some(other));
+
+    v.delete_bank_connection(c).unwrap();
+    assert_eq!(v.claim_portal_store(c, second.into()).unwrap(), None);
+    assert_eq!(v.get_setting(store_key.clone()).unwrap(), None);
+    // A restored/leftover mapping on a deleted login is retired instead of reused.
+    v.set_setting(store_key.clone(), first.into()).unwrap();
+    assert_eq!(v.claim_portal_store(c, second.into()).unwrap(), None);
+    assert_eq!(v.get_setting(store_key).unwrap(), None);
+    let listed = removed().unwrap_or_default();
+    assert!(listed.lines().any(|l| l == first));
+    assert!(listed.lines().any(|l| l == other));
 }
 
 fn connection_settings(v: &Vault, c: i64) -> i64 {

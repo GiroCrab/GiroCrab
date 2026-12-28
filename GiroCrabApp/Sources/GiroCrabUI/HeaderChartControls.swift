@@ -2,59 +2,114 @@ import SwiftUI
 import Charts
 import GiroCrabCore
 
-/// Chart controls in the row below the header chart (#634): hidden, line, bars or pie in one
-/// group, then the bar width. „Ausgeblendet“ folds only the chart (the row, balance, KPIs and
-/// filters stay) and keeps the chosen type for when the chart is shown again. The whole row
-/// hides only with a minimised header, not with „Auswertungen anzeigen“ (GitHub #1760).
+extension BalanceChartStyle {
+    /// The types of a value history: nothing there to split into shares, so no pie (#4039).
+    static let historyStyles: [BalanceChartStyle] = [.line, .bars]
+
+    /// The type drawn where only `styles` are offered: a stored type that is not among them shows
+    /// as the line, without changing the app-wide setting.
+    func shown(in styles: [BalanceChartStyle]) -> BalanceChartStyle { styles.contains(self) ? self : .line }
+}
+
+/// Chart controls in the row below the header chart (#634): line, bars or pie in one group, then the
+/// bar width. The toolbar's „Diagramm“ hides the chart together with this row.
 struct HeaderChartControls<Unit: View>: View {
-    @Binding var collapsed: Bool
+    /// The types offered here: a folder of only depots and the value histories in Vermögen have no
+    /// pie. A stored type that is not offered shows as the line; the setting itself stays for the other views.
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
 
-    private enum Choice: Hashable {
-        case hidden
-        case style(BalanceChartStyle)
+    private var wraps: Bool {
+        #if os(iOS)
+        dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
     }
 
-    private var selection: Binding<Choice> {
-        Binding(get: { collapsed ? .hidden : .style(style) }, set: { choice in
-            withAnimation(Motion.animation(.easeInOut(duration: 0.25))) {
-                switch choice {
-                case .hidden: collapsed = true
-                case .style(let s): style = s; collapsed = false
-                }
-            }
-        })
+    private var shownStyle: BalanceChartStyle { style.shown(in: styles) }
+
+    private var shownSelection: Binding<BalanceChartStyle> {
+        Binding(get: { shownStyle }, set: { style = $0 })
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Picker("Diagramm", selection: selection) {
-                Image(systemName: "eye.slash")
-                    .accessibilityLabel("Ausgeblendet")
-                    .help("Ausgeblendet")
-                    .tag(Choice.hidden)
-                ForEach(BalanceChartStyle.allCases) { s in
-                    Image(systemName: s.systemImage)
-                        .accessibilityLabel(s.title)
-                        .help(s.title)
-                        .tag(Choice.style(s))
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
-            .help("Diagrammart")
-            if !collapsed && style == .pie { PieValueModeMenu() }
-            if !collapsed { unitMenu }
-            Spacer(minLength: 0)
-            #if os(macOS)
-            HeaderBandColorButton()
-            #endif
+        ChartControlsRow(wraps: wraps) {
+            types
+        } menus: {
+            if shownStyle == .pie { PieValueModeMenu() }
+            unitMenu
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
+    }
+
+    @ViewBuilder private var types: some View {
+        #if os(iOS)
+        ForEach(styles) { choice in
+            Button {
+                withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
+            } label: {
+                Image(systemName: choice.systemImage)
+                    .mobileTouchTarget()
+                    .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(choice.title)
+            .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
+        }
+        #else
+        Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
+            ForEach(styles) { s in
+                Image(systemName: s.systemImage)
+                    .accessibilityLabel(s.title)
+                    .help(s.title)
+                    .tag(s)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("Diagrammart")
+        #endif
+    }
+}
+
+/// The type buttons and the menus behind them: one line, or with `wraps` the menus below the
+/// buttons when they do not fit side by side. Very large text would otherwise widen the whole
+/// header beyond the screen (#4090).
+struct ChartControlsRow<Types: View, Menus: View>: View {
+    var wraps: Bool
+    @ViewBuilder var types: Types
+    @ViewBuilder var menus: Menus
+
+    var body: some View {
+        if wraps {
+            ViewThatFits(in: .horizontal) {
+                line
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) { types }
+                    HStack(spacing: 8) { menus }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            line
+        }
+    }
+
+    private var line: some View {
+        HStack(spacing: 8) {
+            types
+            menus
+            Spacer(minLength: 0)
+        }
     }
 }
 
@@ -77,6 +132,9 @@ struct BarUnitMenu: View {
             .pickerStyle(.inline)
         } label: {
             Text(label).appFont(.caption2).foregroundStyle(BandText.secondary)
+                #if os(iOS)
+                .mobileTouchTarget()
+                #endif
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
@@ -90,10 +148,12 @@ struct BarUnitMenu: View {
 /// The chart types as an inline picker (right click on a chart).
 struct ChartStyleInlinePicker: View {
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    /// The types offered (a folder of only depots has no pie, `HeaderChartControls.styles`).
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
 
     var body: some View {
-        Picker("Darstellung", selection: $style) {
-            ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }
+        Picker("Darstellung", selection: Binding(get: { style.shown(in: styles) }, set: { style = $0 })) {
+            ForEach(styles) { Text($0.title).tag($0) }
         }
         .pickerStyle(.inline)
     }
@@ -183,6 +243,10 @@ struct HeaderPieChart: View {
                         .opacity(hovered == nil || hovered == p.id ? 1 : 0.35)
                 }
                 .chartLegend(.hidden)
+                #if os(iOS)
+                // as in `CompositionRing`: animating the sectors can trap inside Swift Charts (#4038)
+                .transaction { $0.animation = nil }
+                #endif
                 .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.55, hovered: $hovered, spot: $spot)
                 .aspectRatio(1, contentMode: .fit)
                 .accessibilityHidden(true)

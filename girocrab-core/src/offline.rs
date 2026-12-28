@@ -428,6 +428,18 @@ impl Vault {
                 )?;
                 amount_changed = changed;
                 date_changed = tx.query_row("SELECT booking_date != ?2 OR COALESCE(value_date,'') != ?2 FROM transactions WHERE id=?1", params![id,date], |r| r.get(0))?;
+                if date_changed {
+                    let external_id: String = tx.query_row(
+                        "SELECT external_id FROM transactions WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if external_id.starts_with("savings-interest-") {
+                        return Err(CoreError::invalid(tr(
+                            "Das Datum einer Zinsgutschrift lässt sich nicht ändern.",
+                        )));
+                    }
+                }
                 if amount_changed && has_splits && splits.as_ref().is_none_or(Vec::is_empty) {
                     return Err(CoreError::invalid(tr(
                         "Bitte passen Sie die Aufteilung zusammen mit dem Buchungsbetrag an.",
@@ -487,8 +499,8 @@ impl Vault {
                 "UPDATE transactions SET splits_ms=MAX(splits_ms+1,?2) WHERE id=?1",
                 params![id, now_ms()],
             )?;
-            // rules can match amounts: a rule-assigned category is evaluated again by `finish`,
-            // as on a receiving device (sync merge); manual categories and splits stay
+            // rules can match amounts: a rule-assigned category is evaluated again by `finish`
+            // (the sync merge takes the result along); manual categories and splits stay
             tx.execute(
                 "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
                   WHERE id = ?1 AND category_source = 'rule'

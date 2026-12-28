@@ -155,7 +155,7 @@ impl Vault {
             [connection_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let norisbank = connector == ConnectorKind::FinTsGeneric.as_str()
+        let norisbank = ConnectorKind::from_str(&connector) == Some(ConnectorKind::FinTsGeneric)
             && fints_directory::url_for_blz(&bank_code)
                 .is_some_and(|u| u.contains(NORISBANK_FINTS_HOST));
         Ok(norisbank.then_some(NORISBANK_WEB))

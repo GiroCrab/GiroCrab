@@ -6,7 +6,7 @@ import Foundation
 ///  GIROCRAB_DEMO_SEED=1   same, via environment (works for Xcode schemes / iOS)
 ///  --demo-sync            (with demo data) start "Sync All" right away, to
 ///                         see the push-TAN / code / redirect 2FA sheets
-///  --view alltag|sparplaene|belege|vermoegen|vermoegen-wertpapiere|vermoegen-ausschuettungen|vermoegen-sachwerte|geplant|neu  start in "Alltag & Konsum" / "Sparpläne & Perks" / "Belege & Postbox" / "Vermögen" / "Neue Umsätze"
+///  --view alltag|sparplaene|belege|vermoegen|vermoegen-wertpapiere|vermoegen-ausschuettungen|vermoegen-sachwerte|geplant|neu  start in "Alltag & Konsum" / "Sparpläne & Investitionen" / "Belege & Postbox" / "Vermögen" / "Neue Umsätze"
 ///  --fresh-vault          (developer) empty personal vault in a temp folder,
 ///                         fixed key, no Keychain – to try onboarding/setup
 ///  --keep-fresh-vault     (developer) like --fresh-vault, but reopen the temp vault
@@ -20,10 +20,10 @@ import Foundation
 ///                         or the first pending / split booking
 ///  --demo-inspector-edit (demo) open the right-hand inspector in its edit mode (#448)
 ///  --demo-sheet account-selection|transfer|moneymoney|moneymoney-db|moneymoney-db:categories|moneymoney-db:done|recurring|print|export|rules|palette|sidebar|
-///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|icon-color|category|icon-color-category|
+///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|rule-edit:<name>|icon-color|category|icon-color-category|
 ///               asset|asset-edit|asset-values|asset-quantities|mandate|collection|collection-files|mandate-select|
-///               tags|tags-accounts|tag-filter|rule-tags|position-history|split|sync-run|sync-run-done|
-///               delete-bookings
+///               tags|tags-accounts|tag-filter|rule-tags|position-history|price-import|stored-prices|loaded-prices|split|sync-run|sync-run-done|
+///               delete-bookings|duplicates
 ///                         (demo) open that sheet pre-filled with fictional data,
 ///                         for README / PR screenshots
 ///  --demo-settings general|appearance|banks|merchants|groups|documents|security|external|updates
@@ -38,7 +38,7 @@ import Foundation
 ///  --dark                 (macOS) force the Dark Aqua appearance (README screenshots)
 ///  --light                (macOS, `swift run`) force the light Aqua appearance
 ///  --surface-style neutral|tinted
-///                         colour style for this launch (`AppSurfaceStyle`), also with --screenshot
+///                         colour style for this launch (`AppSurfaceStyle`) and the matching header band, also with --screenshot
 ///  --text-size standard|large|larger
 ///                         (macOS) text size for this launch, also with --screenshot
 ///                         (which otherwise always uses standard, #343)
@@ -53,6 +53,8 @@ import Foundation
 ///                         `=labels` category and group names too
 ///  --scroll-end           scroll the largest scroll view to its end before capturing
 ///  --expand-rows          unfold the first two rows of compact position/activity lists
+///  --screenshot-window rules|report  (macOS, with --screenshot) capture "Regeln" or "Problem melden"
+///                         instead of the main window; open it with --demo-sheet rules|rule-edit|report
 ///  --window-height <pt>   (macOS, with --screenshot) window height, to see the end of long lists
 ///  --window-width <pt>    (macOS, with --screenshot) resize the main window first, to check narrow layouts
 ///  --depot-tab activities|distributions|plans (demo) open a securities depot on its activities, distributions or
@@ -61,11 +63,15 @@ import Foundation
 ///                         hidden, with `=all` personal data too
 ///  --demo-menu <title>    (macOS, with --screenshot and GIROCRAB_SCREENSHOT_NATIVE=1)
 ///                         pop up that menu-bar menu over the window and capture it
+///  --hide-demo-banner     (with demo data) hide the demo banner while the app runs interactively
+///  GIROCRAB_HIDE_DEMO_BANNER=1  same, via environment
 ///  --screenshot <file>    (macOS) render the main window, save a PNG, quit.
 ///                         Implies --demo-seed so the picture is reproducible.
 public struct LaunchOptions: Sendable {
     public var demoSeed: Bool
     public var screenshotPath: String?
+    /// no demo banner: `--hide-demo-banner` (or the environment variable) and always with `--screenshot`
+    public var hidesDemoBanner: Bool
     public var dark: Bool
     /// raw value of `AppTextSize`, see `--text-size`
     public var textSize: String?
@@ -90,6 +96,8 @@ public struct LaunchOptions: Sendable {
     public var pickBooking: String?
     /// (demo) `--depot-tab activities|plans`: tab of the securities depot view
     public var depotTab: String?
+    /// (developer) `--screenshot-window`: the window to capture, see `WindowScreenshot.windowIDs`
+    let screenshotWindow: String?
     /// (developer) `--window-height`: window height for a screenshot
     let windowHeight: Double?
     /// (developer) `--expand-rows`: the first two compact list rows start unfolded (screenshots)
@@ -102,6 +110,13 @@ public struct LaunchOptions: Sendable {
     public var merchantList = false
     /// (demo) open the inspector in its edit mode (#448), for PR screenshots
     public var inspectorEdit = false
+    /// (demo) `--demo-inspector-detail simple|advanced`: sets the inspector's level of detail (stored, the switch still works)
+    var inspectorDetail: InspectorDetail?
+    #if os(macOS)
+    /// (demo) `--demo-view-mode simple|advanced`: starts in that view (stored, the switch still works), so that
+    /// `scripts/ui-shots.py --arg` can record both
+    var demoViewMode: ViewMode?
+    #endif
     /// (demo) "transfer", "moneymoney", "moneymoney-db" or "print": open that sheet with fictional data
     /// ("transfer-confirm": its review step, "transfer-girocode": its GiroCode step,
     /// "transfer-clipboard": the empty form with the clipboard banner, "transfer-recipients":
@@ -115,6 +130,13 @@ public struct LaunchOptions: Sendable {
     public var demoSheetName: String? { demoSheet.map(Self.droppingReportPrefix) }
     /// `--demo-sheet report[:<sheet>]`: open the bug report over the view or sheet.
     public var demoSheetOpensReport: Bool { demoSheet == "report" || demoSheet?.hasPrefix(Self.reportPrefix) == true }
+
+    #if os(macOS)
+    /// `--demo-sheet customize:<sidebar|toolbar|header|list|inspector>`: „Ansicht anpassen“ at that tab.
+    var demoCustomizeTab: ViewTab? {
+        demoSheet.flatMap { $0.hasPrefix("customize:") ? ViewTab(rawValue: String($0.dropFirst(10))) : nil }
+    }
+    #endif
 
     static let reportPrefix = "report:"
 
@@ -158,6 +180,12 @@ public struct LaunchOptions: Sendable {
         merchantList = arguments.contains("--merchant-list")
         evalSuggestions = arguments.firstIndex(of: "--eval-suggestions").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
         inspectorEdit = arguments.contains("--demo-inspector-edit")
+        inspectorDetail = arguments.firstIndex(of: "--demo-inspector-detail")
+            .flatMap { $0 + 1 < arguments.count ? InspectorDetail(rawValue: arguments[$0 + 1]) : nil }
+        #if os(macOS)
+        demoViewMode = arguments.firstIndex(of: "--demo-view-mode")
+            .flatMap { $0 + 1 < arguments.count ? ViewMode(rawValue: arguments[$0 + 1]) : nil }
+        #endif
         if let i = arguments.firstIndex(of: "--demo-logos"), i + 1 < arguments.count,
            ["duckduckgo", "google"].contains(arguments[i + 1].lowercased()) {
             demoLogos = arguments[i + 1].lowercased()
@@ -201,6 +229,7 @@ public struct LaunchOptions: Sendable {
         self.demoSync = sync
         expandRows = arguments.contains("--expand-rows")
         scrollEnd = arguments.contains("--scroll-end")
+        screenshotWindow = arguments.firstIndex(of: "--screenshot-window").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1].lowercased() : nil }
         windowHeight = arguments.firstIndex(of: "--window-height").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
         windowWidth = arguments.firstIndex(of: "--window-width").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
         depotTab = arguments.firstIndex(of: "--depot-tab").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1].lowercased() : nil }
@@ -211,6 +240,7 @@ public struct LaunchOptions: Sendable {
         }
         self.demoSeed = demo
         self.screenshotPath = shot
+        hidesDemoBanner = shot != nil || arguments.contains("--hide-demo-banner") || environment["GIROCRAB_HIDE_DEMO_BANNER"] == "1"
         self.dark = arguments.contains("--dark")
         if let i = arguments.firstIndex(of: "--text-size"), i + 1 < arguments.count {
             textSize = arguments[i + 1].lowercased()

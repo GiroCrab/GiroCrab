@@ -1,6 +1,8 @@
-// test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
 import GiroCrabCore
+#if os(macOS)
+import SwiftUI
+#endif
 @testable import GiroCrabUI
 
 /// „Alle Konten“: the sidebar's root row with the total per currency.
@@ -26,6 +28,40 @@ final class AllAccountsRootTests: XCTestCase {
         a.inTotal = inTotal
         return a
     }
+
+    #if os(macOS)
+    func testAllAccountsTotalKeepsFullContrastOnEverySelectedSurface() {
+        for scheme in [ColorScheme.light, .dark] {
+            var environment = EnvironmentValues()
+            environment.colorScheme = scheme
+            for cents: Int64 in [-100, 0, 100] {
+                let normal = AllAccountsRow.totalColor(cents: cents, selection: nil)
+                let expected = cents < 0 ? Theme.negative : Theme.secondary
+                XCTAssertEqual(normal.resolve(in: environment), expected.resolve(in: environment))
+                for look in AppColorLook.allCases {
+                    for contrast in [ColorSchemeContrast.standard, .increased] {
+                        let palette = ListSelectionPalette.resolve(look, scheme: scheme, contrast: contrast)
+                        XCTAssertEqual(AllAccountsRow.totalColor(cents: cents, selection: palette), palette.primary)
+                    }
+                }
+            }
+        }
+    }
+
+    func testCompactSidebarUsesLargestIndividualCountInArchiveScope() throws {
+        var active = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
+        active.newCount = 9
+        var other = active
+        other.newCount = 99
+        var archived = active
+        archived.archivedUnix = 1_700_000_000
+        archived.newCount = 1_000
+        let accounts = [active, archived, other]
+        XCTAssertEqual(SidebarValueColumns.largestCount(in: accounts, includeArchived: false), 99)
+        XCTAssertEqual(SidebarValueColumns.largestCount(in: accounts, includeArchived: true), 1_000)
+        XCTAssertEqual(SidebarValueColumns.largestCount(in: [archived], includeArchived: false), 0)
+    }
+    #endif
 
     func testTotalsPerCurrencyForeignFirstAndOnlyCountedAccounts() throws {
         let base = try XCTUnwrap(model.allAccounts.first)

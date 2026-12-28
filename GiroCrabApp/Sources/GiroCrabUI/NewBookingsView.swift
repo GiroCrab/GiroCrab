@@ -33,12 +33,44 @@ struct NewBookingsCards: View {
     }
 }
 
+#if os(macOS)
+/// Keep the account signet at the row inset. Only bookings have a date column.
+struct NewBookingsHeaderLayout {
+    let density: BookingDensity
+    let scale: CGFloat
+
+    var gap: CGFloat { density == .compact ? 8 : 12 }
+    var signetSize: CGFloat {
+        switch density {
+        case .compact: 26
+        case .standard: 32
+        case .spacious: 36
+        }
+    }
+
+    var textStart: CGFloat { ViewLayout.streamRowInset + signetSize * scale + gap }
+
+    // Match the amount text inside the booking badge or its reserved space.
+    var amountTextInset: CGFloat { density == .standard ? 0 : 8 }
+
+    func stacksSummary(width: CGFloat) -> Bool {
+        // Keep room for the name and the pending total beside it.
+        width - textStart - ViewLayout.streamRowInset - amountTextInset < 320 * scale
+    }
+}
+#endif
+
 /// Top of an account card: signet, name, IBAN · bank, balance and pending sum.
 private struct NewBookingsCardHeader: View {
     @Environment(AppModel.self) private var model
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+    #if os(macOS)
+    @Environment(\.bookingDensity) private var density
+    @Environment(\.textScale) private var scale
+    @Environment(\.compactBookingWidth) private var width
     #endif
     let section: NewBookingsSection
 
@@ -57,15 +89,23 @@ private struct NewBookingsCardHeader: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        let layout = NewBookingsHeaderLayout(density: density, scale: scale)
+        let stacked = layout.stacksSummary(width: width)
+        let signetSize = layout.signetSize
+        let gap = layout.gap
+        #else
         let stacked = stacksSummary
+        let signetSize: CGFloat = 36
+        let gap: CGFloat = 12
+        #endif
         let summaryLayout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         VStack(spacing: 0) {
-            // signet size, gap and inset match `BookingRow`, so the name lines up with the rows below (#1556)
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: gap) {
                 if let a = section.account {
-                    AccountSignet(account: a, size: 36, color: model.accountColor(a.id), onSelection: false)
+                    AccountSignet(account: a, size: signetSize, color: model.accountColor(a.id), onSelection: false)
                 }
                 summaryLayout {
                     VStack(alignment: .leading, spacing: 2) {
@@ -99,10 +139,19 @@ private struct NewBookingsCardHeader: View {
                                 .foregroundStyle(Theme.secondary)
                         }
                     }
+                    #if os(macOS)
+                    .padding(.trailing, stacked ? 0 : layout.amountTextInset)
+                    #endif
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            #if os(macOS)
+            // A missing account still has a title and bookings, but no signet.
+            .padding(.leading, section.account == nil ? layout.textStart - ViewLayout.streamRowInset : 0)
+            .padding(.horizontal, ViewLayout.streamRowInset)
+            #else
             .padding(.horizontal, 14)
+            #endif
             .padding(.vertical, 12)
             Rectangle().fill(Theme.border).frame(height: 1)
         }

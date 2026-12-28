@@ -163,6 +163,9 @@ pub struct CamtReport {
     /// Not yet booked entries of this document (`Sts` PDNG/INFO …), with
     /// [`HOLD_PREFIX`] ids.
     pub pending: Vec<RemoteTransaction>,
+    /// The document was refused or cut off, or an entry has no readable amount: bookings
+    /// may be missing.
+    pub unreadable: bool,
 }
 
 /// Geschäftsvorfallcode from a DK proprietary bank transaction code
@@ -205,6 +208,59 @@ fn card_timestamp_date(text: &str) -> Option<String> {
     None
 }
 
+/// Marks of one entry (`Ntry`) as sent, for the debug log.
+#[derive(Default)]
+pub(super) struct EntryMarks {
+    pub status: Option<String>,
+    pub indicator: Option<String>,
+    pub reversal: Option<String>,
+    pub reference: Option<String>,
+    /// The entry has `NtryDtls`.
+    pub details: bool,
+}
+
+/// The marks of every entry, read from the entry itself, not from its `NtryDtls`.
+pub(super) fn entry_marks(xml: &str) -> Vec<EntryMarks> {
+    if xml.len() > MAX_CAMT_BYTES {
+        return Vec::new();
+    }
+    let mut out: Vec<EntryMarks> = Vec::new();
+    let mut in_entry = false;
+    let (mut parent, mut element) = (String::new(), String::new());
+    for tok in tokenize(xml) {
+        match tok {
+            Tok::Start(name, _) => {
+                if name == "Ntry" {
+                    out.push(EntryMarks::default());
+                    in_entry = true;
+                } else if name == "NtryDtls" && in_entry {
+                    if let Some(e) = out.last_mut() {
+                        e.details = true;
+                    }
+                    in_entry = false;
+                }
+                parent = std::mem::replace(&mut element, name);
+            }
+            Tok::End(name) => {
+                in_entry &= name != "Ntry";
+                element.clear();
+            }
+            Tok::Text(text) if in_entry => {
+                let Some(e) = out.last_mut() else { continue };
+                match (parent.as_str(), element.as_str()) {
+                    (_, "Sts") | ("Sts", "Cd") => e.status = Some(text),
+                    (_, "CdtDbtInd") => e.indicator = Some(text),
+                    (_, "RvslInd") => e.reversal = Some(text),
+                    (_, "AcctSvcrRef") => e.reference = Some(text),
+                    _ => {}
+                }
+            }
+            Tok::Text(_) => {}
+        }
+    }
+    out
+}
+
 /// Parses one camt.052 document into booked transactions for `account_ref`;
 /// not yet booked entries go to [`CamtReport::pending`].
 pub fn parse(xml: &str, account_ref: &str) -> (Vec<RemoteTransaction>, CamtReport) {
@@ -229,12 +285,20 @@ fn parse_doc(
     account_ref: &str,
     all_pending: bool,
 ) -> (Vec<RemoteTransaction>, CamtReport) {
+    let refused = || CamtReport {
+        unreadable: true,
+        ..Default::default()
+    };
     if xml.len() > MAX_CAMT_BYTES {
-        return (Vec::new(), CamtReport::default());
+        return (Vec::new(), refused());
     }
     let mut stack: Vec<String> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut cur: Option<Entry> = None;
+    // content without any element is no document; an empty answer has nothing to read
+    let mut no_element = !xml.trim().is_empty();
+    // an entry started before the last one ended: that one is lost
+    let mut lost_entry = false;
     let mut report = CamtReport::default();
     // 0 = no closing balance yet, 1 = available, 2 = booked
     let mut closing_rank: u8 = 0;
@@ -249,8 +313,9 @@ fn parse_doc(
     for tok in tokenize(xml) {
         match tok {
             Tok::Start(name, attrs) => {
+                no_element = false;
                 if name == "Ntry" {
-                    cur = Some(Entry::default());
+                    lost_entry |= cur.replace(Entry::default()).is_some();
                 }
                 if name == "Bal" {
                     bal_type.clear();
@@ -265,7 +330,7 @@ fn parse_doc(
                     .map(|(_, v)| v.clone())
                     .unwrap_or_default();
                 if stack.len() >= MAX_CAMT_DEPTH {
-                    return (Vec::new(), CamtReport::default());
+                    return (Vec::new(), refused());
                 }
                 stack.push(name);
             }
@@ -387,6 +452,8 @@ fn parse_doc(
             }
         }
     }
+    // an element without its end: the document was cut off, or an entry was never closed
+    report.unreadable = no_element || lost_entry || cur.is_some() || !stack.is_empty();
     let mut out = Vec::new();
     let mut seen: std::collections::HashMap<String, u32> = Default::default();
     // Some banks (ING) reuse one `AcctSvcrRef` for several entries: it is an
@@ -397,6 +464,7 @@ fn parse_doc(
         let status = e.status.trim();
         let pending = all_pending || !(status.is_empty() || status.eq_ignore_ascii_case("BOOK"));
         let Some(abs) = decimal(&e.amount, '.').and_then(cents) else {
+            report.unreadable = true;
             continue;
         };
         let debit = e.indicator == "DBIT";
@@ -761,7 +829,52 @@ mod tokenizer_robustness_tests {
         let (txs, report) = super::parse(&deep, "acc");
         assert!(txs.is_empty() && report.pending.is_empty());
         let big = "<a>".to_string() + &" ".repeat(super::MAX_CAMT_BYTES) + "</a>";
-        assert!(super::parse(&big, "acc").0.is_empty());
+        let (txs, big_report) = super::parse(&big, "acc");
+        assert!(txs.is_empty());
+        assert!(report.unreadable && big_report.unreadable);
+    }
+
+    #[test]
+    fn an_entry_without_its_end_in_a_closed_document_is_not_complete() {
+        let xml = "<Document><Rpt><Ntry><Amt Ccy=\"EUR\">1.00</Amt></Rpt></Document>";
+        let (txs, report) = super::parse(xml, "acc");
+        assert!(txs.is_empty() && report.unreadable);
+    }
+
+    #[test]
+    fn an_entry_that_starts_before_the_last_one_ended_is_not_complete() {
+        let open = "<Ntry><Amt Ccy=\"EUR\">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>";
+        for entries in [
+            format!("{open}{open}</Ntry>"),
+            format!("{open}{open}</Ntry></Ntry>"),
+        ] {
+            let xml = format!("<Document><Rpt>{entries}</Rpt></Document>");
+            let (txs, report) = super::parse(&xml, "acc");
+            assert!(txs.len() == 1 && report.unreadable, "{xml}");
+        }
+    }
+
+    #[test]
+    fn content_without_an_element_is_unreadable_but_an_empty_answer_is_not() {
+        for xml in ["<?xml version=\"1.0\"?>", "no document"] {
+            assert!(super::parse(xml, "acc").1.unreadable, "{xml}");
+        }
+        for xml in ["", " \n", "<Document/>", "<Document><Rpt></Rpt></Document>"] {
+            assert!(!super::parse(xml, "acc").1.unreadable, "{xml:?}");
+        }
+    }
+
+    #[test]
+    fn a_document_cut_off_between_two_entries_is_not_complete() {
+        let entry = "<Ntry><Amt Ccy=\"EUR\">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry>";
+        let whole = format!("<Document><Rpt>{entry}{entry}</Rpt></Document>");
+        let (txs, report) = super::parse(&whole, "acc");
+        assert!(txs.len() == 2 && !report.unreadable);
+        for cut in ["<Document><Rpt>", "<Document><Rpt></Rpt></Docu"] {
+            let cut = cut.replace("<Rpt>", &format!("<Rpt>{entry}"));
+            let (txs, report) = super::parse(&cut, "acc");
+            assert!(txs.len() == 1 && report.unreadable, "{cut}");
+        }
     }
 
     #[test]

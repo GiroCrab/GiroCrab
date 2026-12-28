@@ -1,10 +1,11 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 // Picker(…).pickerStyle(.segmented) in the macOS look.
 Rectangle {
     id: seg
-    property var options: []          // [{id, title}]
+    property var options: []          // [{id, title, help}]; `help`: tooltip and accessible name
     property string current
     property int fontSize: Theme.body
     /// on the header band: its colours (HeaderBand.qml) instead of the app's
@@ -32,9 +33,17 @@ Rectangle {
                 color: seg.current === modelData.id ? seg.ink.card : "transparent"
                 border.color: seg.current === modelData.id ? seg.ink.border : "transparent"
                 Text { id: label; anchors.centerIn: parent; text: modelData.title; font.pixelSize: seg.fontSize; color: seg.ink.text }
-                MouseArea { anchors.fill: parent; onClicked: seg.activated(modelData.id) }
+                // Tab reaches every segment, Space/Return chooses it (like a native segmented control).
+                activeFocusOnTab: true
+                Keys.onSpacePressed: seg.activated(modelData.id)
+                Keys.onReturnPressed: seg.activated(modelData.id)
+                Keys.onEnterPressed: seg.activated(modelData.id)
+                Rectangle { visible: parent.activeFocus; anchors.fill: parent; radius: 5
+                            color: "transparent"; border.color: Theme.accent; border.width: 2 }
+                MouseArea { id: segArea; anchors.fill: parent; hoverEnabled: !!modelData.help; onClicked: seg.activated(modelData.id) }
+                ToolTip.visible: !!modelData.help && segArea.containsMouse; ToolTip.delay: 600; ToolTip.text: modelData.help || ""
                 Accessible.role: Accessible.PageTab
-                Accessible.name: modelData.title
+                Accessible.name: modelData.help || modelData.title
                 Accessible.selected: seg.current === modelData.id
                 Accessible.onPressAction: seg.activated(modelData.id)
             }

@@ -18,8 +18,9 @@ dieselbe JSON-Schnittstelle (`https://api.prd.goandgrow.eu/investor/api/v2`).
 ## Zugang
 
 * **Login:** E-Mail-Adresse des Go-&-Grow-Kontos, **Passwort:** Go-&-Grow-Passwort.
-* Ein Konto `goandgrow:<Id>`, Kontoart „Tagesgeld / Sparen“, EUR. Kontonummer ist die
-  führende Zahl der `ReferenceNumber`.
+* Je Produkt ein Konto `goandgrow:<Id>` („Go & Grow Classic“, „Go & Grow Reserve“ …), Kontoart
+  „Tagesgeld / Sparen“, EUR, jedes mit seinem eigenen Saldo (`ClientValue`). Kontonummer ist die
+  führende Zahl der `ReferenceNumber`; sie ist bei allen Konten eines Logins gleich.
 * **Die Schnittstelle liefert nur die letzten zehn Buchungen**, Zinsen wie Ein- und
   Auszahlungen. Abrufen, bevor mehr als zehn neue Buchungen anfallen, sonst entsteht eine
   Lücke; bei täglichen Zinsen ohne weitere Buchungen heißt das spätestens alle zehn Tage.
@@ -43,6 +44,10 @@ Die Schnittstelle authentifiziert allein über die Cookies, ohne `Authorization`
   werden als Belastung gebucht, `Return` (Zinsen) und `Deposit` (Einzahlung) als Gutschrift.
 * Buchungsdatum ist der Kalendertag aus `Date` (`JJJJ-MM-TTThh:mm:ss`, teils mit Millisekunden).
   Gegenpartei ist „Go & Grow“, Verwendungszweck ist `Description` (sonst der Typ).
+* Die Buchungsliste nennt kein Konto. Bei mehreren Konten gehören die Buchungen zu dem Konto, dessen
+  Saldo mit `Balance` der neuesten Buchung übereinstimmt, sonst zum einzigen Konto mit Guthaben.
+  Lässt sich so kein Konto bestimmen, werden die Buchungen nicht übernommen (Hinweis im Abruf),
+  die Salden schon. Buchungen eines zweiten Kontos mit eigenem Guthaben sind ungeprüft.
 * Die Schnittstelle liefert keine Buchungs-IDs: Buchungen bekommen Inhalts-IDs
   (`RemoteTransaction::content_id`).
 * Weiterleitungen werden von Hand verfolgt und nur zwischen `app.goandgrow.eu`,

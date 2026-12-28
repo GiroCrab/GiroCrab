@@ -40,6 +40,8 @@ deinem Mac (siehe `SECURITY.md`).
 
 1. **Salden prüfen:** Vergleiche den Kontostand je Konto mit dem Bankstand.
 2. **Kategorien und Regeln:** Prüfe die übernommenen Kategorien und lege Regeln für wiederkehrende Buchungen an.
+   Die Anleitung zu den [Kategorierollen](KATEGORIEROLLEN.md) erklärt, wann GiroCrab beim Import
+   automatisch „Einkommen“ oder „Neutral“ vergibt.
 3. **Bankabruf einrichten:** Richte unter **Einstellungen › Verbindungen** die Bankanbindung neu ein
    (Zugangsdaten werden nicht aus MoneyMoney übernommen). Der erste Abruf ergänzt Buchungen ab dem letzten Import.
 4. **Wiederkehrende Zahlungen** erkennt GiroCrab aus dem Bestand.

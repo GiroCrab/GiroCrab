@@ -101,6 +101,11 @@ struct EbAccount {
     /// The longest available history was fetched once (generic mode).
     #[serde(default)]
     history_done: bool,
+    /// Day (`YYYY-MM-DD`) the account's bookings were last listed completely
+    /// (empty = not known, state of an older version): the next listing need
+    /// not reach back much further (#3342).
+    #[serde(default)]
+    listed_on: String,
     /// Read from the old `(uid, name, iban, currency)` state: keyed by uid,
     /// needs details + a stable key (generic mode).
     #[serde(skip)]
@@ -113,7 +118,7 @@ enum StoredAccount {
     // Legacy first: serde would also read a JSON array into the struct
     // (positionally), mixing up uid / name / iban.
     Legacy((String, String, String, String)),
-    Full(EbAccount),
+    Full(Box<EbAccount>),
 }
 
 fn de_accounts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<EbAccount>, D::Error> {
@@ -121,7 +126,7 @@ fn de_accounts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<EbAccount>, D::Err
     Ok(raw
         .into_iter()
         .map(|s| match s {
-            StoredAccount::Full(a) => a,
+            StoredAccount::Full(a) => *a,
             StoredAccount::Legacy((uid, name, iban, currency)) => EbAccount {
                 ext_ref: uid.clone(),
                 uid,
@@ -168,6 +173,8 @@ pub struct EnableBankingConnector {
     client: Option<reqwest::Client>,
     jwt: String,
     expected_state: String,
+    /// Where the open consent is given, to ask again after an input that was no address.
+    consent_url: Option<String>,
     /// Sanitized `/auth` context (matched ASPSP + request), for error messages.
     auth_diag: String,
     st: PsdState,
@@ -249,15 +256,20 @@ fn account_kind(cash_account_type: &str, card_mode: bool) -> AccountKind {
 
 /// Maps a previous session's accounts onto a new session's: by IBAN, by
 /// identification hash, or 1:1 when both sessions have a single account.
-/// Returns the vault renames and carries `history_done` over.
+/// Returns the vault renames and carries `history_done` and `listed_on` over.
 fn carry_over(prev: &[EbAccount], new: &mut [EbAccount]) -> Vec<(String, String)> {
     let mut renames = Vec::new();
     let single = prev.len() == 1 && new.len() == 1;
     for n in new.iter_mut() {
-        let p = prev.iter().find(|p| same_account(p, n));
-        let p = p.or(if single { prev.first() } else { None });
+        let matched = prev.iter().find(|p| same_account(p, n));
+        let p = matched.or(if single { prev.first() } else { None });
         if let Some(p) = p {
             n.history_done |= p.history_done;
+            // the listing day only for the same account: a lone account of
+            // each consent may be another one
+            if matched.is_some() && p.listed_on > n.listed_on {
+                n.listed_on.clone_from(&p.listed_on);
+            }
             if !p.ext_ref.is_empty() && p.ext_ref != n.ext_ref {
                 renames.push((p.ext_ref.clone(), n.ext_ref.clone()));
             }
@@ -829,6 +841,7 @@ impl EnableBankingConnector {
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
+            consent_url: None,
             auth_diag: String::new(),
             st: PsdState::default(),
         }
@@ -844,6 +857,7 @@ impl EnableBankingConnector {
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
+            consent_url: None,
             auth_diag: String::new(),
             st: PsdState::default(),
         }
@@ -1001,32 +1015,31 @@ impl EnableBankingConnector {
     }
 
     /// Up to `max_pages` pages of `/accounts/{uid}/transactions?{query}` (see
-    /// [`paginate`] for a failing page).
+    /// [`paginate`] for a failing page), and whether every page carried a
+    /// `transactions` list ([`transactions_page`]).
     async fn list_transactions(
         &self,
         uid: &str,
         query: &str,
         max_pages: usize,
-    ) -> CoreResult<Paged<Value>> {
+    ) -> CoreResult<(Paged<Value>, bool)> {
+        let every_list = std::sync::atomic::AtomicBool::new(true);
+        let every_list_ref = &every_list;
         let listed = paginate(max_pages, None, |continuation: Option<String>| async move {
+            let later = continuation.is_some();
             let mut path = format!("/accounts/{uid}/transactions?{query}");
             if let Some(c) = continuation {
                 path.push_str("&continuation_key=");
                 path.extend(url::form_urlencoded::byte_serialize(c.as_bytes()));
             }
-            let mut page = self.call(reqwest::Method::GET, &path, None).await?;
+            let page = self.call(reqwest::Method::GET, &path, None).await?;
             // the cursor is the continuation key, `None` on the first page
-            let next = page["continuation_key"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| Some(s.to_string()));
-            // `get_mut`, not `page["transactions"]`: `IndexMut` panics on a
-            // non-object body (array, string)
-            let items = match page.get_mut("transactions").map(Value::take) {
-                Some(Value::Array(items)) => items,
-                _ => Vec::new(),
-            };
-            Ok((items, next))
+            let (items, next) = transactions_page(page, later)?;
+            let items = items.unwrap_or_else(|| {
+                every_list_ref.store(false, std::sync::atomic::Ordering::Relaxed);
+                Vec::new()
+            });
+            Ok((items, next.map(Some)))
         })
         .await?;
         if let Some(e) = &listed.stopped {
@@ -1035,19 +1048,27 @@ impl EnableBankingConnector {
                 listed.items.len()
             ));
         }
-        Ok(listed)
+        let every_list = every_list.into_inner();
+        if !every_list {
+            crate::depot_debug::log(&format!(
+                "enable_banking transactions ({query}): a page without a transactions list"
+            ));
+        }
+        Ok((listed, every_list))
     }
 
     /// Bank account (generic mode, not a card): balance, booked and pending
     /// bookings. Nothing is added to `out` unless the account succeeded.
     /// Returns whether the history is complete (every page read), i.e. whether
-    /// later syncs may switch to incremental `date_from` listings.
+    /// later syncs may switch to incremental `date_from` listings, and whether
+    /// that listing may become the account's listing day
+    /// ([`history::listing_start`](super::history::listing_start)).
     async fn fetch_bank_account(
         &self,
         ctx: &ConnectContext,
         acc: &EbAccount,
         out: &mut FetchResult,
-    ) -> CoreResult<bool> {
+    ) -> CoreResult<(bool, bool)> {
         let bal = self
             .call(
                 reqwest::Method::GET,
@@ -1057,9 +1078,15 @@ impl EnableBankingConnector {
             .await?;
         let balances = bal["balances"].as_array().cloned().unwrap_or_default();
         let (balance_cents, ref_date) = pick_account_balance(&balances);
-        let since = booked_history_start(ctx, ctx.since_for(&acc.ext_ref));
+        let (since, records_day) = super::history::listing_start(
+            ctx,
+            &acc.ext_ref,
+            acc.history_done,
+            &acc.listed_on,
+            crate::dates::today(),
+        );
         let since_query = format!("date_from={since}");
-        let listed = if acc.history_done || ctx.bounded_history_from.is_some() {
+        let (listed, every_list) = if acc.history_done || ctx.bounded_history_from.is_some() {
             self.list_transactions(&acc.uid, &since_query, TX_MAX_PAGES)
                 .await?
         } else {
@@ -1112,7 +1139,8 @@ impl EnableBankingConnector {
             balance_date: ref_date.unwrap_or_else(super::today),
         });
         out.transactions.extend(txs);
-        Ok(complete)
+        // a page without a list does not show an account without bookings (#3342)
+        Ok((complete, records_day && every_list))
     }
 
     /// Generic mode: read `/details` once for accounts whose full data is
@@ -1287,7 +1315,9 @@ fn consent_error(code: &str, description: &str) -> CoreError {
     CoreError::Authentication { message }
 }
 
-/// Accepts a full redirect URL ("https://…/callback?code=…&state=…") or a bare code.
+/// Accepts a full redirect URL ("https://…/callback?code=…&state=…"). A bare code
+/// is taken only where no state was handed out: it cannot show which consent it
+/// belongs to.
 fn extract_code(input: &str, expected_state: &str) -> CoreResult<String> {
     let input = input.trim();
     if let Ok(u) = url::Url::parse(input) {
@@ -1318,12 +1348,33 @@ fn extract_code(input: &str, expected_state: &str) -> CoreResult<String> {
         return code
             .ok_or_else(|| CoreError::invalid(tr("Kein „code“ in der eingefügten Adresse")));
     }
-    if input.is_empty() {
+    if input.is_empty() || !expected_state.is_empty() {
         return Err(CoreError::invalid(tr(
             "Bitte die Adresse einfügen, auf die Sie weitergeleitet wurden",
         )));
     }
     Ok(input.to_string())
+}
+
+impl EnableBankingConnector {
+    /// The prompt for the consent that is open, with `message` as its text.
+    fn consent_prompt(&self, message: String) -> Challenge {
+        Challenge {
+            kind: ChallengeKind::Redirect,
+            title: if self.card_mode() {
+                tr("Zustimmung beim Kartenherausgeber erteilen")
+            } else {
+                tr("Zustimmung bei der Bank erteilen")
+            }
+            .into(),
+            message,
+            method_name: tr("PSD2-Weiterleitung").into(),
+            redirect_url: self.consent_url.clone(),
+            image: None,
+            expires_in_seconds: Some(900),
+            poll_interval_seconds: 0,
+        }
+    }
 }
 
 #[async_trait]
@@ -1458,21 +1509,8 @@ impl BankConnector for EnableBankingConnector {
         let url = v["url"]
             .as_str()
             .ok_or_else(|| CoreError::protocol("no consent URL"))?;
-        Ok(Phase::Challenge(Challenge {
-            kind: ChallengeKind::Redirect,
-            title: if self.card_mode() {
-                tr("Zustimmung beim Kartenherausgeber erteilen")
-            } else {
-                tr("Zustimmung bei der Bank erteilen")
-            }
-            .into(),
-            message: tr("Seite öffnen, anmelden und Zugriff erlauben. Danach die Adresse einfügen, auf die der Browser weitergeleitet wurde.").into(),
-            method_name: tr("PSD2-Weiterleitung").into(),
-            redirect_url: Some(url.to_string()),
-            image: None,
-            expires_in_seconds: Some(900),
-            poll_interval_seconds: 0,
-        }))
+        self.consent_url = Some(url.to_string());
+        Ok(Phase::Challenge(self.consent_prompt(tr("Seite öffnen, anmelden und Zugriff erlauben. Danach die Adresse einfügen, auf die der Browser weitergeleitet wurde.").into())))
     }
 
     async fn respond(
@@ -1485,8 +1523,14 @@ impl BankConnector for EnableBankingConnector {
                 "Bitte die Weiterleitungsadresse einfügen",
             )));
         };
-        let code = extract_code(input.expose(), &self.expected_state)
-            .map_err(|e| with_auth_diag(e, &self.auth_diag))?;
+        let code = match extract_code(input.expose(), &self.expected_state) {
+            // No address (a bare code, nothing): the consent is still good, ask again
+            // instead of ending the login.
+            Err(CoreError::InvalidInput { message }) => {
+                return Ok(Phase::Challenge(self.consent_prompt(message)));
+            }
+            code => code.map_err(|e| with_auth_diag(e, &self.auth_diag))?,
+        };
         let v = self
             .call(
                 reqwest::Method::POST,
@@ -1573,6 +1617,8 @@ impl BankConnector for EnableBankingConnector {
             .collect();
         // uid → every page of the account's bookings was read
         let mut listed: HashMap<String, bool> = HashMap::new();
+        // uid → listing day an account keeps although its listing was complete (#3342)
+        let mut kept_days: HashMap<String, String> = HashMap::new();
         let mut stopped_early = false;
         for a in wanted {
             let res = if kind_of(&a) == AccountKind::CreditCard {
@@ -1580,14 +1626,20 @@ impl BankConnector for EnableBankingConnector {
                     name: display_name(&a),
                     ..a.clone()
                 };
-                self.fetch_card(ctx, &mut out, &named).await
+                // a card's start does not use the listing day
+                self.fetch_card(ctx, &mut out, &named)
+                    .await
+                    .map(|complete| (complete, false))
             } else {
                 self.fetch_bank_account(ctx, &a, &mut out).await
             };
             match res {
                 // a cut-off listing was logged by `list_transactions`
-                Ok(complete) => {
+                Ok((complete, records_day)) => {
                     listed.insert(a.uid.clone(), complete);
+                    if !records_day {
+                        kept_days.insert(a.uid.clone(), a.listed_on.clone());
+                    }
                 }
                 Err(e) if is_account_unavailable(&e) => {
                     crate::depot_debug::log(&format!(
@@ -1605,6 +1657,11 @@ impl BankConnector for EnableBankingConnector {
             }
         }
         note_history(&mut self.st.accounts, &listed);
+        for acc in &mut self.st.accounts {
+            if let Some(day) = kept_days.remove(&acc.uid) {
+                acc.listed_on = day;
+            }
+        }
         if let Some(from) = ctx.bounded_history_from.as_deref() {
             // A provider can return transactions outside the requested window.
             out.transactions
@@ -1694,7 +1751,7 @@ impl EnableBankingConnector {
             let generic = !self.card_mode();
             // A later page failing keeps the earlier ones (logged by `list_transactions`).
             let booked_since = booked_history_start(ctx, &since);
-            let listed = self
+            let (listed, _) = self
                 .list_transactions(&uid, &format!("date_from={booked_since}"), TX_MAX_PAGES)
                 .await?;
             // Only now deliver the card: if the listing fails (e.g. daily limit), a partial
@@ -1818,7 +1875,8 @@ impl EnableBankingConnector {
                         &format!("date_from={since}&transaction_status=PDNG"),
                         PENDING_MAX_PAGES,
                     )
-                    .await;
+                    .await
+                    .map(|(listed, _)| listed);
                 // Generic mode: an incomplete listing must not remove the stored holds.
                 if generic && !res.as_ref().is_ok_and(|p| p.stopped.is_none()) {
                     out.holds_incomplete.push(external_ref.clone());
@@ -1871,6 +1929,39 @@ impl EnableBankingConnector {
     }
 }
 
+/// Bookings and continuation key of one `/transactions` page (#3342). A body
+/// that is no JSON object (an unreadable one arrives as `Null`,
+/// `read_json_or_null`) is an error, not an empty last page that would complete
+/// the listing. A first page without a `transactions` list has no bookings
+/// (`None`): read as empty, as before, but it does not show that the account has
+/// none. A `later` one (after a continuation key: the bank promised more) is a
+/// failed page, so the listing counts as cut off and is read again.
+pub(super) fn transactions_page(
+    mut page: Value,
+    later: bool,
+) -> CoreResult<(Option<Vec<Value>>, Option<String>)> {
+    let unexpected = || {
+        CoreError::protocol(tr(
+            "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage.",
+        ))
+    };
+    if !page.is_object() {
+        return Err(unexpected());
+    }
+    let next = page["continuation_key"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let items = match page.get_mut("transactions").map(Value::take) {
+        Some(Value::Array(items)) => Some(items),
+        _ => None,
+    };
+    if items.is_none() && later {
+        return Err(unexpected());
+    }
+    Ok((items, next))
+}
+
 /// A pending bounded fetch starts at its selected date, even after a partial
 /// fetch has already advanced the newest local booking past that date.
 fn booked_history_start<'a>(ctx: &'a ConnectContext, ordinary_since: &'a str) -> &'a str {
@@ -1891,13 +1982,18 @@ fn history_is_incomplete(
 }
 
 /// Records whose booking history is complete after a fetch (`listed`: uid →
-/// every page was read). A cut-off listing reads the whole history again next
-/// time instead of only `date_from`, which could skip the bookings behind the
-/// failed page for good (see [`Paged::complete`]).
+/// every page was read), and the day of a complete listing. A cut-off listing
+/// reads the whole history again next time instead of only `date_from`, which
+/// could skip the bookings behind the failed page for good (see
+/// [`Paged::complete`]).
 fn note_history(accounts: &mut [EbAccount], listed: &HashMap<String, bool>) {
+    let today = crate::dates::today_iso();
     for a in accounts {
         if let Some(&complete) = listed.get(&a.uid) {
             a.history_done = complete;
+            if complete {
+                a.listed_on.clone_from(&today);
+            }
         }
     }
 }
@@ -2909,6 +3005,51 @@ mod tests {
         assert_eq!(done, [true, false, true]);
     }
 
+    /// #3342: an account without bookings for years must not be asked for years
+    /// again on every sync. Its state keeps the day of its last complete
+    /// listing (also through a new consent), from which the next one starts.
+    #[test]
+    fn a_complete_listing_keeps_its_day_for_the_next_sync() {
+        let stored = |uid: &str| -> EbAccount {
+            serde_json::from_value(json!({
+                "uid": uid, "ext_ref": uid, "history_done": true, "listed_on": "2026-01-05"
+            }))
+            .unwrap()
+        };
+        let listed_on = |a: &EbAccount| serde_json::to_value(a).unwrap()["listed_on"].clone();
+        let mut accounts = vec![stored("quiet"), stored("cut"), stored("unread")];
+        let listed = HashMap::from([("quiet".to_string(), true), ("cut".to_string(), false)]);
+        note_history(&mut accounts, &listed);
+        let days: Vec<Value> = accounts.iter().map(listed_on).collect();
+        assert_eq!(
+            days,
+            [
+                json!(crate::dates::today_iso()),
+                json!("2026-01-05"),
+                json!("2026-01-05")
+            ],
+            "only a complete listing moves the day on"
+        );
+        // a new consent: the same account (IBAN) keeps its day; the lone account
+        // of each consent with another IBAN does not take it over
+        let quiet: EbAccount = serde_json::from_value(json!({
+            "uid": "quiet", "ext_ref": "DE1", "iban": "DE1", "history_done": true, "listed_on": "2026-01-05"
+        }))
+        .unwrap();
+        let renewed = |iban: &str| EbAccount {
+            uid: "n".into(),
+            ext_ref: iban.into(),
+            iban: iban.into(),
+            ..Default::default()
+        };
+        let mut same = vec![renewed("DE1")];
+        carry_over(std::slice::from_ref(&quiet), &mut same);
+        assert_eq!(listed_on(&same[0]), json!("2026-01-05"));
+        let mut other = vec![renewed("DE2")];
+        carry_over(std::slice::from_ref(&quiet), &mut other);
+        assert_eq!(listed_on(&other[0]), json!(""));
+    }
+
     #[test]
     fn error_codes_are_mapped() {
         for code in [
@@ -3299,7 +3440,9 @@ mod tests {
             super::extract_code("https://localhost/cb?code=abc", "").unwrap(),
             "abc"
         );
-        assert_eq!(super::extract_code(" xyz ", "s1").unwrap(), "xyz");
+        assert_eq!(super::extract_code(" xyz ", "").unwrap(), "xyz");
+        // with a state handed out, only the address carries it
+        assert!(super::extract_code(" xyz ", "s1").is_err());
     }
 
     #[test]
@@ -3375,5 +3518,34 @@ mod content_id_tests {
         let t = split_transactions(&[bad, missing, item("2026-11-05", "1.00", "X")], "DE11");
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].amount_cents, -100);
+    }
+}
+
+#[cfg(test)]
+mod consent_prompt_tests {
+    use super::*;
+
+    /// A code instead of the address must not end the login: the consent given in
+    /// the browser is still good, so the prompt comes back with a hint.
+    #[tokio::test]
+    async fn an_input_without_address_asks_again() {
+        let mut c = EnableBankingConnector::for_aspsp("DKB", "DE");
+        c.expected_state = "s1".into();
+        let ctx = ConnectContext::default();
+        for input in [" xyz ", "", "https://localhost/cb?state=s1"] {
+            let answer = ChallengeResponse::Code(input.to_string().into());
+            let Ok(Phase::Challenge(again)) = c.respond(&ctx, answer).await else {
+                panic!("{input:?} must ask again");
+            };
+            assert_eq!(again.kind, ChallengeKind::Redirect);
+            assert!(!again.message.is_empty(), "the hint is the text");
+        }
+        // an address that belongs to another consent still ends it
+        let other =
+            ChallengeResponse::Code("https://localhost/cb?code=a&state=bad".to_string().into());
+        assert!(matches!(
+            c.respond(&ctx, other).await,
+            Err(CoreError::Authentication { .. })
+        ));
     }
 }

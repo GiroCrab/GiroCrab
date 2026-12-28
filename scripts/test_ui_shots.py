@@ -103,6 +103,14 @@ class MacTests(Base):
         self.assertNotIn("--window-width", log[0])
         self.assertIn("--demo-settings banks", log[0])
 
+    def test_windows_of_their_own_use_the_size_in_their_row(self):
+        for row, window, width in (("rule-editor", "rules", 920), ("bug-report", "report", 760)):
+            with self.subTest(row):
+                p, _, log = self.mac("--only", row, "--modes", "light", env={"GOOD": "1"})
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn(f"--screenshot-window {window} --window-width {width}", log[-1])
+                self.assertEqual(log[-1].count("--window-width"), 1)
+
     def test_missing_image_is_reported_after_retries(self):
         p, m, log = self.mac("--only", "planned", "--modes", "light")
         self.assertEqual(p.returncode, 1)
@@ -151,7 +159,7 @@ class MacTests(Base):
         self.assertFalse(m["shots"][0]["ok"])
 
     def test_unusable_rows_and_images_are_not_accepted(self):
-        p, _, log = self.shots("iphone", "--only", "main-sidebar")  # Zeile ohne Startweg auf dem iPhone
+        p, _, log = self.shots("iphone", "--only", "helper-icon-color")  # Startweg nur für macOS und iPad
         self.assertEqual(p.returncode, 1)
         self.assertIn("keine Zeile für iphone passt", p.stderr)
         self.assertEqual(log, [])  # der Simulator wird gar nicht angefasst
@@ -263,8 +271,10 @@ class PageTests(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         _, text = self.page("index", out, "--out", os.path.join(self.d, "page", "i.html"))
         self.assertIn("Noch nicht erzeugt", text)  # iPhone und iPad wurden nicht aufgenommen
-        self.assertIn("Auf iPhone aktuell nicht möglich: kein Startweg, nur per UI-Test erreichbar (NavigationTests/testSidebarOpens)", text)  # Seitenleiste
-        self.assertIn("Startweg funktioniert auf iPhone nicht", text)  # „Bank hinzufügen“ öffnet sich per Startargument nur auf macOS und iPad
+        sidebar = text.split('id="sbs-main-sidebar"', 1)[1].split('<div class="scr"', 1)[0]
+        self.assertIn('data-pl="iphone"><div class="phb">Noch nicht erzeugt</div>', sidebar)
+        icon_color = text.split('id="sbs-helper-icon-color"', 1)[1].split("</div>\n</div>", 1)[0]
+        self.assertIn('data-pl="iphone"><div class="phb">Startweg funktioniert auf iPhone nicht', icon_color)
 
     def test_screens_that_only_exist_on_the_mac_say_so(self):
         out = os.path.join(self.d, "o")
@@ -652,6 +662,12 @@ class OpenTests(Base):
 class IosTests(Base):
     def iphone(self, *args, env=None):
         return self.shots("iphone", "--app", self.d, "--only", "main-planned", *args, env=env)
+
+    def test_sidebar_can_be_launched_on_iphone(self):
+        p, m, log = self.shots("iphone", "--app", self.d, "--only", "main-sidebar", "--modes", "light")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(m["shots"][0]["ok"])
+        self.assertIn("simctl launch U1 de.girocrab.app.uiaudit --demo-seed --view alle --demo-sheet sidebar --screenshot /dev/null", log)
 
     def test_iphone_shoots_with_fixed_status_bar_and_restores_the_device(self):
         p, m, log = self.iphone()

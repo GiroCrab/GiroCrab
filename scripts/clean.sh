@@ -73,6 +73,8 @@ done
 if [ -d "$ROOT/target" ]; then
   echo "==> Removing incremental Rust caches"
   find "$ROOT/target" -maxdepth 3 -type d -name incremental -prune -exec rm -rf {} +
+  # empty vaults the unit tests copy (test_support.rs › template_dir), one set per build
+  find "$ROOT/target" -maxdepth 5 -type d -path '*/deps/*.vaults' -prune -exec rm -rf {} +
   if [ -d "$ROOT/target/tmp" ]; then
     find "$ROOT/target/tmp" -type f -mtime +7 -delete
   fi

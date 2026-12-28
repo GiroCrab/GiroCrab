@@ -1,0 +1,57 @@
+{
+  "connector": "fints",
+  "description": "#3304: Nach einem Datenbank-Import tragen Depot und Depotkonto dieselbe IBAN (der Import kopiert sie aufs Depot). Der erste FinTS-Abruf liefert das Depot ohne IBAN und das Depotkonto mit IBAN. Erwartet: Beide importierten Konten werden übernommen, keine Zwillinge. Erfundene Daten.",
+  "start_accounts": [
+    {
+      "external_ref": "moneymoney-db:1",
+      "name": "Depot",
+      "kind": "brokerage",
+      "iban": "DE84999999990200000001",
+      "account_number": "200000001"
+    },
+    {
+      "external_ref": "moneymoney-db:2",
+      "name": "Depotkonto",
+      "kind": "checking",
+      "iban": "DE84999999990200000001",
+      "account_number": "0200000001"
+    }
+  ],
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "200000001-Depot",
+          "name": "Depot (Bank)",
+          "account_number": "200000001",
+          "currency": "EUR",
+          "kind": "brokerage",
+          "balance_cents": 1500000,
+          "balance_date": "2026-12-15"
+        },
+        {
+          "external_ref": "DE84999999990200000001",
+          "name": "Depotkonto (Bank)",
+          "iban": "DE84999999990200000001",
+          "account_number": "0200000001",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 250000,
+          "balance_date": "2026-12-15"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "DE84999999990200000001",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-15",
+          "value_date": "2026-12-15",
+          "amount_cents": -50000,
+          "currency": "EUR",
+          "counterparty": "Wertpapierabrechnung",
+          "purpose": "Kauf Fonds"
+        }
+      ]
+    }
+  ]
+}

@@ -22,8 +22,9 @@ enum AutoSync {
     enum Decision: Equatable {
         /// Interval off.
         case off
-        /// Due or not, vault locked: nothing runs, the next tick after the
-        /// unlock catches up (nothing is queued, the last fetch time is unchanged).
+        /// Due or not, vault or Mac screen locked (#3641): nothing runs, the next
+        /// tick after the unlock catches up (nothing is queued, the last fetch time
+        /// is unchanged).
         case skippedLocked
         case notDue
         case run

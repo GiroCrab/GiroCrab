@@ -1,7 +1,8 @@
-Neu in Build 30 (v0.9.0):
+Neu in Build 37 (v0.9.0):
 
-• 🗑️ Buchungen & Import: Buchungen lassen sich löschen, auch mehrere auf einmal; im Kategorisieren-Dialog kann eine neue Kategorie direkt angelegt werden. Der Datenbank-Import zeigt abweichend übernommene Buchungen, und CSV-Importe erkennen weitere Exportformate sowie die IBAN im Kopfblock.
-• 🏦 Banken & Konnektoren: Trading 212 über die offizielle REST-API, Sparkasse-e-Postfach als Fallback beim Kontoauszug-Abruf, Kreditkartenabrechnungen werden am Buchungspaar erkannt (auch bei der comdirect-Visa), Bank-Logos für DKB, Revolut und weitere Banken.
-• 📈 Depot & Vermögen: Ausschüttungen im Depot und unter Vermögen › Wertpapiere, Depot-Ansichten mit Einstandskurs, ISIN-Suche und Sortierung, Tagesveränderung der Scalable-Positionen aus dem Tageskurs sowie Sondertilgungen im Tilgungsplan-Rechner.
-• 🖥️ macOS & iOS: Vor/Zurück-Navigation, Kopfbereich-Schalter und eigenständige Filterzeile, verfügbarer Kreditkartenbetrag in der Kopfzeile, Abruf des ausgewählten Kontos aus der Buchungsliste, Salden und Summen im Druck- und PDF-Bericht je Währung sowie Splitbuchungen im Bericht.
-• 🐧 Linux, Windows & Android: Umsätze aus der Seitenleiste exportieren mit neuen CSV-Optionen, TAN-Verfahren je FinTS-Zugang wählen, Bank-Logos in der Seitenleiste, Cashflow-Balken mit Buchungen und Mehrfachauswahl in Belege & Postbox (Linux).
+• 📈 Vermögen & Kurse: Gesamtverlauf des Vermögens je Anlageklasse mit getrennten Fremdwährungen, Kursverlauf je Position mit Käufen und Verkäufen (auch für Kryptowährungen) und Tageskurse, die sich importieren und korrigieren lassen.
+• 🏦 Banken & Abruf: Kontoauszüge und Dokumente aus der ING-Post-Box, Scalable-Wealth-Portfolios, LBS Süd (Bausparverträge und Darlehen), ETH-Guthaben öffentlicher Adressen sowie Terminüberweisungen der Bank beim Kontoabruf.
+• 🧮 Darlehen, Regeln & Tags: Raten, Zinsen, Tilgung und Sondertilgungen für Bank- und Offline-Darlehen, Gesamttilgung für mehrere Darlehen, Regeln für Umbuchungen an der Gegenbuchung, Tags je Teil einer Splitbuchung und Summen über mehrere ausgewählte Konten.
+• 🖥️ macOS & iOS: Belege verlinken statt im Tresor speichern, Bereiche der Seitenleiste ausblenden, Tag-Filter auf iPhone und iPad, App-Protokoll in „Problem melden“ und ein schnellerer Abruf.
+• 🐧 Linux, Windows & Android: Vermögensverläufe auf Linux und Windows; Windows mit Schlüsseldatei-Einrichtung (RAH-10) und lokaler Analyse; Android mit Tresorverwaltung, Überweisungsvorlagen und Daueraufträgen, Datei-Import, Tags und Kategorien.
+• 🔒 Sicherheit & Korrekturen: Keine unüberschriebenen Hex-Zwischenkopien des Tresorschlüssels im Speicher, Privatmodus sperrt das Kopieren von Geheimnissen, eine vorhandene Sicherung bleibt nach Möglichkeit erhalten, bis die neue vollständig ist, dazu zahlreiche Korrekturen bei Import und FinTS.

@@ -258,6 +258,14 @@ pub const KNOWN_SETTINGS: &[(&str, &str, &str, &str, bool, &str)] = &[
         "",
     ),
     (
+        "ethereum.rpc_url",
+        "Eigener Ethereum-Server (JSON-RPC)",
+        "Optional: Adresse eines eigenen Ethereum-Knotens (z. B. http://node.local:8545) für alle Ethereum-Adressen. Leer = PublicNode. http ist nur im eigenen Netz erlaubt.",
+        "Ethereum",
+        false,
+        "",
+    ),
+    (
         "sync.psd2_auto_hours",
         "Automatischer PSD2-Abruf (Stunden)",
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus.",
@@ -390,6 +398,9 @@ impl Vault {
         // a new default Enable Banking application must not move existing logins (#824)
         super::enable_banking_apps::before_global_write(&tx, &key, &value)?;
         Self::set_setting_inner(&tx, &key, &value)?;
+        if value.trim().is_empty() {
+            crate::connectors::fints::forget_emptied_tan_medium(&tx, &key)?;
+        }
         tx.commit()?;
         Ok(())
     }

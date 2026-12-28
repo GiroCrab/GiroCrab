@@ -15,6 +15,8 @@ SidebarRow {
     readonly property var account: modelData.account
     readonly property bool archived: account.archived_unix !== null
     readonly property bool compact: SidebarModel.compact
+    readonly property var visaUsed: Fmt.visaUsedCredit(account, AppModel.uiDefaults.amazonVisaUsedCredit)
+    readonly property var displayBalance: visaUsed !== null ? visaUsed : account.balance_cents
     /// SidebarView.swift › accountRow(syncing:): its bank login is being fetched, not only another
     /// of its accounts (#1572)
     readonly property bool syncing: AppModel.isSyncing(account)
@@ -141,9 +143,11 @@ SidebarRow {
                 // archived accounts show no balance (#667)
                 Text {
                     visible: !row.archived
-                    text: Fmt.money(row.account.balance_cents, row.account.currency)
+                    text: Fmt.money(row.displayBalance, row.account.currency)
+                    Accessible.name: AppModel.masking((row.visaUsed !== null ? qsTr("Verbraucht") + ": " : "") + text, AppModel.redactAmounts)
                     font.pixelSize: row.compact ? Theme.subheadline : Theme.callout; font.features: { "tnum": 1 }
-                    color: row.selected ? Theme.text : (row.account.kind === "Loan" ? Theme.loan : (row.account.balance_cents < 0 ? Theme.negative : Theme.text))
+                    color: row.selected ? Theme.text : (row.account.kind === "Loan" ? Theme.loan
+                           : (row.visaUsed !== null ? row.visaUsed > 0 : row.account.balance_cents < 0) ? Theme.negative : Theme.text)
                     Sensitive { amounts: true }
                 }
             }

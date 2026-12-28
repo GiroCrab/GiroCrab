@@ -2,7 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 /// Vermögen › Wertpapiere: the positions of all shown depots in one table, with what a single depot
-/// offers: search, CSV export, value histories, sold positions and the way into the depot.
+/// offers: search, CSV export, price histories, sold positions and the way into the depot.
 /// Design: docs/DEPOT_UND_VERMOEGEN_UI.md.
 struct WealthSecuritiesTable: View {
     @Environment(AppModel.self) private var model
@@ -21,7 +21,7 @@ struct WealthSecuritiesTable: View {
 
     @State private var query = ""
     @State private var histories: [Int64: [ValuePosition]] = [:]
-    @State private var historyRequest: PositionHistoryRequest?
+    @State private var historyRequest: PriceHistoryRequest?
     @State private var csv = CSVFileDocument(data: Data())
     @State private var exporting = false
 
@@ -35,17 +35,19 @@ struct WealthSecuritiesTable: View {
         return depots.filter { d in (assets[d.id] ?? []).contains { DepotComposition.key($0.holding) == key } }
     }
 
-    /// A history belongs to one depot: a row spanning several has none, its depots do.
-    private func history(_ p: DepotPosition) -> PositionHistoryRequest? {
-        let held = Self.holding(p, depots: depots, assets: assets)
-        guard held.count == 1, let key = holdingPositionKey(isin: p.holding.isin, name: p.holding.name),
-              let value = histories[held[0].id]?.first(where: { $0.position == key }) else { return nil }
-        return PositionHistoryRequest(accountId: held[0].id, position: value)
+    /// The holdings behind the row of `p`, each under the key of its own name.
+    static func members(_ p: DepotPosition, depots: [Account], assets: [Int64: [ClassifiedAsset]]) -> [PriceHistoryRequest.Member] {
+        let key = DepotComposition.key(p.holding)
+        return depots.flatMap { d in
+            (assets[d.id] ?? []).filter { DepotComposition.key($0.holding) == key }.map { asset in
+                .init(account: d.id, position: holdingPositionKey(isin: asset.holding.isin, name: asset.holding.name))
+            }
+        }
     }
 
     private var sold: [SoldPosition] {
         depots.flatMap { d in
-            (histories[d.id] ?? []).filter { !$0.held }.map { SoldPosition(accountId: d.id, depot: d.name, value: $0) }
+            (histories[d.id] ?? []).filter(\.isSoldSecurity).map { SoldPosition(accountId: d.id, depot: d.name, value: $0) }
         }
         .filter { $0.matches(query) }
         .sorted { $0.value.lastDate > $1.value.lastDate }
@@ -64,12 +66,12 @@ struct WealthSecuritiesTable: View {
                     table(shown)
                 }
                 if !sold.isEmpty {
-                    SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: $0.accountId, position: $0.value) }
+                    SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
                 }
             }
         }
         .task(id: "\(model.vaultRevision)-\(model.totalsVersion)-" + depots.map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")) { await reload() }
-        .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
+        .capturableSheet(item: $historyRequest) { PriceHistorySheet(request: $0).environment(model) }
         // privacy mode turned on while the save panel is open: close it, nothing gets written
         .onChange(of: model.exportAllowed) { if !model.exportAllowed { exporting = false; csv = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $exporting, document: csv, contentType: .commaSeparatedText,
@@ -117,7 +119,12 @@ struct WealthSecuritiesTable: View {
             let names = Self.holding(p, depots: depots, assets: assets).map(\.name)
             return names.isEmpty ? nil : names.joined(separator: ", ")
         }
-        .valueHistory(available: { history($0) != nil }, open: { historyRequest = history($0) })
+        .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil }, open: { p in
+            // on a past day the position may be sold by now: any depot may have held it
+            let holding = Self.holding(p, depots: depots, assets: assets)
+            historyRequest = PriceHistoryRequest(position: p, accounts: (holding.isEmpty ? depots : holding).map(\.id))
+            historyRequest?.members = Self.members(p, depots: holding, assets: assets)
+        })
     }
 
     private func reload() async {

@@ -35,8 +35,26 @@ struct AddBankSheet: View {
     private static let manualFinTs = BankSearchResult(id: "fints:custom", name: "", mode: .finTs, country: "DE", blz: "", url: "", connector: nil, aspsp: "", tested: "")
     private static let rah10Bank = BankSearchResult(id: "fints:commerzbank-rah10", name: "Commerzbank · Schlüsseldatei", mode: .finTs, country: "DE", blz: "", url: "", connector: nil, aspsp: "", tested: "")
 
+    /// The last search, remembered: the view reads `results` several times per pass, and a
+    /// pass also runs when only the selection changes. Asked like the search itself, so
+    /// nothing about when the list changes is different. The key holds the live list itself,
+    /// not its length: another list of the same length is searched anew. Comparing costs
+    /// nothing while the model's list is the same array (shared storage).
+    final class SearchMemo {
+        private var key: (query: String, live: [Psd2Bank])?
+        private var value: [BankSearchResult] = []
+
+        func results(query: String, live: [Psd2Bank]) -> [BankSearchResult] {
+            if let key, key.query == query, key.live == live { return value }
+            value = searchBanks(query: query, livePsd2: live, perGroupLimit: 12)
+            key = (query, live)
+            return value
+        }
+    }
+    @State private var memo = SearchMemo()
+
     private var results: [BankSearchResult] {
-        searchBanks(query: query, livePsd2: model.livePsd2Banks, perGroupLimit: 12)
+        memo.results(query: query, live: model.livePsd2Banks)
     }
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }

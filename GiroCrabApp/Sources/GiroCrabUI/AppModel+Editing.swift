@@ -142,6 +142,23 @@ extension AppModel {
         if heldTouched { heldBookings = held }
     }
 
+    func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {
+        guard vaultRevision == revision, let pin = pinVault() else { return false }
+        do {
+            try await pin.run { try $0.confirmAdvanziaDelayedHold(postingId: postingID, holdId: holdID) }
+            guard isCurrent(pin) else { return false }
+            refreshHeldBookings()
+            refreshAfterEdit()
+            refreshSelectedBookingHistory()
+            if showRuleEditor { reloadRules() } else { rulesStale = true }
+            reloadDashboard()
+            return true
+        } catch {
+            if isCurrent(pin) { errorMessage = describe(error) }
+            return false
+        }
+    }
+
     /// The synchronous reloads a category change needs (fallback when the write
     /// or the background refresh failed).
     private func reloadAfterCategoryChange() {
@@ -363,6 +380,8 @@ extension AppModel {
         let actionName = checked ? String(localized: "Als geprüft markieren") : String(localized: "Als neu markieren")
         // With "Neu" / "Geprüft" active the bookings leave the list: keep the selected one in the inspector.
         if leavesListWhenChecked, let b = selectedBooking, changed.contains(b.id) { keepSticky(b) }
+        // a refresh of the change before, still loading, would bring back the old marks
+        dropPendingPage()
         patchLoadedRows(Set(changed)) { $0.checked = checked }
         let previous = checkedWriteTask
         checkedWriteTask = Task { [weak self] in
@@ -630,13 +649,19 @@ extension AppModel {
         #endif
     }
 
-    func saveRule(_ rule: Rule, onlyUncategorized: Bool) async throws -> (id: Int64, application: Result<UInt32, Error>)? {
+    /// `skips`: why a rule that changed nothing left its hits alone (#2376); empty otherwise.
+    func saveRule(_ rule: Rule, onlyUncategorized: Bool) async throws -> (id: Int64, application: Result<UInt32, Error>, skips: RuleSkips)? {
         guard let pin = pinVault() else { throw CoreError.Database(message: "vault locked") }
-        let result: (id: Int64, application: Result<UInt32, Error>)
+        let result: (id: Int64, application: Result<UInt32, Error>, skips: RuleSkips)
         do {
             result = try await pin.run { vault in
                 let id = try vault.saveRule(rule: rule)
-                return (id, Result { try vault.applyRule(ruleId: id, onlyUncategorized: onlyUncategorized) })
+                let application = Result { try vault.applyRule(ruleId: id, onlyUncategorized: onlyUncategorized) }
+                var skips = RuleSkips(archivedAccount: 0, split: 0, alreadyApplied: 0, alreadyCategorized: 0, higherPriority: 0)
+                if case .success(0) = application {
+                    skips = (try? vault.ruleSkippedMatches(ruleId: id, onlyUncategorized: onlyUncategorized)) ?? skips
+                }
+                return (id, application, skips)
             }
         } catch {
             guard isCurrent(pin) else { return nil }

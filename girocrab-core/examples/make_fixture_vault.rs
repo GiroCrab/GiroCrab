@@ -71,6 +71,8 @@ fn main() {
             },
         )
         .unwrap();
+        v.set_loan_match_expr(offline, "Fixture-Bank".into())
+            .unwrap();
         let cash = v
             .create_offline_account(
                 "Fixture-Zahlungen".into(),

@@ -34,6 +34,36 @@ final class BookingDeletionTests: XCTestCase {
         XCTAssertEqual(model.bookingsToDelete.count, 2)
     }
 
+    func testDeletingTheSelectedBookingsSelectsTheNextOneInsteadOfTheNewest() async throws {
+        let list = model.visibleBookings
+        XCTAssertGreaterThan(list.count, 6)
+        model.selectedBookingID = list[3].id
+        model.selectedBookingIDs = [list[3].id, list[4].id]
+        await model.deleteBookings([list[3].id, list[4].id])
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.bookings.contains { $0.id == list[3].id })
+        XCTAssertEqual(model.selectedBookingID, list[5].id)
+        XCTAssertEqual(model.selectedBookingIDs, [list[5].id])
+    }
+
+    func testASelectionMadeWhileTheCoreDeletesIsKept() async throws {
+        let list = model.visibleBookings
+        model.selectedBookingID = list[3].id
+        let deletion = Task { await model.deleteBookings([list[3].id]) }
+        await Task.yield()
+        model.selectedBookingID = list[1].id
+        await deletion.value
+        XCTAssertFalse(model.bookings.contains { $0.id == list[3].id })
+        XCTAssertEqual(model.selectedBookingID, list[1].id)
+    }
+
+    func testDeletingTheLastBookingSelectsTheOneAbove() throws {
+        let list = model.visibleBookings
+        model.selectedBookingID = list[list.count - 1].id
+        XCTAssertEqual(model.selectionAfterDeleting([list[list.count - 1].id]), list[list.count - 2].id)
+        XCTAssertNil(model.selectionAfterDeleting([list[0].id]))
+    }
+
     func testDeletingBankBookingsRemovesThemAndClearsTheSelection() async throws {
         let list = try bookings(of: giro.id)
         let ids = [list[0].id, list[1].id]

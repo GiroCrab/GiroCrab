@@ -1,4 +1,6 @@
-# Einstellungen auf Mac, iPhone und iPad
+# Einstellungen
+
+## Reiter auf Mac, iPhone und iPad
 
 | Reiter | Einstellungen |
 | --- | --- |
@@ -13,6 +15,17 @@
 
 Das Info-Symbol steht direkt hinter dem Namen der Einstellung. Auf dem Mac erscheint die Erklärung beim Darüberfahren. Per Tastatur oder Klick lässt sich der Hinweis öffnen, auf iPhone und iPad per Antippen. Warnungen und Fehlermeldungen stehen weiterhin direkt bei der betroffenen Einstellung.
 
+## Analyse unter Windows
+
+Im Dialog **Import, Export & Einstellungen** steuern Sie unter **Analyse**, welche Daten lokale Programme aus Ihrem entsperrten Tresor abrufen dürfen. Der Zugriff ist zunächst aus. In der Demo ist er gesperrt. Der Privatmodus blendet die Freigaben aus, lässt den Zugriff aber unverändert.
+
+1. Schalten Sie den lokalen Zugriff ein. Wählen Sie Konten und zusätzliche Felder aus. Kategorien sind auch ohne freigegebenes Konto sichtbar. Neue Konten bleiben privat.
+2. Erlauben Sie Änderungen nur bei Bedarf. Für Kategorien und Tags, Aufteilungen und das Anlegen von Regeln gibt es getrennte Schalter. Regeln benötigen die IBAN-Freigabe. Zahlungen sind ausgeschlossen.
+3. Erzeugen Sie einen Schlüssel und kopieren Sie ihn vor dem Verlassen des Reiters. Wenn `girocrab-mcp.exe` neben der App liegt, können Sie auch die MCP-Konfiguration kopieren. Sie enthält den neuen Schlüssel im Klartext und später nur einen Platzhalter. Ein externes Programm kann die freigegebenen Daten an Cloud-Dienste senden.
+4. **Verbindung testen** prüft die lokale Schnittstelle und, solange der neue Schlüssel vorliegt, auch den Schlüssel.
+
+Beim Sperren des Tresors endet der Zugriff bis zum nächsten Entsperren. **Widerrufen** macht den Schlüssel ungültig. Schalten Sie den Zugriff vor einer Wiederherstellung aus. Beim erneuten Einschalten müssen Sie Konten und Schreibrechte neu freigeben und einen neuen Schlüssel erzeugen.
+
 ## Dock & Menüleiste auf dem Mac
 
 Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die beiden Schalter unabhängig setzen.
@@ -25,6 +38,27 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 | An | An | GiroCrab bleibt im Dock und in der Menüleiste. |
 
 Über **Rechtsklick auf das Menüleistensymbol › GiroCrab beenden** lässt sich GiroCrab auch bei geschlossenem Fenster beenden.
+
+## Seitenleiste auf dem Mac
+
+Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu sehen (`SidebarParts.swift`). Er öffnet das Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste**: sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. Zu Beginn sind alle Häkchen an, die Konten selbst bleiben immer sichtbar.
+
+| Häkchen | Blendet aus |
+| --- | --- |
+| Neue Umsätze | „Neue Umsätze“ samt Zähler. Die Zähler an den Konten und am Dock-Symbol bleiben. |
+| Vermögen | „Vermögen“ |
+| Knöpfe und Suche bei „Konten“ | Kontenansicht, Archiv, „Neue Gruppe“, „Gruppen bearbeiten“ und das Suchfeld |
+| Zahlungen | „Geplant“, „Lastschriften“, „Abos & Verträge“ |
+| Dokumente | „Belege & Postbox“ |
+| Kategorien | „Ohne Kategorie“ und alle Kategorien |
+
+Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
+
+Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
+
+### Seitenleiste auf iPhone und iPad
+
+Auf iPhone und iPad sitzt **Seitenleiste anpassen** ebenfalls rechts in der Fußzeile. Das Menü enthält dieselben sechs Häkchen, die Kontenansicht und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. Beim Setzen der Häkchen bleibt es offen. Über **Ausgeblendete Seite öffnen** im selben Menü sind die Seiten erreichbar, deren Zeile fehlt, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
 
 ## Bankabruf und Dokumente
 

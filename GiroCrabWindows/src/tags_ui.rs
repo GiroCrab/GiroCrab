@@ -230,12 +230,22 @@ fn booking_tag_change(win: &MainWindow, v: &Arc<Vault>, tag: Option<Tag>, add: O
         .collect();
     let select = tag.as_ref().map(|t| t.id);
     tag_job(win, v, select, "Tags der Buchung gespeichert.", move |v| {
-        match (tag, add) {
-            (Some(t), Some(true)) => v.add_tag_to_bookings(vec![booking], t.id).map(drop),
-            (Some(t), Some(false)) => v.remove_tag_from_bookings(vec![booking], t.id).map(drop),
-            _ => v.set_booking_tags(booking, Vec::new()),
+        let change = match (tag, add) {
+            (Some(t), Some(true)) => v.add_tag_to_bookings(vec![booking], t.id),
+            (Some(t), Some(false)) => v.remove_tag_from_bookings(vec![booking], t.id),
+            _ => {
+                return v
+                    .set_booking_tags(booking, Vec::new())
+                    .map_err(|e| e.to_string());
+            }
         }
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        // the core left it out: a split booking carries its tags on its parts
+        if change.skipped_split.is_empty() {
+            Ok(())
+        } else {
+            Err("Die Buchung ist aufgeteilt, ihre Teile haben eigene Tags.".to_string())
+        }
     });
     set_row_tags(booking, new_tags);
     refresh_inspector_tags(win);

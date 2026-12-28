@@ -2,8 +2,11 @@ package de.girocrab.app.ui.screens
 
 import de.girocrab.app.model.StandingOrder
 import de.girocrab.app.model.StandingOrderRun
+import de.girocrab.app.security.CoreRecurringSeries
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -27,6 +30,23 @@ class StandingOrderHorizonTest {
         execDay = 1,
         firstDate = LocalDate.parse("2024-01-01"),
         lastDate = null,
+    )
+
+    private fun series(
+        amountCents: Long = -98_000,
+        interval: String = "MONTHLY",
+    ) = CoreRecurringSeries(
+        seriesKey = "s1",
+        name = "Hausverwaltung",
+        categoryName = "Wohnen",
+        categorySymbol = "home",
+        accountId = 1L,
+        interval = interval,
+        amountCents = amountCents,
+        lastDate = "2026-11-01",
+        nextDue = "2026-12-01",
+        occurrences = 6,
+        source = "DETECTED",
     )
 
     private fun dates(vararg runs: String) = expandStandingOrders(
@@ -55,6 +75,21 @@ class StandingOrderHorizonTest {
             horizon = PlannedHorizon.D30,
         )
         assertEquals(0, foreign.size)
+    }
+
+    @Test
+    fun aMatchingExpenseSeriesIsCoveredByTheStandingOrder() {
+        assertTrue(coveredByStandingOrder(series(), listOf(order().copy(accountId = "1"))))
+    }
+
+    @Test
+    fun incomeSeriesIsNeverHiddenByAStandingOrder() {
+        assertFalse(coveredByStandingOrder(series(amountCents = 98_000), listOf(order().copy(accountId = "1"))))
+    }
+
+    @Test
+    fun aDifferentRhythmIsNotTheSamePayment() {
+        assertFalse(coveredByStandingOrder(series(interval = "QUARTERLY"), listOf(order().copy(accountId = "1"))))
     }
 
     /** The card follows the tab: a run that passed since the snapshot is not the next one. */

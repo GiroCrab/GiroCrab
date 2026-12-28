@@ -13,6 +13,13 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
 - Beträge: Brutto ist `value_cents`; Steuern und Gebühren sind die, die die Bank auf der Ausschüttung selbst
   einbehalten hat. Netto = Brutto − Steuern − Gebühren. Eigene Steuerzeilen (`tax`) gehören zu keiner einzelnen
   Ausschüttung und zählen nicht mit.
+- comdirect meldet Ausschüttungen nur als Gutschrift auf dem Verrechnungskonto; der Kern legt daraus die Aktivität
+  beim Depot an (`docs/DEPOT_DATENMODELL.md`), ebenso für quirion aus dem Liquiditätskonto
+  und für FNZ aus der Wiederanlage im Depot. Nennt die Bank nur den Nettobetrag, gilt er auch als Brutto, und der
+  Buchungstext endet mit „(netto)“ (`net_only`). Die Kopfzeile sagt es, wenn der Zeitraum solche Zahlungen hat; die
+  Zahlung selbst zeigt bei Brutto und Steuern „–“ (schmal: beide fehlen), „Je Stück“ ist dann netto und wird nur mit
+  Nettobeträgen des Vorjahres verglichen. Enthält nur der Zeitraum der Rendite (12 Monate) solche Zahlungen, sagt es
+  eine eigene Zeile; die Aktivitäten nennen den Betrag „Nettobetrag“ bzw. „netto“.
 - Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in einer Währung: Euro, oder die andere, wenn nie
   in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen kommen „zusätzlich“: eine Zeile in der Kopfkarte für den
   gewählten Zeitraum, in der Tabelle je Währung eine Spalte „Zusätzlich ‹Währung›“, in Monatskacheln und Monatsdetail mit
@@ -107,6 +114,13 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    nächsten liegt, höchstens 30 Tage daneben; Buchungen eines Tages in einem Depot zählen zusammen; sonst „–“),
    Zahlen rechtsbündig. Schmal und auf dem iPhone auch quer je Zahlung eine Fläche mit denselben Angaben
    umbrechend unter dem Namen. Alle Währungen, jeder Betrag in seiner eigenen.
+   Die Zeile selbst reagiert nicht auf Klicks. Der Pfeil ganz rechts (wie in den Aktivitäten) und das Kontextmenü
+   „Aktivität im Depot zeigen“ öffnen das Depot der Zahlung auf „Aktivitäten“ (`AppModel.revealActivity`): Art, Jahr,
+   Suche und Zeitraum werden nur gelöst, wenn sie die Zeile verdecken, sie rückt in die Mitte und ist kurz getönt.
+   „Buchung zeigen“ steht nur bei verknüpfter Buchung im Menü. ‹ führt zu demselben Jahr und
+   Monat. Wo es ‹ nicht gibt, tut das nach einem Sprung aus „Vermögen“ der Tab „Vermögen“, wenn er direkt danach gewählt
+   wird; innerhalb eines Depots behält sein Reiter „Ausschüttungen“ den Monat. Über die Seitenleiste geöffnet beginnt die
+   Seite ohne Auswahl. Was noch zu zeigen ist (`AppModel.arrival`), verfällt, sobald eine andere Ansicht aufgeht.
 4. **Nach Wertpapier**: Logo (wie in der Positionsliste, 30 pt), Netto im gewählten Jahr bzw. allen Jahren, Anzahl mit Rhythmus („Bisher 3 Zahlungen
    (quartalsweise)“, „Bisher“ nur solange im Zeitraum noch gebucht werden kann; Rhythmus aus allen bisherigen
    Zahlungen, am Stichtag keiner), letzte Zahlung mit Stück und Betrag je Stück und die „Positionsrendite (12 M)“

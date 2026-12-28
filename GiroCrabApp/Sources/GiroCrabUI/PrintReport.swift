@@ -57,6 +57,8 @@ struct PrintOptions: Codable, Equatable {
     var logo: PrintLogo = .header
     /// Kontoauszug-Export: German dates/amounts, IBAN in the header (not persisted for print).
     var statementStyle = false
+    /// Statement-only option, not persisted in print preferences.
+    var hidePeriodBalances = false
 
     private static let key = "print.options"
 
@@ -229,6 +231,13 @@ enum PrintReportBuilder {
     /// ISO code of a row's currency; an empty one means EUR.
     static func code(_ r: PrintRow) -> String { r.currency.isEmpty ? "EUR" : r.currency }
 
+    /// Currency of the totals, as in the printout (#3098): EUR when a row is in EUR, else the
+    /// first code alphabetically; never the first row's, which changes with the sort order.
+    static func totalsCurrency(_ rows: [PrintRow]) -> String {
+        let codes = Set(rows.map(code))
+        return codes.contains("EUR") ? "EUR" : codes.min() ?? "EUR"
+    }
+
     /// Income and expenses in `currency` only (#569), from the KPI share the core gives each row.
     static func totals(_ rows: [PrintRow], currency: String) -> Totals {
         var t = Totals()
@@ -375,6 +384,7 @@ extension PrintOptions {
         return PrintReportOptions(
             showCategory: showCategory, showNote: showNote, showTotals: showTotals, groupByAccount: groupByAccount,
             showCurrentBalance: showCurrentBalance, showDailyBalance: showDailyBalance, firstLineOnly: firstLineOnly,
-            direction: direction, newestFirst: newestFirst, logo: logo, statementStyle: statementStyle)
+            direction: direction, newestFirst: newestFirst, logo: logo, statementStyle: statementStyle,
+            hidePeriodBalances: hidePeriodBalances)
     }
 }

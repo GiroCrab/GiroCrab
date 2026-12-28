@@ -40,11 +40,12 @@ final class PlannedPaymentsTests: XCTestCase {
         let sum: Int64 = transfers.map(\.amountCents).reduce(0, +)
         let expected: Int64 = -170_500
         XCTAssertEqual(sum, expected)
-        XCTAssertEqual(model.plannedTotals.count, UInt32(model.plannedPayments.count))
+        let totals = try XCTUnwrap(model.currentPlannedTotals)
+        XCTAssertEqual(totals.count, UInt32(model.plannedPayments.count))
         // the two demo direct debits are the only incoming payments
         let debits = model.plannedPayments.filter { $0.kind == .directDebit }
         XCTAssertEqual(debits.count, 2)
-        XCTAssertEqual(model.plannedTotals.incomingCents, debits.map(\.amountCents).reduce(0, +))
+        XCTAssertEqual(totals.incomingCents, debits.map(\.amountCents).reduce(0, +))
         XCTAssertEqual(model.plannedPayments.map(\.date), model.plannedPayments.map(\.date).sorted())
         XCTAssertEqual(model.title, String(localized: "Geplant"))
     }
@@ -128,5 +129,21 @@ final class PlannedPaymentsTests: XCTestCase {
         let end = PlannedHorizon.days30.endISO
         XCTAssertEqual(end?.count, 10)
         XCTAssertGreaterThan(end ?? "", DateText.iso(Date()))
+    }
+
+    /// „Alle Konten“: names like „Girokonto“ repeat across banks, so a row names the bank too.
+    func testAccountLabelNamesTheBank() {
+        let p = PlannedPayment(id: "x", kind: .standingOrder, accountId: 1, accountName: "Girokonto", date: "2026-12-01",
+                               counterparty: "", counterpartyIban: "", amountCents: -1, purpose: "",
+                               rhythmUnit: "", rhythmInterval: 0)
+        let label = p.accountLabel(bank: "DKB")
+        XCTAssertEqual(label, String(localized: "\("Girokonto") bei \("DKB")"))
+        XCTAssertTrue(label.contains("Girokonto") && label.contains("DKB"), "both names, whatever the translation")
+        XCTAssertEqual(p.accountLabel(bank: nil), "Girokonto", "account unknown")
+        XCTAssertEqual(p.accountLabel(bank: "  "), "Girokonto", "bank label switched off")
+        let named = PlannedPayment(id: "y", kind: .standingOrder, accountId: 1, accountName: "DKB Girokonto", date: "2026-12-01",
+                                   counterparty: "", counterpartyIban: "", amountCents: -1, purpose: "",
+                                   rhythmUnit: "", rhythmInterval: 0)
+        XCTAssertEqual(named.accountLabel(bank: "dkb"), "DKB Girokonto", "the name already says it")
     }
 }

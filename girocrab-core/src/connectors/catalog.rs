@@ -7,7 +7,11 @@ use super::*;
 
 /// The supported institutions with their public protocol facts.
 pub fn bank_catalog() -> Vec<BankDescriptor> {
-    ConnectorKind::all().into_iter().map(descriptor).collect()
+    ConnectorKind::all()
+        .into_iter()
+        .filter(|kind| *kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE)
+        .map(descriptor)
+        .collect()
 }
 
 pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
@@ -124,6 +128,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
             required_settings: vec![],
             note: tr("Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & Postbox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet.").into(),
+        },
+        ConnectorKind::Dab => BankDescriptor {
+            kind,
+            name: "DAB BNP Paribas".into(),
+            protocol: tr("Direkt-Login (Web-Session)").into(),
+            bank_code: "70120400".into(),
+            sf_symbol: "chart.pie".into(),
+            login_label: tr("Bezeichnung (nur Anzeige)").into(),
+            secret_label: tr("(Anmeldung im Browser-Fenster)").into(),
+            required_settings: vec![],
+            note: tr("DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert.").into(),
         },
         ConnectorKind::Quirion => BankDescriptor {
             kind,
@@ -268,6 +283,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("BW-Bank Kreditkarte über den Kartenservice online: Saldo und gebuchte Umsätze, Anmeldung mit Kreditkartennummer und der PIN des Kartenservice. Partnerkarten landen im Konto ihrer Hauptkarte. Vorgemerkte Umsätze werden noch nicht abgerufen. Wer die Karte im Online-Banking der BW-Bank sieht, nutzt besser den FinTS-Zugang. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich.").into(),
         },
+        ConnectorKind::LbsSued => BankDescriptor {
+            kind,
+            name: "LBS Süd".into(),
+            protocol: tr("Online-Vertragsauskunft (Direkt-Login)").into(),
+            bank_code: String::new(),
+            sf_symbol: "house".into(),
+            login_label: tr("Online-Identifikation").into(),
+            secret_label: "PIN".into(),
+            required_settings: vec![],
+            note: tr("LBS Süd (Baden-Württemberg, Bayern, Rheinland-Pfalz): Bausparverträge und Darlehen mit Kontostand und allen Umsätzen aus der Online-Vertragsauskunft. Anmeldung mit Online-Identifikation und PIN der LBS, je Person ein eigener Zugang. Zeigt die LBS zu einem Vertrag keinen Kontostand, bleibt der gespeicherte Saldo stehen. Inoffiziell: liest die Seiten des Kundenportals, Änderungen sind möglich.").into(),
+        },
         ConnectorKind::AyvensBank => BankDescriptor {
             kind,
             name: "Ayvens Bank".into(),
@@ -289,6 +315,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             secret_label: tr("Passwort").into(),
             required_settings: vec![],
             note: tr("Go & Grow (ehemals Bondora): Saldo und Umsätze. Die Schnittstelle liefert nur die letzten zehn Buchungen (Zinsen, Ein- und Auszahlungen); ältere lassen sich nur per Import übernehmen. Darum abrufen, bevor mehr als zehn neue Buchungen anfallen – bei täglichen Zinsen ohne weitere Buchungen also spätestens alle zehn Tage. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich.").into(),
+        },
+        ConnectorKind::Bitpanda => BankDescriptor {
+            kind,
+            name: "Bitpanda".into(),
+            protocol: tr("Bitpanda Public API (eigener API-Schlüssel)").into(),
+            bank_code: String::new(),
+            sf_symbol: "bitcoinsign.circle".into(),
+            login_label: tr("Name (nur Anzeige)").into(),
+            secret_label: tr("API-Schlüssel").into(),
+            required_settings: vec![],
+            note: tr("Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr.").into(),
         },
         ConnectorKind::Bhw => BankDescriptor {
             kind,
@@ -355,6 +392,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             secret_label: tr("(kein Passwort nötig)").into(),
             required_settings: vec![],
             note: tr("Nur lesen: Mit dem erweiterten öffentlichen Schlüssel des Wallet-Kontos (z. B. m/84'/0'/0') werden Empfangs- und Wechselgeld-Adressen abgeleitet; damit lässt sich nichts ausgeben. Die Umsätze kommen von mempool.space oder einem eigenen Esplora-Server (Einstellungen der Verbindung); dieser Server sieht alle Adressen des Wallets. Der Euro-Kurs kommt von mempool.space. Niemals den privaten Schlüssel (xprv) oder die Wiederherstellungswörter eingeben.").into(),
+        },
+        ConnectorKind::Ethereum => BankDescriptor {
+            kind,
+            name: "Ethereum-Adressen".into(),
+            protocol: tr("Ethereum-Adressen (nur lesen, Guthaben in ETH)").into(),
+            bank_code: "".into(),
+            sf_symbol: "diamond".into(),
+            login_label: tr("Öffentliche Ethereum-Adressen (0x…, mehrere durch Komma getrennt)").into(),
+            secret_label: tr("(kein Passwort nötig)").into(),
+            required_settings: vec![],
+            note: tr("Nur lesen: Für jede öffentliche Adresse entsteht ein Depot mit dem ETH-Guthaben; damit lässt sich nichts ausgeben. Das Guthaben kommt von PublicNode oder einem eigenen Ethereum-Knoten (Einstellungen der Verbindung); dieser Server sieht die Adressen. Der Euro-Kurs kommt von der Kursquelle für Krypto-Bestände. Umsätze und Token (ERC-20) werden nicht abgerufen. Niemals den privaten Schlüssel oder die Wiederherstellungswörter eingeben.").into(),
         },
         ConnectorKind::Finpension => BankDescriptor {
             kind,
@@ -640,6 +688,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::TestingWanted,
         issues: &[313],
+    },
+    MatrixEntry {
+        name: "ING (Post-Box, inoffiziell)",
+        kind: None,
+        interface: Interface::DirectPortal,
+        official: Some(false),
+        capabilities: &[Capability::Documents],
+        status: Status::TestingWanted,
+        issues: &[1465],
     },
     MatrixEntry {
         name: "flatex (flatexDEGIRO Bank)",
@@ -934,6 +991,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Bitpanda",
+        kind: Some(ConnectorKind::Bitpanda),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Monefit SmartSaver",
         kind: Some(ConnectorKind::Monefit),
         interface: Interface::DirectPortal,
@@ -1003,6 +1073,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Ethereum-Adressen",
+        kind: Some(ConnectorKind::Ethereum),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[Capability::Balances, Capability::Securities],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "Bitcoin-Wallet (xpub/ypub/zpub)",
         kind: Some(ConnectorKind::Bitcoin),
         interface: Interface::RestApi,
@@ -1038,6 +1117,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Balances,
             Capability::Documents,
         ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
+        name: "LBS Süd (Bausparen)",
+        kind: Some(ConnectorKind::LbsSued),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[Capability::Transactions, Capability::Balances],
         status: Status::TestingWanted,
         issues: &[],
     },
@@ -1092,6 +1180,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "DAB BNP Paribas",
+        kind: Some(ConnectorKind::Dab),
+        interface: Interface::WebPortal,
+        official: Some(false),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+        ],
+        status: Status::TestingWanted,
+        issues: &[],
+    },
+    MatrixEntry {
         name: "quirion",
         kind: Some(ConnectorKind::Quirion),
         interface: Interface::WebPortal,
@@ -1100,6 +1201,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Transactions,
             Capability::Balances,
             Capability::Securities,
+            Capability::SecurityTransactions,
             Capability::Documents,
         ],
         status: Status::Verified,
@@ -1245,6 +1347,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::Edenred => Box::new(crate::importers::portal_import::PortalOnlyConnector),
         ConnectorKind::AirPlus => Box::new(airplus::WebOnlyConnector),
         ConnectorKind::Ibkr => Box::new(ibkr::IbkrConnector::new()),
+        ConnectorKind::Dab => Box::new(dab::WebOnlyConnector),
         ConnectorKind::Quirion => Box::new(quirion::WebOnlyConnector),
         ConnectorKind::Sharinbox => Box::new(sharinbox::WebOnlyConnector),
         ConnectorKind::AxaShareplan => Box::new(axashareplan::WebOnlyConnector),
@@ -1259,6 +1362,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::VolkswagenBank => Box::new(volkswagen_bank::VolkswagenBankConnector::new()),
         ConnectorKind::Uberspace => Box::new(uberspace::UberspaceConnector::new()),
         ConnectorKind::BitcoinCore => Box::new(bitcoin_core::BitcoinCoreConnector::new()),
+        ConnectorKind::Bitpanda => Box::new(bitpanda::BitpandaConnector::new()),
         ConnectorKind::Ffb => Box::new(ffb::FfbConnector::new()),
         ConnectorKind::FordMoney => Box::new(fordmoney::FordMoneyConnector::new()),
         ConnectorKind::OpelDirektbank => Box::new(opel::OpelDirektbankConnector::new()),
@@ -1266,10 +1370,12 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::Bhw => Box::new(bhw::BhwConnector::new()),
         ConnectorKind::Finpension => Box::new(finpension::FinpensionConnector::new()),
         ConnectorKind::Bitcoin => Box::new(bitcoin::BitcoinConnector::new()),
+        ConnectorKind::Ethereum => Box::new(ethereum::EthereumConnector::new()),
         ConnectorKind::Kontist => Box::new(kontist::KontistConnector::new()),
         ConnectorKind::Monefit => Box::new(monefit::MonefitConnector::new()),
         ConnectorKind::GoAndGrow => Box::new(goandgrow::GoAndGrowConnector::new()),
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
+        ConnectorKind::LbsSued => Box::new(lbs_sued::LbsSuedConnector::new()),
         ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
         ConnectorKind::Trading212 => Box::new(trading212::Trading212Connector::new()),
@@ -1304,8 +1410,9 @@ mod matrix_tests {
                 "{}",
                 e.name
             );
-            assert!(
+            assert_eq!(
                 bank_catalog().iter().any(|d| d.kind == kind),
+                kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE,
                 "{}: no catalog entry",
                 e.name
             );
@@ -1409,6 +1516,7 @@ mod matrix_tests {
                 "Ffb",
                 "Fnz",
                 "Ibkr",
+                "Quirion",
                 "ScalableCapital",
                 "TradeRepublic",
                 "Trading212"

@@ -441,7 +441,10 @@ impl BankConnector for KontistConnector {
             .is_some_and(|t| t < jiff::Timestamp::now());
         match c["status"].as_str() {
             Some("VERIFIED") => {
-                let t = self.mfa(true, &format!("/{id}/token")).await?;
+                let t = self
+                    .mfa(true, &format!("/{id}/token"))
+                    .await
+                    .map_err(super::after_approval_error)?;
                 if !t["token"].is_string() {
                     return Err(CoreError::Protocol {
                         message: tr(

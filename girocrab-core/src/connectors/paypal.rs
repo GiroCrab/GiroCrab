@@ -19,10 +19,11 @@ use serde_json::Value;
 
 use super::paypal_nvp::{NvpClient, NvpCredentials};
 use super::{
-    BankConnector, ChallengeResponse, ConnectContext, FetchResult, Phase, RemoteAccount,
-    RemoteTransaction, http_client_same_host,
+    BankConnector, CancelFlag, ChallengeResponse, ConnectContext, FetchResult, Phase,
+    RemoteAccount, RemoteTransaction, http_client_same_host,
 };
 use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
 use crate::models::AccountKind;
 use crate::money::json_number_to_cents;
 use crate::secret::{SecretJson, SecretString};
@@ -83,6 +84,88 @@ impl PayPalConnector {
     }
 }
 
+/// Terminates a token that lacks the search scope and asks once for a new one.
+/// Returns the new reply and whether the termination went through. A cancelled
+/// sync sends neither request; a request already sent is allowed to finish.
+async fn renew_token(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    secret: &str,
+    old: &Value,
+    cancelled: &CancelFlag,
+) -> CoreResult<(Value, bool)> {
+    if cancelled.is_set() {
+        return Err(CoreError::SessionClosed);
+    }
+    let old = old["access_token"].as_str().unwrap_or_default();
+    // The reply only says whether the request went through; whether PayPal
+    // really took the token back shows in the next token.
+    let terminated = client
+        .post(format!("{base}/v1/oauth2/token/terminate"))
+        .basic_auth(id, Some(secret))
+        .form(&[("token", old), ("token_type_hint", "ACCESS_TOKEN")])
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    if cancelled.is_set() {
+        return Err(CoreError::SessionClosed);
+    }
+    Ok((request_token(client, base, id, secret).await?, terminated))
+}
+
+/// Client-credentials token; the reply lists the scopes it carries.
+async fn request_token(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    secret: &str,
+) -> CoreResult<Value> {
+    let resp = client
+        .post(format!("{base}/v1/oauth2/token"))
+        .basic_auth(id, Some(secret))
+        .header("Accept", "application/json")
+        .form(&[("grant_type", "client_credentials")])
+        .send()
+        .await?;
+    let status = resp.status();
+    let v: Value = super::read_json_or_null(resp).await;
+    if !status.is_success() {
+        // PayPal's own text, cleaned and cut: it is shown, never trusted.
+        let said: String = v["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect::<String>()
+            .trim()
+            .to_string();
+        return Err(CoreError::Authentication {
+            message: if said.is_empty() {
+                "PayPal login failed".to_string()
+            } else {
+                said
+            },
+        });
+    }
+    if v["access_token"]
+        .as_str()
+        .is_none_or(|t| t.trim().is_empty())
+    {
+        return Err(CoreError::protocol("PayPal: no access token in the reply"));
+    }
+    Ok(v)
+}
+
+/// The token names its scopes and the one for Transaction Search is not among them.
+fn lacks_search_scope(token: &Value) -> bool {
+    const SEARCH: &str = "https://uri.paypal.com/services/reporting/search/read";
+    token["scope"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && !s.split_whitespace().any(|x| x == SEARCH))
+}
+
 impl Default for PayPalConnector {
     fn default() -> Self {
         Self::new()
@@ -115,25 +198,32 @@ impl BankConnector for PayPalConnector {
             "https://api-m.paypal.com".into()
         };
         let client = http_client_same_host()?;
-        let resp = client
-            .post(format!("{}/v1/oauth2/token", self.base))
-            .basic_auth(
-                ctx.setting("paypal.client_id")?,
-                Some(ctx.setting("paypal.client_secret")?),
-            )
-            .header("Accept", "application/json")
-            .form(&[("grant_type", "client_credentials")])
-            .send()
-            .await?;
-        let status = resp.status();
-        let v: Value = super::read_json_or_null(resp).await;
-        if !status.is_success() {
-            return Err(CoreError::Authentication {
-                message: v["error_description"]
-                    .as_str()
-                    .unwrap_or("PayPal login failed")
-                    .to_string(),
-            });
+        let id = ctx.setting("paypal.client_id")?;
+        let secret = ctx.setting("paypal.client_secret")?;
+        let mut v = request_token(&client, &self.base, id, secret).await?;
+        // PayPal hands out the same token for about nine hours. One issued
+        // before "Transaction Search" was enabled lacks the scope: terminate it and ask
+        // once for a new one. A token without a scope list is used as it is.
+        if lacks_search_scope(&v) {
+            let terminated;
+            (v, terminated) =
+                renew_token(&client, &self.base, id, secret, &v, &ctx.cancelled).await?;
+            if lacks_search_scope(&v) {
+                let mode = if sandbox { "Sandbox" } else { "Live" };
+                let mut message = crate::i18n::trf(
+                    "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen.",
+                    &[&mode],
+                );
+                if !terminated {
+                    message.push_str(crate::i18n::tr(
+                        " Das alte Zugriffsrecht konnte nicht abgemeldet werden.",
+                    ));
+                }
+                return Err(CoreError::Bank {
+                    code: "403".into(),
+                    message,
+                });
+            }
         }
         self.token = SecretString::new(v["access_token"].as_str().unwrap_or_default().to_string());
         self.client = Some(client);
@@ -247,6 +337,24 @@ impl BankConnector for PayPalConnector {
                         .or(info["transaction_note"].as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| items.join(", "));
+                    // Net = gross + fee (PayPal reports a fee as negative): what actually moves
+                    // the balance, as on the NVP path. A fee in another currency cannot be added.
+                    let gross =
+                        json_number_to_cents(&info["transaction_amount"]["value"]).unwrap_or(0);
+                    let fee_currency = info["fee_amount"]["currency_code"].as_str().unwrap_or(&cur);
+                    let fee = if fee_currency.eq_ignore_ascii_case(&cur) {
+                        json_number_to_cents(&info["fee_amount"]["value"]).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let purpose = match (fee, purpose.is_empty()) {
+                        (0, _) => purpose,
+                        (_, empty) => {
+                            let f = crate::money::format_cents(fee, cur.clone());
+                            let sep = if empty { "" } else { " · " };
+                            format!("{purpose}{sep}{} {f}", tr("Gebühr"))
+                        }
+                    };
                     out.transactions.push(RemoteTransaction {
                         account_ref: format!("paypal:{cur}"),
                         external_id: info["transaction_id"]
@@ -255,16 +363,14 @@ impl BankConnector for PayPalConnector {
                             .to_string(),
                         booking_date: date.clone(),
                         value_date: date,
-                        amount_cents: json_number_to_cents(&info["transaction_amount"]["value"])
-                            .unwrap_or(0),
+                        amount_cents: gross + fee,
                         currency: cur,
                         counterparty: name,
                         counterparty_iban: String::new(),
                         purpose,
-                        booking_text: info["transaction_event_code"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string(),
+                        booking_text: event_label(
+                            info["transaction_event_code"].as_str().unwrap_or_default(),
+                        ),
                         ..Default::default()
                     });
                 }
@@ -279,6 +385,30 @@ impl BankConnector for PayPalConnector {
         retain_known(&mut out);
         Ok(out)
     }
+}
+
+/// Name of a transaction event code (T-code), mostly by its group, so that a booking without
+/// a counterparty (a transfer from the bank account) says what it is. Unknown codes stay.
+fn event_label(code: &str) -> String {
+    let label = match code {
+        // holds, chargebacks and payouts that sit in another group
+        "T1105" | "T1110" | "T1111" => "Einbehalt oder Freigabe",
+        "T0402" => "Auszahlung an Hyperwallet",
+        "T1201" | "T1202" | "T1205" => "Erstattung oder Rückbuchung",
+        _ => match code.get(..3).unwrap_or_default() {
+            "T00" => "Zahlung",
+            "T01" => "PayPal-Gebühr",
+            "T02" => "Währungsumrechnung",
+            "T03" => "Übertrag vom Bankkonto",
+            "T04" => "Übertrag auf das Bankkonto",
+            "T05" | "T06" | "T07" => "Kartenvorgang",
+            "T11" => "Erstattung oder Rückbuchung",
+            "T12" => "Korrektur",
+            "T15" | "T21" => "Einbehalt oder Freigabe",
+            _ => return code.to_string(),
+        },
+    };
+    tr(label).to_string()
 }
 
 fn since_date(ctx: &ConnectContext) -> Date {
@@ -353,6 +483,41 @@ fn retain_known(out: &mut FetchResult) {
 mod currency_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_cancelled_sync_neither_terminates_nor_renews_the_token() {
+        let cancelled = CancelFlag::default();
+        cancelled.set();
+        let old = serde_json::json!({"access_token": "old", "scope": "openid"});
+        // answers without a request: a request to this address would fail as a network error
+        let got = renew_token(
+            &reqwest::Client::new(),
+            "http://127.0.0.1:9",
+            "id",
+            "secret",
+            &old,
+            &cancelled,
+        )
+        .await;
+        assert!(matches!(got, Err(CoreError::SessionClosed)), "got {got:?}");
+    }
+
+    #[test]
+    fn token_without_search_scope_is_recognised() {
+        let with = serde_json::json!({"scope": "openid https://uri.paypal.com/services/reporting/search/read"});
+        let without =
+            serde_json::json!({"scope": "openid https://uri.paypal.com/services/payments/payment"});
+        assert!(!lacks_search_scope(&with));
+        assert!(lacks_search_scope(&without));
+        // no scope list: nothing is known, the token is used
+        assert!(!lacks_search_scope(
+            &serde_json::json!({"access_token": "x"})
+        ));
+        assert!(!lacks_search_scope(&serde_json::json!({"scope": ""})));
+        // only the exact scope counts, not a longer one that contains it
+        let longer = serde_json::json!({"scope": "https://uri.paypal.com/services/reporting/search/read/extra"});
+        assert!(lacks_search_scope(&longer));
+    }
+
     #[test]
     fn retain_known_creates_zero_balance_account_for_foreign_currency_transactions() {
         let mut out = FetchResult::default();
@@ -386,5 +551,102 @@ mod currency_tests {
             .unwrap();
         assert_eq!(usd.currency, "USD");
         assert_eq!(usd.balance_cents, 0);
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Bookings of a REST fetch whose transaction search answers with `infos`.
+    async fn fetched(infos: Vec<Value>) -> Vec<RemoteTransaction> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let details: Vec<Value> = infos
+            .into_iter()
+            .map(|i| json!({"transaction_info": i}))
+            .collect();
+        let found = json!({"transaction_details": details, "total_pages": 1}).to_string();
+        let balances = json!({"balances": [{"currency": "EUR", "primary": true,
+            "total_balance": {"currency_code": "EUR", "value": "9.65"}}]})
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let body = if String::from_utf8_lossy(&buf[..n]).contains("/reporting/balances") {
+                    &balances
+                } else {
+                    &found
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut c = PayPalConnector::new();
+        c.client = Some(reqwest::Client::new());
+        c.base = base;
+        let ctx = ConnectContext {
+            // `fetch` ends at today in UTC, which can be the local day before
+            since: crate::dates::iso(crate::dates::utc_date(jiff::Timestamp::now())),
+            ..Default::default()
+        };
+        c.fetch(&ctx).await.unwrap().transactions
+    }
+
+    fn info(id: &str, code: &str, value: &str) -> Value {
+        json!({"transaction_id": id, "transaction_event_code": code, "transaction_status": "S",
+            "transaction_initiation_date": "2026-12-01T10:00:00+0000",
+            "transaction_amount": {"currency_code": "EUR", "value": value}})
+    }
+
+    #[tokio::test]
+    async fn a_fee_is_booked_with_its_payment_so_the_bookings_add_up_to_the_balance() {
+        let mut paid = info("P1", "T0006", "10.00");
+        paid["fee_amount"] = json!({"currency_code": "EUR", "value": "-0.35"});
+        paid["transaction_subject"] = json!("Bestellung 1");
+        // a fee in another currency cannot be added to the amount
+        let mut foreign = info("P2", "T0006", "5.00");
+        foreign["fee_amount"] = json!({"currency_code": "USD", "value": "-0.50"});
+        let t = fetched(vec![paid, foreign]).await;
+        assert_eq!(
+            t.iter().map(|t| t.amount_cents).collect::<Vec<_>>(),
+            [965, 500]
+        );
+        assert!(
+            t[0].purpose.starts_with("Bestellung 1 · Gebühr"),
+            "{}",
+            t[0].purpose
+        );
+        assert!(t[0].purpose.contains("0,35"), "{}", t[0].purpose);
+        assert_eq!(t[1].purpose, "");
+    }
+
+    #[tokio::test]
+    async fn a_booking_without_a_name_says_what_it_is() {
+        let codes = [
+            "T0300", "T0402", "T0200", "T1107", "T1201", "T1110", "T9999", "",
+        ];
+        let t = fetched(codes.iter().map(|c| info("X", c, "1.00")).collect()).await;
+        let texts: Vec<&str> = t.iter().map(|t| t.booking_text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Übertrag vom Bankkonto",
+                "Auszahlung an Hyperwallet",
+                "Währungsumrechnung",
+                "Erstattung oder Rückbuchung",
+                "Erstattung oder Rückbuchung",
+                "Einbehalt oder Freigabe",
+                "T9999",
+                ""
+            ]
+        );
     }
 }

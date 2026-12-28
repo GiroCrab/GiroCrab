@@ -27,6 +27,9 @@ struct AssetSectionCard<Content: View>: View {
                     Text(title).appFont(.subheadline, weight: .semibold)
                     Spacer()
                 }
+                #if os(iOS)
+                .mobileTouchTarget()
+                #endif
                 .foregroundStyle(BandText.secondary)
                 .contentShape(Rectangle())
             }
@@ -38,7 +41,20 @@ struct AssetSectionCard<Content: View>: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .bandCardSurface()
+        .modifier(CompositionSurface())
+    }
+}
+
+/// The band card's surface, or the tint of a head diagram.
+private struct CompositionSurface: ViewModifier {
+    @Environment(\.chartColors) private var chartColors
+
+    func body(content: Content) -> some View {
+        if let chartColors {
+            content.background(chartColors.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        } else {
+            content.bandCardSurface()
+        }
     }
 }
 
@@ -64,6 +80,8 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
     @AppStorage private var displayRaw: String
     /// "Alle anzeigen": the "Weitere (n)" slice is unfolded into its positions.
     @State private var showAll = false
+    /// Sharing the picture is an export: not in privacy mode or with a locked vault.
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
@@ -109,13 +127,13 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                         Label(showAll ? String(localized: "Weniger anzeigen") : String(localized: "Alle \(all.count) anzeigen"),
                               systemImage: showAll ? "chevron.up.circle" : "list.bullet")
                     }
-                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
                 }
                 if filter != nil {
                     Button { filter = nil } label: {
                         Label("Alle anzeigen", systemImage: "xmark.circle.fill")
                     }
-                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
                 }
             } else {
                 Text(emptyText).appFont(.caption).foregroundStyle(BandText.secondary)
@@ -164,12 +182,19 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
             let drawing = CompositionDrawing(display: display.wrappedValue, all: all, total: total, currency: currency,
                                              foldsRing: foldsRing, showAll: showAll)
             let (scheme, scale, redaction) = (colorScheme, textScale, redaction)
+            let model = model
             ShareLink(item: CompositionSnapshot(render: {
-                CompositionSnapshot.png(of: drawing, scheme: scheme, textScale: scale, redaction: redaction)
+                // checked again here: privacy mode may have started while the share sheet was open
+                guard model?.exportAllowed == true else { return nil }
+                return CompositionSnapshot.png(of: drawing, scheme: scheme, textScale: scale, redaction: redaction)
             }), preview: SharePreview("Zusammensetzung")) {
                 Image(systemName: "square.and.arrow.up")
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #endif
             }
             .buttonStyle(.borderless)
+            .disabled(model?.exportAllowed != true)
             .help("Grafik als Bild teilen")
             .accessibilityLabel("Grafik als Bild teilen")
         }

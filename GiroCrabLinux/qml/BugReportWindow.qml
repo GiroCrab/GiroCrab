@@ -538,6 +538,7 @@ ApplicationWindow {
                 Button {
                     text: qsTr("Issue auf GitHub öffnen")
                     icon.name: "document-open-remote"
+                    icon.color: palette.buttonText
                     highlighted: true
                     enabled: win.canSend
                     onClicked: win.send()

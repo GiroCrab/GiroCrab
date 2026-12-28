@@ -248,6 +248,129 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Tresor nicht geöffnet ({0})" => "Vault not opened ({0})",
+        "Sicherung nicht wiederhergestellt ({0})" => "Backup not restored ({0})",
+        "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
+            "Enable Banking key not synced ({0})"
+        }
+        "Sicherheitskopie des Tresors nicht angelegt ({0})" => {
+            "Safety copy of the vault not made ({0})"
+        }
+        "Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt" => {
+            "Connection to the vault restored after a crash in the core"
+        }
+        "Schlüssel fehlt im Schlüsselspeicher" => "key missing in the key store",
+        "Fehler im Schlüsselspeicher, Code {0}" => "key store error, code {0}",
+        "Geräteanmeldung nicht verfügbar" => "device authentication not available",
+        "Öffnen des Ordners" => "opening the folder",
+        "Lesen eines anderen Geräts" => "reading another device",
+        "Übernehmen eines anderen Geräts" => "merging another device",
+        "Schreiben des eigenen Stands" => "writing this device's snapshot",
+        "Schlüssel passt nicht" => "key does not match",
+        "Tresor-Schema {0} ist neuer als das der App, {1}" => {
+            "vault schema {0} is newer than the app's, {1}"
+        }
+        "Datenbankfehler" => "database error",
+        "Zugriff verweigert" => "access denied",
+        "nicht gefunden oder nicht erreichbar" => "not found or not reachable",
+        "Dateifehler, Code {0}" => "file error, code {0}",
+        "Dateifehler" => "file error",
+        "unterbrochen" => "interrupted",
+        "Ursache unbekannt" => "cause unknown",
+        "Das App-Protokoll konnte nicht gelöscht werden: {0}" => {
+            "The app log could not be deleted: {0}"
+        }
+        "Die Datei ist zu groß (mehr als 5 MB)." => "The file is too large (more than 5 MB).",
+        "Die Datei ist leer." => "The file is empty.",
+        "Die erste Zeile braucht Spalten für Datum und Kurs (z. B. „Datum;Kurs;Währung“ oder „Date,Close“)." => {
+            "The first row needs columns for date and price (e.g. “Datum;Kurs;Währung” or “Date,Close”)."
+        }
+        "Die Währung muss ein Code aus drei Großbuchstaben sein, z. B. EUR." => {
+            "The currency must be a code of three capital letters, e.g. EUR."
+        }
+        "Die Zeile gehört nicht zu diesem Wertpapier" => {
+            "The row does not belong to this security"
+        }
+        "ISIN fehlt oder ist ungültig" => "ISIN missing or invalid",
+        "Währung fehlt" => "Currency missing",
+        "Währung ist kein Code aus drei Großbuchstaben" => {
+            "Currency is not a code of three capital letters"
+        }
+        "Kurs fehlt oder ist nicht lesbar" => "Price missing or unreadable",
+        "Kurs muss größer als 0 sein" => "Price must be greater than 0",
+        "Die gespeicherten Kurse sind inzwischen andere. Es wurde nichts gelöscht oder übernommen. Bitte prüfen Sie die neuen Angaben." => {
+            "The stored prices are different ones by now. Nothing was deleted or imported. Please check the new details."
+        }
+        "Die Währung fehlt. Es wurde nichts importiert." => {
+            "The currency is missing. Nothing was imported."
+        }
+        "Die Datei ist keine gültige Kursantwort (JSON nicht lesbar)." => {
+            "The file is not a valid price answer (JSON unreadable)."
+        }
+        "Die Datei enthält keine Kursdaten („chart“ fehlt)." => {
+            "The file contains no price data (“chart” is missing)."
+        }
+        "Der Kursdienst meldet einen Fehler statt Kursen (z. B. Symbol unbekannt). Prüfen Sie das Symbol und laden Sie die Datei neu." => {
+            "The price service reports an error instead of prices (e.g. unknown symbol). Check the symbol and download the file again."
+        }
+        "Die Datei enthält keine Kursdaten (leere Antwort)." => {
+            "The file contains no price data (empty answer)."
+        }
+        "Die Datei enthält keine Kurse für den Zeitraum." => {
+            "The file contains no prices for the period."
+        }
+        "Die Kursdaten sind unvollständig (Tage und Kurse passen nicht zusammen)." => {
+            "The price data is incomplete (days and prices do not match)."
+        }
+        "In der Datei fehlt die Zeitzone der Börse; die Tage ließen sich nicht sicher zuordnen." => {
+            "The file lacks the exchange’s time zone; the days could not be assigned reliably."
+        }
+        "Die gewählte Währung weicht von der Währung in der Datei ab." => {
+            "The chosen currency differs from the currency in the file."
+        }
+        "Datum nicht lesbar" => "Date unreadable",
+        "Datum liegt in der Zukunft" => "Date is in the future",
+        "Datumsformat nicht eindeutig (Tag/Monat oder Monat/Tag)" => {
+            "Date format ambiguous (day/month or month/day)"
+        }
+        "Kein Schlusskurs für diesen Tag" => "No closing price for this day",
+        "Die Datei enthält keine Tageskurse. Laden Sie sie mit dem Intervall „1d“ und einem festen Zeitraum statt „max“ neu." => {
+            "The file contains no daily prices. Download it again with the interval “1d” and a fixed period instead of “max”."
+        }
+        "Die Datei hat eine andere Stückelung als die gespeicherten Kurse, z. B. nach einem Aktiensplit. Sie kann die importierten Kurse nur vollständig ersetzen." => {
+            "The file has other units than the stored prices, e.g. after a stock split. It can only replace all imported prices."
+        }
+        "In der Datei ist nicht erkennbar, ob Punkt oder Komma die Nachkommastellen trennt (z. B. bei „1.234“). Es wurde nichts importiert." => {
+            "The file does not show whether a point or a comma separates the decimals (e.g. in “1.234”). Nothing was imported."
+        }
+        "Die Datei enthält fehlerhafte Zeilen und kann die gespeicherten Kurse deshalb nicht ersetzen." => {
+            "The file contains faulty rows and can therefore not replace the stored prices."
+        }
+        "Falsche Zahl von Feldern oder fehlerhafte Anführungszeichen" => {
+            "Wrong number of fields or faulty quotation marks"
+        }
+        "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
+            "The ISIN is invalid (check digit does not match)."
+        }
+        "Die Symbolsuche ist nicht erreichbar. Bitte das Symbol selbst eintragen." => {
+            "The symbol search is not reachable. Please enter the symbol yourself."
+        }
+        "Der Anbieter lehnt die Anfrage gerade ab (zu viele Anfragen). Bitte später erneut versuchen oder das Symbol selbst eintragen." => {
+            "The provider is refusing the request right now (too many requests). Please try again later or enter the symbol yourself."
+        }
+        "Kein Symbol in der Währung der Position gefunden. Bitte das Symbol selbst eintragen." => {
+            "No symbol in the currency of the position found. Please enter the symbol yourself."
+        }
+        "Die Währung der Position ist unbekannt. Bitte das Symbol selbst eintragen." => {
+            "The currency of the position is unknown. Please enter the symbol yourself."
+        }
+        "Das Tickersymbol wurde inzwischen geändert. Bitte den Dialog neu öffnen." => {
+            "The ticker symbol has changed meanwhile. Please open the dialog again."
+        }
+        "Das Tickersymbol darf höchstens 20 Zeichen haben: Buchstaben, Ziffern und . - _ ^ =" => {
+            "The ticker symbol may have at most 20 characters: letters, digits and . - _ ^ ="
+        }
         "Bitte das bestehende Advanzia-Konto einmalig für diesen Zugang bestätigen." => {
             "Please confirm the existing Advanzia account once for this connection."
         }
@@ -330,6 +453,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Diese Vormerkung darf nicht verworfen werden." => {
             "This pending charge cannot be discarded."
         }
+        "Die Vormerkung kann dieser Buchung nicht mehr zugeordnet werden." => {
+            "This pending transaction can no longer be matched to the posting."
+        }
         "Ungültiger Betrag." => "Invalid amount.",
         "Ungültiger Bankkontostand." => "Invalid bank balance.",
         "Antwort zu groß." => "Response is too large.",
@@ -375,6 +501,39 @@ fn english(de: &str) -> Option<&'static str> {
         "Ungültiges Datum: {0}" => "Invalid date: {0}",
         "Die Bank lieferte die Daueraufträge nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the standing orders completely (too many pages)."
+        }
+        "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
+            "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
+        }
+        "Für diese Bank werden Terminüberweisungen nicht geändert." => {
+            "Scheduled transfers cannot be changed for this bank."
+        }
+        "Terminüberweisungen lassen sich nur bei FinTS-Konten ändern." => {
+            "Scheduled transfers can only be changed for FinTS accounts."
+        }
+        "Die Terminüberweisung ist nicht mehr vorhanden. Bitte die Konten neu abrufen." => {
+            "The scheduled transfer no longer exists. Please fetch the accounts again."
+        }
+        "Die Bank hat für diese Terminüberweisung keine Auftragsnummer gemeldet. Bitte die Konten neu abrufen." => {
+            "The bank did not report an order number for this scheduled transfer. Please fetch the accounts again."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu ändern." => {
+            "The bank does not allow changing this scheduled transfer."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu löschen." => {
+            "The bank does not allow deleting this scheduled transfer."
+        }
+        "Dieses Konto oder diese Bank erlaubt diese Änderung an der Terminüberweisung per FinTS ({0}) nicht. Bitte in der Banking-App ändern." => {
+            "This account or bank does not allow this change to the scheduled transfer via FinTS ({0}). Please change it in your banking app."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
+            "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig." => {
+            "The bank did not return the scheduled transfers completely."
+        }
+        "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
+            "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
         }
         "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden." => {
             "{0} of {1} orders from the bank could not be read."
@@ -449,8 +608,47 @@ fn english(de: &str) -> Option<&'static str> {
         "EquatePlus: Unvollständige oder nicht unterstützte Bestandsdaten. Es wurden keine Daten übernommen." => {
             "EquatePlus: Incomplete or unsupported inventory data. No data was imported."
         }
-        "EquatePlus: Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf." => {
-            "EquatePlus: The new program IDs could not be reliably matched to your existing depots. Review and archive the old depots before trying again."
+        "EquatePlus: {0} Die bisherigen Bestände bleiben erhalten." => {
+            "EquatePlus: {0} Existing holdings are kept."
+        }
+        "Die Bestände konnten nicht gespeichert werden." => "The holdings could not be stored.",
+        "Unbekannter Aufbau der Antwort (Feld {0})." => {
+            "Unknown structure of the response (field {0})."
+        }
+        "Die Antwort enthält keine Programme." => "The response contains no plans.",
+        "Ein Programm ist mehrfach enthalten." => "A plan is listed more than once.",
+        "Zahlenwert fehlt oder ist ungültig (Feld {0})." => {
+            "A number is missing or invalid (field {0})."
+        }
+        "Die Währung weicht von der Berichtswährung ab (Feld {0}, Währung {1})." => {
+            "The currency differs from the reporting currency (field {0}, currency {1})."
+        }
+        "Gleichbedeutende Mengenfelder einer Position widersprechen sich (Feld {0})." => {
+            "Quantity fields of a position with the same meaning contradict each other (field {0})."
+        }
+        "Eine Position hat gesperrte und Performance-Bestände, aber keine Gesamtmenge." => {
+            "A position has locked and performance units but no total quantity."
+        }
+        "Die Teilmengen einer Position ergeben nicht ihre Gesamtmenge." => {
+            "The partial quantities of a position do not add up to its total."
+        }
+        "Eine Position hat kein bekanntes Mengenfeld." => "A position has no known quantity field.",
+        "Für eine Position fehlt der Kurs." => "The price of a position is missing.",
+        "Zu- und Abgänge einer Position ergeben einen negativen Bestand." => {
+            "Additions and disposals of a position result in a negative holding."
+        }
+        "Die Gesamtsumme eines Programms (TOTAL) fehlt." => {
+            "The overall total of a plan (TOTAL) is missing."
+        }
+        "Die Stückzahl der Positionen passt nicht zur Programmsumme {0}." => {
+            "The quantity of the positions does not match the plan total {0}."
+        }
+        "Der Wert der Positionen passt nicht zur Programmsumme {0}." => {
+            "The value of the positions does not match the plan total {0}."
+        }
+        "unbekannt" => "unknown",
+        "Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf." => {
+            "The new program IDs could not be reliably matched to your existing depots. Review and archive the old depots before trying again."
         }
         "Bitte bei EquatePlus im Browserfenster anmelden und die Bestände abrufen." => {
             "Please sign in to EquatePlus in the browser window and fetch your holdings."
@@ -458,6 +656,27 @@ fn english(de: &str) -> Option<&'static str> {
         "Mitarbeiteraktien und Programme mit verfügbaren und gesperrten Beständen. Anmeldung im Browserfenster mit EquateAccess oder SMS. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. PDF-Dokumente lassen sich optional laden; sie liegen unter „Belege & Postbox“ und werden nicht automatisch Umsätzen oder Aktivitäten zugeordnet." => {
             "Employee share plans with available and restricted holdings. Sign in in the browser window with EquateAccess or SMS. Unofficial portal interface; subject to change and restrictions under the terms of use. PDF documents can optionally be loaded; they are kept under “Documents & Postbox” and are not assigned to bookings or activities automatically."
         }
+        "Bezeichnung (nur Anzeige)" => "Label (display only)",
+        "Der DAB-Abruf ist in dieser Version nicht verfügbar." => {
+            "DAB sync is not available in this version."
+        }
+        "DAB: Konto oder Depot übersprungen." => "DAB: Account or portfolio skipped.",
+        "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
+            "DAB Tradingcenter (macOS). Optional quick sync stores the access number and identifier in the local macOS Keychain."
+        }
+        "DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen." => {
+            "DAB: Ambiguous account, date or amounts. Open the complete current overview."
+        }
+        "DAB: Mehrere bestehende Konten passen zum abgerufenen Konto. Bitte klären Sie die Zuordnung vor einem erneuten Abruf." => {
+            "DAB: Several existing accounts match the fetched account. Resolve the matching ambiguity before trying again."
+        }
+        "Bitte bei DAB im Browserfenster anmelden und die Daten abrufen." => {
+            "Please sign in to DAB in the browser window and fetch the data."
+        }
+        "Bitte bei DAB im Browserfenster abrufen." => {
+            "Please fetch data in the DAB browser window."
+        }
+
         "quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "quirion: Incomplete or invalid portal response. No data was imported."
         }
@@ -756,6 +975,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Keine Tresor-Datei" => "Not a vault file",
         "Ein Tresor mit diesem Namen existiert bereits" => "A vault with this name already exists",
         "Ungültiger Tresorname" => "Invalid vault name",
+        "Kein Tresor mit dieser Kennung" => "No vault with this id",
         // ------------------------------------------------------------ connectors (catalog, sessions, persist)
         "VR-NetKey oder Alias" => "VR-NetKey or alias",
         "Online-Banking-PIN" => "Online banking PIN",
@@ -866,6 +1086,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Datei enthält keine Mandate." => "The file contains no mandates.",
         "{0}: Daueraufträge – {1}" => "{0}: standing orders – {1}",
+        "{0}: Terminüberweisungen – {1}" => "{0}: scheduled transfers – {1}",
         "Sammelüberweisungen sind nur für FinTS-Konten möglich." => {
             "Batch transfers are only possible for FinTS accounts."
         }
@@ -1035,6 +1256,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Kartenumsätze" => "card transactions",
         "Depotbestand" => "holdings",
         "Daueraufträge" => "standing orders",
+        "Terminüberweisungen" => "scheduled transfers",
         "Kontoauszüge" => "statements",
         "diesen Auftrag" => "this order",
         "Die TAN-Eingabe für {0} wurde übersprungen." => "The TAN for {0} was skipped.",
@@ -1135,8 +1357,49 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Anmeldung zum Online-Archiv wurde in der Consorsbank App nicht freigegeben." => {
             "The login to the online archive was not approved in the Consorsbank app."
         }
-        "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten." => {
-            "Approved. {0} of {1} documents loaded, then the accounts are fetched."
+        "Post-Box" => "Post-Box",
+        "Die Liste der Dokumente konnte nicht gelesen werden." => {
+            "The list of documents could not be read."
+        }
+        "Die Liste der Dokumente konnte nicht vollständig gelesen werden." => {
+            "The list of documents could not be read completely."
+        }
+        "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden." => {
+            "{0} of {1} documents not downloaded. After {2} failed tries GiroCrab leaves a document out; please download it in online banking then."
+        }
+        "Dokument aus der Post-Box" => "Document from the Post-Box",
+        "In der ING App freigeben" => "Approve in the ING app",
+        "Öffnen Sie die ING App und bestätigen Sie die Anmeldung. GiroCrab lädt danach die Dokumente aus der Post-Box." => {
+            "Open the ING app and confirm the login. GiroCrab then downloads the documents from the Post-Box."
+        }
+        "Die ING hat die Anmeldung zur Post-Box abgelehnt. Bitte Zugangsnummer und PIN prüfen." => {
+            "ING rejected the login to the Post-Box. Please check the access number and PIN."
+        }
+        "Die ING verlangt eine Freigabe, die GiroCrab für die Post-Box nicht unterstützt. Bitte die Freigabe mit der ING App einrichten." => {
+            "ING asks for an approval GiroCrab does not support for the Post-Box. Please set up approval with the ING app."
+        }
+        "Die ING zeigt nach der Anmeldung einen Hinweis, den GiroCrab nicht bestätigen darf. Bitte einmal im Browser im Online-Banking anmelden und danach erneut abrufen." => {
+            "After the login ING shows a notice GiroCrab must not confirm. Please sign in to the online banking once in the browser, then fetch again."
+        }
+        "Die Freigabe in der ING App ist abgelaufen." => "The approval in the ING app has expired.",
+        "Die Anmeldung zur Post-Box wurde in der ING App nicht freigegeben." => {
+            "The login to the Post-Box was not approved in the ING app."
+        }
+        "ING: Die Seite der Post-Box wurde nicht erkannt." => {
+            "ING: the Post-Box page was not recognised."
+        }
+        "Freigabe erhalten. {0} von {1} Dokumenten geladen." => {
+            "Approved. {0} of {1} documents loaded."
+        }
+        "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf." => {
+            "Bookings and balances are already fetched. If you skip this approval, only the documents are missing. Cancelling discards the whole fetch."
+        }
+        "Die Freigabe ist abgelaufen." => "The approval has expired.",
+        "Freigabe ausgelassen, die Dokumente wurden nicht geladen." => {
+            "Approval skipped, the documents were not loaded."
+        }
+        "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen." => {
+            "{0} of {1} documents loaded, the rest was skipped."
         }
         "Die Postbox lässt sich nur für comdirect-Zugänge per FinTS zusätzlich abrufen." => {
             "The Postbox can only be fetched additionally for comdirect logins via FinTS."
@@ -1158,6 +1421,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997)." => {
             "{0}: the bank delivered only part of the requested period (return code 3997)."
+        }
+        "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen." => {
+            "{0}: some of the transactions delivered could not be read. Bookings may be missing."
         }
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen." => {
             "{0}: the bank refused the requested period. Only transactions from {1} on were fetched, older ones are missing."
@@ -1408,6 +1674,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
             "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
         }
+        "Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten." => {
+            "Scalable Capital: Wealth could not be fetched completely – the previous values are kept."
+        }
         "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
             "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
         }
@@ -1516,6 +1785,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Mit echtem Konto getestet: Girokonto, Gemeinschaftskonto und Tagesgeld-Pocket (auch ohne eigene IBAN); Abruf ohne TAN, Zustimmung 180 Tage." => {
             "Tested with a real account: current account, joint account and savings Pocket (also without its own IBAN); syncs without a TAN, consent 180 days."
         }
+        "Bei PayPal über PSD2 können Aufladungen vom Bankkonto und Verwendungszwecke fehlen. Manche Gebühren sind im Zahlungsbetrag enthalten und werden nicht separat ausgewiesen." => {
+            "When using PayPal via PSD2, bank account top-ups and payment references may be missing. Some fees are included in the payment amount and are not listed separately."
+        }
         "Das ist eine Sandbox-Anwendung. Für echte Konten auf enablebanking.com eine Anwendung mit „Production“ registrieren." => {
             "This is a sandbox application. For real accounts, register an application with “Production” on enablebanking.com."
         }
@@ -1530,6 +1802,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Enable Banking kennt diese Kombination aus Application-ID und Schlüssel nicht. Bitte die .pem-Datei der Anwendung wählen." => {
             "Enable Banking doesn’t recognise this combination of application ID and key. Please choose the application’s .pem file."
+        }
+        "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage." => {
+            "Enable Banking: Unexpected response to the transactions request."
         }
         "Automatischer PSD2-Abruf (Stunden)" => "Automatic PSD2 sync (hours)",
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus." => {
@@ -1615,6 +1890,31 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
+        }
+        // ------------------------------------------------------------ connectors/lbs_sued.rs
+        "LBS Süd: Seite nicht erkannt. Bitte einmal im Browser bei der Online-Vertragsauskunft anmelden. Bleibt der Fehler, wurde das Portal geändert." => {
+            "LBS Süd: Page not recognised. Please sign in to the Online-Vertragsauskunft once in the browser. If the error remains, the portal has changed."
+        }
+        "LBS Süd: Die Sitzung ist abgelaufen. Bitte erneut abrufen." => {
+            "LBS Süd: The session has expired. Please sync again."
+        }
+        "LBS Süd: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "LBS Süd: Incomplete booking in the response. No data was taken over."
+        }
+        "LBS Süd: Unerwartete Antwort (HTTP {0})." => "LBS Süd: Unexpected response (HTTP {0}).",
+        "LBS Süd: Online-Identifikation und PIN erforderlich." => {
+            "LBS Süd: Online ID and PIN required."
+        }
+        "LBS Süd: Anmeldung fehlgeschlagen. Bitte Online-Identifikation und PIN zuerst auf der Seite der LBS prüfen: Mehrere Fehlversuche können den Zugang sperren." => {
+            "LBS Süd: Login failed. Please check online ID and PIN on the LBS website first: several failed attempts can lock the access."
+        }
+        "LBS Süd: Die Umsätze des Vertrags {0} konnten nicht geladen werden ({1})." => {
+            "LBS Süd: The transactions of contract {0} could not be loaded ({1})."
+        }
+        "Online-Vertragsauskunft (Direkt-Login)" => "Online contract information (direct login)",
+        "Online-Identifikation" => "Online ID",
+        "LBS Süd (Baden-Württemberg, Bayern, Rheinland-Pfalz): Bausparverträge und Darlehen mit Kontostand und allen Umsätzen aus der Online-Vertragsauskunft. Anmeldung mit Online-Identifikation und PIN der LBS, je Person ein eigener Zugang. Zeigt die LBS zu einem Vertrag keinen Kontostand, bleibt der gespeicherte Saldo stehen. Inoffiziell: liest die Seiten des Kundenportals, Änderungen sind möglich." => {
+            "LBS Süd (Baden-Württemberg, Bavaria, Rhineland-Palatinate): building savings contracts and loans with balance and all transactions from the online contract information. Log in with the LBS online ID and PIN, one login per person. If the LBS shows no balance for a contract, the stored balance stays. Unofficial: reads the pages of the customer portal, changes are possible."
         }
         // ------------------------------------------------------------ connectors/bwbank.rs
         "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0})." => {
@@ -1712,6 +2012,40 @@ fn english(de: &str) -> Option<&'static str> {
         "Monefit SmartSaver: Saldo und alle Umsätze des Sparkontos. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich. Eine Anmeldung mit zweitem Faktor wird noch nicht unterstützt." => {
             "Monefit SmartSaver: balance and all bookings of the savings account. Unofficial: uses the web app's interface, changes are possible. A login with a second factor is not supported yet."
         }
+        // ------------------------------------------------------------ connectors/bitpanda.rs
+        "Bitpanda: Unerwartete Antwort der API (HTTP {0})." => {
+            "Bitpanda: Unexpected API response (HTTP {0})."
+        }
+        "Bitpanda: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen." => {
+            "Bitpanda: Incomplete data in the response. No data was taken over."
+        }
+        "Bitpanda: API-Schlüssel ungültig, abgelaufen oder ohne die Bereiche „balance“, „transaction“ und „trading“. Bitte bei Bitpanda unter Kontoeinstellungen → API-Schlüssel prüfen oder neu anlegen." => {
+            "Bitpanda: API key invalid, expired or without the scopes “balance”, “transaction” and “trading”. Please check it at Bitpanda under Account settings → API keys or create a new one."
+        }
+        "Bitpanda: Die API antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "Bitpanda: The API does not respond (HTTP {0}). Please try again later."
+        }
+        "Bitpanda: Die Liste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "Bitpanda: The list was not delivered completely. Please start the sync again."
+        }
+        "Bitpanda: API-Schlüssel erforderlich." => "Bitpanda: API key required.",
+        "Bitpanda: Das Guthaben {0} konnte nicht abgerufen werden ({1}). Der gespeicherte Stand bleibt." => {
+            "Bitpanda: The {0} balance could not be fetched ({1}). The stored state stays."
+        }
+        "Bitpanda: Zu einer Depotposition fehlen die Stammdaten. Der gespeicherte Stand des Depots bleibt." => {
+            "Bitpanda: The master data of a depot position is missing. The stored state of the depot stays."
+        }
+        "Bitpanda Public API (eigener API-Schlüssel)" => "Bitpanda Public API (own API key)",
+        "Name (nur Anzeige)" => "Name (display only)",
+        "Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr." => {
+            "Bitpanda: depot with all positions (crypto, stocks, ETFs, metals) and the fiat balance with all bookings. Create the API key at Bitpanda under Account settings → API keys, with the reading scopes “balance”, “transaction” and “trading” only (no “-write” scopes). A key is valid for one year at most."
+        }
+        "Kauf (Fusion)" => "Buy (Fusion)",
+        "Verkauf (Fusion)" => "Sell (Fusion)",
+        "Trading-Prämie" => "Trading premium",
+        "{0} zu {1} {2}" => "{0} at {1} {2}",
+        "{0}, Gebühr {1} {2}" => "{0}, fee {1} {2}",
+        "{0} (Gebühr {1} {2})" => "{0} (fee {1} {2})",
         // ------------------------------------------------------------ connectors/goandgrow.rs
         "Go & Grow: Anmeldeseite nicht erkannt (Seite geändert?)." => {
             "Go & Grow: Login page not recognised (page changed?)."
@@ -1736,6 +2070,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Go & Grow: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
             "Go & Grow: Incomplete booking in the response. No data was taken over."
+        }
+        "Go & Grow: Die Konten in der Antwort lassen sich nicht eindeutig unterscheiden. Es wurden keine Daten übernommen." => {
+            "Go & Grow: The accounts in the response cannot be told apart. No data was taken over."
+        }
+        "Go & Grow: Die Umsätze ließen sich keinem der Konten zuordnen und wurden nicht übernommen. Die Kontostände sind aktuell." => {
+            "Go & Grow: The bookings could not be assigned to one of the accounts and were not taken over. The balances are up to date."
         }
         "Go & Grow (ehemals Bondora): Saldo und Umsätze. Die Schnittstelle liefert nur die letzten zehn Buchungen (Zinsen, Ein- und Auszahlungen); ältere lassen sich nur per Import übernehmen. Darum abrufen, bevor mehr als zehn neue Buchungen anfallen – bei täglichen Zinsen ohne weitere Buchungen also spätestens alle zehn Tage. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
             "Go & Grow (formerly Bondora): balance and bookings. The interface delivers only the latest ten bookings (interest, deposits and withdrawals); older ones can only be added by an import. Sync before more than ten new bookings accumulate – with daily interest and no other bookings, at least every ten days. Unofficial: uses the web app's interface, changes are possible."
@@ -2136,6 +2476,15 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Die Datei gehört zu einem anderen Konto (IBAN endet auf {0}). Es wurde nichts importiert." => {
+            "The file belongs to another account (IBAN ends in {0}). Nothing was imported."
+        }
+        "Kartenzuordnung nicht eindeutig. Keine Daten übernommen." => {
+            "The card could not be identified unambiguously. No data was imported."
+        }
+        "Kein eindeutiges aktives Konto für diese Karte. Bitte zuerst die Umsätze der Karte übernehmen." => {
+            "No unique active account for this card. Please import the card's transactions first."
+        }
         // ------------------------------------------------------------ vault/backup.rs
         "Falsches Passwort oder keine GiroCrab-Sicherung." => {
             "Wrong password or not a GiroCrab backup."
@@ -2155,6 +2504,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/moneymoney_db.rs
         "Datenimport" => "Data import",
+        "Datei-Import" => "File import",
+        "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt" => {
+            "File import: {0} new bookings, {1} already present, {2} updated"
+        }
+        "Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import." => {
+            "The file was not imported. The message shown during the import gives the reason."
+        }
         "Konten der Datenbank in {0} und {1} können nicht in dasselbe Konto übernommen werden – es wurde nichts übernommen." => {
             "Accounts in {0} and {1} from the database cannot be imported into the same account – nothing was imported."
         }
@@ -2267,8 +2623,51 @@ fn english(de: &str) -> Option<&'static str> {
         "Eine Sondertilgung muss größer als 0 sein." => {
             "An extra repayment must be greater than 0."
         }
+        "Ungültiges Datum eines Tilgungswechsels." => "Invalid date of a repayment change.",
+        "Ein Tilgungswechsel muss nach dem Start liegen." => {
+            "A repayment change must fall after the start."
+        }
+        "Ein Tilgungswechsel braucht eine Rate oder einen Tilgungssatz bis 30 %." => {
+            "A repayment change needs a payment or a repayment rate up to 30 %."
+        }
+        "An einem Tag ist nur ein Tilgungswechsel möglich." => {
+            "Only one repayment change is possible on a day."
+        }
+        "Die Zinsbindung muss an einem Ratentag enden." => {
+            "The fixed rate must end on a payment day."
+        }
+        "Ungültiger Beginn eines Anschlussvertrags." => "Invalid start of a follow-up contract.",
+        "Ein Anschlussvertrag nach einem variablen Zins braucht einen Beginn." => {
+            "A follow-up contract after a variable rate needs a start day."
+        }
+        "Ein Anschlussvertrag muss nach dem Beginn des vorherigen Vertrags und darf nicht vor dem Ende seiner Zinsbindung beginnen." => {
+            "A follow-up contract must start after the previous contract's start and not before its fixed rate ends."
+        }
+        "Die Zinsbindung eines Anschlussvertrags muss nach seinem Beginn enden." => {
+            "The fixed rate of a follow-up contract must end after its start."
+        }
+        "Ein Anschlussvertrag braucht eine Rate oder einen Tilgungssatz bis 30 %." => {
+            "A follow-up contract needs a payment or a repayment rate up to 30 %."
+        }
+        "Eine Aufstockung nach vollständiger Tilgung ist nicht möglich." => {
+            "An increase after the loan is fully repaid is not possible."
+        }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
+        }
+        // ---------------------------------------------- savings.rs (#1785)
+        "Der Zinssatz muss zwischen 0 und 100 % liegen." => {
+            "The interest rate must be between 0 and 100 %."
+        }
+        "Ungültiges Startdatum." => "Invalid start date.",
+        "Zinskonto {0}" => "savings account {0}",
+        "Zinsen lassen sich nur für eigene Tagesgeldkonten ohne Bankanbindung einrichten." => {
+            "Interest can only be set up for your own savings accounts without a bank connection."
+        }
+        "Zinsgutschrift" => "Interest credit",
+        "Zinsen auf das Guthaben" => "Interest on the balance",
+        "Das Datum einer Zinsgutschrift lässt sich nicht ändern." => {
+            "The date of an interest credit can't be changed."
         }
         "Darlehen {0}" => "loan {0}",
         "Teilbuchung {0}" => "split part {0}",
@@ -2279,6 +2678,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The interest rate of a manual loan is kept in its settings."
         }
+        "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The search expression of a manual loan is kept in its settings."
+        }
+        "Zu viele Sondertilgungen." => "Too many extra repayments.",
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
         }
@@ -2326,6 +2729,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
         }
         "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Tageskurse lassen sich nur für Kryptowährungen nachladen." => {
+            "Daily prices can only be loaded for cryptocurrencies."
+        }
         "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
             "Crypto history: prices for {0} days reloaded"
         }
@@ -2349,6 +2755,36 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Bank bietet für dieses Konto keine elektronischen Kontoauszüge per FinTS an." => {
             "The bank does not offer electronic statements via FinTS for this account."
+        }
+        "Dokumente aus dem Postfach" => "Documents from the mailbox",
+        "Dokument aus dem Postfach" => "Document from the mailbox",
+        "Die Antwort der Bank enthielt kein PDF." => "The bank's reply contained no PDF.",
+        "Wegen eines Fehlers nicht geladene Dokumente: {0} ({1})" => {
+            "Documents not loaded because of an error: {0} ({1})"
+        }
+        "Im Postfach der Bank liegen noch weitere Dokumente dieses Kontos: {0}. Ein weiterer Abruf lädt die nächsten, neueste zuerst." => {
+            "The bank's mailbox holds more documents of this account: {0}. Another fetch loads the next ones, newest first."
+        }
+        "Das Postfach der Bank ließ sich nicht abrufen, nur neue Kontoauszüge wurden abgefragt ({0})." => {
+            "The bank's mailbox could not be fetched, only new statements were asked for ({0})."
+        }
+        "Die Dokumentenliste der Bank ließ sich nicht vollständig lesen." => {
+            "The bank's document list could not be read completely."
+        }
+        "Aus dem Postfach der Bank geladene Dokumente: {0}. Schon vorhandene werden nicht doppelt abgelegt." => {
+            "Documents loaded from the bank's mailbox: {0}. Those already present are not stored twice."
+        }
+        "Im Postfach der Bank liegt kein Dokument zu diesem Konto." => {
+            "The bank's mailbox holds no document for this account."
+        }
+        "Dokumente ohne erkennbares Konto, nicht geladen: {0}" => {
+            "Documents without a recognizable account, not loaded: {0}"
+        }
+        "Keine neuen Dokumente im Postfach der Bank; bereits früher geladen: {0}" => {
+            "No new documents in the bank's mailbox; loaded earlier: {0}"
+        }
+        "Nicht als PDF verfügbare Dokumente, nicht geladen: {0}" => {
+            "Documents not available as PDF, not loaded: {0}"
         }
         "Export fehlgeschlagen: {0}" => "Export failed: {0}",
         "GiroCrab-Belege" => "GiroCrab Receipts",
@@ -2378,8 +2814,12 @@ fn english(de: &str) -> Option<&'static str> {
         // ------------------------------------------------------------ vault.rs
         "Ungültiger Monat." => "Invalid month.",
         "Ungültiger Cashflow-Zeitraum." => "Invalid cash flow period.",
+        "Ungültiger Zeitraum." => "Invalid period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
+        "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert." => {
+            "The split has changed in the meantime. Nothing was saved."
+        }
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
             "A split booking needs at least two non-zero parts."
         }
@@ -2401,6 +2841,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Diese Erstattungszuordnung ist nicht möglich." => {
             "This refund assignment is not possible."
+        }
+        "Mehrere Buchungen lassen sich nur gemeinsam zuordnen, wenn alle Ausgaben oder alle Eingänge in derselben Währung sind und keine aufgeteilt ist." => {
+            "Several bookings can only be assigned together if they are all expenses or all incomes in the same currency and none is split."
         }
         "Die Teilbuchung existiert nicht oder wurde mehrfach angegeben." => {
             "The split part does not exist or was specified more than once."
@@ -2424,6 +2867,9 @@ fn english(de: &str) -> Option<&'static str> {
             "A category can’t be moved into itself."
         }
         "Die Zielkategorie existiert nicht mehr." => "The target category no longer exists.",
+        "Diese Regel braucht eine Kategorie mit der Rolle Neutral." => {
+            "This rule needs a category with the role Neutral."
+        }
         "Das Suchmuster ist leer." => "The pattern is empty.",
         "Die Regel braucht eine Kategorie oder mindestens einen Tag." => {
             "The rule needs a category or at least one tag."
@@ -2532,6 +2978,50 @@ fn english(de: &str) -> Option<&'static str> {
         "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt." => {
             "Optional: address of your own Esplora or mempool server (e.g. https://node.local/api) for all Bitcoin wallets. Empty = mempool.space. http is only allowed on your own network."
         }
+        "Bitte mindestens eine Ethereum-Adresse (0x…) eintragen." => {
+            "Please enter at least one Ethereum address (0x…)."
+        }
+        "Das ist ein privater Schlüssel. Bitte nur öffentliche Ethereum-Adressen (0x gefolgt von 40 Zeichen) eintragen." => {
+            "This is a private key. Please enter only public Ethereum addresses (0x followed by 40 characters)."
+        }
+        "Das sind Wiederherstellungswörter. Bitte niemals eingeben, sondern nur öffentliche Ethereum-Adressen (0x…)." => {
+            "These are recovery words. Never enter them; enter only public Ethereum addresses (0x…)."
+        }
+        "Eine Ethereum-Adresse ist ungültig. Erwartet wird 0x gefolgt von 40 Zeichen (0–9, a–f), mehrere getrennt durch Komma oder Zeilenumbruch." => {
+            "An Ethereum address is invalid. Expected is 0x followed by 40 characters (0–9, a–f), several separated by comma or line break."
+        }
+        "Es sind höchstens 50 Ethereum-Adressen je Zugang möglich." => {
+            "At most 50 Ethereum addresses are possible per login."
+        }
+        "Die Adresse des Ethereum-Servers ist ungültig. Erwartet wird z. B. https://node.local:8545." => {
+            "The Ethereum server address is invalid. Expected is e.g. https://node.local:8545."
+        }
+        "Der Ethereum-Server hat unerwartet geantwortet." => {
+            "The Ethereum server sent an unexpected answer."
+        }
+        "Der Ethereum-Server hat die Anfrage abgelehnt" => {
+            "The Ethereum server refused the request"
+        }
+        "Der Ethereum-Server gehört nicht zum Ethereum-Mainnet. Bitte die Adresse des Servers prüfen." => {
+            "The Ethereum server is not on the Ethereum mainnet. Please check the server address."
+        }
+        "Der aktuelle Ethereum-Kurs ist nicht verfügbar." => {
+            "The current Ethereum price is not available."
+        }
+        "Ethereum-Adressen (nur lesen, Guthaben in ETH)" => {
+            "Ethereum addresses (read-only, balance in ETH)"
+        }
+        "Öffentliche Ethereum-Adressen (0x…, mehrere durch Komma getrennt)" => {
+            "Public Ethereum addresses (0x…, several separated by commas)"
+        }
+        "Nur lesen: Für jede öffentliche Adresse entsteht ein Depot mit dem ETH-Guthaben; damit lässt sich nichts ausgeben. Das Guthaben kommt von PublicNode oder einem eigenen Ethereum-Knoten (Einstellungen der Verbindung); dieser Server sieht die Adressen. Der Euro-Kurs kommt von der Kursquelle für Krypto-Bestände. Umsätze und Token (ERC-20) werden nicht abgerufen. Niemals den privaten Schlüssel oder die Wiederherstellungswörter eingeben." => {
+            "Read-only: each public address becomes a depot with its ETH balance; nothing can be spent with it. The balance comes from PublicNode or your own Ethereum node (connection settings); this server sees the addresses. The euro price comes from the price source for crypto holdings. Transactions and tokens (ERC-20) are not fetched. Never enter the private key or the recovery words."
+        }
+        "Ethereum" => "Ethereum",
+        "Eigener Ethereum-Server (JSON-RPC)" => "Own Ethereum server (JSON-RPC)",
+        "Optional: Adresse eines eigenen Ethereum-Knotens (z. B. http://node.local:8545) für alle Ethereum-Adressen. Leer = PublicNode. http ist nur im eigenen Netz erlaubt." => {
+            "Optional: address of your own Ethereum node (e.g. http://node.local:8545) for all Ethereum addresses. Empty = PublicNode. http is only allowed on your own network."
+        }
         "Bitcoin Core" => "Bitcoin Core",
         "comdirect Client-Secret" => "comdirect client secret",
         "Wird beim Freischalten des API-Zugangs einmalig angezeigt." => {
@@ -2543,6 +3033,12 @@ fn english(de: &str) -> Option<&'static str> {
             "Create a REST app on developer.paypal.com with “Transaction Search” enabled."
         }
         "Secret derselben REST-App." => "Secret of the same REST app.",
+        "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen." => {
+            "PayPal has not yet granted “Transaction Search” to this app. Check the box under {0} and save; otherwise fetch again later."
+        }
+        " Das alte Zugriffsrecht konnte nicht abgemeldet werden." => {
+            " The old access token could not be revoked."
+        }
         "PayPal API-Benutzername" => "PayPal API username",
         "Nur für den Abruf per API-Signatur (klassische NVP-API): PayPal › Kontoeinstellungen › API-Zugriff." => {
             "Only for fetching via API signature (classic NVP API): PayPal › Account settings › API access."
@@ -2561,6 +3057,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Enable Banking Application-ID" => "Enable Banking application ID",
         "Bank oder Ländercode ungültig." => "Invalid bank or country code.",
+        "Ein aktives DAB-Konto mit derselben Kontonummer und Währung ist bereits vorhanden." => {
+            "An active DAB account with the same account number and currency already exists."
+        }
+        "DAB: Die Kontenauswahl hat sich geändert. Bitte schließen und erneut öffnen." => {
+            "DAB: The account selection has changed. Close it and open it again."
+        }
         "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben." => {
             "This label is already used for this bank. Please enter a different label."
         }
@@ -2637,8 +3139,6 @@ fn english(de: &str) -> Option<&'static str> {
         "PayPal" => "PayPal",
         "Enable Banking (PSD2)" => "Enable Banking (PSD2)",
         // ------------------------------------------------------------ merchants.rs (payment method labels, asset classes)
-        "Saveback" => "Saveback",
-        "Round up" => "Round up",
         "Sparplan" => "Savings plan",
         "Zinsen" => "Interest",
         "Dauerauftrag" => "Standing order",
@@ -2650,9 +3150,21 @@ fn english(de: &str) -> Option<&'static str> {
         "Bestellung" => "Order",
         "Erstattung" => "Refund",
         "Zahlung" => "Payment",
+        "PayPal-Gebühr" => "PayPal fee",
+        "Währungsumrechnung" => "Currency conversion",
+        "Übertrag vom Bankkonto" => "Transfer from bank account",
+        "Auszahlung an Hyperwallet" => "Payout to Hyperwallet",
+        "Übertrag auf das Bankkonto" => "Transfer to bank account",
+        "Kartenvorgang" => "Card transaction",
+        "Erstattung oder Rückbuchung" => "Refund or chargeback",
+        "Korrektur" => "Adjustment",
+        "Einbehalt oder Freigabe" => "Hold or release",
         "Überweisung" => "Transfer",
         "Buchung" => "Transaction",
         "Ordner nicht gefunden: {0}" => "Folder not found: {0}",
+        "Nicht alle Dokumente konnten in den Ordner gesichert werden ({0} von {1}): {2}" => {
+            "Not all documents could be copied to the folder ({0} of {1}): {2}"
+        }
         "Ohne Konto" => "No account",
         "Bitte mindestens ein Datum angeben (z. B. 15.03.)." => {
             "Please enter at least one date (e.g. 15.03.)."
@@ -2859,6 +3371,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Zusätzlich: {0}" => "Also: {0}",
         "Einnahmen" => "Income",
         "Ausgaben" => "Expenses",
+        "Ein Buchungs-Cursor darf nicht zusammen mit einem Offset verwendet werden." => {
+            "A booking cursor cannot be combined with an offset."
+        }
         _ => return None,
     })
 }

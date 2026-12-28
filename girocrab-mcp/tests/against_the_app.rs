@@ -2,6 +2,8 @@
 //! the app runs it. Also pins the adapter to the core's wire format (API
 //! version, error codes, parameter names), since it does not link the core.
 
+#![cfg(unix)]
+
 mod common;
 
 use common::{ShortDir, adapter_at, call, text};
@@ -35,6 +37,7 @@ fn serve(dir: &ShortDir) -> App {
             // creating rules needs account numbers shared
             share_account_numbers: true,
             allow_edits: true,
+            allow_split_edits: true,
             allow_rule_edits: true,
             ..Default::default()
         })
@@ -66,6 +69,25 @@ fn tools_read_what_the_user_shares_and_stop_with_the_app() {
     assert_eq!(
         accounts["structuredContent"]["items"][0]["id"],
         app.shared_account
+    );
+    let groups = call(&mut mcp, "list_account_groups", json!({}));
+    assert_eq!(groups["isError"], false, "{}", text(&groups));
+    let mut grouped: Vec<Value> = groups["structuredContent"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["account_ids"].as_array().unwrap().clone())
+        .collect();
+    grouped.extend(
+        groups["structuredContent"]["ungrouped_account_ids"]
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    assert_eq!(
+        grouped,
+        [json!(app.shared_account)],
+        "the demo has groups, and only the shared account is in them"
     );
     let page = call(&mut mcp, "list_transactions", json!({ "limit": 3 }));
     let bookings = page["structuredContent"]["transactions"]
@@ -175,6 +197,7 @@ fn categories_and_tags_are_set_only_while_edits_are_allowed() {
     app.vault
         .set_local_api_scope(ShareScope {
             allow_edits: false,
+            allow_split_edits: false,
             allow_rule_edits: false,
             ..scope
         })
@@ -216,9 +239,33 @@ fn the_adapter_speaks_the_cores_protocol() {
     )
     .unwrap();
     let category = categories["result"][0]["id"].clone();
+    let txs: Value = serde_json::from_str(
+        &app.vault
+            .local_api_request(r#"{"v":1,"method":"transactions","params":{"limit":100}}"#),
+    )
+    .unwrap();
+    let splittable = txs["result"]["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| {
+            b["flow"] != "split"
+                && b["pending"] == false
+                && b["category_source"] != "manual"
+                && b["amount_cents"].as_i64().unwrap().abs() >= 2
+        })
+        .expect("demo has a splittable booking");
+    let split_tx_id = splittable["id"].clone();
+    let split_amount = splittable["amount_cents"].as_i64().unwrap();
+    let split_half = split_amount / 2;
     let sample = |name: &str, schema: &Value| -> Value {
         match name {
             "category_id" => category.clone(),
+            "transaction_id" => split_tx_id.clone(),
+            "parts" => json!([
+                { "amount_cents": split_half, "category_id": category, "note": "Teil 1" },
+                { "amount_cents": split_amount - split_half, "category_id": null, "note": "Teil 2" }
+            ]),
             "add" => json!(["Probe"]),
             "remove" => json!(["Andere"]),
             "date_from" => json!("2026-01-01"),
@@ -231,7 +278,8 @@ fn the_adapter_speaks_the_cores_protocol() {
             "field" => json!("any"),
             "match_kind" => json!("keyword"),
             "apply" => json!("none"),
-            "tags" => Value::Null, // existing tags only
+            "tags" => Value::Null,               // existing tags only
+            "expected_split_state" => json!(""), // the booking is not split yet
             "min_amount_cents" | "max_amount_cents" => json!(-100),
             _ => match schema["type"].as_str() {
                 Some("integer") => json!(1),
@@ -397,4 +445,53 @@ fn check_tells_each_case_apart() {
     assert_eq!(check(&app.socket, Some(&app.token)).0, 5);
     app.server.stop();
     assert_eq!(check(&app.socket, Some(&app.token)).0, 3);
+}
+
+/// #2886 guardrail: MCP `readOnlyHint` annotations must agree with core write gating.
+/// Per-toggle isolation and uniqueness live in `girocrab-core::local_api::permission_guardrail_tests`.
+#[test]
+fn mcp_read_only_hints_match_core_write_gates() {
+    let dir = ShortDir::new();
+    let app = serve(&dir);
+    let mut mcp = adapter_at(&app.socket, Ok(app.token.clone()));
+
+    let tools = mcp
+        .handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .unwrap()["result"]["tools"]
+        .clone();
+
+    // Turn every `ShareScope::allow_*` toggle off while keeping access enabled.
+    let base_scope = app.vault.local_api_scope().unwrap();
+    let mut val = serde_json::to_value(&base_scope).unwrap();
+    for (k, v) in val.as_object_mut().unwrap().iter_mut() {
+        if k.starts_with("allow_") {
+            *v = json!(false);
+        }
+    }
+    let read_only_scope: ShareScope = serde_json::from_value(val).unwrap();
+    app.vault.set_local_api_scope(read_only_scope).unwrap();
+
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let read_only = tool["annotations"]["readOnlyHint"] == true;
+        let r = call(&mut mcp, name, json!({}));
+        if read_only {
+            assert!(
+                !text(&r).contains("turned off"),
+                "read-only tool {name} returned read_only: {}",
+                text(&r)
+            );
+        } else {
+            assert_eq!(
+                r["isError"], true,
+                "write tool {name} must fail when read-only"
+            );
+            assert!(
+                text(&r).contains("turned off"),
+                "write tool {name} must return read_only when toggles are off (got: {})",
+                text(&r)
+            );
+        }
+    }
+    app.server.stop();
 }

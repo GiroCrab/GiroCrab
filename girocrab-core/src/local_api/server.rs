@@ -1,4 +1,4 @@
-//! Local socket for the analysis interface (#136): a Unix domain socket, no
+//! Local analysis interface (#136, #3514): Unix domain socket or Windows named pipe, no
 //! network port. One JSON request per line, one JSON response per line.
 //!
 //! - The socket lives in a directory only the user can enter (0700: created so
@@ -15,28 +15,41 @@
 //! - Paced: requests take turns, and the next one starts only after a pause as
 //!   long as the previous one took (at most `MAX_PAUSE`; the answer itself goes
 //!   out at once), so the app gets the vault at least half the time.
-//! - No polling: threads sleep in `poll(2)` on their socket and a stop pipe.
-//!   `stop()` never waits: it wakes them, removes the socket file and returns.
+//! - No polling: Unix threads wait on the socket and a stop pipe. On Windows,
+//!   Tokio serves a SID-restricted named pipe. Neither stop waits for a query.
 //! - A request that changed bookings or rules (`set_category`, `set_tags`,
-//!   `create_rule`) is reported to the app's [`LocalApiListener`] after its answer
-//!   went out, so the app reloads.
+//!   `create_rule`) is reported to the app's [`LocalApiListener`] even if the
+//!   client has already disconnected, so the app reloads.
 //! - Several instances (a debug build next to the app): a lock file next to the
 //!   socket (`<socket>.lock`, `flock`) decides who serves, and a server only removes the socket
 //!   file it created itself.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, PipeReader, PipeWriter, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::{AsFd, BorrowedFd};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::LocalApiServer;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, ErrorKind, PipeReader, PipeWriter, Write},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        io::{AsFd, BorrowedFd},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    sync::atomic::AtomicUsize,
+};
 
 use super::{ApiError, ApiErrorCode, response};
 use crate::error::CoreError;
-use crate::i18n::{tr, trf};
+#[cfg(unix)]
+use crate::i18n::tr;
+use crate::i18n::trf;
 use crate::vault::Vault;
 
 const MAX_CLIENTS: usize = 4;
@@ -56,9 +69,9 @@ const MAX_PAUSE: Duration = Duration::from_millis(250);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// Told on a server thread when a request changed bookings (their category
-/// or tags) or added a rule, after the answer went out. The app reloads on its
+/// or tags) or added a rule, even if the client disconnected. The app reloads on its
 /// main thread.
-#[uniffi::export(with_foreign)]
+#[cfg_attr(unix, uniffi::export(with_foreign))]
 pub trait LocalApiListener: Send + Sync {
     fn bookings_changed(&self);
 }
@@ -66,6 +79,7 @@ pub trait LocalApiListener: Send + Sync {
 /// The listener the threads report to; set and cleared by the app.
 type ListenerSlot = Arc<Mutex<Option<Arc<dyn LocalApiListener>>>>;
 
+#[cfg(unix)]
 /// The running socket; `stop()` (or dropping it) closes it and removes the file.
 #[derive(uniffi::Object)]
 pub struct LocalApiServer {
@@ -78,6 +92,7 @@ pub struct LocalApiServer {
     lock: Mutex<Option<File>>,
 }
 
+#[cfg(unix)]
 #[uniffi::export]
 impl LocalApiServer {
     /// Listens on `socket_path`. A missing directory is created with mode 0700,
@@ -146,6 +161,7 @@ impl Drop for LocalApiServer {
     }
 }
 
+#[cfg(unix)]
 /// The stop signal every thread waits on: a flag and a pipe whose read end
 /// turns (and stays) readable once `stop()` wrote to it.
 struct Stopper {
@@ -154,12 +170,14 @@ struct Stopper {
     wake_tx: PipeWriter,
 }
 
+#[cfg(unix)]
 enum Wait {
     Ready,
     Stopped,
     TimedOut,
 }
 
+#[cfg(unix)]
 impl Stopper {
     fn new() -> std::io::Result<Arc<Self>> {
         // Close-on-exec like every descriptor std opens; closed on drop.
@@ -209,11 +227,13 @@ fn io_error(e: std::io::Error) -> CoreError {
     CoreError::invalid(trf("Lokaler Socket: {0}", &[&e]))
 }
 
+#[cfg(unix)]
 /// Writes one error line; the connection is closed or refused right after.
 fn send_error(out: &mut impl Write, code: ApiErrorCode, message: &str) {
     let _ = writeln!(out, "{}", response(Err(ApiError::new(code, message))));
 }
 
+#[cfg(unix)]
 /// Uses or creates the private directory, takes the lock file and binds the
 /// socket (mode 0600); returns the listener, the (device, inode) of the new
 /// socket file and the held lock.
@@ -295,6 +315,7 @@ fn bind(path: &Path) -> Result<(UnixListener, (u64, u64), File), CoreError> {
     }
 }
 
+#[cfg(unix)]
 /// `<socket>.lock` next to the socket (never the socket path itself). It stays
 /// after `stop()`: removing a lock file others may be waiting on would race.
 fn lock_path(socket: &Path) -> PathBuf {
@@ -303,6 +324,7 @@ fn lock_path(socket: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+#[cfg(unix)]
 /// Removes the socket file only if it is still the one this server created.
 fn remove_own_socket(path: &Path, file_id: (u64, u64)) {
     if std::fs::symlink_metadata(path)
@@ -312,9 +334,11 @@ fn remove_own_socket(path: &Path, file_id: (u64, u64)) {
     }
 }
 
+#[cfg(unix)]
 /// Counts a connection while it lives, also if its request panics.
 struct ClientSlot(Arc<AtomicUsize>);
 
+#[cfg(unix)]
 impl ClientSlot {
     fn take(clients: &Arc<AtomicUsize>) -> Self {
         clients.fetch_add(1, Ordering::SeqCst);
@@ -322,12 +346,14 @@ impl ClientSlot {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ClientSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
+#[cfg(unix)]
 fn accept_loop(
     listener: UnixListener,
     vault: Weak<Vault>,
@@ -382,12 +408,14 @@ fn accept_loop(
     }
 }
 
+#[cfg(unix)]
 /// The peer runs as this user (the socket's mode already keeps others out).
 fn same_user(stream: &UnixStream) -> bool {
     // Unknown (unsupported platform, failed call) counts as someone else.
     crate::sys::peer_uid(stream).is_ok_and(|uid| uid == crate::sys::getuid())
 }
 
+#[cfg(unix)]
 /// Answers the requests of one connection until EOF, an error, a request over
 /// `MAX_LINE` or slower than `REQUEST_DEADLINE`, `IDLE` without a request or `stop`.
 fn serve(
@@ -450,15 +478,7 @@ fn serve(
         if !complete {
             continue;
         }
-        let answer = {
-            let mut next = turn.lock().unwrap_or_else(|e| e.into_inner());
-            std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            let started = Instant::now();
-            let answer = answer(vault, stopper, &line);
-            *next = Instant::now() + started.elapsed().min(MAX_PAUSE);
-            answer
-        };
-        let (answer, changed) = answer;
+        let (answer, changed) = answer(vault, &stopper.stopped, turn, &line);
         // Stopped meanwhile (locked, access switched off, key revoked): nothing more
         // goes out, but a committed edit is still reported (the app ignores it for a
         // vault it no longer shows).
@@ -471,24 +491,43 @@ fn serve(
             None => false,
         };
         // Committed either way: the app reloads even if the client went away.
-        if changed {
-            let listener = changes.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(listener) = listener {
-                listener.bookings_changed();
-            }
-        }
+        notify(changes, changed);
         if !written {
             return;
         }
     }
 }
 
+fn notify(changes: &ListenerSlot, changed: bool) {
+    if changed {
+        let listener = changes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(listener) = listener {
+            listener.bookings_changed();
+        }
+    }
+}
+
+/// Both transports take turns, leaving time for the app between requests.
+fn answer(
+    vault: &Weak<Vault>,
+    stop: &AtomicBool,
+    turn: &Mutex<Instant>,
+    line: &[u8],
+) -> (Option<String>, bool) {
+    let mut next = turn.lock().unwrap_or_else(|e| e.into_inner());
+    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    let started = Instant::now();
+    let answer = dispatch(vault, stop, line);
+    *next = Instant::now() + started.elapsed().min(MAX_PAUSE);
+    answer
+}
+
 /// The answer is None once `stop()` ran: checked before taking the vault and again
 /// after the request, so an answer computed while the app locked is never sent.
 /// The flag tells whether the request changed bookings; it stays set when the
 /// answer is withheld, because the change is committed.
-fn answer(vault: &Weak<Vault>, stopper: &Stopper, line: &[u8]) -> (Option<String>, bool) {
-    let stopped = || stopper.stopped.load(Ordering::SeqCst);
+fn dispatch(vault: &Weak<Vault>, stop: &AtomicBool, line: &[u8]) -> (Option<String>, bool) {
+    let stopped = || stop.load(Ordering::SeqCst);
     if stopped() {
         return (None, false);
     }
@@ -516,7 +555,7 @@ fn answer(vault: &Weak<Vault>, stopper: &Stopper, line: &[u8]) -> (Option<String
     (Some(text), changed)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::local_api::ShareScope;

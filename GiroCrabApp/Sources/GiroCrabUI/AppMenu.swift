@@ -28,7 +28,7 @@ struct AppMenuToolbar: ViewModifier {
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu { AppMenuItems() } label: { Label("Mehr", systemImage: "ellipsis.circle") }
+                Menu { AppMenuItems() } label: { Label("Mehr", systemImage: "ellipsis") }
             }
         }
     }
@@ -58,6 +58,20 @@ struct AppMenuCommands: Commands {
             Button("Tresor sperren") { model.lock() }
                 .keyboardShortcut("l", modifiers: [.command, .control])
                 .disabled(!model.hasOwnVault)
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func mobileToolbarSearch(text: Binding<String>, prompt: LocalizedStringKey) -> some View {
+        if #available(iOS 26, *) {
+            self
+                .searchable(text: text, placement: .toolbar, prompt: prompt)
+                .searchToolbarBehavior(.minimize)
+                .toolbar { DefaultToolbarItem(kind: .search, placement: .topBarTrailing) }
+        } else {
+            searchable(text: text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
         }
     }
 }

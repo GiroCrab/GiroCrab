@@ -76,7 +76,7 @@ fn names_vault(
 
 /// Runs `write` only while `identity` names `v`, holding the pin throughout: a restore on another
 /// thread (which ends the pin) waits until the write is done instead of slipping in between.
-fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
+pub(crate) fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
     let target = REFUND_TARGET.lock().unwrap();
     if !names_vault(&target, v, identity) {
         return Err(crate::i18n::tr("Tresor ist gesperrt"));
@@ -84,7 +84,11 @@ fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R 
     write()
 }
 
-fn pin_refund_target(v: &Arc<Vault>) -> String {
+/// Tests that pin a vault (`REFUND_TARGET` is global) run one at a time.
+#[cfg(test)]
+pub(crate) static PIN_SERIAL: Mutex<()> = Mutex::new(());
+
+pub(crate) fn pin_refund_target(v: &Arc<Vault>) -> String {
     let mut target = REFUND_TARGET.lock().unwrap();
     if let Some((token, current)) = &*target
         && current
@@ -240,8 +244,12 @@ fn import_key(a: &Value) -> R {
     };
     own.rekey(key.to_vec()).map_err(|e| e.to_string())?;
     if let Err(e) = crate::vault_key::store(&key) {
-        // keep vault and keyring consistent: both on the previous key again
-        let _ = own.rekey(previous.key.to_vec());
+        // keep vault and keyring consistent: both on the previous key again. A failed read-back
+        // check comes after the write, so the keyring may already hold the new key: write the
+        // previous one back first; if that fails too, the vault stays on the key just pasted.
+        if crate::vault_key::store(&previous.key).is_ok() {
+            let _ = own.rekey(previous.key.to_vec());
+        }
         return Err(e);
     }
     ok(())
@@ -338,7 +346,7 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     ok(())
 }
 
-/// Konten › „Mögliche Doppel …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
+/// Konten › „Mögliche Duplikate …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
 /// (`refund_vault_identity` when the pairs were loaded) binds the booking ids to that vault
 /// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
 fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
@@ -352,7 +360,7 @@ fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
     })
 }
 
-/// „Kein Doppel“: the pair is no longer offered; bound to its vault like the merge.
+/// „Kein Duplikat“: the pair is no longer offered; bound to its vault like the merge.
 fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
     let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
@@ -360,6 +368,29 @@ fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
         v.dismiss_possible_duplicate(bank, imported)
             .map_err(|e| e.to_string())?;
         ok(())
+    })
+}
+
+/// Automatic interest (#1785, SavingsInterest.qml): `vault_identity` binds the write to the vault on
+/// screen, an account id of another vault never gets terms or a credit.
+fn update_savings_setup(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    let account: i64 = arg(a, "account_id")?;
+    let setup = arg(a, "setup")?;
+    with_pinned_vault(v, &identity, || {
+        v.update_savings_setup(account, setup)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
+}
+
+/// Books the due interest credits of `account_id` (null: every savings account); returns their number.
+fn book_savings_interest(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    let account: Option<i64> = arg(a, "account_id")?;
+    with_pinned_vault(v, &identity, || {
+        ok(v.book_savings_interest(account)
+            .map_err(|e| e.to_string())?)
     })
 }
 
@@ -677,6 +708,9 @@ fn call(method: &str, a: &Value) -> R {
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
+        "depot_debug_enabled" => ok(girocrab_core::depot_debug::enabled()),
+        // Sensitive.qml (#3760): how private a kind of data is
+        "privacy_level" => ok(girocrab_core::privacy::privacy_level(arg(a, "data")?)),
         // --- Settings › Allgemein › Sprache (LanguagePreference.swift) ---
         // HelpView.swift › HelpCatalog, read by build.rs: topics (de/en) and shortcut labels.
         "help_content" => {
@@ -981,9 +1015,12 @@ fn call(method: &str, a: &Value) -> R {
         "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
-        // Konten › „Mögliche Doppel …“ (#1497, #2576)
+        // Konten › „Mögliche Duplikate …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
+        // automatic interest of offline savings accounts (#1785)
+        "update_savings_setup" => update_savings_setup(&*vault()?, a),
+        "book_savings_interest" => book_savings_interest(&*vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -1177,11 +1214,16 @@ fn call(method: &str, a: &Value) -> R {
             ok(r)
         }
         "preview_moneymoney_database" => {
+            // the checksum search reports the PDFs it has read to `moneymoney_import_progress` (#3166)
+            let relay = ImportProgressRelay::start();
             let p = vault()?
-                .preview_moneymoney_database(
+                .preview_moneymoney_database_with_progress(
                     arg(a, "path")?,
                     arg(a, "password")?,
                     arg(a, "statements_dir")?,
+                    Vec::new(),
+                    true,
+                    Some(Arc::new(relay)),
                 )
                 .map_err(|e| core_error_json(&e))?;
             ok(p)
@@ -1322,6 +1364,13 @@ fn call(method: &str, a: &Value) -> R {
         "refresh_crypto_prices" => ok(crate::sessions::RUNTIME
             .block_on(vault()?.refresh_crypto_prices())
             .map_err(|e| e.to_string())?),
+        // "Fehlende Kurse nachladen" (#2888, DepotHistoryCoverageSheet.qml): daily prices of the gaps
+        "backfill_crypto_history" => {
+            let v = vault()?;
+            ok(crate::sessions::RUNTIME
+                .block_on(v.backfill_crypto_history(arg(a, "account_id")?))
+                .map_err(|e| core_error_json(&e))?)
+        }
         "fetch_crypto_price" => {
             let v = vault()?;
             ok(crate::sessions::RUNTIME
@@ -1465,14 +1514,33 @@ static MM_PROGRESS: Mutex<
 /// "Import abbrechen": the next progress callback tells the core to stop.
 static MM_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct ImportProgressRelay;
+/// The request whose relay may write `MM_PROGRESS`: a preview or import started later takes the
+/// slot over, so one still running (a closed preview waiting on its scan) cannot show its counters
+/// in the next one (#3166).
+static MM_PROGRESS_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct ImportProgressRelay(u64);
+
+impl ImportProgressRelay {
+    /// Claims the progress slot for a new request and clears it.
+    fn start() -> Self {
+        let mut slot = MM_PROGRESS.lock().unwrap();
+        let id = MM_PROGRESS_REQUEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        *slot = None;
+        ImportProgressRelay(id)
+    }
+}
 
 impl girocrab_core::importers::moneymoney_db::MoneyMoneyImportObserver for ImportProgressRelay {
     fn progress(
         &self,
         progress: girocrab_core::importers::moneymoney_db::MoneyMoneyDbImportProgress,
     ) -> bool {
-        *MM_PROGRESS.lock().unwrap() = Some(progress);
+        let mut slot = MM_PROGRESS.lock().unwrap();
+        if MM_PROGRESS_REQUEST.load(std::sync::atomic::Ordering::SeqCst) == self.0 {
+            *slot = Some(progress);
+        }
+        drop(slot);
         !MM_CANCEL.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -1481,13 +1549,13 @@ impl girocrab_core::importers::moneymoney_db::MoneyMoneyImportObserver for Impor
 fn import_moneymoney_database(a: &Value) -> R {
     let v = vault()?;
     MM_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
-    *MM_PROGRESS.lock().unwrap() = None;
+    let relay = ImportProgressRelay::start();
     let r = v
         .import_moneymoney_database_with_progress(
             arg(a, "path")?,
             arg(a, "password")?,
             arg(a, "options")?,
-            Arc::new(ImportProgressRelay),
+            Arc::new(relay),
         )
         .map_err(|e| core_error_json(&e))?;
     ok(r)
@@ -1716,11 +1784,26 @@ fn session_step(method: &str, a: &Value) -> R {
             }
             ok(crate::sessions::with_image_url(step))
         }
-        Err(e) => {
-            crate::sessions::remove(id);
-            Err(core_error_json(&e))
-        }
+        Err(e) => session_error(method, id, &s, &e),
     }
+}
+
+fn session_error(
+    method: &str,
+    id: u64,
+    session: &crate::sessions::Session,
+    error: &girocrab_core::CoreError,
+) -> R {
+    // Only a login poll keeps the bank dialog open on Network (#3308). The same poll
+    // can already have entered the fetch and consumed the session, so check afterwards.
+    if method == "session_poll"
+        && matches!(error, girocrab_core::CoreError::Network { .. })
+        && matches!(session, crate::sessions::Session::Sync(s) if !s.is_fetching())
+    {
+        return Ok(json!({ "RetryPoll": true }));
+    }
+    crate::sessions::remove(id);
+    Err(core_error_json(error))
 }
 
 /// Errors keep their CoreError variant (`{"kind": "Bank", "code": …}`) so the model
@@ -2101,7 +2184,8 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         })()),
         "refund_sheet" => Some(crate::refunds::sheet(v, a)),
         "refund_card" => Some(crate::refunds::card(v, a)),
-        "seed_refund_demo" | "edit_refund" => Some((|| {
+        "refund_group_sheet" => Some(crate::refunds::group_sheet(v, a)),
+        "seed_refund_demo" | "edit_refund" | "edit_refund_group" => Some((|| {
             let identity: String = arg(a, "vault_identity")?;
             let refund_target = REFUND_TARGET.lock().unwrap();
             let active = VAULT.lock().unwrap();
@@ -2120,10 +2204,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
             {
                 return Err(crate::i18n::tr("Tresor ist gesperrt"));
             }
-            if method == "seed_refund_demo" {
-                crate::refunds::seed(v, a)
-            } else {
-                crate::refunds::edit(v, a)
+            match method {
+                "seed_refund_demo" => crate::refunds::seed(v, a),
+                "edit_refund_group" => crate::refunds::edit_group(v, a),
+                _ => crate::refunds::edit(v, a),
             }
         })()),
         // Regeln und Tags als Datei (RuleTagExchangeUI.swift, #1057); the file is read and
@@ -2138,9 +2222,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
 }
 
 fn split_editor_data(v: &Vault, a: &Value) -> R {
-    let (booking_cents, parts) = v
-        .split_editor_data(arg(a, "transaction_id")?)
+    let state = v
+        .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
+    let (booking_cents, parts) = (state.amount_cents, state.parts);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,
@@ -2261,7 +2346,7 @@ macro_rules! vault_methods {
 vault_methods! {
     // vault.rs / demo.rs
     is_empty() account_count() has_account_history() checkpoint()
-    // Konten › „Mögliche Doppel …“ (#1497): read only, merge/dismiss are pinned below
+    // Konten › „Mögliche Duplikate …“ (#1497): read only, merge/dismiss are pinned below
     possible_duplicates()
     // accounts
     list_bank_connections() list_accounts() list_account_groups()
@@ -2271,6 +2356,9 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    export_connection_capabilities(connection_id)
+    // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
+    distribution_summary(account_ids, from, to)
     // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
     account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
@@ -2292,20 +2380,28 @@ vault_methods! {
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
     balance_history_aggregate(account_ids, days)
+    balance_history_with_visa(account_ids, days, aggregate)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
     set_holding_purchase_price(account_id, isin, wkn, purchase_price_cents)
     // Crypto-Bestände (CryptoHoldingsUI.swift, #1836): a depot without a bank, positions kept by hand
+    // Datenlage der Depothistorie (DepotHistoryCoverageSheet.qml, #2725)
+    depot_history_coverage(account_ids)
     create_crypto_account(name) list_crypto_account_ids() list_crypto_positions(account_id)
     save_crypto_position(account_id, previous_symbol, symbol, quantity, purchase_price_eur)
     delete_crypto_position(account_id, symbol)
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
+    // Depot › Sparpläne (#3019): the plans of one depot over a window of months
+    depot_savings_plans(account_id, months, end_offset_months)
     // --- Vermögen (WealthView) ---
     list_security_transactions(account_id)
     list_tangible_account_ids() list_all_asset_items()
+    // Gesamtverlauf (WealthHistoryChart.qml, #3728): the core adds up the classes per day
+    wealth_history(cash_ids, depot_ids, item_ids, liability_ids, days) asset_items_history(item_ids, days)
+    wealth_history_other_currencies(cash_ids, depot_ids, item_ids, liability_ids, days)
     // --- Sachwerte (TangibleAssetsUI) ---
     create_tangible_account(name) list_asset_items(account_id)
     save_asset_item(account_id, item_id, setup) delete_asset_item(item_id)
@@ -2355,8 +2451,9 @@ vault_methods! {
     count_transactions(filter) list_transactions(filter)
     // the bookings the inspector and sheets hold, at the current state (#2710)
     list_bookings_by_ids(ids)
-    // what bookings add to the income / expense tiles (ADR 0003): selection and print totals
-    booking_kpi_shares(ids)
+    // what bookings add to the income / expense tiles (ADR 0003): selection and, with split
+    // bookings narrowed by the list's filter, print totals
+    booking_kpi_shares(ids) booking_kpi_shares_for_filter(ids, filter)
     set_transaction_category(transaction_id, category_id)
     replace_split_with_category(transaction_id, category_id)
     set_transaction_checked(transaction_id, checked)
@@ -2379,6 +2476,8 @@ vault_methods! {
     apply_rules(only_uncategorized)
     // „Speichern & anwenden“ with the scope the user chose (RuleEditorView.swift)
     apply_rule(rule_id, only_uncategorized)
+    // why „Speichern & anwenden“ changed nothing although the rule matches (#2376)
+    rule_skipped_matches(rule_id, only_uncategorized)
     update_category(id, name, parent_id, sf_symbol, color_hex) delete_category(id)
     // sidebar drag & drop of categories, „Nach oben“ / „Nach unten“ (#977)
     reorder_categories(parent_id, ids)
@@ -2424,6 +2523,8 @@ vault_methods! {
     correct_offline_balance(account_id, target_cents)
     // Offline-Darlehen mit manueller Tilgung (#1981)
     create_offline_loan(name, currency, original_cents, remaining_cents)
+    // Tagesgeldzinsen (#1785)
+    list_savings_accounts() create_savings_account(name, currency, opening_cents, setup)
     mirror_offline_loan_payment(booking_id, account_id, principal_cents)
     // --- Geplante Zahlungen (AppModel+Planned, PlannedPaymentsView) ---
     list_planned_payments(from, to, account_ids) planned_payment_totals(from, to, account_ids)
@@ -2441,8 +2542,10 @@ vault_methods! {
     // --- Tags (AppModel+Tags, TagsUI) ---
     list_tags() create_tag(name, color_hex)
     add_tag_to_bookings(booking_ids, tag_id) remove_tag_from_bookings(booking_ids, tag_id)
+    add_tag_named_to_bookings(booking_ids, name, color_hex)
     rename_tag(id, name) set_tag_color(id, color_hex) reorder_tags(ids) delete_tag(id)
     merge_tag_into(source, target) set_booking_tags(booking_id, tag_ids)
+    set_part_tags(booking_id, part_uuid, tag_ids)
     // --- Tag-Filter und Auswertung (AppModel+Tags, TagFilterUI, TagManagerView, #778) ---
     tag_totals(filter) tag_account_counts(tag_id)
     // --- Regeln vergeben Tags (AppModel+Tags, RuleEditorView, #580) ---
@@ -2470,7 +2573,7 @@ mod tests {
     use super::*;
 
     /// The tests share the process-wide vault slots.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    use super::PIN_SERIAL as SERIAL;
 
     #[test]
     fn refund_mutation_rejects_replaced_vault_and_superseded_pin() {
@@ -2487,6 +2590,21 @@ mod tests {
         let new = vault().unwrap();
         assert!(dispatch_vault(&new, "edit_refund", &args).unwrap().is_err());
         assert!(dispatch_vault(&old, "edit_refund", &args).unwrap().is_err());
+        // the group link of a multiple selection (#3399) is bound the same way
+        let mut group = json!({"action":"link", "vault_identity":args["vault_identity"],
+            "transaction_ids":[fixture["original"]], "counterpart_id":fixture["refund"],
+            "counterpart_part":fixture["part"]});
+        assert!(
+            dispatch_vault(&old, "edit_refund_group", &group)
+                .unwrap()
+                .is_err()
+        );
+        group["vault_identity"] = json!(pin_refund_target(&new));
+        assert!(
+            dispatch_vault(&old, "edit_refund_group", &group)
+                .unwrap()
+                .is_err()
+        );
         args["vault_identity"] = json!(pin_refund_target(&new));
         assert!(dispatch_vault(&old, "edit_refund", &args).unwrap().is_err());
         args.as_object_mut().unwrap().remove("vault_identity");
@@ -2811,6 +2929,28 @@ mod tests {
         crate::sessions::remove(id);
     }
 
+    #[test]
+    fn only_a_network_error_on_a_login_poll_keeps_the_session() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let connections = call_ok("list_bank_connections", json!({}));
+        let id = call_ok(
+            "begin_sync",
+            json!({ "connection_id": connections[0]["id"], "secret": "", "demo": true }),
+        )
+        .as_u64()
+        .unwrap();
+        let session = crate::sessions::get(id).unwrap();
+        let network = girocrab_core::CoreError::Network {
+            message: "offline".into(),
+        };
+        let retry = session_error("session_poll", id, &session, &network).unwrap();
+        assert_eq!(retry, json!({ "RetryPoll": true }));
+        assert!(crate::sessions::get(id).is_ok());
+        assert!(session_error("session_submit", id, &session, &network).is_err());
+        assert!(crate::sessions::get(id).is_err());
+    }
+
     /// Automatischer Abruf (#546, AutoSync.qml): `begin_quiet_sync` registers a SyncSession in
     /// the registry that `session_start` drives like a manual one (demo bank, no network).
     #[test]
@@ -2858,7 +2998,7 @@ mod tests {
     }
 
     #[test]
-    fn unioninvestment_imports_require_current_vault_identity() {
+    fn portal_imports_require_current_vault_identity() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         call_ok("open_demo", json!({}));
         let active = vault().unwrap();
@@ -2869,6 +3009,9 @@ mod tests {
         for method in [
             "import_unioninvestment_snapshot",
             "import_unioninvestment_document",
+            "import_equateplus_snapshot",
+            "pending_equateplus_documents",
+            "import_equateplus_document",
         ] {
             let call = |args: Value| crate::web_login::call(method, &args, vault).unwrap_err();
             assert!(call(json!({})).contains("argument `vault_identity`"));
@@ -3084,6 +3227,20 @@ mod tests {
         let id = fints["id"].clone();
         assert_eq!(
             call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([{ "code": "946", "name": "SecureGo plus" }])
+        );
+        // An unseeded FinTS login without a cached BPD offers no TAN methods.
+        let unseeded = call_ok(
+            "add_bank_connection",
+            json!({
+                "connector": "FinTsGeneric",
+                "display_name": "Unseeded FinTS",
+                "login_name": "demo-unseeded",
+                "bank_code": "10010010"
+            }),
+        );
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": unseeded })),
             json!([])
         );
         let unknown: Value = serde_json::from_str(&call_json(
@@ -3216,6 +3373,26 @@ mod tests {
         );
     }
 
+    /// Datenlage (#2725, DepotHistoryCoverageSheet.qml): every depot of the demo with its
+    /// sources; asked for one depot, only that one.
+    #[test]
+    fn depot_history_coverage_call() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let all = call_ok("depot_history_coverage", json!({ "account_ids": [] }));
+        let all = all.as_array().expect("a list of depots");
+        assert!(!all.is_empty());
+        assert!(
+            all.iter().any(|d| d["crypto"] == json!(true)),
+            "the demo has a crypto depot"
+        );
+        let first = all[0]["account_id"].clone();
+        let one = call_ok("depot_history_coverage", json!({ "account_ids": [first] }));
+        assert_eq!(one.as_array().map(Vec::len), Some(1));
+        assert_eq!(one[0]["account_id"], first);
+        assert!(one[0]["sources"].is_array() && one[0]["positions"].is_array());
+    }
+
     /// "<Konto> abrufen" (#1124, AppModel.qml › requestSyncAccount): an account of a login
     /// starts a sync session of its own; an account without a login is refused.
     #[test]
@@ -3244,6 +3421,44 @@ mod tests {
         ))
         .unwrap();
         assert!(r.get("err").is_some(), "{r}");
+    }
+
+    /// Ausschüttungen (#3070, DistributionsView.qml): the demo depots' payments come back by
+    /// currency, euro first, and a year is cut to its bounds.
+    #[test]
+    fn distribution_summary_of_the_demo_depots() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let ids: Vec<i64> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect();
+        let all = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "", "to": "" }),
+        );
+        let all = all.as_array().unwrap();
+        assert!(!all.is_empty(), "the demo has distributions");
+        assert_eq!(all[0]["currency"], json!("EUR"));
+        assert!(all[0]["amounts"]["net_cents"].as_i64().unwrap() > 0);
+        let year = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "2025-01-01", "to": "2025-12-31" }),
+        );
+        for c in year.as_array().unwrap() {
+            for m in c["months"].as_array().unwrap() {
+                assert!(m["month"].as_str().unwrap().starts_with("2025-"), "{m}");
+            }
+        }
+        let bad: Value = serde_json::from_str(&call_json(
+            "distribution_summary",
+            &json!({ "account_ids": ids, "from": "2025-13-01", "to": "" }).to_string(),
+        ))
+        .unwrap();
+        assert!(bad.get("err").is_some(), "{bad}");
     }
 
     /// „Aktualisieren“ (#3116, AppModel.qml › requestSelectedAccountSync): an account with a
@@ -3625,6 +3840,16 @@ mod tests {
         assert_eq!(p["pixels"], json!(32));
         assert!(p["url"].as_str().unwrap().starts_with("data:image/x-icon;"));
         assert_eq!(logo_payload(b"\xff\xd8\xff")["pixels"], json!(0));
+    }
+
+    /// The names AppModel.redactTagNames sends and compares (#3760).
+    #[test]
+    fn privacy_level_by_name() {
+        let level = |data: &str| call_ok("privacy_level", json!({ "data": data }));
+        assert_eq!(level("TagName"), json!("Personal"));
+        assert_eq!(level("CategoryName"), json!("Label"));
+        assert_eq!(level("GroupName"), json!("Label"));
+        assert_eq!(level("SecurityName"), json!("Label"));
     }
 
     /// AppModel.loadOffMain: a batch answers in call order, stops at the first error and
@@ -4320,6 +4545,65 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// „Regel gespeichert – keine Buchungen geändert“ names why (#2376): a second apply of the
+    /// same rule leaves its hits alone because they already carry its category.
+    #[test]
+    fn rule_skipped_matches_names_why_nothing_changed() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-rule-skips-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let cats = call("list_categories", json!({}));
+        let category = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["depth"] == json!(1))
+            .expect("demo category")["id"]
+            .clone();
+        let rule = json!({ "id": 0, "name": "Konzert", "category_id": category, "field": "Purpose",
+            "match_kind": "Keyword", "pattern": "Konzertticket", "case_sensitive": false,
+            "min_amount_cents": null, "max_amount_cents": null, "account_ids": [], "priority": 0,
+            "enabled": true, "match_count": 0, "tag_ids": [] });
+        let rule_id = call("save_rule", json!({ "rule": rule }));
+        let apply = || {
+            call(
+                "apply_rule",
+                json!({ "rule_id": rule_id, "only_uncategorized": false }),
+            )
+        };
+        assert!(apply().as_u64().unwrap() >= 1);
+        assert_eq!(apply(), json!(0), "a second run changes nothing");
+        let skips = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": rule_id, "only_uncategorized": false }),
+        );
+        assert!(skips["already_applied"].as_u64().unwrap() >= 1, "{skips}");
+        for other in [
+            "archived_account",
+            "split",
+            "already_categorized",
+            "higher_priority",
+        ] {
+            assert_eq!(skips[other], json!(0), "{other}: {skips}");
+        }
+        // an unknown rule skips nothing
+        let none = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": 999_999, "only_uncategorized": false }),
+        );
+        assert_eq!(none["already_applied"], json!(0));
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// `reorder_categories` (#977) with the JSON the sidebar sends: new order among the
     /// siblings, a move under another category, and the refusal to go below itself.
     #[test]
@@ -4453,7 +4737,9 @@ mod tests {
         let csv = std::fs::read_to_string(&out).unwrap();
         assert!(csv.starts_with("\u{FEFF}Datum;Konto;"), "{csv}");
         assert!(csv.contains("Finanzamt") && csv.contains("REWE"), "{csv}");
-        // not a MoneyMoney database: an error, not a panic
+        // not a MoneyMoney database: an error, not a panic; the preview clears the progress of
+        // an earlier run, so its own reading starts at nothing (#3166)
+        *MM_PROGRESS.lock().unwrap() = Some(Default::default());
         let r: Value = serde_json::from_str(&call_json(
             "preview_moneymoney_database",
             &json!({ "path": path, "password": "x", "statements_dir": null }).to_string(),
@@ -4464,6 +4750,30 @@ mod tests {
             call_ok("moneymoney_import_progress", json!({})),
             Value::Null
         );
+        // a preview still scanning after a newer one started does not write into the newer one's
+        // progress; only the newer relay does
+        use girocrab_core::importers::moneymoney_db::{
+            MoneyMoneyDbImportProgress, MoneyMoneyImportObserver,
+        };
+        let earlier = ImportProgressRelay::start();
+        let later = ImportProgressRelay::start();
+        let read = |done| MoneyMoneyDbImportProgress {
+            documents_done: done,
+            documents_total: 9,
+            ..Default::default()
+        };
+        earlier.progress(read(7));
+        assert_eq!(
+            call_ok("moneymoney_import_progress", json!({})),
+            Value::Null
+        );
+        later.progress(read(2));
+        earlier.progress(read(8));
+        assert_eq!(
+            call_ok("moneymoney_import_progress", json!({}))["documents_done"],
+            json!(2)
+        );
+        *MM_PROGRESS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4716,6 +5026,66 @@ mod tests {
         assert_eq!(
             call("delete_bookings", json!({ "booking_ids": ids })),
             json!(0)
+        );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Tagesgeldzinsen (#1785, SavingsInterest.qml): the demo account's terms, a change of them and
+    /// the idempotent booking; without the vault's pin nothing is written.
+    #[test]
+    fn savings_interest_calls() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("girocrab-savings-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let list = || {
+            dispatch_vault(&v, "list_savings_accounts", &json!({}))
+                .unwrap()
+                .unwrap()
+        };
+        let before = list();
+        assert_eq!(before[0]["setup"]["interval"], json!("Monthly"));
+        assert!(before[0]["status"]["credited_cents"].as_i64().unwrap() > 0);
+        let id = before[0]["account_id"].clone();
+        let setup = json!({ "rate_ppm": 35_000, "interval": "Quarterly",
+                            "start_date": before[0]["setup"]["start_date"] });
+
+        let stale = json!({ "vault_identity": "x", "account_id": id, "setup": setup });
+        assert!(super::update_savings_setup(&v, &stale).is_err());
+        assert!(super::book_savings_interest(&v, &stale).is_err());
+        assert_eq!(list(), before);
+
+        let identity = super::pin_refund_target(&v);
+        let args = json!({ "vault_identity": identity, "account_id": id, "setup": setup });
+        super::update_savings_setup(&v, &args).unwrap();
+        assert_eq!(list()[0]["setup"], setup);
+        super::book_savings_interest(&v, &args).unwrap();
+        let all = json!({ "vault_identity": identity, "account_id": null });
+        assert_eq!(super::book_savings_interest(&v, &all).unwrap(), json!(0));
+
+        // "Neues Offline-Konto" with interest from a past day: its due credits are booked
+        let create = |setup: &Value| {
+            let a = json!({ "name": "Tagesgeld", "currency": "EUR", "opening_cents": 1_000_000,
+                            "setup": setup });
+            dispatch_vault(&v, "create_savings_account", &a).unwrap()
+        };
+        let created = create(&json!({ "rate_ppm": 35_000, "interval": "Monthly",
+                                      "start_date": setup["start_date"] }))
+        .unwrap();
+        let all = list();
+        let info = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["account_id"] == created)
+            .unwrap();
+        assert!(info["status"]["credited_count"].as_i64().unwrap() > 0);
+        assert!(
+            create(&json!({ "rate_ppm": 2_000_000, "interval": "Monthly",
+                               "start_date": "2026-01-01" }))
+            .is_err()
         );
         drop(v);
         let _ = std::fs::remove_file(&path);
@@ -5326,6 +5696,98 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// Gesamtverlauf (WealthHistoryChart.qml, #3728): the core's points round-trip, an empty list
+    /// means no value of that class, cards and loans go in `liability_ids`, and the Sachwerte history
+    /// is the items' own.
+    #[test]
+    fn wealth_history_calls() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-wealth-history-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let tangible = call("list_tangible_account_ids", json!({}));
+        let accounts = call("list_accounts", json!({}));
+        let ids = |keep: &dyn Fn(&str, bool) -> bool| -> Vec<i64> {
+            let list = accounts.as_array().unwrap();
+            let pick = list.iter().filter(|a| {
+                keep(
+                    a["kind"].as_str().unwrap(),
+                    tangible.as_array().unwrap().contains(&a["id"]),
+                )
+            });
+            pick.map(|a| a["id"].as_i64().unwrap()).collect()
+        };
+        let cash = ids(&|k, _| !matches!(k, "Brokerage" | "CreditCard" | "Loan"));
+        let depots = ids(&|k, t| k == "Brokerage" && !t);
+        let debts = ids(&|k, _| matches!(k, "CreditCard" | "Loan"));
+        assert!(!debts.is_empty(), "the demo has cards and loans");
+        let items: Vec<i64> = call("list_all_asset_items", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        let history = |c: &[i64], d: &[i64], i: &[i64], l: &[i64]| {
+            call(
+                "wealth_history",
+                json!({ "cash_ids": c, "depot_ids": d, "item_ids": i, "liability_ids": l, "days": 30 }),
+            )
+        };
+        let all = history(&cash, &depots, &items, &debts);
+        let points = all.as_array().unwrap();
+        assert_eq!(points.len(), 30, "one point per day");
+        let fields = [
+            "cash_cents",
+            "securities_cents",
+            "tangibles_cents",
+            "card_credit_cents",
+            "liabilities_cents",
+            "gross_cents",
+            "net_cents",
+        ];
+        for p in points {
+            assert!(fields.iter().all(|f| p[f].is_i64()), "point fields");
+            assert!(p["covered_depots"].as_u64().unwrap() <= p["total_depots"].as_u64().unwrap());
+            assert!(p["coverage_changed"].is_boolean());
+        }
+        assert!(
+            points
+                .iter()
+                .any(|p| p["liabilities_cents"].as_i64().unwrap() < 0),
+            "debts reach the chart"
+        );
+        let back: Vec<girocrab_core::WealthHistoryPoint> =
+            serde_json::from_value(all.clone()).expect("points round trip");
+        assert_eq!(serde_json::to_value(&back).unwrap(), all);
+        assert!(history(&[], &[], &[], &[]).as_array().unwrap().is_empty());
+        let other = call(
+            "wealth_history_other_currencies",
+            json!({ "cash_ids": cash, "depot_ids": depots, "item_ids": [], "liability_ids": debts, "days": 30 }),
+        );
+        let other_rt: Vec<girocrab_core::CurrencyWealthHistory> =
+            serde_json::from_value(other.clone()).expect("currencies round trip");
+        assert!(other_rt.iter().all(|c| c.currency != "EUR"));
+        assert_eq!(serde_json::to_value(&other_rt).unwrap(), other);
+        let own = call(
+            "asset_items_history",
+            json!({ "item_ids": items, "days": 30 }),
+        );
+        assert!(
+            own.as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["date"].is_string() && d["balance_cents"].is_i64())
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
     /// Depot value history (DepotValueHistory.qml, PositionHistorySheet.qml, #578/#761): the demo
     /// depots have a history, held positions find theirs by `holding_position_key`, and every
     /// point carries the fields the chart reads.
@@ -5735,6 +6197,12 @@ mod tests {
             "filter_notes": ["Nur Ausgaben"], "generated_date": "2026-12-13",
             "generated_time": "21:45",
             "logo_url": "qrc:/qt/qml/GiroCrab/assets/app-icon.png" });
+        // the sheet's totals: KPI shares narrowed by the same filter (#1662, #3098)
+        let shares = call(
+            "booking_kpi_shares_for_filter",
+            json!({ "ids": ids, "filter": filter }),
+        );
+        assert_eq!(shares.as_array().unwrap().len(), 2);
         let report = call("print_booking_report", json!({ "request": request }));
         assert_eq!(report["booking_count"], 2);
         assert_eq!(report["title"], "Alle Konten");
@@ -6015,7 +6483,16 @@ mod tests {
             "add_tag_to_bookings",
             json!({ "booking_ids": [booking], "tag_id": tag["id"] }),
         );
-        assert_eq!(changed, json!([booking]));
+        assert_eq!(changed["changed"], json!([booking]));
+        assert_eq!(changed["skipped_split"], json!([]));
+        let named = call(
+            "add_tag_named_to_bookings",
+            json!({ "booking_ids": [booking], "name": "testlauf", "color_hex": "" }),
+        );
+        assert_eq!(
+            (named["tag_id"].clone(), named["changed"].clone()),
+            (tag["id"].clone(), json!([]))
+        );
         let listed = call("list_tags", json!({}));
         let row = listed
             .as_array()
@@ -6571,7 +7048,7 @@ mod tests {
         assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
     }
 
-    /// Konten › „Mögliche Doppel …“ (#1497, #2576): a booking entered twice is offered as a
+    /// Konten › „Mögliche Duplikate …“ (#1497, #2576): a booking entered twice is offered as a
     /// pair; dismiss and merge act only on the vault the pairs were loaded from.
     #[test]
     fn possible_duplicates_calls() {

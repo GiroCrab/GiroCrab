@@ -31,7 +31,7 @@ pub enum ConnectorKind {
     /// The bank lives in the connection's connector key
     /// `enablebanking:<country>:<ASPSP name>`.
     EnableBanking,
-    /// Scalable Capital Broker / Overnight / Fixed-Term via the GraphQL API
+    /// Scalable Capital Broker / Overnight / Fixed-Term / Wealth via the GraphQL API
     /// of the official CLI (OAuth device flow, DPoP-bound tokens).
     ScalableCapital,
     /// Amazon customer account (order history) via embedded web login
@@ -107,6 +107,15 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// LBS Süd (Landesbausparkasse): building-savings contracts and loans via the web pages of
+    /// its "Online-Vertragsauskunft" (online ID + PIN, unofficial).
+    LbsSued,
+    /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
+    Bitpanda,
+    Dab,
+    /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
+    /// interface (PublicNode or the user's own node).
+    Ethereum,
 }
 
 impl ConnectorKind {
@@ -127,6 +136,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders => "amazon-orders",
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
+            ConnectorKind::Dab => "dab",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
             ConnectorKind::AxaShareplan => "axashareplan",
@@ -155,6 +165,9 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::LbsSued => "lbssued",
+            ConnectorKind::Bitpanda => "bitpanda",
+            ConnectorKind::Ethereum => "ethereum",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -204,6 +217,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders,
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
+            ConnectorKind::Dab,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
             ConnectorKind::AxaShareplan,
@@ -232,6 +246,9 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::LbsSued,
+            ConnectorKind::Bitpanda,
+            ConnectorKind::Ethereum,
         ]
     }
 }
@@ -435,6 +452,11 @@ pub struct SecurityTransaction {
     pub booking_text: String,
     /// The matching cash booking on a settlement account, when found.
     pub cash_transaction_id: Option<i64>,
+    /// The bank named only what was paid out: `value_cents` is the net amount, gross and
+    /// withheld tax are unknown.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_only: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -459,6 +481,11 @@ pub struct Account {
     pub balance_cents: i64,
     pub balance_date: String,
     pub sf_symbol: String,
+    /// The user picked `sf_symbol` in place of the one of the account's kind; it then goes
+    /// before the bank's logo in the sidebar (#3237).
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub custom_symbol: bool,
     pub sort_order: i32,
     pub transaction_count: u32,
     pub uncategorized_count: u32,
@@ -908,15 +935,15 @@ pub struct MoneyMoneyImportResult {
     pub balance_cents: i64,
 }
 
-/// Top segmented control: everything / everyday life / savings plans & perks.
+/// Top segmented control: everything / everyday life / savings plans & investments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum BookingScope {
     #[default]
     All,
-    /// Alltag & Konsum: everything except investments and perks.
+    /// Alltag & Konsum: everything except investments.
     Everyday,
-    /// Sparpläne & Perks: investments, Saveback, Round up.
+    /// Sparpläne & Investitionen: investments.
     Investments,
 }
 
@@ -930,6 +957,15 @@ pub enum BookingDirection {
     Income,
     /// Outflows only (amount < 0).
     Expense,
+}
+
+/// Keyset position in the `booking_date DESC, id DESC` order of `BookingPage` (#1431, 3.3).
+/// Passed back as `BookingFilter::cursor` to read the next page without an `OFFSET` scan.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingCursor {
+    pub booking_date: String,
+    pub id: i64,
 }
 
 #[derive(Debug, Clone, Default, uniffi::Record)]
@@ -976,7 +1012,7 @@ pub struct BookingFilter {
     #[cfg_attr(feature = "serde", serde(default))]
     pub amount_max_cents: Option<i64>,
     /// Overall money figures only (#337): the sums below (`income_cents` …
-    /// `perk_cents`, `flow`) count accounts of the effective total set (own
+    /// `investment_cents`, `flow`) count accounts of the effective total set (own
     /// switch, group, archiving) — an empty selection after that exclusion
     /// means "none" (zero sums), never "all accounts". It never touches the
     /// booking list itself: selection, `total_count`, paging, exports and
@@ -986,10 +1022,15 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub respect_in_total: bool,
-    /// Exclude bookings owned by archived accounts, including cross-account loan matches.
+    /// Exclude archived owners unless explicitly listed in account_ids, even for loan matches.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
+    /// Keyset position of the last row of the previous page (`BookingPage::next_cursor`).
+    /// Mutually exclusive with `offset > 0`; `offset` must be 0 when a cursor is set.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cursor: Option<BookingCursor>,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1009,12 +1050,10 @@ pub struct BookingPage {
     pub income_cents: i64,
     /// Net sum of all other non-transfer bookings (negative = outflow).
     pub expense_cents: i64,
-    /// Everyday spending only (negative), never includes ETF plans or perks.
+    /// Everyday spending only (negative), never includes investments.
     pub consumption_cents: i64,
     /// Invested via savings plans / purchases (negative).
     pub investment_cents: i64,
-    /// Saveback + Round up movements (net).
-    pub perk_cents: i64,
     /// KPI flows of all matching bookings (not only the loaded page).
     pub flow: SelectionFlow,
     /// Balance after each booking of the page (#577), only with
@@ -1028,6 +1067,11 @@ pub struct BookingPage {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub day_balances: Vec<DailyBalance>,
+    /// Position of the last row of this page, for `BookingFilter::cursor` to read the next
+    /// one; `None` when no further rows follow (#1431, 3.3).
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub next_cursor: Option<BookingCursor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1079,6 +1123,11 @@ pub enum MatchKind {
     /// A search expression: AND/OR/NOT, "phrases", wildcards, /regex/,
     /// field prefixes and amount comparisons (see `search_expr`).
     Expression,
+    /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
+    /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
+    /// for `Keyword`. Builds before schema 81 would read it as `Keyword`; that step keeps them from
+    /// merging it.
+    CounterBooking,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1122,6 +1171,33 @@ pub struct RuleTagCount {
     pub booking_count: u32,
 }
 
+/// Why applying a rule left bookings alone that it matches (#2376). The rule editor names it
+/// when nothing changed. A booking counts once, under the first reason in field order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RuleSkips {
+    /// The booking's account is archived.
+    pub archived_account: u32,
+    /// The booking is split: its categories are its splits'.
+    pub split: u32,
+    /// The rule gave it this category already.
+    pub already_applied: u32,
+    /// Only uncategorised bookings were asked for, and it has a category.
+    pub already_categorized: u32,
+    /// A rule with higher priority takes it.
+    pub higher_priority: u32,
+}
+
+impl RuleSkips {
+    pub fn total(&self) -> u32 {
+        self.archived_account
+            + self.split
+            + self.already_applied
+            + self.already_categorized
+            + self.higher_priority
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SettingEntry {
@@ -1153,6 +1229,25 @@ pub struct DailyBalance {
     pub balance_cents: i64,
 }
 
+/// A same-day issuer observation and its actual contribution to the booked history point.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaHistoryContribution {
+    pub account_id: i64,
+    pub booked_cents: i64,
+    pub contribution_cents: i64,
+    pub used_cents: i64,
+}
+
+/// Booked history and eligible card observations from the very same Core read.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BalanceHistoryWithVisa {
+    pub points: Vec<DailyBalance>,
+    pub active_account_ids: Vec<i64>,
+    pub contributions: Vec<VisaHistoryContribution>,
+}
+
 /// One day of the value history of securities depots (`Vault::depot_value_history`): the sum of
 /// the depots that had a value that day. `covered_depots` of `total_depots` says how complete
 /// the sum is on that day (`total_depots` varies by day as archived depots leave on their archive
@@ -1171,6 +1266,38 @@ pub struct DepotValuePoint {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub coverage_changed: bool,
+}
+
+/// One day of the overall wealth history (`Vault::wealth_history`, #3728), EUR only. Every class
+/// comes from its own history (bookings, depot values, Sachwert valuations); a class has 0 before
+/// its first value and after its last day (archived accounts, #2781).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WealthHistoryPoint {
+    pub date: String,
+    pub cash_cents: i64,
+    pub securities_cents: i64,
+    pub tangibles_cents: i64,
+    /// The positive balances of the card and loan accounts (>= 0): an asset, also without debts.
+    pub card_credit_cents: i64,
+    /// The negative balances of the card and loan accounts (<= 0).
+    pub liabilities_cents: i64,
+    /// cash + securities + tangibles + card credit.
+    pub gross_cents: i64,
+    /// gross + liabilities.
+    pub net_cents: i64,
+    /// Coverage of `securities_cents` as in [`DepotValuePoint`]; 0 of 0 without depot values.
+    pub covered_depots: u32,
+    pub total_depots: u32,
+    pub coverage_changed: bool,
+}
+
+/// The wealth history of one currency other than EUR (`Vault::wealth_history_other_currencies`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CurrencyWealthHistory {
+    pub currency: String,
+    pub points: Vec<WealthHistoryPoint>,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
@@ -1252,7 +1379,7 @@ pub struct MerchantHistory {
 pub struct SelectionFlow {
     /// Everyday spending.
     pub consumption_cents: i64,
-    /// Savings plans / purchases plus perk outflows (Round up).
+    /// Savings plans / purchases and other investments.
     pub invested_cents: i64,
     pub income_cents: i64,
 }
@@ -1265,7 +1392,6 @@ impl SelectionFlow {
         match flow {
             FlowKind::Consumption => self.consumption_cents -= amount_cents,
             FlowKind::Investment => self.invested_cents -= amount_cents,
-            FlowKind::Perk if amount_cents < 0 => self.invested_cents -= amount_cents,
             _ => {}
         }
         if kpi_side(flow, amount_cents) == KpiSide::Income {
@@ -1282,10 +1408,10 @@ pub(crate) enum KpiSide {
     Income,
     /// Money spent: every consumption booking, netted (a refund is a positive
     /// `Consumption` and reduces the expenses), plus the *outflows* of
-    /// investments (savings plans, purchases, Round up) and loans (instalments).
+    /// investments (savings plans, purchases) and loans (instalments).
     Expense,
     /// Transfers between own accounts / card settlements, and inflows that are
-    /// neither income nor a refund: sale proceeds, Saveback, loan payouts.
+    /// neither income nor a refund: sale proceeds, loan payouts.
     /// They must not reduce the expenses (a 20 000 € share sale is no refund).
     Neutral,
 }
@@ -1296,10 +1422,8 @@ pub(crate) fn kpi_side(flow: crate::merchants::FlowKind, amount_cents: i64) -> K
         FlowKind::Income => KpiSide::Income,
         FlowKind::Transfer => KpiSide::Neutral,
         FlowKind::Consumption => KpiSide::Expense,
-        FlowKind::Investment | FlowKind::Perk | FlowKind::Loan if amount_cents < 0 => {
-            KpiSide::Expense
-        }
-        FlowKind::Investment | FlowKind::Perk | FlowKind::Loan => KpiSide::Neutral,
+        FlowKind::Investment | FlowKind::Loan if amount_cents < 0 => KpiSide::Expense,
+        FlowKind::Investment | FlowKind::Loan => KpiSide::Neutral,
     }
 }
 
@@ -1316,7 +1440,6 @@ mod kpi_tests {
         assert_eq!(kpi_side(FlowKind::Investment, 2_000_000), KpiSide::Neutral); // sale
         assert_eq!(kpi_side(FlowKind::Loan, -80_000), KpiSide::Expense); // instalment
         assert_eq!(kpi_side(FlowKind::Loan, 5_000_000), KpiSide::Neutral); // payout
-        assert_eq!(kpi_side(FlowKind::Perk, 300), KpiSide::Neutral); // Saveback
         assert_eq!(kpi_side(FlowKind::Income, 300_000), KpiSide::Income);
         assert_eq!(kpi_side(FlowKind::Transfer, -50_000), KpiSide::Neutral);
     }
@@ -1364,11 +1487,6 @@ pub struct InvestmentDashboard {
     pub plans: Vec<SavingsPlan>,
     /// Sum of all active plans per month (positive cents).
     pub total_monthly_cents: i64,
-    pub saveback_earned_cents: i64,
-    pub saveback_count: u32,
-    pub roundup_invested_cents: i64,
-    pub roundup_count: u32,
-    pub perks_this_month_cents: i64,
     pub monthly: Vec<MonthFlow>,
 }
 
@@ -1458,6 +1576,37 @@ pub struct StandingOrderRequest {
     pub exec_day: u32,
 }
 
+/// What to do with a scheduled transfer (Terminüberweisung) at the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScheduledTransferAction {
+    /// Replace the data of the order `order_row_id` (HKCSA).
+    Change,
+    /// Delete the order `order_row_id` (HKCSL). Only the account and the id count.
+    Delete,
+}
+
+/// Change or delete a scheduled transfer (Terminüberweisung, HKCSA/HKCSL). The order is the
+/// stored one (`order_row_id`, from `list_scheduled_transfers`); the bank's order id and, for a
+/// deletion, the data to send come from the vault, not from the caller.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScheduledTransferRequest {
+    pub account_id: i64,
+    pub action: ScheduledTransferAction,
+    /// `ScheduledTransferInfo::id` of the order to change or delete.
+    pub order_row_id: i64,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    /// Must be > 0.
+    pub amount_cents: i64,
+    /// Verwendungszweck, max. 140 characters.
+    pub purpose: String,
+    /// Execution date `YYYY-MM-DD`, in the future.
+    pub execution_date: String,
+}
+
 /// What the bank allows when creating or changing a standing order, as far as its
 /// parameters (BPD) say. An empty list means "no restriction" or "not known".
 #[derive(Debug, Clone, Default, uniffi::Record)]
@@ -1530,6 +1679,27 @@ pub struct TransactionSplitInput {
     /// All parts must add up to the parent booking.
     pub amount_cents: i64,
     pub note: String,
+}
+
+/// A draft row. Unedited tags follow the usual UUID/inheritance rules.
+/// An explicit empty list removes all tags from this part.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TaggedSplitInput {
+    pub part: TransactionSplitInput,
+    pub tag_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitEditorState {
+    /// Exact booking amount the parts must add up to.
+    pub amount_cents: i64,
+    pub parts: Vec<TransactionSplit>,
+    pub tags_by_uuid: std::collections::HashMap<String, Vec<i64>>,
+    pub common_tag_ids: Vec<i64>,
+    /// Opaque; pass it to `save_tagged_splits`. Empty while the booking has no parts.
+    pub split_state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

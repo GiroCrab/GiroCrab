@@ -103,6 +103,7 @@ struct AccountsSectionHeader: View {
                     .paneCaption()
                     .onTapGesture(perform: toggle)
                 Spacer()
+                if model.showsInSidebar(.accountTools) {
                 // grouping as a compact icon menu instead of a wide segmented control
                 Menu {
                     Picker("Konten anzeigen nach", selection: $model.accountView) {
@@ -140,26 +141,31 @@ struct AccountsSectionHeader: View {
                     .help("Gruppen bearbeiten …")
                     .accessibilityLabel("Gruppen bearbeiten")
                 }
+                }
             }
             .buttonStyle(.borderless)
             .foregroundStyle(Theme.secondary)
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
-            if open || model.isSidebarAccountSearching {
+            .sidebarOptionsMenu(model)
+            if model.showsAccountSearch(open: open) {
                 PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")
             }
         }
-        .padding(.top, 12)
+        // no gap to rows above when the heading is the first row
+        .padding(.top, model.showsInSidebar(.newBookings) || model.showsInSidebar(.wealth) ? 12 : 4)
     }
 }
 
 /// Header of a user group: chevron, symbol, name, sum.
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
-    /// Selected header: hierarchical styles so macOS can draw them light on the
-    /// accent-coloured selection (fixed theme colours stay dark there).
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
+    @Environment(\.selectedSidebarPalette) private var selection
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }
     let group: UserGroup
     var open: Bool = true
@@ -188,13 +194,12 @@ struct UserGroupHeader: View {
                 DisclosureChevron(open: open)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .accessibilityLabel(open ? "Gruppe einklappen" : "Gruppe ausklappen")
             Image(systemName: group.sfSymbol)
                 .appFont(.body, weight: .semibold)
-                // the group's colour, like an account's icon (white when selected)
                 .foregroundStyle(selected || group.colorHex.isEmpty
-                                 ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.readable(hex: group.colorHex)))
+                                 ? AnyShapeStyle(SidebarInk.secondary) : AnyShapeStyle(Color.readable(hex: group.colorHex)))
                 .modifier(SidebarIconColumn())
             #if os(macOS)
             SidebarValueRow {
@@ -209,16 +214,17 @@ struct UserGroupHeader: View {
             #endif
         }
         .appFont(.body, weight: .semibold) // as big as the account names
-        .foregroundStyle(.secondary)
+        .foregroundStyle(SidebarInk.secondary)
     }
 
     @ViewBuilder private var groupTitle: some View {
-        Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
-            .foregroundStyle(.primary)
+        Text(group.name).lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
+            .sensitive(.groupNames)
+            .foregroundStyle(SidebarInk.primary)
         if !group.inTotal {
             Image(systemName: "eye.slash")
                 .appFont(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SidebarInk.secondary)
                 .help("Nicht in der Gesamtsumme")
                 .accessibilityLabel("Nicht in der Gesamtsumme")
         }
@@ -226,16 +232,15 @@ struct UserGroupHeader: View {
 
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
-        let totals = group.balances.isEmpty
-            ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+        let totals = model.displayUserGroupBalances(group, enabled: usedCreditIDs)
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
                 Text(Money.format(groupSumCents(total.cents), currency: total.currency))
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
-                    .foregroundStyle(selected ? AnyShapeStyle(.primary) : groupSumColor(total.cents))
-                    .opacity(group.inTotal ? 1 : 0.6)
+                    .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : groupSumColor(total.cents))
+                    .opacity(group.inTotal || selection != nil ? 1 : 0.6)
             }
         }
     }
@@ -889,7 +894,7 @@ struct GroupListRow: View {
             Image(systemName: group.sfSymbol).foregroundStyle(Theme.accent).frame(width: 22)
                 .padding(.leading, CGFloat(group.depth) * 14)
             VStack(alignment: .leading, spacing: 1) {
-                Text(group.name).lineLimit(1).sensitive(.labels)
+                Text(group.name).lineLimit(1).sensitive(.groupNames)
                 Text(subtitle)
                     .appFont(.caption).foregroundStyle(Theme.secondary)
             }
@@ -1213,7 +1218,7 @@ struct GroupDetailEditor: View {
                             Text(verbatim: c.indentedName).tag(c.uuid)
                         }
                     }
-                    .sensitive(.labels) // another group's name
+                    .sensitive(.groupNames) // another group's name
                 } footer: {
                     Text("Summe, Buchungsliste und Saldoverlauf einer Gruppe enthalten auch ihre Untergruppen.").leadingFooter()
                 }
@@ -1243,7 +1248,7 @@ struct GroupDetailEditor: View {
             }
             .formStyle(.grouped)
             #if os(iOS)
-            .navigationTitle(redaction.masking(g.name, .labels))
+            .navigationTitle(redaction.masking(g.name, .groupNames))
             #endif
             .onAppear { name = g.name }
             .onDisappear { commitName() }

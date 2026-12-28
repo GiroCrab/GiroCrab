@@ -114,6 +114,53 @@ class NativeVaultTransferTest {
         }
     }
 
+    /**
+     * Template records and the list/delete calls against the real generated bindings: the
+     * reflection bridge has to find `listTransferTemplates`, `saveTransferTemplate` and
+     * `deleteTransferTemplate`, and the core's trims/checks must come back unchanged.
+     */
+    @Test
+    fun transferTemplatesRoundTripThroughTheCore() {
+        open { vault ->
+            val id = vault.saveTransferTemplate(
+                TransferTemplate(
+                    id = 0,
+                    name = "Miete",
+                    recipientName = "Vermieter GmbH",
+                    recipientIban = "DE89370400440532013000",
+                    recipientBic = "",
+                    defaultAmountCents = 85000,
+                    defaultPurpose = "Miete",
+                ),
+            )
+            assertTrue("a new template gets an id, was: $id", id > 0)
+            val saved = vault.listTransferTemplates().single { it.id == id }
+            assertEquals("Miete", saved.name)
+            assertEquals("DE89370400440532013000", saved.recipientIban)
+            assertEquals(85000L, saved.defaultAmountCents)
+
+            val updated = vault.saveTransferTemplate(
+                saved.copy(name = "Miete Dezember", defaultPurpose = "Miete 12/2026"),
+            )
+            assertEquals(id, updated)
+            assertEquals("Miete Dezember", vault.listTransferTemplates().single().name)
+
+            vault.deleteTransferTemplate(id)
+            assertTrue("the template is gone", vault.listTransferTemplates().isEmpty())
+
+            val failure = runCatching {
+                vault.saveTransferTemplate(
+                    TransferTemplate(0, "   ", "Niemand", "DE89370400440532013000", "", null, ""),
+                )
+            }.exceptionOrNull()
+            assertNotNull("the core must refuse a template without a name", failure)
+            assertTrue(
+                "the core's message must reach the caller, was: ${failure?.message}",
+                failure?.message?.contains("Vorlage") == true,
+            )
+        }
+    }
+
     private fun requestFor(accountId: Long, iban: String = "DE89370400440532013000") = TransferRequest(
         accountId = accountId,
         recipientName = "Testfirma GmbH",

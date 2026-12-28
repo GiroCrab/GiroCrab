@@ -38,7 +38,8 @@ These rules apply to all synced data.
 2. **Stamped fields hold edits.** A value the merge computes from other rows (a survivor, an
    inherited value, a total) is not stored as an edit. It is computed when reading, or stored
    without an edit time. The same holds for cascades and cleanup after a deletion: they carry
-   no edit time, and no live row is left pointing at a deleted one.
+   no edit time, and no live row is left pointing at a deleted one. Repairs under rule 4 are
+   the exception.
 3. **Deletions are markers.** A synced row is never removed from the vault, or a peer brings it
    back. Each kind of data states its lifecycle: either a deletion is final (the latest
    `deleted_ms` wins), or the latest of creation and deletion wins (`join_life`). Rows that
@@ -49,11 +50,15 @@ These rules apply to all synced data.
    time, or the merge repairs a violation deterministically. A peer value that breaks an
    invariant against a field it cannot change is repaired or rejected the same way on every
    device. A repair is the only place where a merge writes an edit time (rule 1).
-5. **Values from the app rank lowest.** A value the app sets itself (an upgrade, starter data,
-   a default) carries edit time `0`, loses against every edit and is never carried to another
-   row. How a value from an action the user started (applying rules, an import) ranks against
-   an older edit by hand is open (#1840); until then the merge step documents its choice, as
-   `category_source` does for a booking's category.
+5. **Values from the app rank lowest.** A value the app sets itself or derives from defaults
+   (an upgrade, starter data, a category role, an automatic placement) carries edit time `0`,
+   loses against every edit and is never carried to another row. Repairs in a merge follow
+   rule 4 instead. If both sides carry `0`, the tie is decided as in rule 1, which says
+   nothing about which value is better. A value someone chose by hand in the source of an
+   import (a category, a note, a colour) is an edit and carries the time of the import. How
+   applying rules at the user's request ranks against an older edit by hand is open (#1840);
+   until then the merge step documents its choice, as `category_source` does for a booking's
+   category.
 6. **Identity comes from content and then stays.** A row created independently on two devices
    gets the same sync key on both, derived from what it is when it is created. Edits do not
    change it. Matching by name is a fallback and follows rule 1.
@@ -71,7 +76,9 @@ These rules apply to all synced data.
 
 ## Not covered
 
-- How edit times are taken (device clock or a logical clock): #1840.
+- How edit times are taken (#1840). The latest edit wins by the clocks of the devices; that a
+  wrong clock can decide this is an accepted limit. Logical clocks are considered only if the
+  work in #1870 shows the problem in practice.
 - How vault files reach other devices and when a merge runs.
 
 ## Alternatives considered

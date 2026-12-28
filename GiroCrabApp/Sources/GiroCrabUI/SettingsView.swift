@@ -66,6 +66,7 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
+    @AppStorage(InspectorDetail.defaultsKey) private var inspectorDetail: InspectorDetail = .advanced
 
     var body: some View {
         @Bindable var model = model
@@ -89,6 +90,13 @@ struct GeneralSettings: View {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
                     }
                 }
+                #if os(iOS)
+                SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
+                    Picker("Detailgrad", selection: $inspectorDetail) {
+                        ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                #endif
                 if NaturalSearch.isAvailable {
                     SettingsInfoRow("Suche in natürlicher Sprache", help: Text("Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen.")) {
                         Toggle("Suche in natürlicher Sprache", isOn: $naturalSearch)
@@ -130,31 +138,47 @@ struct GeneralSettings: View {
 }
 
 struct AppearanceSettings: View {
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
+    @Environment(AppModel.self) private var model
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(HeaderBandEmphasis.defaultsKey) private var headerStyle: HeaderBandEmphasis = .defaultValue
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
+
+    #if os(iOS)
+    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
+    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
+    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var stackSurfaceStyle: Bool { sizeClass == .compact }
+    #else
+    private let stackSurfaceStyle = false
+    #endif
+
+    private var colorLook: Binding<AppColorLook> {
+        Binding(get: { AppColorLook(surface: surfaceStyle, emphasis: headerStyle) },
+                set: { surfaceStyle = $0.surface; headerStyle = $0.emphasis })
+    }
 
     var body: some View {
         Form {
             Section {
+                #if os(macOS)
+                SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt.")) {
+                    CustomizeViewButton(model: model)
+                }
+                #endif
                 Picker("Erscheinungsbild", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
-                SettingsInfoRow("Farbstil", help: Text("Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten.")) {
-                    Picker("Farbstil", selection: $surfaceStyle) {
-                        ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
+                ColorLookChooser(look: colorLook, startsExpanded: model.demoSettingsSheet == "open", help: Text("Färbt Kopfband, Seitenleiste, Zeilen und die Auswahl. Schiefer ist bläulich, Graphit grau; der Unterschied ist nur im dunklen Erscheinungsbild sichtbar. Akzent hebt das Kopfband deutlich ab, Dezent kaum."), stackControl: stackSurfaceStyle)
                 SettingsInfoRow("Transparenz reduzieren", help: Text("Schaltet durchscheinende Hintergründe aus. Die Bedienungshilfe des Systems hat Vorrang.")) {
                     Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
                         .appFont(.body)
@@ -166,24 +190,27 @@ struct AppearanceSettings: View {
                         ForEach(AppTextSize.allCases) { Text($0.title).tag($0) }
                     }
                 }
+                negativeAmounts
                 #endif
             } header: { Text("Erscheinungsbild").appSectionHeader() }
+            #if os(iOS)
+            // Mac: „Ansicht anpassen“
             Section {
                 SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
                     Picker("Buchungsdichte", selection: $bookingDensity) {
                         ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                     }
                 }
+                SettingsInfoRow("Kategorie in Buchungen anzeigen", help: Text("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.")) {
+                    Toggle("Kategorie in Buchungen anzeigen", isOn: $showCategoryChips)
+                        .appFont(.body)
+                }
                 SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
                     Picker("Seitenleiste", selection: $sidebarDensity) {
                         ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                     }
                 }
-                SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
-                    Picker("Negative Beträge", selection: $negativeAmountStyle) {
-                        ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                }
+                negativeAmounts
             } header: { Text("Buchungen").appSectionHeader() }
             Section {
                 SettingsInfoRow("Auswertungen in der Übersicht anzeigen", help: Text("Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter.")) {
@@ -195,6 +222,7 @@ struct AppearanceSettings: View {
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
             } header: { Text("Übersicht").appSectionHeader() }
+            #endif
             BalanceChartSettingsSection()
             LogoSettingsSection()
             Section {
@@ -207,6 +235,14 @@ struct AppearanceSettings: View {
             } header: { Text("Privatmodus").appSectionHeader() }
         }
         .formStyle(.grouped)
+    }
+
+    private var negativeAmounts: some View {
+        SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
+            Picker("Negative Beträge", selection: $negativeAmountStyle) {
+                ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
+            }
+        }
     }
 }
 
@@ -245,15 +281,17 @@ struct SettingsInfoRow<Control: View>: View {
     private let title: LocalizedStringKey
     private let help: Text
     private let control: Control
+    private let stackControl: Bool
 
-    init(_ title: LocalizedStringKey, help: Text, @ViewBuilder control: () -> Control) {
+    init(_ title: LocalizedStringKey, help: Text, stackControl: Bool = false, @ViewBuilder control: () -> Control) {
         self.title = title
         self.help = help
+        self.stackControl = stackControl
         self.control = control()
     }
 
     var body: some View {
-        if typeSize.isAccessibilitySize {
+        if stackControl || typeSize.isAccessibilitySize {
             stackedRow
         } else {
             ViewThatFits(in: .horizontal) {
@@ -424,7 +462,7 @@ struct BankConnectionsSettings: View {
                             monogramTile
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(c.displayName).fontWeight(.medium).sensitive()
+                            Text(c.displayName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
                             #if os(iOS)
@@ -650,6 +688,11 @@ struct SecuritySettings: View {
     @State private var confirmReset = false
     @Binding var showKeySheet: Bool
 
+    /// What stays on the device. Names the one exception for PINs, off by default.
+    static var privacyNote: String {
+        String(localized: "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht. PINs ebenso, außer Sie schalten beim Zugang „PIN im Tresor speichern“ ein: Dann liegt die PIN verschlüsselt im Tresor.")
+    }
+
     var body: some View {
         Form {
             Section {
@@ -684,7 +727,7 @@ struct SecuritySettings: View {
             SyncFolderSection(showKeySheet: $showKeySheet)
             BankingPolicySection()
             Section {
-                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
+                Text(Self.privacyNote)
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
@@ -708,6 +751,8 @@ struct SecuritySettings: View {
         }
         .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
+        // the choice is stored with the key and known only after the first unlock
+        .onChange(of: model.isUnlocked) { requireBiometrics = VaultKeyManager.shared.requireBiometrics }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
@@ -938,6 +983,9 @@ struct SyncFolderSection: View {
                         .appFont(.callout).foregroundStyle(Theme.warning)
                 }
                 if sync.location == .folder {
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
                     HStack {
                         Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                         #if os(macOS)
@@ -952,9 +1000,12 @@ struct SyncFolderSection: View {
                 } else {
                     // The app's own container is invisible in iCloud Drive: a device
                     // without one (e.g. a Mac) syncs via the folder "GiroCrab" instead (#484).
-                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     Text("Nutzt ein anderes Gerät (etwa die Mac-App) den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner, damit beide denselben Tresor sehen.")
                         .appFont(.caption).foregroundStyle(.secondary)
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
+                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                 }
                 Button(sync.isSyncing ? LocalizedStringKey("Synchronisiere …") : LocalizedStringKey("Jetzt synchronisieren"), systemImage: "arrow.triangle.2.circlepath") {
                     model.syncNow()
@@ -1112,6 +1163,18 @@ struct SyncFolderSection: View {
     #endif
 }
 
+#if os(iOS)
+/// How to pick the sync folder: the picker takes folders only and greys out the vault files
+/// in it, which looks as if nothing could be chosen (#3957).
+private struct FolderPickHint: View {
+    var body: some View {
+        Text("In der Ordnerauswahl: Öffnen Sie den Ordner (meist „\(AppVariant.folderName)“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal.")
+            .appFont(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+#endif
+
 /// Fallback when the iCloud snapshot uses another key: paste the vault key
 /// copied from the first device ("Tresor-Schlüssel kopieren").
 struct KeyPasteSheet: View {
@@ -1154,6 +1217,9 @@ struct KeyPasteSheet: View {
                 }
             }
             if model.keyAdoption.offersFolderPick {
+                #if os(iOS)
+                FolderPickHint()
+                #endif
                 Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     .disabled(!valid)
             }
