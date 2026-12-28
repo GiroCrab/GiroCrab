@@ -739,11 +739,19 @@ struct UnconfirmedTransferCancel: Identifiable {
     var busy = false
     /// EndToEnd ID of an unclear single or batch transfer, which the core stored as a booking „Status unklar“.
     var reference: String?
+    /// A direct debit collection: its texts do not speak of a transfer.
+    var debit = false
+    /// The collection had more files, which were not sent.
+    var unsentFiles = false
 
     /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
     mutating func leaveVault() { session = nil; reference = nil }
 
     var message: String { text(reference: reference) }
+
+    static var debitUnclear: String {
+        String(localized: "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.")
+    }
 
     /// For the form of the next order, which any of the four kinds shows: no reference, no button to check again.
     var formMessage: String {
@@ -754,6 +762,14 @@ struct UnconfirmedTransferCancel: Identifiable {
     }
 
     func text(reference shown: String?) -> String {
+        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor.") : nil
+        if debit, case .cancellationUnknown(let reason) = outcome {
+            return [Self.debitUnclear, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
+        }
+        if debit, case .cancellationFailed(let reason) = outcome {
+            let certain = String(localized: "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen.")
+            return [certain, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
+        }
         let head: String
         let reason: String
         switch outcome {
@@ -773,7 +789,7 @@ struct UnconfirmedTransferCancel: Identifiable {
             ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
             : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
         let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
-        return [head, reason, advice, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
+        return [head, reason, advice, unsent, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
             .compactMap { $0 }.joined(separator: "\n\n")
     }
 }

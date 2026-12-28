@@ -46,6 +46,10 @@ struct CollectionSheet: View {
                                 Text(line.mandate.debtorName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                                 Text("\(line.mandate.reference) · \(line.mandate.sequenceText)")
                                     .appFont(.caption).foregroundStyle(Theme.secondary).sensitive()
+                                if let hint = line.mandate.openCollectionHint {
+                                    Text(hint)
+                                        .appFont(.caption).foregroundStyle(Theme.warning)
+                                }
                             }
                             Spacer()
                             if line.mandate.nextSequence == "RCUR" {

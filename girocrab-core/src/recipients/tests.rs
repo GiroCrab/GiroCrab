@@ -248,10 +248,11 @@ fn a_restored_backup_replaces_the_cached_list() {
     open(&dir, "empty.db")
         .write_backup(backup.clone(), "backup-passwort".into())
         .unwrap();
-    // the backup API replaces the pages without moving the change count
-    let before = v.change_count();
+    // the backup API replaces the pages without moving the connection's count of changed rows
+    let rows = || v.db().unwrap().total_changes();
+    let before = rows();
     v.restore_backup(backup, "backup-passwort".into()).unwrap();
-    assert_eq!(v.change_count(), before);
+    assert_eq!(rows(), before);
     assert!(v.list_known_recipients(String::new()).unwrap().is_empty());
     assert!(v.suggest_recipients("martin".into(), 5).unwrap().is_empty());
 }

@@ -559,6 +559,8 @@ impl Vault {
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
         // depot activity in bookings an older version stored
         let _ = crate::connectors::derive_stored_activities(conn);
+        // direct debits the app was handing to the bank when it ended (#4044)
+        let _ = crate::mandates::recover_sending(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
@@ -954,9 +956,13 @@ impl Vault {
     }
 
     /// Number of rows changed through this vault since it was opened; the
-    /// app compares it to notice local changes worth syncing.
+    /// app compares it to notice local changes worth syncing. A restore moves
+    /// it too, although it replaces pages and not rows.
     pub fn change_count(&self) -> u64 {
-        self.db().map(|c| c.total_changes()).unwrap_or(0)
+        self.db().map_or(0, |c| {
+            let replaced = self.data_generation.load(Ordering::SeqCst);
+            c.total_changes().wrapping_add(replaced)
+        })
     }
     /// Flushes the WAL into the main vault file (`wal_checkpoint(TRUNCATE)`),
     /// so copying the file (e.g. to iCloud) never misses committed frames.

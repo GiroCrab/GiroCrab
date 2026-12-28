@@ -8,6 +8,10 @@ bank exports (MT940/CAMT/CSV) or real people's names. Use invented data (e.g. th
 
 > **Feature freeze (v0.9):** GiroCrab is currently in a feature freeze. Please focus pull requests on **bugfixes, stabilization, and tests** rather than new features. Feature ideas can still be discussed in issues for a later release.
 
+## Bank Community / Bankpatenschaften
+
+Help with [bank connector maintenance and testing](docs/bank-community.md). Participation is voluntary; testers do not need programming experience. See [coverage and route IDs](docs/bank-coverage.md). No credentials or real banking data in public issues.
+
 ## Setup
 
 ```bash
@@ -179,6 +183,13 @@ To avoid two people building the same thing (it has happened, e.g. account group
   must fail without the fix and pass with it (Swift and port fixes are not checked yet). Check before pushing:
   `python3 -I tools/fix_proof.py check --base upstream/main`. If a fix cannot be tested automatically, write
   `Fix-Proof: skip – <reason>` in the PR body.
+* **Restart failed checks with a comment, not with an empty commit** (a new commit runs the whole CI again). As the author
+  of the PR, comment `/rerun` to restart everything that failed or was cancelled, or `/rerun swift` for a single job (its
+  name as shown in the checks, or a unique part of it). If no failed job has that name, it can also be a workflow: `/rerun ci`
+  restarts all failed jobs of CI. Checks that depend on a restarted one run again too, other passed checks do not. This works
+  once the workflow has finished. If CI jobs found no runner and nothing else failed, they are restarted automatically
+  (twice); if something else failed as well, use `/rerun`. A restart tests the same state as before: if the fix is on `main`
+  by now, merge `main` into your branch instead.
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 
@@ -197,6 +208,33 @@ To avoid two people building the same thing (it has happened, e.g. account group
 - A “Draft PR not reviewed” note, `rate limited`, an empty review body, or a review of an older commit does **not** count as a completed review. Substantive changes require another review; a plain `main` rebase does not.
 - Before merging, the review and the incorporated findings must be verifiable for the current head. The review is an aid and does not replace an approval.
 - The same rule applies to AI agents and automation: no “ready for review”, no merge request, and no “done” report until the review status and the incorporated findings are verified for the current head.
+
+### Code, der Geld bewegt / Code that moves money
+
+**DE** – Für Überweisungen, Daueraufträge und Lastschriften, in neuem und ohnehin geändertem Code
+([Diskussion #4169](https://github.com/GiroCrab/GiroCrab/discussions/4169)):
+
+1. **Ein Zustand** statt mehrerer Bools, die sich widersprechen können.
+2. **Was zusammengehört, macht eine Funktion**, zum Beispiel das Formular leeren und die Warnung setzen.
+3. **Ist der Ausgang eines Auftrags wichtig, ist er ein Pflichtparameter.**
+4. **Im Zweifel warnen, nie automatisch erneut senden.** Bewusst erneut einreichen bleibt möglich.
+5. **Gesendet wird genau das, was angezeigt wurde.**
+6. **Erfolg und Ablehnung nur bei ausdrücklicher Antwort der Bank.** Alles andere gilt als unklar.
+7. **„Unklar“ übersteht Abbruch, Neustart und Geräteabgleich.** Der Auftrag wird deshalb schon vor dem Senden vermerkt.
+8. **Die Regel gehört in den Core**, nicht in jede Oberfläche einzeln.
+9. **Typ oder Signatur erzwingen die Regel.** Nur wenn das nicht geht, sichert ein Test sie ab.
+
+**EN** – For transfers, standing orders and direct debits, in new code and code you change anyway:
+
+1. **One state** instead of several booleans that can contradict each other.
+2. **One function does what belongs together**, for example clearing the form and setting the warning.
+3. **If the outcome of an order matters, it is a required parameter.**
+4. **When in doubt, warn; never resend automatically.** Submitting again on purpose stays possible.
+5. **What is sent is exactly what was shown.**
+6. **Success and rejection only on an explicit answer from the bank.** Everything else is unclear.
+7. **“Unclear” survives cancel, restart and device sync.** That is why the order is recorded before it is sent.
+8. **The rule belongs in the core**, not in each front end.
+9. **A type or signature enforces the rule.** Only where that is impossible does a test cover it.
 
 ### Pull-Request-Checkliste: Security, Performance & Qualität / PR Checklist: Security, Performance & Quality
 
@@ -230,6 +268,7 @@ fehlende Angabe mit ⚠️.
 - [ ] **Linux / serde:** every `uniffi::Record` / `uniffi::Enum` carries the `serde` `cfg_attr`. `scripts/lint-serde-feature.sh` passes and `cargo check -q -p girocrab-core --features serde` builds.
 - [ ] **iOS:** with `#if os(macOS)` or other platform-specific APIs, the iOS target still builds (`xcodebuild -quiet`, iOS scheme).
 - [ ] **Schema:** a new table or column is a new entry at the end of `STEPS` in `girocrab-core/src/schema.rs`, plus the fixture (`cargo run -q -p girocrab-core --example make_fixture_vault`). Describe the step in the module comment of `schema.rs` and in the table of `docs/ARCHITECTURE.md` (checked by `scripts/lint-schema-docs.sh`). Check what `vault/merge.rs` (iCloud merge) does with it. Never edit an existing step.
+- [ ] **Bank data:** a `fix:` that changes what `store_fetch` or the logic behind it stores (accounts, balances, duplicates, holds, categories, transfers) brings a new or changed bank data fixture where possible, otherwise a unit test; a new connector brings its first booking pattern. Invented or anonymised data only, see [`girocrab-core/tests/bankdata/README.md`](girocrab-core/tests/bankdata/README.md). Explain every changed `expected.json` in the PR. / Ein Fix an gespeicherten Bankdaten bringt nach Möglichkeit eine Fixture mit; jede geänderte `expected.json` wird im PR begründet.
 - [ ] **Strings:** `scripts/xcstrings.py check` passes.
 - [ ] **Swift tests and `UserDefaults`:** tests that use `UserDefaults.standard` carry `// test: serial-defaults` (run serially after the parallel phase, `scripts/swift-test-split.sh`). Other classes run in parallel; one that needs a machine that is not busy says so: `// test: serial-defaults (timing: <why>)`; own suites always with `\(UUID().uuidString)` (`scripts/lint-test-defaults.sh`).
 - [ ] **Before pushing:** `cargo fmt --all`, `cargo clippy -q --workspace --all-targets -- -D warnings`, `scripts/lint-appmodel-internals.sh`.
