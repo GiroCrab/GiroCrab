@@ -390,6 +390,34 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertNil(model.syncingConnectionID)
     }
 
+    func testDirectDABBrowserRespectsInterlockEvenWithoutPortalRouting() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        XCTAssertFalse(model.usesPortal(dab))
+        model.webLoginConnection = other
+        XCTAssertFalse(model.requestBrowserLogin(dab))
+        XCTAssertEqual(model.webLoginConnection?.id, other.id)
+    }
+
+    func testDABPromptConflictPreservesExistingBrowserPause() throws {
+        let next = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB"), (next.id, next.displayName)])
+        model.syncQueue = [next]
+        model.dabConflictPausedByBrowserID = 9876
+        model.pendingLogin = PendingLogin(connection: next)
+        model.requestSync(dab)
+        XCTAssertEqual(model.dabConflictPausedByBrowserID, 9876)
+        XCTAssertEqual(model.syncRun?.status(of: next.id), .waiting)
+        guard case .skipped? = model.syncRun?.status(of: dabID) else { return XCTFail("conflicting entry not skipped") }
+    }
+
     func testDABConflictSkipsOnlyDequeuedEntry() throws {
         let logins = batch
         try XCTSkipIf(logins.count < 2)

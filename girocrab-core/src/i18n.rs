@@ -3269,6 +3269,18 @@ fn english(de: &str) -> Option<&'static str> {
             "bunq accepted the cancellation, but the status is not confirmed yet."
         }
         "Die Überweisung wurde bereits ausgeführt." => "The transfer has already been executed.",
+        "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen." => {
+            "The bank may have accepted the collection anyway. Please check there before you submit it again."
+        }
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
+            "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
+        }
+        "Die Bank hat den Einzug bereits angenommen." => {
+            "The bank has already accepted the collection."
+        }
+        "Der Einzug kann bei der Bank schon freigegeben sein." => {
+            "The collection may already have been approved at the bank."
+        }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
         }

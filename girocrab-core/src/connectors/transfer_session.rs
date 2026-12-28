@@ -19,6 +19,8 @@ pub(crate) const UNCLEAR_STATUS: &str = "(Status unklar)";
 pub(crate) struct DebitSubmission {
     pub job: DebitJob,
     pub mandate_ids: Vec<i64>,
+    /// What was known of these mandates when the order was started.
+    pub known: std::collections::HashMap<i64, crate::mandates::CollectionStatus>,
 }
 
 /// What the session sends to the bank.
@@ -76,6 +78,19 @@ struct TransferState {
     order: OrderKind,
     account_id: i64,
     stage: Stage,
+    /// Kind of the challenge the user was last asked, login included.
+    asked: Option<ChallengeKind>,
+}
+
+impl TransferState {
+    /// Why `cancel()` cannot tell what became of the order.
+    fn unclear_reason(&self) -> String {
+        match self.order {
+            OrderKind::Debit(_) => tr("Der Einzug kann bei der Bank schon freigegeben sein."),
+            _ => tr("Ob die Überweisung ausgeführt wurde, ist unklar."),
+        }
+        .into()
+    }
 }
 
 /// After the order was handed to the bank, only errors that prove it was
@@ -94,6 +109,14 @@ pub(super) fn error_leaves_outcome_unknown(e: &CoreError) -> bool {
 pub struct TransferSession {
     vault: Arc<Vault>,
     state: AsyncMutex<TransferState>,
+}
+
+/// `reason` plus the hint that the unclear collection could not be stored.
+fn not_remembered(reason: &str) -> String {
+    let hint = tr(
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht.",
+    );
+    format!("{}. {hint}", reason.trim_end_matches('.'))
 }
 
 #[uniffi::export]
@@ -125,6 +148,7 @@ impl TransferSession {
                 order,
                 account_id,
                 stage: Stage::LoggingIn,
+                asked: None,
             }),
         }
     }
@@ -149,7 +173,7 @@ impl TransferSession {
     ) -> CoreResult<TransferStep> {
         loop {
             match phase {
-                Err(e) => {
+                Err(mut e) => {
                     // A dropped connection after the order reached the bank:
                     // it may have been executed, so never report "failed".
                     let unknown = st.stage == Stage::Submitted
@@ -160,13 +184,39 @@ impl TransferSession {
                         return Ok(self.outcome_unknown(st, e.to_string()));
                     }
                     st.stage = Stage::Closed;
+                    // still a refusal (the run keeps its files), but the mandates remember it, and a
+                    // cancel that waited for this answer must not say "cancelled"
+                    if let OrderKind::Debit(d) = &st.order
+                        && st.connector.refused_debit_may_be_open()
+                    {
+                        let recorded = self.vault.record_unclear_debit(d);
+                        st.stage = Stage::OutcomeUnknown;
+                        // the run offers the file again: say it before the user submits it twice
+                        if let CoreError::Bank { message, .. } = &mut e {
+                            let hint = tr(
+                                "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen.",
+                            );
+                            *message = format!("{}. {hint}", message.trim_end_matches('.'));
+                            if recorded.is_err() {
+                                *message = not_remembered(message);
+                            }
+                        }
+                        if let Err(e) = recorded {
+                            eprintln!("transfer: unclear direct debit, not recorded: {e}");
+                        }
+                    }
                     return Err(e);
                 }
                 Ok(Phase::Challenge(c)) => {
+                    st.asked = Some(c.kind);
                     return Ok(TransferStep::NeedsChallenge { challenge: c });
                 }
-                Ok(Phase::Pending(c)) => return Ok(TransferStep::StillWaiting { challenge: c }),
+                Ok(Phase::Pending(c)) => {
+                    st.asked = Some(c.kind);
+                    return Ok(TransferStep::StillWaiting { challenge: c });
+                }
                 Ok(Phase::ConfirmPayee(check)) => {
+                    st.asked = None;
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
                 Ok(Phase::Ready) if st.stage == Stage::LoggingIn => {
@@ -228,7 +278,13 @@ impl TransferSession {
                 o,
                 st.connector.new_order_id().as_deref(),
             ),
-            OrderKind::Debit(d) => self.vault.record_direct_debit(st.account_id, d),
+            // the mandates do not know of their collection: at least remember that there may be one
+            OrderKind::Debit(d) => self
+                .vault
+                .record_direct_debit(st.account_id, d)
+                .inspect_err(|_| {
+                    let _ = self.vault.record_unclear_debit(d);
+                }),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_transfer(st.account_id, batch, summary)
@@ -252,14 +308,16 @@ impl TransferSession {
 
     /// Stores a booking marked "Status unklar" so the possibly executed order
     /// stays visible (until the bank's booking arrives or 14 days pass).
-    fn outcome_unknown(&self, st: &mut TransferState, reason: String) -> TransferStep {
+    fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
         let recorded = match &st.order {
             // A standing order is no booking: nothing to show until the next
-            // fetch, where it appears (or does not). A collection is incoming
-            // money: no optimistic booking and no mandate update. Either way
-            // the user checks with the bank first.
-            OrderKind::Standing(_) | OrderKind::Debit(_) | OrderKind::Scheduled(_) => Ok(()),
+            // fetch, where it appears (or does not). The user checks with the
+            // bank first.
+            OrderKind::Standing(_) | OrderKind::Scheduled(_) => Ok(()),
+            // A collection is incoming money: no optimistic booking, and the
+            // mandates do not count as collected, only as unclear.
+            OrderKind::Debit(d) => self.vault.record_unclear_debit(d),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_pending(st.account_id, batch, summary, UNCLEAR_STATUS)
@@ -274,10 +332,13 @@ impl TransferSession {
                 },
             ),
         };
-        // Only the marker booking is lost (nothing else is recorded for an
-        // unclear order): the user checks the account either way.
+        // Only the marker is lost (nothing else is recorded for an unclear
+        // order): the user checks the account either way.
         if let Err(e) = recorded {
             eprintln!("transfer: outcome unknown, not recorded: {e}");
+            if matches!(st.order, OrderKind::Debit(_)) {
+                reason = not_remembered(&reason);
+            }
         }
         TransferStep::OutcomeUnknown {
             reason,
@@ -322,25 +383,48 @@ impl TransferSession {
     /// out to have accepted counts as executed from then on: every later
     /// call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
-    /// only the account shows whether the order went through.
+    /// only the account shows whether the order went through. The same for a
+    /// direct debit that waits for its approval in the bank's app: the bank is
+    /// not asked again, since the question itself might complete the order.
     pub async fn cancel(&self) -> CancelOutcome {
         let mut st = self.state.lock().await;
         match st.stage {
             Stage::Cancelled => return CancelOutcome::Cancelled,
             Stage::Executed => {
+                let reason = match st.order {
+                    OrderKind::Debit(_) => tr("Die Bank hat den Einzug bereits angenommen."),
+                    _ => tr("Die Überweisung wurde bereits ausgeführt."),
+                };
                 return CancelOutcome::CancellationFailed {
-                    reason: tr("Die Überweisung wurde bereits ausgeführt.").into(),
+                    reason: reason.into(),
                 };
             }
             Stage::OutcomeUnknown if !st.connector.has_open_order() => {
                 return CancelOutcome::CancellationUnknown {
-                    reason: tr("Ob die Überweisung ausgeführt wurde, ist unklar.").into(),
+                    reason: st.unclear_reason(),
                 };
             }
             // A closed session only needs another round if the bank may still
             // hold an open order from an earlier, unconfirmed cancellation.
             Stage::Closed if !st.connector.has_open_order() => return CancelOutcome::Cancelled,
             _ => {}
+        }
+        // The user may already have approved this collection in the bank's app. Without a TAN that is typed here,
+        // in contrast, the bank executes nothing.
+        if matches!(st.order, OrderKind::Debit(_))
+            && st.stage == Stage::Submitted
+            && st.connector.order_submitted()
+            && st.asked == Some(ChallengeKind::DecoupledPush)
+        {
+            // stored before the dialog ends: that waits for the network
+            let reason = st.unclear_reason();
+            let TransferStep::OutcomeUnknown { reason, .. } = self.outcome_unknown(&mut st, reason)
+            else {
+                unreachable!("outcome_unknown says so")
+            };
+            let TransferState { connector, ctx, .. } = &mut *st;
+            connector.finish(ctx).await;
+            return CancelOutcome::CancellationUnknown { reason };
         }
         let TransferState { connector, ctx, .. } = &mut *st;
         let outcome = connector.cancel_transfer(ctx).await;

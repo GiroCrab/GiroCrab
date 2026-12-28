@@ -68,6 +68,10 @@ struct DirectDebitsView: View {
                                                         saved: model.creditorID)
             creditorLoaded = true
         }
+        // a sync can bring another ID: an untouched field follows, a typed text stays
+        .onChange(of: model.creditorID) { old, new in
+            creditorText = Self.creditorTextAfterReload(current: creditorText, atStart: old, saved: new)
+        }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
         .capturableSheet(isPresented: $model.showCollectionSheet) {
             CollectionSheet().interactiveDismissDisabled(model.transferBusy)
@@ -330,6 +334,19 @@ extension MandateScheme {
 }
 
 extension Mandate {
+    /// Due date of a collection already submitted that is due today or later, else nil. Collecting again
+    /// before it has passed would most likely charge the debtor twice.
+    func pendingDueDate(today: String = DateText.iso(Date())) -> String? {
+        lastCollected.flatMap { $0 >= today ? $0 : nil }
+    }
+
+    /// Why "Einzug vorbereiten" does not tick this mandate by itself, else nil: the bank has a collection that
+    /// is not due yet, or may have one (`unclearDue`; the core drops it once settled or past).
+    var openCollectionHint: String? {
+        if let due = unclearDue, due >= DateText.iso(Date()) { return String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(due)))") }
+        return pendingDueDate().map { String(localized: "bereits eingereicht, fällig am \(DateText.medium($0))") }
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {

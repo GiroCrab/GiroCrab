@@ -101,7 +101,7 @@ extension AppModel {
 
     private func dabConflictsWithActiveSync(_ connection: BankConnection) -> Bool {
         if webLoginConnection?.connector == .dab { return true }
-        return connection.connector == .dab && usesPortal(connection)
+        return connection.connector == .dab
             && (syncRunPromptShown
                 || (syncRun?.running != nil && syncRun?.running?.connectionID != connection.id)
                 || (webLoginConnection != nil && webLoginConnection?.id != connection.id)
@@ -152,10 +152,10 @@ extension AppModel {
         if syncRunActive, syncRun?.status(of: connection.id) == .waiting,
            !syncQueue.contains(where: { $0.id == connection.id }) {
             syncRun?.skip(connection.id, reason: reason)
-            if syncRun?.running == nil, !syncQueue.isEmpty {
+            if syncRun?.running == nil, !syncQueue.isEmpty, let browserID = webLoginConnection?.id {
                 // Only this prompt (not an unrelated standalone close while
                 // a policy check is pending) can resume the paused queue.
-                dabConflictPausedByBrowserID = webLoginConnection?.id
+                dabConflictPausedByBrowserID = browserID
             }
         }
         toast = reason

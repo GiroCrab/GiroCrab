@@ -864,6 +864,10 @@ public final class AppModel {
     var mandateError: String?
     var mandateNote: String?
     var mandatesVersion = 0 { didSet { refreshSidebarCounts() } }
+    /// Number of the last mandate load started and of the one shown: loads run side by side (page, sync),
+    /// and an older one that ends later must not bring back its list.
+    @ObservationIgnored var mandatesLoad = 0
+    @ObservationIgnored var mandatesShown = 0
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
