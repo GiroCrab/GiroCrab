@@ -761,6 +761,108 @@ fn merge_keeps_a_deleted_mandate_deleted_unless_it_was_edited_afterwards() {
     assert!(by_ref(&a, "M-1").is_some());
 }
 
+/// A one-off mandate known on both devices, collected on the first one only.
+fn used_one_off(a: &Vault, b: &Vault) -> i64 {
+    let mut one_off = input(first_account(a), "M-1");
+    one_off.one_off = true;
+    let id = a.save_mandate(None, one_off).unwrap().id;
+    merge(b, a);
+    tick();
+    a.mark_collected(vec![id], "2026-10-01".into()).unwrap();
+    id
+}
+
+fn edit_note(v: &Vault, reference: &str) {
+    let mut edit = input(first_account(v), reference);
+    edit.one_off = true;
+    edit.note = "neu".into();
+    let id = by_ref(v, reference).unwrap().id;
+    v.save_mandate(Some(id), edit).unwrap();
+}
+
+fn collected(v: &Vault, reference: &str) -> Option<String> {
+    by_ref(v, reference).unwrap().last_collected
+}
+
+#[test]
+fn a_used_mandate_edited_elsewhere_after_its_deletion_comes_back_as_used() {
+    for deleting_device_merges_first in [true, false] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let id = used_one_off(&a, &b);
+        a.delete_mandate(id).unwrap();
+        tick();
+        edit_note(&b, "M-1");
+        if deleting_device_merges_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        for v in [&a, &b] {
+            assert_eq!(by_ref(v, "M-1").unwrap().note, "neu");
+            assert_eq!(collected(v, "M-1").as_deref(), Some("2026-10-01"));
+        }
+    }
+}
+
+#[test]
+fn a_used_mandate_with_a_new_reference_does_not_free_the_old_one() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let id = used_one_off(&a, &b);
+    let mut renamed = input(first_account(&a), "M-2");
+    renamed.one_off = true;
+    a.save_mandate(Some(id), renamed).unwrap();
+    tick();
+    edit_note(&b, "M-1");
+    merge(&a, &b);
+    assert_eq!(collected(&a, "M-1").as_deref(), Some("2026-10-01"));
+    assert_eq!(collected(&a, "M-2").as_deref(), Some("2026-10-01"));
+}
+
+/// The device that deletes the mandate does not know of the collection.
+#[test]
+fn a_collection_survives_a_deletion_by_a_device_that_did_not_know_it() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    used_one_off(&a, &b);
+    merge(&c, &b);
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    merge(&b, &a); // b learns of the collection after its deletion
+    merge(&a, &b); // and a, which collected, deletes the mandate
+    tick();
+    edit_note(&c, "M-1");
+    for v in [&a, &b] {
+        merge(v, &c);
+        assert_eq!(collected(v, "M-1").as_deref(), Some("2026-10-01"));
+    }
+}
+
+#[test]
+fn a_mandate_entered_again_or_renamed_to_a_deleted_reference_is_unused() {
+    for rename in [false, true] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let other = a
+            .save_mandate(None, input(first_account(&a), "M-9"))
+            .unwrap();
+        let id = used_one_off(&a, &b);
+        a.delete_mandate(id).unwrap();
+        merge(&b, &a);
+        let mut again = input(first_account(&a), "M-1");
+        again.one_off = true;
+        a.save_mandate(rename.then_some(other.id), again).unwrap();
+        merge(&a, &b);
+        merge(&b, &a);
+        for v in [&a, &b] {
+            assert_eq!(collected(v, "M-1"), None);
+        }
+    }
+}
+
 #[test]
 fn renaming_the_reference_does_not_leave_the_old_one_behind() {
     let (a, _da) = vault();
