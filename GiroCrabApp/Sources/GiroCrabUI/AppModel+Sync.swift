@@ -489,7 +489,7 @@ extension AppModel {
             }
             syncBatchGeneration &+= 1
             syncQueue = Array(allowed.dropFirst())
-            syncAccountID = nil
+            clearSyncTargets()  // every login whole, also when a click for one of them still waits
             syncRunActions = [:]
             if batch.count > 1 {
                 var run = SyncRun(logins: batch.map { ($0.id, $0.displayName) })

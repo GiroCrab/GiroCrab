@@ -288,23 +288,30 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
     }
 
-    /// "Alle Konten abrufen" began while the click waited and fetches the same login: the run goes on
-    /// with its next login.
-    func testARunGoesOnWhenAClickForItsLoginWaited() async throws {
-        let fetcher = try holdThePolicy()
-        model.requestSyncAccount(account)
-        try await waitUntil("policy download") { fetcher.calls == 1 }
-        var run = SyncRun(logins: [(login.id, ""), (scheduled.id, "")])
-        run.start(login.id)
-        (model.syncRun, model.syncQueue) = (run, [scheduled])
-        model.startSync(login, secret: "12345")
-        try await waitUntil("bank dialog") { model.activeSession != nil }
-        fetcher.release()
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(model.syncQueue.map(\.id), [scheduled.id])
+    /// "Alle Konten abrufen" began while the click waited and fetches the same login: whole, and it
+    /// goes on to its end.
+    func testARunIsNotChangedByAClickThatWaited() async throws {
+        for c in [login!, postboxLogin!] { XCTAssertTrue(model.setSyncSchedule(c.id, 24)) }
+        XCTAssertTrue(model.setSyncAllIncludes(scheduled.id, false))
+        let noPolicy = model.bankingPolicy
+        for (name, click, fetch) in clicks where fetch.login == login.id {
+            let fetcher = try holdThePolicy()
+            click()
+            try await waitUntil("policy download") { fetcher.calls == 1 }
+            model.bankingPolicy = noPolicy  // the run does not wait
+            model.requestSyncAll()
+            try await waitUntil("bank dialog (\(name))") { model.activeSession != nil }
+            XCTAssertEqual(runningFetch, Fetch(login: login.id, account: nil), name)
+            fetcher.release()
+            try await Task.sleep(for: .milliseconds(100))
 
-        end()
-        try await waitUntil("next login of the run") { model.syncingConnectionID == scheduled.id }
+            end()
+            try await waitUntil("next login (\(name))") { model.syncingConnectionID == postboxLogin.id }
+            end()
+            XCTAssertEqual(model.syncRun?.isFinished, true, name)
+            model.cancelAllSync()
+            model.syncRun = nil
+        }
     }
 
     /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
