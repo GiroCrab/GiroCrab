@@ -131,6 +131,15 @@ private fun shortEur(cents: Long): String {
     return if (v >= 1000) String.format(Locale.GERMANY, "%.1fk", v / 1000.0) else v.toString()
 }
 
+/**
+ * Der Kern wertet Budgets mit `list_category_budget_progress` pro Kalendermonat aus und
+ * zählt jede Buchung vollständig in den Monat ihres Buchungsdatums. Eine anteilige
+ * 1/12-Umlegung existiert weder im Kern noch im Referenzclient — deshalb zeigt die
+ * Oberfläche keinen wirkungslosen Schalter, sondern diesen Hinweis.
+ */
+internal fun budgetPeriodNote(): String =
+    "Jahreszahlungen zählen vollständig in den Monat der Buchung (keine anteilige 1/12-Umlegung)."
+
 private val LightChartPalette = listOf(0xFF2563EB, 0xFF5856D6, 0xFF047655, 0xFFD97706, 0xFF9333EA, 0xFF0284C7).map { Color(it) }
 private val DarkChartPalette = listOf(0xFF60A5FA, 0xFF818CF8, 0xFF34D399, 0xFFFBBF24, 0xFFC084FC, 0xFF38BDF8).map { Color(it) }
 private fun parseColor(hex: Long) = Color(hex)
@@ -358,7 +367,6 @@ fun AnalyticsScreen(
             }
         }
         item {
-            var prorate by rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
             var editing by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var addingBudget by remember { androidx.compose.runtime.mutableStateOf(false) }
             var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
@@ -407,6 +415,11 @@ fun AnalyticsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Text(
+                        budgetPeriodNote(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     budgetRows.forEach { row ->
                         val limit = row.budgetCents
                         val used = row.spentCents
@@ -439,10 +452,6 @@ fun AnalyticsScreen(
                         categoryMissing = false; editText = "100"
                     }) {
                         Text("Budget hinzufügen / ändern")
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Jahreszahlungen anteilig umlegen (1/12)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        androidx.compose.material3.Switch(prorate, { prorate = it })
                     }
                 }
             }
