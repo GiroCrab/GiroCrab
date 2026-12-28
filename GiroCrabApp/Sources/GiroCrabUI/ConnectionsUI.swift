@@ -174,6 +174,7 @@ struct ConnectionEditSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let connection: BankConnection
+    let onSyncAfterDismiss: (Int64, Int) -> Void
 
     @State private var name = ""
     @State private var login = ""
@@ -1067,12 +1068,16 @@ struct ConnectionEditSheet: View {
     private func saveAll(thenSync: Bool = false) {
         guard !savingSelection, !selection.saving else { return }
         guard saveTanChoiceIfChanged(), !thenSync || saveFullHistoryIfChanged(force: true) else { return }
+        let revision = model.vaultRevision
         if connection.connector == .advanzia {
             guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return }
+            savingSelection = true
             Task { @MainActor in
-                guard let updated = await advanziaSettings.save(connection: connection, name: name, login: login, model: model) else { return }
+                defer { savingSelection = false }
+                guard let updated = await advanziaSettings.save(connection: connection, name: name, login: login, model: model),
+                      model.vaultRevision == revision else { return }
+                if thenSync { onSyncAfterDismiss(updated.id, revision) }
                 dismiss()
-                if thenSync { model.requestFullSync(updated) }
             }
             return
         }
@@ -1083,8 +1088,9 @@ struct ConnectionEditSheet: View {
         Task { @MainActor in
             defer { savingSelection = false }
             if await draft.saveIfChanged(model: model, connectionId: id) {
+                guard model.vaultRevision == revision else { return }
+                if thenSync { onSyncAfterDismiss(id, revision) }
                 dismiss()
-                if thenSync, let c = model.connections.first(where: { $0.id == id }) { model.requestFullSync(c) }
             } else if let message = draft.error {
                 model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
             }

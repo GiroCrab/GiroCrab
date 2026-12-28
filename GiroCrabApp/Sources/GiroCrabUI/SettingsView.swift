@@ -420,6 +420,7 @@ struct BankConnectionsSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showAddBank = false
     @State private var editing: BankConnection?
+    @State private var syncAfterEdit: (connectionID: Int64, revision: Int)?
     @State private var confirmRemove: BankConnection?
 
     /// Core setting `sync.days_back`: how far the first fetch of a new login reaches back,
@@ -530,9 +531,17 @@ struct BankConnectionsSettings: View {
             AddBankSheet()
                 .environment(model)
         }
-        .capturableSheet(item: $editing) { c in
-            ConnectionEditSheet(connection: c)
-                .environment(model)
+        .capturableSheet(item: $editing, onDismiss: {
+            guard let request = syncAfterEdit else { return }
+            syncAfterEdit = nil
+            guard model.vaultRevision == request.revision,
+                  let c = model.connections.first(where: { $0.id == request.connectionID }) else { return }
+            model.requestFullSync(c)
+        }) { c in
+            ConnectionEditSheet(connection: c, onSyncAfterDismiss: { id, revision in
+                syncAfterEdit = (id, revision)
+            })
+            .environment(model)
         }
         .confirmRemoveConnection($confirmRemove)
         .task {

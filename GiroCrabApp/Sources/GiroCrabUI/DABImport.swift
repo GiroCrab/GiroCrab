@@ -394,15 +394,15 @@ enum DABTable {
         return {state:"wait",reason:"challenge"};
       if (mode === "login") {
         const menu = Array.from(document.querySelectorAll("a[href]")).some(a =>
-          a.origin === location.origin && overview(a.pathname) && (!a.target || a.target === "_self") &&
-          !a.hasAttribute("onclick") && !a.hasAttribute("download"));
+          a.origin === location.origin && overview(a.pathname) && a.search === "" && a.hash === "" &&
+          (!a.target || a.target === "_self") && !a.hasAttribute("onclick") && !a.hasAttribute("download"));
         return menu || overview(location.pathname) ? {state:"signedIn"} : {state:"wait",reason:"menu"};
       }
       if (mode === "reopen" || !overview(location.pathname)) {
         if (mode !== "open" && mode !== "reopen") return {state:"wait",reason:"route"};
         const link = Array.from(document.querySelectorAll("a[href]")).find(a =>
-          a.origin === location.origin && overview(a.pathname) && (!a.target || a.target === "_self") &&
-          !a.hasAttribute("onclick") && !a.hasAttribute("download"));
+          a.origin === location.origin && overview(a.pathname) && a.search === "" && a.hash === "" &&
+          (!a.target || a.target === "_self") && !a.hasAttribute("onclick") && !a.hasAttribute("download"));
         if (!link) return {state:"link"};
         link.click();
         return {state:"moving"};
@@ -468,8 +468,14 @@ enum DABTable {
       const options = Array.from(document.querySelectorAll("select")).filter(s=>visible(s) && !s.disabled)
         .flatMap(s=>Array.from(s.options).filter(o=>label(o) && !o.disabled).map(o=>[s,o]));
       if (options.length !== 1) return "filter";
-      const [select,option] = options[0];
-      const radios = Array.from(document.querySelectorAll('input[type="radio"]')).filter(r=>visible(r) && r.form === select.form);
+      const [select,option] = options[0], form = select.form;
+      if (!form) return "filter";
+      let action;
+      try { action = new URL(form.action, location.href); } catch { return "filter"; }
+      if (form.method.toLowerCase() !== "post" || action.origin !== location.origin ||
+          !/^\/Tradingcenter\/Konto\/Kontouebersicht(?:\/(?:index\.xhtml)?)?$/.test(action.pathname) ||
+          action.username || action.password || (form.target && form.target !== "_self")) return "filter";
+      const radios = Array.from(document.querySelectorAll('input[type="radio"]')).filter(r=>visible(r) && r.form === form);
       const preset = radios.filter(r=>r.compareDocumentPosition(select) & 4);
       if (mode === "set") {
         if (radios.length === 2 && preset.length === 1 && !preset[0].checked) {
@@ -483,9 +489,10 @@ enum DABTable {
       }
       if (!option.selected || (radios.length === 2 && preset.length === 1 && !preset[0].checked)) return "filter";
       const buttons = Array.from(document.querySelectorAll('a[id$="submitSearch"],a.ic_right,button[id$="submitSearch"],input[id$="submitSearch"]'))
-        .filter(b=>visible(b) && b.closest("form") === select.form && !b.disabled && !b.target &&
+        .filter(b=>visible(b) && b.closest("form") === form && !b.disabled && !b.target &&
+          !["formaction","formtarget","formmethod"].some(name=>b.hasAttribute(name)) &&
           (b.id.endsWith("submitSearch") || /such/i.test(b.title || "") || /search/i.test(b.id)) &&
-          (b.tagName !== "A" || b.getAttribute("href") === "#"));
+          (b.tagName === "A" ? b.getAttribute("href") === "#" : b.form === form));
       if (buttons.length !== 1) return "search";
       buttons[0].click();
       return "submitted";
@@ -725,8 +732,36 @@ enum DABSecrets {
 final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
     let web: WKWebView
     weak var browserHost: NSView?
+    weak var detailsHost: NSView?
     weak var securePlusHost: NSView?
     var compactActive = false
+
+    func attachBrowserHost(_ host: NSView, approval: Bool = false, securePlus: Bool = false) {
+        if securePlus { securePlusHost = host }
+        else if approval { detailsHost = host }
+        else { browserHost = host }
+        remountBrowser()
+    }
+
+    func detachBrowserHost(_ host: NSView) {
+        if host === securePlusHost { securePlusHost = nil }
+        if host === detailsHost { detailsHost = nil }
+        if host === browserHost { browserHost = nil }
+        remountBrowser()
+    }
+
+    func remountBrowser() {
+        // A newly constructed background host must not steal an active sheet's
+        // live WebView. A host disappearing is not the end of the session.
+        guard let host = securePlusHost ?? detailsHost ?? browserHost else {
+            web.removeFromSuperview()
+            return
+        }
+        guard web.superview !== host else { return }
+        DABWindowHost.mount(web, in: host)
+        if host === securePlusHost { updateCompactLayout(compactActive) }
+        else { restoreFullPageVisibility() }
+    }
 
     func updateCompactLayout(_ active: Bool) {
         compactActive = active
@@ -877,21 +912,12 @@ private struct DABBrowser: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let host = NSView(frame: NSRect(x: 0, y: 0, width: approval ? 410 : 900, height: 460))
-        if !approval { session.browserHost = host }
-        if securePlus { session.securePlusHost = host }
-        DABWindowHost.mount(session.web, in: host)
-        if securePlus { session.updateCompactLayout(session.compactActive) }
+        session.attachBrowserHost(host, approval: approval, securePlus: securePlus)
         return host
     }
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) { session.remountBrowser() }
     static func dismantleNSView(_ view: NSView, coordinator session: DABSession) {
-        if view === session.securePlusHost { session.securePlusHost = nil }
-        if view === session.browserHost {
-            session.browserHost = nil
-            session.web.stopLoading()
-        } else if session.web.superview === view, let main = session.browserHost {
-            DABWindowHost.mount(session.web, in: main)
-        }
+        session.detachBrowserHost(view)
     }
 }
 

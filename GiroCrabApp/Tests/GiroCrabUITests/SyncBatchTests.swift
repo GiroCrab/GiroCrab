@@ -412,6 +412,40 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertTrue(model.syncQueue.isEmpty, "Explicit close advances the paused queue only once")
     }
 
+    func testDABZeroTransactionCompletionCountsAsFetched() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB")])
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.endPortalBatch(for: dab)
+        model.webLoginImportedInSyncRun(dabID, imported: 0)
+        model.webLoginConnection = nil
+        try await waitUntil("zero-transaction DAB completion") { model.syncRun?.isFinished == true }
+        guard case .done(let imported, _)? = model.syncRun?.status(of: dabID) else {
+            return XCTFail("DAB completion with no new transactions must not be skipped")
+        }
+        XCTAssertEqual(imported, 0)
+    }
+
+    func testRetryDuringDABRunStaysQueued() throws {
+        let other = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(other.id, other.displayName), (dabID, "DAB")])
+        model.syncRun?.skip(other.id, reason: "Test")
+        model.syncRun?.start(dabID)
+        model.webLoginConnection = dab
+        model.retryInSyncRun(other.id)
+        XCTAssertEqual(model.syncRun?.status(of: other.id), .waiting)
+        XCTAssertEqual(model.syncQueue.map(\.id), [other.id])
+        XCTAssertEqual(model.webLoginConnection?.id, dabID)
+    }
+
     func testDABPausedQueueSurvivesCompetingBrowserClose() async throws {
         let logins = batch
         try XCTSkipIf(logins.count < 2)

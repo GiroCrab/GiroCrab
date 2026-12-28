@@ -22,13 +22,16 @@ Sign-up is public and voluntary. A maintainer checks explicit consent before lis
    **Limits:** GitHub provides no atomic check-and-set for issue labels and comments. A reporter or maintainer editing concurrently can still race the bot between its reads and writes. Maintainers should correct stale labels or Project items manually; the bot does not undo human changes or send a second invitation. The field parser is intentionally conservative: ambiguous markup (including inline HTML comment openers with a later closing delimiter) is left to manual triage.
 6. No write permission or team membership follows from this role. For assignment use the existing self-assignment process and normal maintainer review.
 
+For the optional second-stage Project automation, see [Project setup and test procedure](bank-community-project.md).
+For opt-in test requests and self-confirmation, see [Notifications and confirmations](bank-community-notifications.md).
+
 ## Route lookup
 
 The [coverage table](bank-coverage.md) contains curated connections and directory entries with registered testers, not the entire catalogue. For other banks use these public directories:
 
 - [FinTS directory](../girocrab-core/data/fints_directory.tsv): search for the exact bank name (including city, if present); enter `fints:<BLZ>` using the bank's public eight-digit code, e.g. `fints:12030000`.
 - [Enable Banking directory](../girocrab-core/data/psd2_directory.tsv): enter `enablebanking:<country>:<ASPSP>` using the exact country code and provider name from the row.
-- For curated routes use the exact non-generic route ID from the coverage table, e.g. `matrix:ING` or `traderepublic`. The generic IDs `fints` and `enablebanking` require a directory-specific ID from the lists above. An exact bank name followed by ` | ` and adapter ID works only if unique; ambiguous names (e.g. ING and Consorsbank) require an exact route ID. For PayPal enter the case-sensitive dedicated ID `paypal` or `PayPal | paypal` for direct access, or the exact PSD2 route ID (e.g. `matrix:PayPal (DE)` or `enablebanking:DE:PayPal`). The display name `PayPal` alone is not accepted.
+- For curated routes use the exact non-generic route ID from the coverage table, e.g. `matrix:ING` or `traderepublic`. The generic IDs `fints` and `enablebanking` require a directory-specific ID from the lists above. An exact bank name followed by ` | ` and adapter ID works only if unique; ambiguous names require an exact route ID. A directory entry with the same name and adapter as a curated route (ING, Consorsbank, …) counts as that route, under either ID. For PayPal enter the case-sensitive dedicated ID `paypal` or `PayPal | paypal` for direct access, or the exact PSD2 route ID (e.g. `matrix:PayPal (DE)` or `enablebanking:DE:PayPal`). The display name `PayPal` alone is not accepted.
 
 The optional issue field accepts these public identifiers only; never enter account details. Leave it empty if unsure. / Bei Unsicherheit das optionale Feld leer lassen.
 
@@ -52,3 +55,5 @@ The site generation is static and contains only aggregate coverage, no participa
 - [ ] Verify the existing AI invitation and community addition with a synthetic issue, then enable `BANK_COMMUNITY_ENABLED` only after review.
 - [ ] Ensure the website page exists and contains exactly one community marker pair before generating it.
 - [ ] Review website independently and publish via the normal process.
+
+For configuration and the pilot sequence, see the [rollout checklist](bank-community-rollout.md).

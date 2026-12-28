@@ -305,7 +305,7 @@ final class DABImportTests: XCTestCase {
         let product="cash", mode="login", wanted="", auth=false, clicks=0;
         const getComputedStyle=el=>({visibility:el.hidden?"hidden":"visible"});
         const selected = {id:"accountNo:selectedItem",textContent:"000000001111",getClientRects:()=>[1]};
-        const link = {origin:location.origin,pathname:"/Tradingcenter/Konto/Kontouebersicht/index.xhtml",hasAttribute:()=>false,click(){clicks++;location.pathname=this.pathname}};
+        const link = {origin:location.origin,pathname:"/Tradingcenter/Konto/Kontouebersicht/index.xhtml",search:"",hash:"",hasAttribute:()=>false,click(){clicks++;location.pathname=this.pathname}};
         const numbers=["000000001111","000000002222"];
         const list={querySelectorAll:()=>numbers.map(number=>({querySelector:()=>({
          querySelector:()=>({textContent:number}),getAttribute:key=>key==="href"?"#":"jsf.ajax.request",
@@ -328,7 +328,11 @@ final class DABImportTests: XCTestCase {
         stage("mode='open'", "wait")
         stage("mode='login';document.body.innerText='';fields=[{id:'secureTan',getClientRects:()=>[1]}]", "wait")
         stage("fields=[];link.origin='https://invalid.example'", "wait")
-        stage("link.origin=location.origin", "signedIn")
+        stage("link.origin=location.origin;link.search='?unexpected=1'", "wait")
+        stage("mode='open'", "link")
+        stage("link.search='';link.hash='#unexpected'", "link")
+        stage("mode='login'", "wait")
+        stage("link.hash=''", "signedIn")
         stage("mode='open';link.origin='https://invalid.example'", "link")
         XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 0)
         stage("link.origin=location.origin","moving")
@@ -352,6 +356,72 @@ final class DABImportTests: XCTestCase {
         stage("mode='reopen'", "moving")
         stage("auth=false", "wait")
         XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 6)
+    }
+
+    func testPeriodSubmitRejectsOverridesAndUnrelatedForms() {
+        let period = JSContext()!
+        period.evaluateScript("""
+        const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/Konto/Kontouebersicht/index.xhtml"};
+        location.href=location.origin+location.pathname;
+        class URL {
+            constructor(s) { this.origin=s.split('/').slice(0,3).join('/');this.pathname=s.slice(this.origin.length);this.username="";this.password=""; }
+        }
+        let mode="submit",wanted="000000001111",today="29.03.2026",starts=["27.02.2026"],clicks=0;
+        const show=el=>Object.assign(el,{getClientRects:()=>[1]});
+        const getComputedStyle=el=>({visibility:"visible"});
+        const selected=show({id:"accountNo:selectedItem",textContent:wanted});
+        const cell=innerText=>({innerText});
+        const table=show({rows:[
+          show({cells:["Saldo per 01.03.2026","0,00","EUR"].map(cell)}),
+          show({cells:["Buchungssaldo per 01.02.2026","0,00","EUR"].map(cell)})
+        ]});
+        const form={action:location.href,method:"post",target:""};
+        const option={textContent:"Letzte 30 Tage",disabled:false,selected:true,index:0};
+        const select=show({form,options:[option],disabled:false});
+        let override="";
+        const button=show({id:"period:submitSearch",tagName:"BUTTON",form,disabled:false,
+            closest:()=>form,hasAttribute:k=>k===override,click(){clicks++}});
+        const document={querySelector:s=>s.includes("securityLogoff"),
+           querySelectorAll:s=>s==="table"?[table]:s.includes("selectedItem")?[selected]:s==="select"?[select]:s.includes("radio")?[]:[button]};
+        """)
+        func stage(_ change: String, _ expected: String) {
+            period.evaluateScript(change)
+            XCTAssertEqual(period.evaluateScript(DABTable.periodScript)?.toString(), expected)
+        }
+        stage("override='formaction'", "search")
+        stage("override='formtarget'", "search")
+        stage("override='formmethod'", "search")
+        stage("override='';button.form={}", "search")
+        stage("button.form=form;form.action='https://invalid.example/Tradingcenter/Konto/Kontouebersicht/index.xhtml'", "filter")
+        stage("form.action=location.origin+'/Tradingcenter/other/index.xhtml'", "filter")
+        stage("form.action=location.href;form.target='_blank'", "filter")
+        stage("form.target='';form.method='get'", "filter")
+        XCTAssertEqual(period.evaluateScript("clicks")?.toInt32(), 0)
+        stage("form.method='post'", "submitted")
+        XCTAssertEqual(period.evaluateScript("clicks")?.toInt32(), 1)
+    }
+
+    @MainActor
+    func testBrowserHostRecreationKeepsVisibleSheetAndRestoresBackground() {
+        let session = DABSession()
+        let main = NSView(), details = NSView(), replacement = NSView(), approval = NSView()
+        session.attachBrowserHost(main)
+        session.attachBrowserHost(details, approval: true)
+        XCTAssertTrue(session.web.superview === details)
+        session.attachBrowserHost(replacement)
+        session.detachBrowserHost(main)
+        XCTAssertTrue(session.web.superview === details, "Background recreation must not interrupt details")
+        session.attachBrowserHost(approval, approval: true, securePlus: true)
+        XCTAssertTrue(session.web.superview === approval)
+        session.updateCompactLayout(false)
+        XCTAssertEqual(session.web.alphaValue, 0)
+        session.detachBrowserHost(approval)
+        XCTAssertTrue(session.web.superview === details)
+        XCTAssertEqual(session.web.alphaValue, 1)
+        session.detachBrowserHost(details)
+        XCTAssertTrue(session.web.superview === replacement)
+        session.detachBrowserHost(replacement)
+        XCTAssertNil(session.web.superview)
     }
 
     @MainActor
