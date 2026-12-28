@@ -8,6 +8,8 @@ set -uo pipefail
 label=macmini-ci
 hosted() { echo macos-latest; exit 0; }
 
+# A second attempt goes to GitHub: watch.sh re-runs a run the Mac did not take.
+[ "${GITHUB_RUN_ATTEMPT:-1}" = 1 ] || hosted
 # Started by a workflow, not a person: unreviewed updates of dependabot-cargo.yml.
 [ "${GITHUB_ACTOR:-}" != 'github-actions[bot]' ] || hosted
 if [ "${EVENT:-}" = pull_request ]; then
