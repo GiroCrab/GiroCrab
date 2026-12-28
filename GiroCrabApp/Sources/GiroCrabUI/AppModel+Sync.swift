@@ -540,7 +540,7 @@ extension AppModel {
             // end the bank dialog first: the next login may be the same bank.
             // syncingConnectionID stays set until then, so neither a scheduled
             // sync nor a new "Alle abrufen" can start in between.
-            await self.endGivenUpSync(s, connectionID: id, source: source, message: Self.skippedByUser)
+            await self.endGivenUpSync(s, connectionID: id, source: source, outcome: .skipped, message: Self.skippedByUser)
             // "Alle abbrechen", a lock or a new sync meanwhile own the state now:
             // never end a session this skip did not start.
             guard self.syncGeneration == generation else { return }
@@ -877,7 +877,7 @@ extension AppModel {
         if quietSyncConnectionID == connection.id {
             switch step {
             case .needsChallenge, .stillWaiting:
-                logSync(connectionID: connection.id, source: .automatic, outcome: .cancelled,
+                logSync(connectionID: connection.id, source: .automatic, outcome: .skipped,
                         message: String(localized: "Automatischer Abruf übersprungen: Die Bank verlangt eine neue Freigabe."))
                 // The bank cannot be fetched without a fresh approval (#1997): back off.
                 // FinTS logins only: another connector's quiet challenge is no
@@ -1205,14 +1205,14 @@ extension AppModel {
     /// Ends the bank dialog of a sync the user gave up and logs how it ended: a fetch that was just
     /// being stored runs to its end (ADR 0002), so it is a finished one and its data shows (#4114).
     private func endGivenUpSync(_ session: (any SyncSessionDriving)?, connectionID: Int64?, source: SyncLogSource,
-                                message: String) async {
+                                outcome: SyncLogOutcome = .cancelled, message: String) async {
         guard let session else { return }
         let vault = self.vault
         await session.cancel()
         // locked or swapped meanwhile: the log of this vault is out of reach
         guard let vault, self.vault === vault, let connectionID else { return }
         guard let summary = session.stored() else {
-            logSync(connectionID: connectionID, source: source, outcome: .cancelled, message: message)
+            logSync(connectionID: connectionID, source: source, outcome: outcome, message: message)
             return
         }
         logFinishedSync(summary, connectionID: connectionID, source: source)

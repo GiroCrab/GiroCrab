@@ -67,6 +67,7 @@ extension SyncLogOutcome {
         case .partial: String(localized: "Teilweise")
         case .error: String(localized: "Fehler")
         case .cancelled: String(localized: "Abgebrochen")
+        case .skipped: String(localized: "Übersprungen")
         }
     }
 
@@ -77,6 +78,7 @@ extension SyncLogOutcome {
         case .partial: "exclamationmark.circle.fill"
         case .error: "exclamationmark.triangle.fill"
         case .cancelled: "minus.circle.fill"
+        case .skipped: "forward.circle.fill"
         }
     }
 
@@ -85,7 +87,7 @@ extension SyncLogOutcome {
         case .ok: .green
         case .partial: .orange
         case .error: .red
-        case .cancelled: .secondary
+        case .cancelled, .skipped: .secondary
         }
     }
 }

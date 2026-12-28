@@ -821,6 +821,7 @@ pub fn outcome_name(o: SyncLogOutcome) -> &'static str {
         SyncLogOutcome::Partial => "Teilweise",
         SyncLogOutcome::Error => "Fehler",
         SyncLogOutcome::Cancelled => "Abgebrochen",
+        SyncLogOutcome::Skipped => "Übersprungen",
     }
 }
 
