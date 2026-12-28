@@ -79,7 +79,7 @@ public struct GiroCrabScenes: Scene {
             BookingCommands(model: model)
             AppCommands(model: model, openWindow: openWindow)
             SidebarCommands()
-            MainToolbarCommands(model: model, openWindow: openWindow)
+            MainToolbarCommands(model: model)
             ViewCommands(model: model)
         }
         #endif
@@ -95,8 +95,8 @@ public struct GiroCrabScenes: Scene {
         .windowResizability(.contentMinSize)
         .commandsRemoved()
 
-        Window("Kopfleiste anpassen", id: BookingHeaderCustomizeWindow.id) {
-            BookingHeaderCustomizeWindow()
+        Window("Ansicht anpassen", id: ViewCustomizeWindow.id) {
+            ViewCustomizeWindow()
                 .environment(model)
                 .appTextSize(textSize.effective)
                 .preferredColorScheme(appearance.colorScheme)
@@ -223,6 +223,12 @@ public struct GiroCrabRootView: View {
                         guard model.showRuleEditor else { return }
                         openWindow(id: RuleEditorWindow.id)
                     }
+                    // screenshots: `--demo-sheet customize:<tab>`
+                    .task(id: model.options.demoSheet) {
+                        guard let tab = model.options.demoCustomizeTab else { return }
+                        model.viewTab = tab
+                        openWindow(id: ViewCustomizeWindow.id)
+                    }
                     // screenshots: --demo-sheet report[:<sheet>] captures the open
                     // view or demo sheet, as "Problem melden" would; once, also
                     // after a lock/unlock brings this view back
@@ -337,6 +343,29 @@ struct LockView: View {
     /// The unlock has been waiting for a while: most likely a Touch ID or
     /// Keychain prompt the user hasn't noticed (behind the window, other screen).
     @State private var waitingLong = false
+    /// The automatic unlock waits until Touch ID / Face ID is usable again (#3729).
+    @State private var biometryLockedOut = false
+
+    private var lockoutHint: LocalizedStringKey {
+        let name = VaultKeyManager.shared.biometryName
+        #if os(iOS)
+        return "\(name) ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihren Gerätecode ein, dann ist die Funktion wieder verfügbar."
+        #else
+        return "\(name) ist gerade gesperrt, zum Beispiel nach einem Neustart. Geben Sie einmal Ihr Mac-Passwort ein, dann ist die Funktion wieder verfügbar."
+        #endif
+    }
+
+    /// Below the unlock button, which keeps working (it asks for the password meanwhile).
+    @ViewBuilder private var lockoutNote: some View {
+        if biometryLockedOut && model.vaultState == .locked {
+            Text(lockoutHint)
+                .appFont(.callout)
+                .foregroundStyle(brand ? Color.white.opacity(0.7) : Theme.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private var waitingHint: LocalizedStringKey {
         #if os(iOS)
@@ -420,6 +449,7 @@ struct LockView: View {
                         .frame(maxWidth: 460)
                 }
                 brandUnlockControl
+                lockoutNote
                 if model.lockPreview && !AppModel.vaultMayHoldRealData && model.vaultState != .unlocking {
                     Button("Zurück zur Demo") { model.endLockPreview() }
                         .buttonStyle(.borderless)
@@ -444,7 +474,12 @@ struct LockView: View {
             KeyPasteSheet().environment(model)
         }
         .task {
-            if model.vaultState == .locked && error == nil && !model.demoDismissedLock { model.unlock() }
+            guard model.vaultState == .locked && error == nil && !model.demoDismissedLock else { return }
+            await AutoUnlock.system.run(
+                stillLocked: { model.vaultState == .locked && !model.demoDismissedLock },
+                onWaiting: { biometryLockedOut = $0 },
+                unlock: { model.unlock() }
+            )
         }
         .task(id: model.vaultState == .unlocking) {
             waitingLong = false
@@ -476,6 +511,7 @@ struct LockView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(model.vaultState == .unlocking)
+            lockoutNote
             if model.vaultState == .unlocking {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -862,6 +898,7 @@ struct MainSplitView: View {
             // In a tab, the detail pane shares the content, leaving the full top bar for navigation.
             if !usesSplitSidebar { mobileInspectorColumn }
         }
+        .environment(\.toolbarActionSlots, toolbarActionSlots)
         .toolbar {
             if !usesSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -885,6 +922,13 @@ struct MainSplitView: View {
                 ToolbarItem(placement: .primaryAction) { inspectorToggle }
             }
         }
+    }
+
+    /// On an upright iPad the tabs share the bar with the buttons. Below 1000 pt not all of them fit beside the tabs,
+    /// and the system would move „Mehr“ into a second ⋯ menu.
+    private var toolbarActionSlots: Int {
+        guard isPad, !usesSplitSidebar, span.full < 1000 else { return 2 }
+        return inspectorFits || span.full < 800 ? 0 : 1
     }
 
     /// Konten, Kategorien, Zahlungsansichten and Belege: the sidebar as a sheet over every tab.
@@ -1060,9 +1104,6 @@ struct MainSplitView: View {
                 .environment(model)
         }
         #if os(macOS)
-        .capturableSheet(isPresented: Bindable(ToolbarLayoutStore.shared).isCustomizing) {
-            ToolbarCustomizeSheet()
-        }
         // the draft is stored once the sheet is really gone, not when another
         // sheet opens on top of it
         .capturableSheet(isPresented: $model.showTagManager, onDismiss: { model.applyTagDraft() }) {

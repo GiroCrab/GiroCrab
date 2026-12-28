@@ -718,16 +718,16 @@ private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = 
     }
 }
 
-/** Währung der an den Kern übergebenen Depot-IDs: eine einzelne Fremdwährung behalten, sonst EUR. */
+/** Währung der ausgewählten Depots: genau ein Depot behält seine Währung, sonst EUR. */
 fun depotHistoryCurrency(d: VaultSnapshot, scope: Scope): String {
-    val ids = when (scope) {
+    val depotIds = when (scope) {
         Scope.All -> return "EUR"
-        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId }
+        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId && it.kind == AccountKind.Depot }
             .mapNotNull { it.id.toLongOrNull() }.toSet()
         is Scope.OneAccount -> setOfNotNull(scope.accountId.toLongOrNull())
     }
-    if (ids.size != 1) return "EUR"
-    return d.accounts.firstOrNull { it.id.toLongOrNull() in ids }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
+    if (depotIds.size != 1) return "EUR"
+    return d.accounts.firstOrNull { it.id.toLongOrNull() in depotIds }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
 }
 
 /** Letzter zusammenhängender Abschnitt ohne Abdeckungswechsel: nur darin ist die Veränderung eine Performance. */
