@@ -1420,8 +1420,15 @@ impl DialogBridge {
         });
     }
 
-    fn hide(&self) {
+    /// Closes this caller's dialog. Another one that waits for an answer holds the queue: its
+    /// prompt has replaced ours and stays open. `false` = left alone.
+    fn hide(&self) -> bool {
+        // held while the close is queued: a later prompt's window then opens after it
+        let Ok(_queue) = self.replies.try_lock() else {
+            return false;
+        };
         self.post(|w| close_tan_dialog(&w));
+        true
     }
 
     fn ask_import_password(&self) -> Option<Zeroizing<String>> {
@@ -4454,6 +4461,26 @@ mod tests {
             let _ = done.send(ask());
         });
         (prompts, result)
+    }
+
+    /// #3992: a worker that ends does not close the prompt another one waits at.
+    #[test]
+    fn hiding_leaves_another_prompt_open() {
+        use sync_flow::Ui;
+        let (tx, first) = bridge(None);
+        let second = DialogBridge {
+            win: Default::default(),
+            replies: first.replies.clone(),
+            sync_prompt: first.sync_prompt.clone(),
+            stop: None,
+        };
+        assert!(second.hide());
+        let (shown, waiting) = on_thread(move || first.ask_secret("Testbank").is_none());
+        shown.recv_timeout(SOON).unwrap();
+        assert!(!second.hide());
+        tx.send(None).unwrap();
+        assert!(waiting.recv_timeout(SOON).unwrap());
+        assert!(second.hide());
     }
 
     /// #3992: two runs waiting for an answer each end with their own stop, no reply needed.
