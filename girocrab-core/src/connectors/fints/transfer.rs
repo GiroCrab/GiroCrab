@@ -239,12 +239,10 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
     if errs.is_empty() {
         return accepted_or_unknown(reply, instant);
     }
-    // executed and refused at once: contradictory, as in the reply to the order itself
-    let executed = reply.codes.iter().any(|c| {
-        let about = c.1.map(|n| reply.sent.get(&n).map(String::as_str));
-        is_executed(&c.0) && about.is_some_and(|id| id != Some("HKVPA"))
-    });
-    if executed || message_executed(reply) || reply.has(STATUS_INDIFFERENT) {
+    // Executed and refused at once: contradictory, as in the reply to the order itself. An approval
+    // goes out as HKTAN, or with HKVPA, which has the order executed: either one speaks for it.
+    let executed = reply.codes.iter().any(|c| is_executed(&c.0));
+    if executed || reply.has(STATUS_INDIFFERENT) {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {

@@ -3,6 +3,7 @@
 //! end as "executed", and an unclear one is never sent again.
 
 use super::tests::{mock_bank, order_for, reply, test_ctx};
+use super::transfer::{OrderReply, classify_approval_reply};
 use super::{FinTsConnector, Phase, sepa};
 use crate::connectors::{
     BankConnector, CancelOutcome, ChallengeKind, ChallengeResponse, TransferResult,
@@ -448,6 +449,27 @@ async fn an_order_executed_with_the_name_check_needs_no_confirmation() {
         assert!(matches!(phase, Ok(Phase::Ready)), "{check}: {phase:?}");
         assert!(!is_unclear(&c), "{check}");
         assert_eq!(seen.lock().unwrap().len(), 1, "{check}");
+    }
+}
+
+/// The approval went out with HKVPA, which has the order executed: "executed" there and a refusal
+/// next to it is as contradictory as on the approval itself, so nothing may be offered again.
+#[test]
+fn an_approval_executed_and_refused_at_once_is_unclear() {
+    for refusal in ["9210::Auftrag abgelehnt.", "9941::TAN ungueltig."] {
+        let answer = format!(
+            "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'HIRMS:4:2:4+{refusal}'"
+        );
+        let mut bank = reply(answer.as_bytes());
+        bank.sent = [(3, "HKVPA".to_string()), (4, "HKTAN".to_string())].into();
+        for instant in [true, false] {
+            let got = classify_approval_reply(&bank, instant);
+            assert!(matches!(got, OrderReply::Unknown(_)), "{refusal} {got:?}");
+        }
+        // control: the refusal alone
+        bank.codes.retain(|c| c.0 != "0020");
+        let got = classify_approval_reply(&bank, false);
+        assert_eq!(got, OrderReply::Rejected, "{refusal}");
     }
 }
 
