@@ -56,6 +56,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use girocrab_core::connectors::PayeeCheck;
@@ -1296,6 +1297,14 @@ thread_local! {
     static PROMPT_SHOWN: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
 }
 
+/// The worker whose dialog is on screen. Set and read on the UI thread only.
+type OnScreen = Arc<Mutex<Option<ThreadId>>>;
+
+/// May worker `me` close the dialog? Not once another one has shown its own.
+fn may_close(on_screen: &OnScreen, me: ThreadId) -> bool {
+    on_screen.lock().unwrap().is_none_or(|owner| owner == me)
+}
+
 /// Bridges the sync worker thread to the Slint dialog. The worker blocks on `replies` until the
 /// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
@@ -1306,6 +1315,8 @@ struct DialogBridge {
     /// The dialog on screen is a sync's, shared by all bridges (`cancel_prompt`). Set on the
     /// UI thread, together with what it shows.
     sync_prompt: Arc<AtomicBool>,
+    /// Shared by all bridges, for `hide`.
+    on_screen: OnScreen,
 }
 
 /// "Abbrechen" on the PIN/TAN window, on the UI thread: it never waits for the answer queue,
@@ -1393,7 +1404,9 @@ impl DialogBridge {
             })
         });
         let (sync_prompt, sync) = (self.sync_prompt.clone(), self.stop.is_some());
+        let (on_screen, me) = (self.on_screen.clone(), std::thread::current().id());
         self.post(move |w| {
+            *on_screen.lock().unwrap() = Some(me);
             sync_prompt.store(sync, Ordering::SeqCst);
             let img = image.as_deref().and_then(decode_image);
             w.set_tan_has_image(img.is_some());
@@ -1420,15 +1433,14 @@ impl DialogBridge {
         });
     }
 
-    /// Closes this caller's dialog. Another one that waits for an answer holds the queue: its
-    /// prompt has replaced ours and stays open. `false` = left alone.
-    fn hide(&self) -> bool {
-        // held while the close is queued: a later prompt's window then opens after it
-        let Ok(_queue) = self.replies.try_lock() else {
-            return false;
-        };
-        self.post(|w| close_tan_dialog(&w));
-        true
+    /// Closes this worker's dialog; one that another worker has shown since stays open.
+    fn hide(&self) {
+        let (on_screen, me) = (self.on_screen.clone(), std::thread::current().id());
+        self.post(move |w| {
+            if may_close(&on_screen, me) {
+                close_tan_dialog(&w);
+            }
+        });
     }
 
     fn ask_import_password(&self) -> Option<Zeroizing<String>> {
@@ -1611,6 +1623,8 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         // a click that stopped the connection before must not answer this one; stopped while
         // waiting for it: nothing of this connection starts, no file dialog either
         if !ui.drain() {
+            // the lock ends the run; "Abbrechen" is reported like any other
+            problems.push(format!("{}: {}", c.display_name, sync_flow::CANCELLED));
             continue;
         }
         if policy::apply(VERSION).all {
@@ -2960,6 +2974,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let bridge = Arc::new(DialogBridge {
         win: win.as_weak(),
         replies: Arc::new(Mutex::new(reply_rx)),
+        on_screen: Arc::default(),
         stop: None,
         sync_prompt: Arc::default(),
     });
@@ -3433,6 +3448,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let bridge = DialogBridge {
                 win: bridge.win.clone(),
                 replies: bridge.replies.clone(),
+                on_screen: bridge.on_screen.clone(),
                 stop: Some(stop.clone()),
                 sync_prompt: bridge.sync_prompt.clone(),
             };
@@ -4410,6 +4426,7 @@ mod tests {
         let bridge = DialogBridge {
             win: Default::default(),
             replies: Arc::new(Mutex::new(rx)),
+            on_screen: Arc::default(),
             stop,
             sync_prompt: Arc::default(),
         };
@@ -4463,24 +4480,17 @@ mod tests {
         (prompts, result)
     }
 
-    /// #3992: a worker that ends does not close the prompt another one waits at.
+    /// #3992: a worker that ends closes its own dialog, not one another worker has shown since.
     #[test]
-    fn hiding_leaves_another_prompt_open() {
-        use sync_flow::Ui;
-        let (tx, first) = bridge(None);
-        let second = DialogBridge {
-            win: Default::default(),
-            replies: first.replies.clone(),
-            sync_prompt: first.sync_prompt.clone(),
-            stop: None,
-        };
-        assert!(second.hide());
-        let (shown, waiting) = on_thread(move || first.ask_secret("Testbank").is_none());
-        shown.recv_timeout(SOON).unwrap();
-        assert!(!second.hide());
-        tx.send(None).unwrap();
-        assert!(waiting.recv_timeout(SOON).unwrap());
-        assert!(second.hide());
+    fn hiding_leaves_another_workers_dialog_open() {
+        let on_screen = OnScreen::default();
+        let me = std::thread::current().id();
+        assert!(may_close(&on_screen, me));
+        *on_screen.lock().unwrap() = Some(me);
+        assert!(may_close(&on_screen, me));
+        let other = std::thread::spawn(|| std::thread::current().id());
+        *on_screen.lock().unwrap() = Some(other.join().unwrap());
+        assert!(!may_close(&on_screen, me));
     }
 
     /// #3992: two runs waiting for an answer each end with their own stop, no reply needed.
@@ -4492,6 +4502,7 @@ mod tests {
         let second = DialogBridge {
             win: Default::default(),
             replies: first.replies.clone(),
+            on_screen: first.on_screen.clone(),
             sync_prompt: first.sync_prompt.clone(),
             stop: Some(runs.add()),
         };
@@ -4511,6 +4522,7 @@ mod tests {
         let second = DialogBridge {
             win: Default::default(),
             replies: first.replies.clone(),
+            on_screen: first.on_screen.clone(),
             sync_prompt: first.sync_prompt.clone(),
             stop: Some(stop::Stop::default()),
         };
@@ -4603,6 +4615,7 @@ mod tests {
         let sync = DialogBridge {
             win: Default::default(),
             replies: payment.replies.clone(),
+            on_screen: payment.on_screen.clone(),
             sync_prompt: payment.sync_prompt.clone(),
             stop: Some(stop.clone()),
         };
