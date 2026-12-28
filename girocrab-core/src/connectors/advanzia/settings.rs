@@ -77,17 +77,39 @@ impl Vault {
 }
 
 /// Gives Gebührenfrei logins stored under the plain Advanzia key (#4147, first builds with
-/// this portal) their own key. Accounts, session and origins stay with the login.
+/// this portal) their own key. Accounts, session, origins and open account choices stay with
+/// the login.
 pub(crate) fn rekey_gebuhrenfrei(db: &Connection) -> CoreResult<usize> {
-    Ok(db.execute(
-        "UPDATE bank_connections SET connector = ?1,
-                sync_key = CASE WHEN substr(sync_key, 1, 9) = 'advanzia|'
-                                THEN ?1 || substr(sync_key, 9) ELSE sync_key END
-          WHERE connector = 'advanzia' AND deleted_ms IS NULL
-            AND CASE WHEN json_valid(state_json)
-                     THEN json_extract(state_json, '$.portal') END = ?2",
-        params![ConnectorKind::ADVANZIA_GEBUHRENFREI, PORTAL_GEBUHRENFREI],
-    )?)
+    const KEY: &str = ConnectorKind::ADVANZIA_GEBUHRENFREI;
+    let tx = db.unchecked_transaction()?;
+    let early = tx
+        .prepare(
+            "SELECT id, sync_key FROM bank_connections
+              WHERE connector = 'advanzia' AND deleted_ms IS NULL
+                AND CASE WHEN json_valid(state_json)
+                         THEN json_extract(state_json, '$.portal') END = ?1",
+        )?
+        .query_map([PORTAL_GEBUHRENFREI], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<(i64, Option<String>)>, _>>()?;
+    let moved = |old: &str| {
+        old.strip_prefix("advanzia|")
+            .map(|login| format!("{KEY}|{login}"))
+    };
+    let moves: Vec<_> = early
+        .iter()
+        .filter_map(|(_, old)| Some((old.as_deref()?, moved(old.as_deref()?)?)))
+        .collect();
+    let moves = moves.iter().map(|(old, new)| (*old, new.as_str()));
+    crate::connectors::account_selection::move_keys(&tx, moves)?;
+    for (id, old) in &early {
+        let new = old.as_deref().and_then(moved);
+        tx.execute(
+            "UPDATE bank_connections SET connector = ?2, sync_key = COALESCE(?3, sync_key) WHERE id = ?1",
+            params![id, KEY, new],
+        )?;
+    }
+    tx.commit()?;
+    Ok(early.len())
 }
 
 fn choose_portal(db: &Connection, connection_id: i64, portal: String) -> CoreResult<()> {

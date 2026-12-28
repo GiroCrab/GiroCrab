@@ -63,3 +63,78 @@ fn merged_devices_do_not_put_both_cards_on_one_login() {
     logins.dedup();
     assert_eq!(logins.len(), 2);
 }
+
+/// Accounts the user has not decided about yet are stored under the login's sync key.
+#[test]
+fn an_early_login_keeps_its_open_account_choices() {
+    use crate::connectors::account_selection::key;
+    let (v, early, dir) = setup();
+    store_early_portal(&v, early);
+    {
+        let db = v.db().unwrap();
+        let choice = r#"[{"account_ref":"a","name":"Testkarte","number":"","owner":"","enabled":false,"pending":true,"existing_connection":""}]"#;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES (?1,?2)",
+            params![key(&db, early).unwrap(), choice],
+        )
+        .unwrap();
+    }
+    drop(v);
+    let path = dir.join("fake.girocrab").to_string_lossy().into();
+    let v = Vault::open(path, vec![7; 32]).unwrap();
+    let choices = v.connection_account_choices(early).unwrap();
+    assert_eq!(choices.len(), 1);
+    assert!(choices[0].pending);
+}
+
+/// A banking block counts for the key a login is stored under, not only for "advanzia".
+#[test]
+fn a_block_of_the_logins_own_key_stops_every_import() {
+    let _serial = crate::banking_gate::tests::SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (v, id, _dir) = setup();
+    // the block is global: a key no other test uses
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET connector = 'zz-test:portal' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    crate::banking_gate::set_banking_block(false, vec!["zz-test:portal".into()], "zu".into());
+    let (card, profile) = (|| CARD.to_string(), || "p".to_string());
+    let statement = statements::AdvanziaStatement {
+        key: "0".repeat(64),
+        date: "2026-11-30".into(),
+        id: String::new(),
+    };
+    let results = [
+        v.clone()
+            .import_advanzia_capture(id, card(), profile(), vec![], "-5".into(), None)
+            .err(),
+        v.clone()
+            .import_advanzia_tagesgeld_capture(
+                id,
+                card(),
+                profile(),
+                "{}".into(),
+                "{}".into(),
+                None,
+            )
+            .err(),
+        v.advanzia_statements_enabled(id, card(), profile(), None)
+            .err(),
+        v.pending_advanzia_statements(id, card(), profile(), None, "[]".into(), 0)
+            .err(),
+        v.import_advanzia_statement(id, card(), profile(), None, statement, String::new())
+            .err(),
+    ];
+    crate::banking_gate::set_banking_block(false, vec![], String::new());
+    for (n, error) in results.iter().enumerate() {
+        assert!(
+            matches!(error, Some(CoreError::BankingBlocked { .. })),
+            "{n}: {error:?}"
+        );
+    }
+}

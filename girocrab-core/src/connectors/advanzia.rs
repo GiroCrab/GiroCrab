@@ -128,6 +128,18 @@ struct State {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     import_aliases: HashMap<String, String>,
 }
+/// Refuses if a banking block covers the login. Asks for the key it is stored under: a block can
+/// name the Gebührenfrei portal alone, one of "advanzia" covers both.
+fn check_block(db: &Connection, id: i64) -> CoreResult<()> {
+    let key: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    crate::banking_gate::check_connector(key.as_deref().unwrap_or("advanzia"))
+}
 fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let row: Option<(String, String, SecretJson)> = db.query_row(
         "SELECT connector,display_name,state_json FROM bank_connections WHERE id=?1 AND deleted_ms IS NULL",
@@ -381,7 +393,7 @@ impl Vault {
         balance_json_number: String,
         target_account_id: Option<i64>,
     ) -> CoreResult<SyncSummary> {
-        crate::banking_gate::check_connector("advanzia")?;
+        check_block(&*self.db()?, connection_id)?;
         let bank_id = uuid(&bank_account_id)?;
         let entries = parse_captures(&json_bodies)?;
         let amounts = parse_card_amounts(&balance_json_number)?;
@@ -446,7 +458,7 @@ impl Vault {
         transactions_json: String,
         target_account_id: Option<i64>,
     ) -> CoreResult<SyncSummary> {
-        crate::banking_gate::check_connector("advanzia")?;
+        check_block(&*self.db()?, connection_id)?;
         let capture = tagesgeld::parse(&details_json, &transactions_json, &bank_account_id)?;
         let (name, mut state) = {
             let db = self.db()?;
