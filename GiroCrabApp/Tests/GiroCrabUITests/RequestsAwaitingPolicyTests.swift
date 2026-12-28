@@ -223,15 +223,20 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
     }
 
     /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
-    /// the running fetch was asked for: that one still reports its statements.
+    /// the running fetch was asked for: that one still reports its statements. On iOS the click
+    /// closes the settings first.
     func testAPromptLeavesTheRunningFetchItsTarget() async throws {
         XCTAssertTrue(model.setConnectionPin(scheduled.id, nil))
         model.fetchStatements(for: account)
         try await waitUntil("bank dialog") { model.activeSession != nil }
-        model.requestFullSync(scheduled)
-        XCTAssertEqual(model.pendingLogin?.connection.id, scheduled.id)
-        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id, statements: true))
-        model.cancelPendingLogin()
+        for iOS in [false, true] {
+            model.showSettings = iOS
+            model.requestFullSync(scheduled)
+            if iOS { model.settingsDismissed() }
+            XCTAssertEqual(model.pendingLogin?.connection.id, scheduled.id, "iOS: \(iOS)")
+            XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id, statements: true), "iOS: \(iOS)")
+            model.pendingLogin = nil
+        }
     }
 
     /// "Erneut versuchen" in the window of a finished run fetches the whole login, also after one of
