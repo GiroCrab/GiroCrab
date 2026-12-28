@@ -231,15 +231,30 @@ fn only_a_fints_fetch_waiting_at_a_question_is_ended_by_the_core() {
 
 #[test]
 fn an_answer_that_arrives_with_the_stop_asks_nothing_more() {
-    let bank = Bank {
-        after_login: Press::Lock,
-        ..Bank::default()
-    };
-    let (result, log, shown) = fetch(ConnectorKind::Comdirect, bank);
-    assert_eq!(result.unwrap_err(), CANCELLED);
-    assert_eq!(shown, ["pin"]);
-    // still in the login: cancel only ends the dialog
-    assert_eq!(log, ["login", "cancel"]);
+    for (kind, press, sent) in [
+        // FinTS ends its dialog, also for the lock
+        (
+            ConnectorKind::FinTsGeneric,
+            Press::Lock,
+            &["login", "cancel"][..],
+        ),
+        (
+            ConnectorKind::Comdirect,
+            Press::Cancel,
+            &["login", "cancel"][..],
+        ),
+        // no token revocation once locked
+        (ConnectorKind::Comdirect, Press::Lock, &["login"][..]),
+    ] {
+        let bank = Bank {
+            after_login: press,
+            ..Bank::default()
+        };
+        let (result, log, shown) = fetch(kind, bank);
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert_eq!(shown, ["pin"]);
+        assert_eq!(log, sent);
+    }
 }
 
 #[test]
@@ -266,7 +281,7 @@ fn the_lock_reaches_every_run_still_going() {
     assert!(first.stopped() && second.stopped());
     // the second ends on its own: the first stays reachable
     runs.done(&second);
-    assert_eq!(runs.lock(), 1);
+    assert!(runs.lock());
     assert!(first.locked());
     assert!(!second.locked());
 }

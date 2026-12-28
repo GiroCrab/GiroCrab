@@ -54,9 +54,9 @@ mod views_ui;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use girocrab_core::connectors::PayeeCheck;
 use girocrab_core::connectors::bank_directory::{BankAccessMode, BankSearchResult};
@@ -1312,9 +1312,32 @@ impl DialogBridge {
         });
     }
 
+    /// Waits for an answer, at most `limit`; a stopped sync stops waiting (`Ok(None)`). The
+    /// queue is only looked at, never held: several runs may wait at once, and each one must
+    /// end with its own stop signal.
+    fn wait_reply(&self, limit: Option<Duration>) -> Result<Option<String>, RecvTimeoutError> {
+        const STEP: Duration = Duration::from_millis(50);
+        let deadline = limit.map(|l| Instant::now() + l);
+        loop {
+            if self.stopped() {
+                return Ok(None);
+            }
+            match self.replies.lock().unwrap().try_recv() {
+                Ok(reply) => return Ok(reply),
+                Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+                Err(TryRecvError::Empty) => {}
+            }
+            let left = deadline.map_or(STEP, |d| d.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            std::thread::sleep(left.min(STEP));
+        }
+    }
+
     /// The next answer of the user; `None` = cancelled.
     fn reply(&self) -> Option<String> {
-        let reply = self.replies.lock().unwrap().recv().ok().flatten();
+        let reply = self.wait_reply(None).ok().flatten();
         reply.filter(|_| !self.stopped())
     }
 
@@ -1470,7 +1493,7 @@ impl sync_flow::Ui for DialogBridge {
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
         }
-        let reply = self.replies.lock().unwrap().recv_timeout(interval);
+        let reply = self.wait_reply(Some(interval));
         match reply {
             Ok(None) | Err(RecvTimeoutError::Disconnected) => false,
             Ok(Some(_)) | Err(RecvTimeoutError::Timeout) => !self.stopped(),
@@ -2591,7 +2614,7 @@ impl transfer_flow::TransferUi for DialogBridge {
             transfer_flow::payee_text(check),
             None,
         );
-        matches!(self.replies.lock().unwrap().recv(), Ok(Some(_)))
+        self.reply().is_some()
     }
 }
 
@@ -2890,14 +2913,18 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = tx.send(Some(text.to_string()));
         });
         let (weak, running_sync, tx) = (win.as_weak(), running_sync.clone(), reply_tx.clone());
+        let replies = bridge.replies.clone();
         win.on_tan_cancel(move || {
+            // Answer and stop as one step (no worker can take from the queue meanwhile): else
+            // a run could move on, and this answer would cancel its next connection.
+            let _queue = replies.lock().unwrap();
+            let _ = tx.send(None);
             // a running bank step ends at once; payments have no stop signal
             if running_sync.lock().unwrap().cancel()
                 && let Some(win) = weak.upgrade()
             {
                 close_tan_dialog(&win);
             }
-            let _ = tx.send(None);
         });
     }
     win.set_first_run(std::fs::metadata(vault_path()).map_or(true, |m| m.len() == 0));
@@ -3560,9 +3587,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else { return };
             // End a running fetch first (#3992) and wake it if it waits for PIN or TAN.
             let stopped = running_sync.lock().unwrap().lock();
-            if stopped > 0 {
-                // one per run, so that none stays waiting
-                (0..stopped).for_each(|_| drop(reply_tx.send(None)));
+            if stopped {
                 close_tan_dialog(&win);
                 win.set_sync_status(sync_flow::CANCELLED.into());
             }
@@ -4363,6 +4388,26 @@ mod tests {
         payment_tx.send(Some(String::new())).unwrap();
         assert!(!payment.stopped());
         assert!(payment.wait_push(&challenge, Duration::from_millis(1), false));
+    }
+
+    /// #3992: two runs waiting for an answer each end with their own stop, no reply needed.
+    #[test]
+    fn every_stopped_run_stops_waiting() {
+        use sync_flow::Ui;
+        let mut runs = stop::Runs::default();
+        let (_tx, first) = bridge(Some(runs.add()));
+        let second = DialogBridge {
+            win: Default::default(),
+            replies: first.replies.clone(),
+            stop: Some(runs.add()),
+        };
+        let waiting: Vec<_> = [first, second]
+            .into_iter()
+            .map(|b| std::thread::spawn(move || b.ask_secret("Testbank").is_none()))
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        runs.cancel();
+        assert!(waiting.into_iter().all(|w| w.join().unwrap()));
     }
 
     /// #3992: once locked, no connection of the run starts and nothing is logged.

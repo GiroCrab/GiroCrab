@@ -95,11 +95,11 @@ impl Runs {
         !self.0.is_empty()
     }
 
-    /// The vault was locked: ends every run. How many there were.
-    pub fn lock(&mut self) -> usize {
+    /// The vault was locked: ends every run. `false` = no sync was running.
+    pub fn lock(&mut self) -> bool {
         let runs = std::mem::take(&mut self.0);
         runs.iter().for_each(Stop::lock);
-        runs.len()
+        !runs.is_empty()
     }
 }
 
@@ -187,8 +187,10 @@ impl<S: AsyncSession> Stepper for BlockingSession<S> {
     fn cancel(&self) {
         // After an interrupted step nothing more is sent: no end of the dialog, and a fetch
         // is never driven on (the web sign-in for the documents, #3947, would send the rest
-        // of its requests). Waiting at a question, cancel ends the bank dialog.
-        if !self.interrupted.get() && (!self.session.is_fetching() || self.ends_dialog) {
+        // of its requests). Waiting at a question, cancel ends a FinTS dialog. Other banks
+        // only clean up a login (comdirect revokes its token), which the lock does not allow.
+        let login_cleanup = !self.session.is_fetching() && !self.stop.locked();
+        if !self.interrupted.get() && (self.ends_dialog || login_cleanup) {
             self.rt.block_on(self.session.cancel());
         }
     }
