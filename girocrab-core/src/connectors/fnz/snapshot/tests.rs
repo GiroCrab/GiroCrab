@@ -56,6 +56,62 @@ fn fixture() -> Value {
 }
 
 #[test]
+fn the_debug_log_names_layout_and_check_but_no_value() {
+    let loud = fixture()
+        .to_string()
+        .replace("Test Adult", "Geheimname")
+        .replace("Test Fund", "Geheimfonds")
+        .replace("DE0001234567", "DE0007777777");
+    let mut v: Value = serde_json::from_str(&loud).unwrap();
+    // a list keyed by identifiers, as a portal might send it
+    v["details"][0]["inventory"]["investmentDepotInventories"][0]["lots"] =
+        json!({"DE0007777777":{"pieces":"7777"}});
+    let mut lines = crate::depot_debug::captured(|| assert!(snapshot(&v.to_string()).is_ok()));
+    assert!(lines.contains(&"fnz: holdings: 2 rows".into()));
+    assert!(lines.contains(&"fnz: historical bookings: 2 rows".into()));
+    assert!(lines.iter().any(
+        |l| l.starts_with("fnz: holdings: 1x {currentExchangeRate:{")
+            && l.contains("lots:{<id>:{pieces:str}},pieces:{estimatedValueFlag:bool,value:str}")
+    ));
+    assert_eq!(
+        lines.last().unwrap(),
+        "fnz: accepted: 4 accounts, 2 holdings, 12 bookings"
+    );
+    // two different checks behind the same message
+    let mut places = HashSet::new();
+    for (pointer, check) in [
+        (
+            "/details/0/inventory/investmentDepotInventories/0/pieces/value",
+            "number",
+        ),
+        ("/details/1/transactions/0/amount/value", "amount"),
+        (
+            "/details/1/cashAccountId",
+            "cash account id of the answer: str",
+        ),
+    ] {
+        let mut broken = v.clone();
+        *broken.pointer_mut(pointer).unwrap() = json!("geheim 7777");
+        let log = crate::depot_debug::captured(|| {
+            let error = snapshot(&broken.to_string()).err().unwrap();
+            assert_eq!(error.to_string(), incomplete("").to_string());
+        });
+        let place = log[log.len() - 3].clone();
+        assert!(
+            place.starts_with(&format!("fnz: check failed: {check} (snapshot.rs:")),
+            "{place}"
+        );
+        places.insert(place);
+        lines.extend(log);
+    }
+    assert_eq!(places.len(), 3);
+    for line in lines {
+        assert!(!line.to_lowercase().contains("geheim"), "{line}");
+        assert!(!line.contains("777") && !line.contains("1500"), "{line}");
+    }
+}
+
+#[test]
 fn imports_both_owners_depots_and_cash_with_stable_ids_and_correct_currencies() {
     let r = snapshot(&fixture().to_string()).unwrap();
     assert_eq!(r.accounts.len(), 4);
