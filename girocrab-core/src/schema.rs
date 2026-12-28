@@ -893,6 +893,8 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
             for id in disabled {
                 crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, 0)?;
             }
+            // step 83 ran before these bookings moved
+            crate::vault::Vault::seed_investment_roles(&tx)?;
         }
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2536,6 +2538,39 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(!crate::demo::is_untouched_starter(&conn).unwrap());
+    }
+
+    /// Bookings that leave the disabled starter rule for a category of the user still count as
+    /// investments: step 83 also sees the categories they moved to (#3667).
+    #[test]
+    fn investment_role_follows_bookings_moved_by_step_75() {
+        let mut conn = schema_at(72);
+        conn.execute_batch(
+            "INSERT INTO categories(id, name, sf_symbol, color_hex, builtin_role) VALUES
+                 (901, 'Saveback & Round up', 'tag', '', 'Saveback & Round up'),
+                 (902, 'Robo', 'tag', '', NULL);
+             INSERT INTO rules(id, name, category_id, field, match_kind, pattern, priority, enabled, updated_ms)
+             VALUES
+                 (901, 'Saveback & Round up', 901, 'any', 'keyword', 'Saveback|Round up', 5, 1, 0),
+                 (902, 'Robo', 902, 'any', 'keyword', 'Core MSCI', 1, 1, 500);
+             INSERT INTO account_groups(id, name) VALUES (901, 'G');
+             INSERT INTO accounts(id, group_id, external_ref, name, kind, currency, balance_cents)
+             VALUES (901, 901, 'giro', 'Giro', 'checking', 'EUR', 0);
+             INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                 currency, counterparty, purpose, category_id, rule_id, category_source)
+             VALUES (901, 'tx', '2026-10-02', '2026-10-02', -547, 'EUR', 'Core MSCI World',
+                 'Saveback', 901, 901, 'rule');",
+        )
+        .unwrap();
+        migrate_to_latest(&mut conn);
+        let moved: (i64, Option<String>) = conn
+            .query_row(
+                "SELECT c.id, c.role FROM transactions t JOIN categories c ON c.id = t.category_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(moved, (902, Some("investment".into())));
     }
 
     /// Pre-v27 vault migrating through step 27 (`builtin_roles`) to latest still gets
