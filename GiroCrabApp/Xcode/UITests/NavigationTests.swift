@@ -266,7 +266,8 @@ final class NavigationTests: XCTestCase {
         showSidebar(in: app)
         let account = app.staticTexts["Bargeld"].firstMatch
         XCTAssertTrue(account.waitForExistence(timeout: 5), "Konto „Bargeld“ fehlt")
-        account.press(forDuration: 1.2)
+        // auf die Stelle, nicht auf das Element: iOS 26 hält den Text in der Zeile für nicht treffbar
+        account.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
         tapMenuEntry("Konto archivieren …", in: app)
         tapMenuEntry("Archivieren", in: app)
         XCTAssertTrue(app.buttons["Archivieren"].waitForNonExistence(timeout: 5), "Die Rückfrage bleibt offen")
