@@ -21,7 +21,7 @@ extension AppModel {
                 // locked or another vault meanwhile: the id may name another login there
                 guard let self, let current, self.vault === current,
                       let c = self.connections.first(where: { $0.id == id }) else { return }
-                if self.activeSession == nil { self.syncTargets = targets }  // as below
+                if self.syncingConnectionID == nil { self.syncTargets = targets }  // as below
                 self.requestSync(c, selectedAccountID: selectedAccountID, targets: targets)
             }
             showSettings = false
@@ -73,7 +73,7 @@ extension AppModel {
                     syncAccountID = selectedAccountID
                     strictAccountSyncConnectionID = connection.id
                 }
-            } else if activeSession == nil {  // a running sync still needs its own for its result
+            } else if syncingConnectionID == nil {  // a running sync still needs its own for its result
                 syncTargets = targets  // startSync drops one that is not of exactly this login
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
