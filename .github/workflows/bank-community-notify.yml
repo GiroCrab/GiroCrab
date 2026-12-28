@@ -15,6 +15,9 @@ on:
       release_tag:
         description: Published GiroCrab release tag (test only)
         type: string
+      route_id:
+        description: Route ID the fix was verified for (test only)
+        type: string
       apply:
         description: Send notifications (false = dry-run)
         type: boolean
@@ -45,6 +48,7 @@ jobs:
       OPERATION: ${{ inputs.operation || 'remind' }}
       ISSUE_NUMBER: ${{ inputs.issue_number }}
       RELEASE_TAG: ${{ inputs.release_tag }}
+      ROUTE_ID: ${{ inputs.route_id }}
       APPLY: ${{ inputs.apply || github.event_name == 'schedule' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +59,7 @@ jobs:
           set -euo pipefail
           args=("$OPERATION")
           if [[ "$OPERATION" == test ]]; then
-            args+=(--issue-number "$ISSUE_NUMBER" --release-tag "$RELEASE_TAG")
+            args+=(--issue-number "$ISSUE_NUMBER" --release-tag "$RELEASE_TAG" --route-id "$ROUTE_ID")
           fi
           if [[ "$APPLY" == true ]]; then
             args+=(--apply)

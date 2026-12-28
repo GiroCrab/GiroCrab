@@ -87,6 +87,10 @@ def reconcile_fields(project_id, field_ids, item_id, desired):
 
 
 def sync(issue, desired, project_number, repo):
+    # The reporter may have edited the issue since it was read: do not copy a stale route.
+    current = ic.api(f'repos/{repo}/issues/{issue["number"]}')
+    if any(current.get(k) != issue.get(k) for k in ('state', 'title', 'body')):
+        return 'issue changed meanwhile; rerun to route it'
     project_id, fields = project_config(project_number)
     # GitHub returns the existing item ID if this issue is already in the Project.
     item = graphql('''mutation($project:ID!,$issue:ID!) {
@@ -103,7 +107,8 @@ def sync(issue, desired, project_number, repo):
         assignable = {u['login'].casefold() for u in ic.pages(f'repos/{repo}/assignees?per_page=100')}
         candidate = next((u for u in desired['maintainers'] if u.casefold() in assignable), None)
         if candidate:
-            ic.gh('issue', 'edit', str(issue['number']), '--add-assignee', candidate)
+            # Additive endpoint: never rewrites the list of assignees.
+            ic.gh('api', f'repos/{repo}/issues/{issue["number"]}/assignees', '-f', f'assignees[]={candidate}')
             return 'project routed; maintainer assigned'
     return 'project routed; manual assignment needed'
 

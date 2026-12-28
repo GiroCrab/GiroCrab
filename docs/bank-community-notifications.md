@@ -22,8 +22,9 @@ opted-in roles are eligible. No app UI or telemetry is added.
 
 ## Test requests
 
-Manually dispatch operation `test`, supplying an open bug issue number and
-the official published GiroCrab release tag containing the fix. The Release API
+Manually dispatch operation `test`, supplying an open bug issue number, the
+route ID you verified the fix for (`route_id`; nothing is sent if the issue names
+another route) and the official published GiroCrab release tag containing the fix. The Release API
 must report a published non-draft release and at least one uploaded asset.
 Maintainers must still verify that the release actually contains the fix and
 is trusted; the script cannot establish this from release metadata.

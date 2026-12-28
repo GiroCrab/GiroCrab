@@ -108,14 +108,20 @@ class BankNotify(unittest.TestCase):
 
     def test_live_disabled_and_preview_does_not_send(self):
         self.member('example-one')
-        with mock.patch.dict(os.environ, {'GH_REPO': 'GiroCrab/GiroCrab', 'BANK_COMMUNITY_NOTIFY_ENABLED': 'false'}), mock.patch.object(sys, 'argv', ['bank_notify.py', 'test', '--issue-number', '42', '--release-tag', 'v1.2.3', '--apply']), mock.patch.object(ic, 'gh') as gh:
+        with mock.patch.dict(os.environ, {'GH_REPO': 'GiroCrab/GiroCrab', 'BANK_COMMUNITY_NOTIFY_ENABLED': 'false'}), mock.patch.object(sys, 'argv', ['bank_notify.py', 'test', '--issue-number', '42', '--release-tag', 'v1.2.3', '--route-id', 'fints:12030000', '--apply']), mock.patch.object(ic, 'gh') as gh:
             with self.assertRaises(ValueError):
                 bn.main()
             gh.assert_not_called()
-        with mock.patch.dict(os.environ, {'GH_REPO': 'GiroCrab/GiroCrab'}), mock.patch.object(sys, 'argv', ['bank_notify.py', 'test', '--issue-number', '42', '--release-tag', 'v1.2.3']), mock.patch.object(ic, 'api', side_effect=[self.issue, self.release]), mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(bc, 'load', return_value=(self.routes, self.data)), mock.patch.object(ic, 'gh') as gh, mock.patch('builtins.print') as output:
+        with mock.patch.dict(os.environ, {'GH_REPO': 'GiroCrab/GiroCrab'}), mock.patch.object(sys, 'argv', ['bank_notify.py', 'test', '--issue-number', '42', '--release-tag', 'v1.2.3', '--route-id', 'fints:12030000']), mock.patch.object(ic, 'api', side_effect=[self.issue, self.release]), mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(bc, 'load', return_value=(self.routes, self.data)), mock.patch.object(ic, 'gh') as gh, mock.patch('builtins.print') as output:
             bn.main()
             gh.assert_not_called()
             self.assertNotIn('example-one', output.call_args.args[0])
+
+    def test_edited_route_is_not_notified(self):
+        bn.check_route(self.issue, self.routes, 'fints:12030000')
+        for route_id in ('matrix:ING', None):
+            with self.assertRaises(ValueError):
+                bn.check_route(self.issue, self.routes, route_id)
 
 
 if __name__ == '__main__':

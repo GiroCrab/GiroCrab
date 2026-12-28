@@ -97,7 +97,7 @@ class BankProject(unittest.TestCase):
             with mock.patch.object(bp, 'project_config', return_value=('project', {})), mock.patch.object(bp, 'graphql', return_value={'addProjectV2ItemById': {'item': {'id': 'item'}}}), mock.patch.object(bp, 'reconcile_fields', return_value=True), mock.patch.object(bp.ic, 'api', return_value=latest), mock.patch.object(bp.ic, 'pages', return_value=assignable), mock.patch.object(bp.ic, 'gh') as gh:
                 bp.sync(self.issue, self.desired, 7, 'GiroCrab/GiroCrab')
                 if expected:
-                    gh.assert_called_once_with('issue', 'edit', '42', '--add-assignee', 'example-dev')
+                    gh.assert_called_once_with('api', 'repos/GiroCrab/GiroCrab/issues/42/assignees', '-f', 'assignees[]=example-dev')
                 else:
                     gh.assert_not_called()
 

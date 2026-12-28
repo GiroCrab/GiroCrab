@@ -55,6 +55,12 @@ def test_request(issue, routes, registry, release, comments, now):
     return body, len(testers)
 
 
+def check_route(issue, routes, route_id):
+    expected = bc.find_route(routes, route_id) if route_id else None
+    bc.require(expected and bc.explicit_route(issue.get('body'), routes) == expected,
+               'issue route differs from the verified route')
+
+
 def confirmations(registry, comments, as_of):
     """Only original, unedited self-confirmation commands count, never proxy replies."""
     known = {u.casefold(): u for u in registry['participants']}
@@ -108,6 +114,7 @@ def main():
     parser.add_argument('mode', choices=['test', 'remind', 'confirmations'])
     parser.add_argument('--issue-number', type=int)
     parser.add_argument('--release-tag')
+    parser.add_argument('--route-id', help='route the fix was verified for (test only)')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--proposal', type=Path, help='local reviewed registry proposal; confirmations only')
     args = parser.parse_args()
@@ -138,6 +145,8 @@ def main():
         bc.require(args.release_tag and RELEASE_TAG.fullmatch(args.release_tag), 'invalid release tag')
         release = ic.api(f'repos/{repo}/releases/tags/{quote(args.release_tag, safe="")}')
         bc.require(release.get('tag_name') == args.release_tag, 'release tag mismatch')
+        # Never ask testers of another route because the issue was edited after the check.
+        check_route(issue, routes, args.route_id)
         body, count = test_request(issue, routes, registry, release, comments, now)
     else:
         body, count = activity_reminder(registry, comments, now)
