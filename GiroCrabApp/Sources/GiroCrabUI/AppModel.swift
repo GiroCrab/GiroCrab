@@ -205,9 +205,11 @@ public final class AppModel {
     /// Display-only issuer data from the request that produced the current history.
     var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
-    var categoryHistory: [CategoryPeriodSum] = []
+    var categoryHistory: [CategoryPeriodSum] = [] { didSet { categoryChartVersion &+= 1 } }
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
-    var categoryOtherCurrencies: [CurrencyAmount] = []
+    var categoryOtherCurrencies: [CurrencyAmount] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Counts every write of these two, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categoryChartVersion = 0
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?

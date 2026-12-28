@@ -172,6 +172,7 @@ extension AppModel {
     /// - KPIs, published unless another load brought newer ones meanwhile (`selectionFlowVersion`: a switch
     ///   to another category) or the accounts / period changed (that load brings them),
     /// - category totals, published if what they count is unchanged,
+    /// - the category chart, published unless newer ones or another view's arrived meanwhile (`categoryChartVersion`),
     /// - the account counters ("ohne Kategorie"), published always.
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
@@ -184,6 +185,7 @@ extension AppModel {
         guard let vault else { return }
         let generation = listGeneration
         let flowVersion = selectionFlowVersion
+        let (chart, chartVersion) = (categoryHistoryRequest, categoryChartVersion)
         let filter = listFilter
         let held = heldReadRequest
         let (from, to) = periodRange
@@ -214,7 +216,13 @@ extension AppModel {
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
                         pill: try Self.countUncategorizedPill(vault, pillQuery),
                         groups: try vault.listAccountGroups(),
-                        userGroups: try vault.listUserGroups()
+                        userGroups: try vault.listUserGroups(),
+                        history: try chart.map {
+                            try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
+                        } ?? [],
+                        otherCurrencies: try chart.map {
+                            try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
+                        } ?? []
                     )
                 }
                 guard !Task.isCancelled, let self, self.vault === vault else { return }
@@ -234,6 +242,11 @@ extension AppModel {
                        self.currentFilter.respectInTotal == filter.respectInTotal {
                         self.selectionFlow = (r.flow.consumptionCents, r.flow.investedCents, r.flow.incomeCents)
                     }
+                }
+                // a view opened meanwhile publishes its own chart, or empties it, when it is shown: the version tells
+                if chart != nil, self.categoryChartVersion == chartVersion {
+                    self.categoryHistory = r.history
+                    self.categoryOtherCurrencies = r.otherCurrencies
                 }
                 // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
                 if nowFrom == from, nowTo == to, nowSums == sums {
@@ -266,6 +279,8 @@ extension AppModel {
         let pill: (filter: BookingFilter, count: Int)?
         let groups: [AccountGroup]
         let userGroups: [UserGroup]
+        let history: [CategoryPeriodSum]
+        let otherCurrencies: [CurrencyAmount]
     }
 
     /// The list filters by checked state: a changed booking leaves it.

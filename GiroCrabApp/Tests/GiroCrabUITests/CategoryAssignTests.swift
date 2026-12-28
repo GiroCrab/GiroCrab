@@ -75,6 +75,37 @@ final class CategoryAssignTests: XCTestCase {
         return [flow.consumptionCents, flow.investedCents, flow.incomeCents]
     }
 
+    /// The bars of the category chart as the vault has them now; empty outside the category views.
+    private func expectedChart() throws -> [CategoryPeriodSum] {
+        guard let r = model.categoryHistoryRequest else { return [] }
+        return try XCTUnwrap(model.vault).categoryHistoryByUnit(
+            categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to, keyLength: r.keyLength)
+    }
+
+    /// The bars above a category's bookings show an edit made in that list, and never disappear on the way.
+    func testCategoryChartShowsTheEdit() async throws {
+        let (refresh, _) = try editInCategoryView()
+        let before = model.categoryHistory
+        XCTAssertFalse(before.isEmpty)
+        XCTAssertNotEqual(try expectedChart(), before, "the edit moves a bar")
+        await refresh.value
+        XCTAssertEqual(model.categoryHistory, try expectedChart())
+    }
+
+    /// The chart loaded newer figures while an edit's refresh had already read its own: the older ones are dropped.
+    func testRefreshAfterEditKeepsANewerCategoryChart() async throws {
+        let (refresh, other) = try editInCategoryView()
+        await Task.yield() // the refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let next = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 && !$0.isPending && $0.categoryId != other.id })
+        let read = try expectedChart()
+        try XCTUnwrap(model.vault).setTransactionCategory(transactionId: next.id, categoryId: other.id)
+        model.reloadCategoryHistory()
+        XCTAssertNotEqual(model.categoryHistory, read, "the second change moves a bar")
+        await refresh.value
+        XCTAssertEqual(model.categoryHistory, try expectedChart())
+    }
+
     /// Opens the category that spent most, gives one of its bookings another category and returns the refresh
     /// under way (it cannot publish before the next `await`) with a category whose tiles show other figures.
     private func editInCategoryView() throws -> (refresh: Task<Void, Never>, other: GiroCrabCore.Category) {
@@ -94,8 +125,10 @@ final class CategoryAssignTests: XCTestCase {
         model.sidebarSelection = .category(other.id)
         XCTAssertNotEqual(try expectedTiles(), left, "the two views need different figures")
 
+        let chart = model.categoryHistory
         await refresh.value
         XCTAssertEqual(derived().flow, try expectedTiles())
+        XCTAssertEqual(model.categoryHistory, chart, "the chart of the category opened meanwhile stays, too")
         XCTAssertEqual(model.bookings.map(\.id), try XCTUnwrap(model.vault).listTransactions(filter: model.currentFilter).transactions.map(\.id))
     }
 
@@ -146,6 +179,7 @@ final class CategoryAssignTests: XCTestCase {
         await model.scopeLoadTask?.value
         XCTAssertFalse(model.selectionFiguresMissing, name)
         XCTAssertEqual(derived().flow, try expectedTiles(), name)
+        XCTAssertEqual(model.categoryHistory, try expectedChart(), name)
         model.searchText = ""
         model.searchTask?.cancel()
         model.scope = .all
