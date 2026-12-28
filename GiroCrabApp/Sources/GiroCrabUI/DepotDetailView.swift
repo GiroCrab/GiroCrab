@@ -573,7 +573,7 @@ extension DepotDetailView {
     @ViewBuilder
     private func analysis(_ data: DepotData) -> some View {
         AssetCompositionCard(assets: data.assets, currency: currency, mode: $compositionMode, filter: $compositionFilter,
-                             expandedKey: "depotAnalysisExpanded", displayKey: "depotCompositionDisplay")
+                             expandedKey: ViewLayout.depotCompositionKey, displayKey: "depotCompositionDisplay")
     }
 
     /// The depot's valuation history for the header chart: the values the core holds (the bank's own

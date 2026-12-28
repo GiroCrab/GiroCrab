@@ -5947,12 +5947,30 @@ fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
     assert!(sent.contains("+KUNDE42+"), "{sent}");
 }
 
-/// A direct debit handed to the mock bank over a whole session; `answer` is its reply to the order.
-/// `full`: the vault cannot store the marker. Returns whether the refusal the caller hears warns of
+#[tokio::test]
+async fn a_debit_cancelled_during_its_app_approval_is_remembered_as_unclear() {
+    let day = crate::connectors::tests::direct_debit_unclear::day(10);
+    // 3956: still open, already in the answer to the order
+    for answer in [
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3955::Bitte in der App freigeben.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3956::Freigabe steht noch aus.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'",
+    ] {
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (false, false, Some(day.clone()), false)
+        );
+    }
+}
+
+/// A direct debit handed to the mock bank over a whole session, then cancelled; `answer` is its reply to the order.
+/// `full`: the vault cannot store the marker. Returns whether a refusal the caller hears warns of
 /// an accepted order and of the missing marker, the due date the mandate remembers as unclear, and
-/// whether a cancel that waited for the answer says that nothing was sent.
+/// whether the cancel says that nothing was sent.
 async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>, bool) {
-    use crate::connectors::tests::direct_debit_unclear::{day, session_with, unclear, vault};
+    use crate::connectors::TransferStep;
+    use crate::connectors::tests::direct_debit_unclear::{
+        after_a_kill, day, session_with, unclear, vault,
+    };
     let (url, seen) = mock_bank(vec![
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
         "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HISPA:3:1:3+J:DE02120300000000202051:BYLADEM1001:202051::280:12030000'",
@@ -5977,18 +5995,35 @@ async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<
     let bank = Box::new(FinTsConnector::new("50010517"));
     let session = session_with(&v, "M-1", &day(10), bank, ctx);
     let step = session.start().await;
+    let killed = unclear(&after_a_kill(&v).0, "M-1");
     let cancelled = session.cancel().await == crate::connectors::CancelOutcome::Cancelled;
+    // the app ending at this point leaves what a cancel leaves; a marker that could not be
+    // stored is made up for at the next start
+    let left = if full {
+        Some(day(10))
+    } else {
+        unclear(&v, "M-1")
+    };
+    assert_eq!(killed, left, "{answer}");
     let sent = seen.lock().unwrap().clone();
     assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
-    let Err(CoreError::Bank { message, .. }) = step else {
-        panic!("not refused")
+    // after the order only the end of the dialog, no question about its state
+    assert!(sent.len() == 4 && sent[3].iter().any(|id| id == "HKEND"));
+    assert!(!sent[3].iter().any(|id| id == "HKTAN"), "{sent:?}");
+    let warns = match step {
+        Err(CoreError::Bank { message, .. }) => (
+            message.contains("trotzdem angenommen"),
+            message.contains("nicht merken"),
+        ),
+        Ok(TransferStep::NeedsChallenge { .. })
+            if answer.contains("+3955::") || answer == TAN_DEMANDED =>
+        {
+            (false, false)
+        }
+        Ok(TransferStep::StillWaiting { .. }) if answer.contains("+3956::") => (false, false),
+        _ => panic!("neither refused nor waiting for the approval"),
     };
-    (
-        message.contains("trotzdem angenommen"),
-        message.contains("nicht merken"),
-        unclear(&v, "M-1"),
-        cancelled,
-    )
+    (warns.0, warns.1, unclear(&v, "M-1"), cancelled)
 }
 
 /// From `begin_direct_debit` to the bank's "accepted": the order itself takes down what was unclear before.
@@ -6062,6 +6097,14 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     assert_eq!(refused_debit(open, true).await, (true, true, None, false));
     assert_eq!(
         refused_debit(plain, false).await,
+        (false, false, None, true)
+    );
+}
+
+#[tokio::test]
+async fn a_debit_whose_typed_tan_was_never_sent_is_not_unclear() {
+    assert_eq!(
+        refused_debit(TAN_DEMANDED, false).await,
         (false, false, None, true)
     );
 }

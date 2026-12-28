@@ -426,7 +426,6 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)
-                SidebarOptionsButton(model: model)
                 Menu {
                     creationActions
                 } label: {

@@ -1524,7 +1524,7 @@ struct WealthView: View {
             set: { classFilter = $0?.first ?? "all" })
         return SliceCompositionCard(
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
-            expandedKey: "wealth.\(scope)CompositionExpanded", displayKey: "wealth.\(scope)CompositionDisplay",
+            expandedKey: ViewLayout.wealthCompositionKey(scope), displayKey: "wealth.\(scope)CompositionDisplay",
             note: classMode || scope == .all ? nil : LocalizedStringKey(title), emptyText: "Keine Daten",
             grouping: { groupingPicker(compact: $0) },
             footer: {
@@ -1817,7 +1817,7 @@ struct WealthView: View {
                 assets: heldAssets(d), currency: "EUR",
                 modes: scope == .securities ? [.position, .assetClass, .instrument] : [.position, .assetClass],
                 mode: compositionMode, filter: compositionFilterBinding(d),
-                expandedKey: scope == .securities ? "wealthSecuritiesCompositionExpanded" : "wealthTangiblesCompositionExpanded",
+                expandedKey: scope == .securities ? ViewLayout.wealthSecuritiesCompositionKey : ViewLayout.wealthTangiblesCompositionKey,
                 displayKey: scope == .securities ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay")
         } else {
             compositionCard(s, d)

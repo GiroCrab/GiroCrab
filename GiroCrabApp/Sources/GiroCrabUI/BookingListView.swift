@@ -734,6 +734,7 @@ struct DayCardRow: View {
     var hasDatedDayHeader = false
     var hasRunningBalanceColumn = false
     @State private var compactDetailsCollapsed = false
+    @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     #if os(macOS)
     @Environment(\.bookingVisibilityObserver) private var visibilityObserver
     #endif
@@ -799,7 +800,7 @@ struct DayCardRow: View {
 
     private func selectRow(toggle: Bool = false, extend: Bool = false, togglesDetails: Bool = true) {
         if density != .spacious, model.singleSelectedBookingID == booking.id, !toggle, !extend {
-            if togglesDetails { compactDetailsCollapsed.toggle() }
+            if togglesDetails, !inspectorReplacesDetails { compactDetailsCollapsed.toggle() }
         } else {
             compactDetailsCollapsed = false
         }
@@ -1005,6 +1006,7 @@ struct BookingRow: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
     var compactDetailsCollapsed = false
+    @Environment(\.inspectorReplacesRowDetails) private var inspectorReplacesDetails
     var balance: RunningBalance?
     var striped = false
     var hasDatedDayHeader = false
@@ -1089,7 +1091,8 @@ struct BookingRow: View {
     }
 
     private var showsDetails: Bool {
-        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed)
+        density.showsDetails(isActive: model.singleSelectedBookingID == booking.id && !compactDetailsCollapsed,
+                             besideInspector: inspectorReplacesDetails)
     }
 
     private var categoryInSummary: Bool {
@@ -1645,7 +1648,8 @@ struct BookingRow: View {
         .background { rowBackground }
         #if os(macOS)
         .background {
-            if density == .compact && showsDetails {
+            // the selected row, also where it stays on one line: `SelectionScroller` stops aiming once it is in view
+            if density == .compact && (showsDetails || (inspectorReplacesDetails && model.singleSelectedBookingID == booking.id)) {
                 ExpandedBookingMarker(id: booking.id)
                 GeometryReader { row in
                     let height = row.bounds(of: .scrollView)?.height ?? .infinity
@@ -2925,6 +2929,7 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
         private let hostingView = NSHostingView(rootView: AnyView(EmptyView()))
         private weak var installedWindow: NSWindow?
         private var showsToolbar = true
+        private var controlsWidth: CGFloat = 40
         private var height: CGFloat = 38
         private var geometry: MacToolbarGeometry?
 
@@ -2949,9 +2954,10 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
                                                   name: NSWindow.didResizeNotification, object: window)
         }
 
-        func update(content: AnyView, showsToolbar: Bool, height: CGFloat, geometry: MacToolbarGeometry) {
+        func update(content: AnyView, showsToolbar: Bool, controlsWidth: CGFloat, height: CGFloat, geometry: MacToolbarGeometry) {
             hostingView.rootView = content
             self.showsToolbar = showsToolbar
+            self.controlsWidth = controlsWidth
             self.height = height
             self.geometry = geometry
             resizeAccessory()
@@ -2979,7 +2985,9 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
             }
             let zoom = window.standardWindowButton(.zoomButton)
             let trafficLightEdge = zoom.map { $0.convert($0.bounds, to: nil).maxX } ?? 80
-            let width = showsToolbar ? max(40, window.frame.width - trafficLightEdge - 28) : 40
+            let full = max(40, window.frame.width - trafficLightEdge - 28)
+            // without the toolbar only as wide as the controls over the sidebar
+            let width = showsToolbar ? full : min(full, controlsWidth)
             if hostingView.frame.width != width || hostingView.frame.height != height {
                 hostingView.setFrameSize(NSSize(width: width, height: height))
             }
@@ -2989,8 +2997,10 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Host { Host(frame: .zero) }
 
     func updateNSView(_ host: Host, context: Context) {
+        // Only a hidden toolbar asks for the width: read otherwise, every drag of the divider would update the host.
+        let controls = showsToolbar ? 0 : max(320 * context.environment.textScale, geometry.columnStart - geometry.accessoryStart)
         host.update(content: AnyView(content().environment(\.self, context.environment)), showsToolbar: showsToolbar,
-                    height: height, geometry: geometry)
+                    controlsWidth: controls, height: height, geometry: geometry)
     }
 
     static func dismantleNSView(_ host: Host, coordinator: ()) {
@@ -2998,24 +3008,44 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     }
 }
 
-/// Keep the sidebar switch in front of the scrollable controls.
+/// Keep the sidebar button and the switch of the view in front of the scrollable controls.
 struct MacWindowToolbar: View {
     @Environment(AppModel.self) private var model
     @Binding var columns: NavigationSplitViewVisibility
     let geometry: MacToolbarGeometry
-    @State private var buttonWidth: CGFloat = 30
 
     var body: some View {
         let layout = ToolbarLayoutStore.shared.layout
         HStack(spacing: 8) {
-            // Over the sidebar only its switch; the rest starts at the main column (sidebar visible).
-            sidebarButton
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { buttonWidth = $0 }
-                .frame(width: max(buttonWidth, geometry.columnStart - geometry.accessoryStart - 8), alignment: .leading)
+            // Over the sidebar only these; the rest starts at the main column (sidebar visible).
+            MacWindowControls(columns: $columns)
+                .fixedSize(horizontal: geometry.columnStart == 0, vertical: false)
+                // the minimum counts only while the sidebar slides in or out
+                .frame(width: geometry.columnStart == 0 ? nil : max(150, geometry.columnStart - geometry.accessoryStart - 8),
+                       alignment: .leading)
             if layout.toolbarShown { MacMainToolbar(layout: layout) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contextMenu { CustomizeViewButton(model: model, tab: .toolbar) }
+    }
+}
+
+/// Sidebar button, the switch of the view and „Ansicht anpassen“, over the sidebar. At its minimum width they just fit
+/// (the buttons give way), so nothing may be added here; with the sidebar hidden they stand together before the toolbar.
+private struct MacWindowControls: View {
+    @Environment(AppModel.self) private var model
+    @Binding var columns: NavigationSplitViewVisibility
+
+    var body: some View {
+        HStack(spacing: 4) {
+            sidebarButton
+            Spacer(minLength: 0)
+            ViewModeSwitch(model: model)
+            CustomizeViewButton(model: model, title: "Ansicht anpassen", systemImage: "slider.horizontal.3")
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .toolbarHelp(String(localized: "Ansicht anpassen …"))
+        }
     }
 
     private var sidebarButton: some View {

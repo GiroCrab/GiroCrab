@@ -6986,6 +6986,17 @@
         }
       }
     },
+    "Ansicht „%@“ ist aktiv. Klicken zeigt „%@“ (⌥⌘E)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The “%@” view is active. Click for “%@” (⌥⌘E)."
+          }
+        }
+      }
+    },
     "Ansichtsfilter (Buchungen)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13827,6 +13838,17 @@
         }
       }
     },
+    "Der Einzug konnte nicht abgebrochen werden. Bitte nicht erneut einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The collection could not be cancelled. Please do not submit it again."
+          }
+        }
+      }
+    },
     "Der Import wird abgebrochen …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15940,6 +15962,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The transfer could not be cancelled."
+          }
+        }
+      }
+    },
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
           }
         }
       }
@@ -18067,6 +18100,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "One-off mandate (EM)"
+          }
+        }
+      }
+    },
+    "Einmalmandat, bereits eingezogen am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One-off mandate, already collected on %@"
           }
         }
       }
@@ -45797,13 +45841,13 @@
         }
       }
     },
-    "Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe. Der Schalter im Kopf der Infospalte ändert dieselbe Einstellung." : {
+    "Zeigt in der Infospalte alle Abschnitte einer Buchung, die sich mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shows every section of a transaction in the inspector; “Customize” arranges them. When off, it shows the header, actions and one line per detail. The switch at the top of the inspector changes the same setting."
+            "value" : "Shows every section of a transaction in the inspector; “Customize” arranges them. When off, it shows the header, actions and one line per detail."
           }
         }
       }
