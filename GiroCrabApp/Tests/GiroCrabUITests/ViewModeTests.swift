@@ -1,0 +1,249 @@
+#if os(macOS)
+import SwiftUI
+import XCTest
+@testable import GiroCrabUI
+
+/// „Einfach“ and „Erweitert“: two saved sets of the same settings.
+@MainActor
+final class ViewModeTests: XCTestCase {
+    private let defaults = InMemoryDefaults()
+    private var sets: ViewSets { ViewSets(defaults: defaults) }
+
+    override func tearDown() async throws {
+        for key in ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey, ViewSets.pendingKey] {
+            AppDefaults.store.removeObject(forKey: key)
+        }
+        ToolbarLayoutStore.shared.reload()
+        BookingHeaderLayoutStore.shared.reload()
+    }
+
+    private func makeModel() -> AppModel {
+        AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+    }
+    private func values(_ defaults: UserDefaults) -> NSDictionary {
+        Dictionary(uniqueKeysWithValues: ViewOption.all.compactMap { option in
+            defaults.object(forKey: option.key).map { (option.key, $0) }
+        }) as NSDictionary
+    }
+
+    /// What a view nobody adapted shows.
+    private func preset(_ mode: ViewMode) -> NSDictionary {
+        let fresh = InMemoryDefaults()
+        ViewOption.restore(to: mode.template, in: fresh)
+        return values(fresh)
+    }
+
+
+    func testEachViewKeepsItsOwnAdjustments() {
+        defaults.set("spacious", forKey: BookingDensity.defaultsKey)
+        defaults.set(false, forKey: ViewLayout.budgetsKey)
+        let advanced = values(defaults)
+        XCTAssertEqual(sets.active, .advanced, "a stored layout is the advanced view")
+
+        sets.switchTo(.simple)
+        XCTAssertEqual(sets.active, .simple)
+        XCTAssertEqual(values(defaults), preset(.simple))
+        defaults.set(true, forKey: ViewLayout.runningBalanceKey)
+        let simple = values(defaults)
+
+        for _ in 0..<3 {
+            sets.switchTo(.advanced)
+            XCTAssertEqual(values(defaults), advanced, "also the keys that never had a value")
+            sets.switchTo(.simple)
+            XCTAssertEqual(values(defaults), simple)
+        }
+    }
+
+    func testSettingsThatChangeListsOrSumsAreShared() {
+        for key in ["sidebar.showArchived", "wealth.grouping", ViewLayout.usedCreditAccountsKey, NegativeAmountStyle.defaultsKey,
+                    ViewLayout.hiddenCategoryChipAccountsKey, AppModel.categorySumsFollowAccountFilterKey, PrivacyMode.enabledKey] {
+            XCTAssertFalse(ViewOption.all.contains { $0.key == key }, key)
+        }
+    }
+
+    func testSimpleStartsWithLess() {
+        XCTAssertEqual(ToolbarLayout.simple.entries.filter(\.shown).compactMap(\.item),
+                       [.navigation, .viewTabs, .transfer, .sync, .inspector, .search])
+        XCTAssertEqual(BookingHeaderLayout.simple.visibleRows, [.item(.period), .item(.direction), .item(.filters)])
+        sets.switchTo(.simple)
+        XCTAssertEqual(SidebarPart.loadHidden(defaults), [.accountTools, .payments, .documents])
+        XCTAssertEqual(defaults.string(forKey: BookingDensity.defaultsKey), BookingDensity.compact.rawValue)
+        XCTAssertTrue(defaults.bool(forKey: ViewLayout.roomyRowsKey))
+        for key in [ViewLayout.statisticsKey, ViewLayout.headerAccountHolderKey] {
+            XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)
+        }
+    }
+
+    func testInterruptedSwitchIsFinishedAtTheNextLaunch() {
+        defaults.set("spacious", forKey: BookingDensity.defaultsKey)
+        let advanced = values(defaults)
+        sets.switchTo(.simple)
+        let simple = values(defaults)
+        // cut off on the way back: some values are the other view's already
+        defaults.set(ViewMode.advanced.rawValue, forKey: ViewSets.pendingKey)
+        defaults.set("spacious", forKey: BookingDensity.defaultsKey)
+        sets.finishInterruptedSwitch()
+        XCTAssertEqual(sets.active, .advanced)
+        XCTAssertEqual(values(defaults), advanced)
+        XCTAssertNil(defaults.object(forKey: ViewSets.pendingKey))
+        sets.switchTo(.simple)
+        XCTAssertEqual(values(defaults), simple)
+    }
+
+    func testEveryoneStartsAdvancedWithoutAnyValueWritten() {
+        let model = makeModel()
+        XCTAssertEqual(model.viewMode, .advanced)
+        for key in ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey] where key != InspectorDetail.defaultsKey {
+            XCTAssertNil(AppDefaults.store.object(forKey: key), key)
+        }
+    }
+
+    func testResettingAViewRestoresAllOfItAndLeavesTheOtherAlone() {
+        for mode in ViewMode.allCases {
+            let other: ViewMode = mode == .simple ? .advanced : .simple
+            let model = makeModel()
+            for adapted in [other, mode] {
+                model.switchView(to: adapted)
+                model.setShownInSidebar(.wealth, false)
+                ToolbarLayoutStore.shared.layout.entries.reverse()
+                BookingHeaderLayoutStore.shared.layout.setShown(false, for: .period)
+                for key in [ViewLayout.runningBalanceKey, ViewLayout.compactHeaderKey] { AppDefaults.store.set(true, forKey: key) }
+                AppDefaults.store.set(false, forKey: ViewLayout.inspectorKey)
+            }
+            model.sidebarSelection = .uncategorized
+            model.directionFilter = .income
+            AppDefaults.store.set("graphite", forKey: "test.shared")
+
+            model.restoreViewStandard()
+            XCTAssertEqual(model.viewMode, mode)
+            // the two layouts are compared below: their encoded order varies
+            let layouts = [ToolbarLayout.defaultsKey, BookingHeaderLayoutStore.defaultsKey]
+            for key in ViewOption.all.map(\.key) where !layouts.contains(key) {
+                XCTAssertEqual(AppDefaults.store.object(forKey: key) as? NSObject, preset(mode)[key] as? NSObject, key)
+            }
+            XCTAssertTrue(model.showsInSidebar(.wealth), "also what is held in memory")
+            XCTAssertEqual(ToolbarLayoutStore.shared.layout, mode == .simple ? .simple : .standard)
+            XCTAssertEqual(BookingHeaderLayoutStore.shared.layout, mode == .simple ? .simple : BookingHeaderLayout())
+            XCTAssertEqual(model.sidebarSelection, .uncategorized)
+            XCTAssertEqual(model.directionFilter, .income)
+            XCTAssertEqual(AppDefaults.store.string(forKey: "test.shared"), "graphite")
+
+            model.switchView(to: other)
+            XCTAssertFalse(model.showsInSidebar(.wealth), "\(other) keeps its adjustments")
+            XCTAssertFalse(BookingHeaderLayoutStore.shared.layout.isShown(.period))
+            XCTAssertNotEqual(ToolbarLayoutStore.shared.layout, other == .simple ? .simple : .standard)
+            XCTAssertTrue(AppDefaults.store.bool(forKey: ViewLayout.runningBalanceKey))
+        }
+        AppDefaults.store.removeObject(forKey: "test.shared")
+    }
+
+    func testResettingATabLeavesTheOtherTabsAndTheOtherViewAlone() {
+        let model = makeModel()
+        model.setShownInSidebar(.wealth, false)
+        model.switchView(to: .simple)
+        model.setShownInSidebar(.documents, true)
+        AppDefaults.store.set("spacious", forKey: BookingDensity.defaultsKey)
+
+        model.restoreViewStandard(.sidebar)
+        XCTAssertEqual(model.hiddenSidebarParts, [.accountTools, .payments, .documents])
+        XCTAssertEqual(AppDefaults.store.string(forKey: BookingDensity.defaultsKey), "spacious")
+        model.switchView(to: .advanced)
+        XCTAssertEqual(model.hiddenSidebarParts, [.wealth])
+
+        AppDefaults.store.set(false, forKey: ViewLayout.headerAccountHolderKey)
+        model.restoreViewStandard(.header)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: ViewLayout.headerAccountHolderKey))
+        model.switchView(to: .simple)
+        model.restoreViewStandard(.header)
+        XCTAssertFalse(AppDefaults.store.bool(forKey: ViewLayout.headerAccountHolderKey))
+        XCTAssertEqual(BookingHeaderLayoutStore.shared.layout, .simple)
+    }
+
+    func testSwitchingKeepsSelectionFiltersAndListAndSurvivesARestart() throws {
+        let model = makeModel()
+        model.sidebarSelection = .account(try XCTUnwrap(model.allAccounts.first).id)
+        model.directionFilter = .expense
+        model.period = .months12
+        let selection = model.sidebarSelection, bookings = model.bookings.map(\.id)
+        XCTAssertFalse(bookings.isEmpty)
+
+        model.switchView(to: .simple)
+        model.accountView = .byBank
+        ToolbarLayoutStore.shared.layout.toolbarShown = false
+        XCTAssertEqual(model.sidebarSelection, selection)
+        XCTAssertEqual(model.directionFilter, .expense)
+        XCTAssertEqual(model.period, .months12)
+        XCTAssertEqual(model.bookings.map(\.id), bookings)
+
+        model.switchView(to: .advanced)
+        XCTAssertNil(model.accountViewChoice)
+        XCTAssertTrue(ToolbarLayoutStore.shared.layout.toolbarShown)
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
+        model.switchView(to: .simple)
+
+        let restarted = makeModel()
+        XCTAssertEqual(restarted.viewMode, .simple)
+        XCTAssertEqual(restarted.accountViewChoice, .byBank)
+        XCTAssertFalse(ToolbarLayoutStore.shared.layout.toolbarShown)
+    }
+
+    func testARunningAccountSearchKeepsItsFieldOverTheSwitch() {
+        let model = makeModel()
+        model.sidebarAccountSearch = "Depot"
+        model.switchView(to: .simple)
+        XCTAssertFalse(model.showsInSidebar(.accountTools))
+        XCTAssertEqual(model.sidebarAccountSearch, "Depot")
+        XCTAssertTrue(model.showsAccountSearch(open: false))
+        model.switchView(to: .advanced)
+        XCTAssertEqual(model.sidebarAccountSearch, "Depot")
+        model.switchView(to: .simple)
+        model.sidebarAccountSearch = ""
+        XCTAssertFalse(model.showsAccountSearch(open: true), "gone with the search")
+    }
+
+    func testResettingTheAppStartsAdvancedAgain() async {
+        let model = makeModel()
+        model.switchView(to: .simple)
+        let keys = ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey]
+        let vault = FileManager.default.temporaryDirectory.appendingPathComponent("view-mode-\(UUID().uuidString).girocrab")
+        await model.resetApp(resources: VaultResources(
+            vaultURL: vault, clearSettings: { keys.forEach { AppDefaults.store.removeObject(forKey: $0) } },
+            clearKeychainItems: {}, clearKey: {}), authenticate: false)
+        XCTAssertEqual(model.viewMode, .advanced)
+        XCTAssertTrue(model.showsInSidebar(.documents))
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
+    }
+
+    func testLaunchOptionStartsInAView() {
+        XCTAssertEqual(LaunchOptions(arguments: ["--demo-view-mode", "simple"], environment: [:]).demoViewMode, .simple)
+        XCTAssertNil(LaunchOptions(arguments: ["--demo-view-mode", "x"], environment: [:]).demoViewMode)
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed", "--demo-view-mode", "simple"], environment: [:]))
+        XCTAssertEqual(model.viewMode, .simple)
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .simple)
+    }
+
+    func testSwitchingWithTheWindowOpen() {
+        let model = makeModel()
+        model.sidebarSelection = .allAccounts
+        for tab in ViewTab.allCases {
+            model.viewTab = tab
+            let host = NSHostingView(rootView: ViewCustomizeWindow().environment(model))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 560), styleMask: [.titled],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            for mode in [ViewMode.simple, .advanced] {
+                model.chooseView(mode)
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                XCTAssertEqual(model.viewMode, mode)
+                XCTAssertEqual(model.viewTab, tab)
+                XCTAssertEqual(model.sidebarSelection, .allAccounts)
+            }
+        }
+        XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard, "showing a tab changes nothing")
+        XCTAssertEqual(BookingHeaderLayoutStore.shared.layout, BookingHeaderLayout())
+    }
+}
+#endif

@@ -1482,7 +1482,7 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                 category_index: win.get_rule_category(),
                 field_index: win.get_rule_field(),
                 kind_index: win.get_rule_kind(),
-                enabled: true,
+                enabled: win.get_rule_enabled(),
                 case_sensitive: win.get_rule_case(),
                 min_amount: win.get_rule_min().to_string(),
                 max_amount: win.get_rule_max().to_string(),
@@ -1502,9 +1502,49 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                     return;
                 }
             };
-            // the core picks the category per booking and has to own the assignment (#3510)
+            // A counter-booking apply must run the saved rule through the core so it can
+            // choose the category per booking (#3510). Never save form edits here, and never
+            // re-enable or duplicate a rule: require a selected, enabled, unmodified rule.
             if apply && rule.match_kind == MatchKind::CounterBooking {
-                win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                let selected = usize::try_from(win.get_rule_selected())
+                    .ok()
+                    .and_then(|i| with_ui(|u| u.rules.get(i).cloned()));
+                let Some(saved) = selected.filter(|r| r.match_kind == MatchKind::CounterBooking)
+                else {
+                    win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                    return;
+                };
+                if !saved.enabled {
+                    win.set_rule_status(lists::COUNTER_RULE_DISABLED_HINT.into());
+                    return;
+                }
+                if with_ui(|u| lists::form_differs_from_rule(&form, &saved, &u.rule_categories)) {
+                    win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                    return;
+                }
+                if win.get_category_busy() || !win.get_replace_category().is_empty() {
+                    return;
+                }
+                win.set_category_busy(true);
+                win.set_rule_status("Wird angewendet …".into());
+                let weak = win.as_weak();
+                std::thread::spawn(move || {
+                    let result = v.apply_rule(saved.id, true).map_err(|e| e.to_string());
+                    let _ = weak.upgrade_in_event_loop(move |win| {
+                        if !crate::is_current(&v) { return; }
+                        win.set_category_busy(false);
+                        crate::reload(&win, v);
+                        match result {
+                            Ok(count) => {
+                                win.set_rule_status(SharedString::new());
+                                win.set_rule_preview(format!(
+                                    "{count} unkategorisierte Buchung(en) nach Umbuchungsregel zugeordnet."
+                                ).into());
+                            }
+                            Err(e) => win.set_rule_status(e.into()),
+                        }
+                    });
+                });
                 return;
             }
             if apply {

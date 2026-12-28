@@ -123,6 +123,10 @@ WebLoginFlow {
         const id = connection.id
         AppModel.corePromise("advanzia_profile", { connection_id: id }).then(p => {
             if (!connection || connection.id !== id) return
+            // synced from the Apple app: this flow only opens mein.advanzia.com
+            if (p.portal === "gebuhrenfrei") {
+                fail(qsTr("Zugänge über mein.gebuhrenfrei.com lassen sich unter Linux noch nicht abrufen.")); return
+            }
             // a card refresh needs the card saved for this login, and the login's only account to be it
             if (refreshRequest && (!p.has_account || !p.bank_account_id || p.portal === "tagesgeld"
                                    || !AppModel.refreshableAdvanziaCard(refreshRequest.account, id))) {

@@ -137,6 +137,7 @@ struct RuleEditorView: View {
                     TextField("Regeln filtern (z. B. deu*b) …", text: $searchText)
                         .textFieldStyle(.plain)
                         .appFont(.callout)
+                        .sensitive()
                     if !searchText.isEmpty {
                         Button {
                             searchText = ""
@@ -417,12 +418,15 @@ struct RuleForm: View {
     @State private var maxText = ""
     @State private var direction = 0
 
+    /// A search expression can name amounts (`amount<-500`). For every kind: switching the kind keeps the text.
+    private static let patternPrivacy: ReportRedaction = [.personal, .amounts]
+
     var body: some View {
         let preview = model.preview(rule)
         VStack(spacing: 0) {
             Form {
                 Section {
-                    TextField("Name", text: $rule.name)
+                    TextField("Name", text: $rule.name).sensitive()
                     Picker("Kategorie", selection: $rule.categoryId) {
                         // a rule may only add tags (#580)
                         Text("Keine (nur Tags)").tag(Int64(0))
@@ -478,6 +482,7 @@ struct RuleForm: View {
                         .appFont(.body, design: .monospaced)
                         .autocorrectionDisabled()
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .sensitive(Self.patternPrivacy)
                 } header: {
                     Text("Muster").appSectionHeader()
                 } footer: {
@@ -512,7 +517,12 @@ struct RuleForm: View {
                 } header: { Text("Betrag").appSectionHeader() }
                 Section {
                     if let err = preview.error {
-                        Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                        Label {
+                            Text(err).sensitive(Self.patternPrivacy) // quotes the pattern
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        }
+                        .foregroundStyle(Theme.warning)
                     } else {
                         Text("\(preview.matches.count >= 200 ? "200+" : String(preview.matches.count)) passende Buchungen")
                             .appFont(.headline)

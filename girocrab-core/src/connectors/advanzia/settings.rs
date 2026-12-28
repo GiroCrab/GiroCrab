@@ -4,12 +4,14 @@ pub(super) fn default_method() -> String {
     "sms".into()
 }
 pub(super) const PORTAL_CARD: &str = "card";
+/// Same card portal and API as `card` under the brand's own domain.
+pub(super) const PORTAL_GEBUHRENFREI: &str = "gebuhrenfrei";
 pub(super) const PORTAL_TAGESGELD: &str = "tagesgeld";
 pub(super) fn default_portal() -> String {
     PORTAL_CARD.into()
 }
 pub(super) fn valid_portal(portal: &str) -> bool {
-    matches!(portal, PORTAL_CARD | PORTAL_TAGESGELD)
+    matches!(portal, PORTAL_CARD | PORTAL_GEBUHRENFREI | PORTAL_TAGESGELD)
 }
 pub(super) fn portal_or_default(portal: &str) -> &str {
     if portal.is_empty() {
