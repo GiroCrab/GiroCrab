@@ -540,7 +540,7 @@ private struct BookingScopePicker: View {
         Picker("Ansicht", selection: Binding(get: { model.scope }, set: { model.selectScope($0) })) {
             ForEach(BookingScope.ordered, id: \.self) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .fixedSize()
         .help("Ansicht wählen (⌘1, ⌘2, ⌘3)")
@@ -3032,7 +3032,8 @@ struct MacWindowToolbar: View {
     }
 }
 
-/// The fixed sidebar button stays outside this row. Where the entries do not fit, they wrap.
+/// The fixed sidebar button stays outside this row. Where the entries do not fit, the segmented switches
+/// become pop-up menus and then the buttons move into a menu (#4159): the title bar holds one line only.
 private struct MacMainToolbar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
@@ -3060,8 +3061,32 @@ private struct MacMainToolbar: View {
     var body: some View {
         let entries = entries
         if !entries.isEmpty {
-            ToolbarRowLayout(entries: entries, rowHeight: max(38, 38 * textScale)) {
-                ForEach(entries) { entry in
+            // Nothing scrolls: the content has the visible width. The buttons only get their bezel
+            // in the title bar inside a scroll view.
+            GeometryReader { geometry in
+                ScrollView(.horizontal) {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(ToolbarDensity.allCases, id: \.self) { row(entries, $0) }
+                    }
+                    .frame(width: max(0, geometry.size.width - 12))
+                    .padding(.trailing, 12)
+                    .frame(height: geometry.size.height)
+                }
+                .scrollDisabled(true)
+                .scrollIndicators(.hidden, axes: .horizontal)
+            }
+            .frame(height: max(38, 38 * textScale))
+        }
+    }
+
+    private func row(_ entries: [ToolbarLayout.Entry], _ density: ToolbarDensity) -> some View {
+        let overflow = density == .overflow ? entries.compactMap(\.item).filter(\.movesIntoOverflow) : []
+        let shown = density == .overflow
+            ? entries.filter { $0.item.map { !$0.movesIntoOverflow } ?? ($0.space == .flexible) }
+            : entries
+        return HStack(spacing: 6) {
+            ToolbarRowLayout(entries: shown) {
+                ForEach(shown) { entry in
                     Group {
                         if let item = entry.item {
                             MainToolbarItem(item: item)
@@ -3073,89 +3098,66 @@ private struct MacMainToolbar: View {
                     .id(entry.id)
                 }
             }
-            .padding(.trailing, 12)
+            if !overflow.isEmpty {
+                Menu {
+                    ToolbarOverflowItems(items: overflow)
+                } label: {
+                    Label("Weitere Aktionen", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .toolbarHelp(String(localized: "Weitere Aktionen"))
+            }
         }
+        .environment(\.toolbarPickersAreMenus, density != .full)
     }
 }
 
-/// Which toolbar entries share a line: a new one starts where the next entry no longer fits.
-enum ToolbarRows {
-    static func split(widths: [CGFloat], gap: CGFloat, available: CGFloat) -> [Range<Int>] {
-        var rows: [Range<Int>] = []
-        var start = 0
-        var used: CGFloat = 0
-        for (index, width) in widths.enumerated() {
-            let next = index == start ? width : used + gap + width
-            if next > available, index > start {
-                rows.append(start..<index)
-                start = index
-                used = width
-            } else {
-                used = next
-            }
-        }
-        if start < widths.count { rows.append(start..<widths.count) }
-        return rows
-    }
+/// How far the toolbar steps back where its line is too narrow.
+private enum ToolbarDensity: CaseIterable { case full, compactPickers, overflow }
+
+private extension ToolbarLayout.Item {
+    /// Switches and search stay in the line; buttons can live in a menu.
+    var movesIntoOverflow: Bool { ![.search, .scope, .viewTabs, .direction].contains(self) }
 }
 
 private struct ToolbarRowLayout: Layout {
     let entries: [ToolbarLayout.Entry]
-    let rowHeight: CGFloat
     private let gap: CGFloat = 6
 
-    private func totalWidth(_ sizes: some Collection<CGSize>) -> CGFloat {
-        sizes.reduce(0) { $0 + $1.width } + gap * CGFloat(max(0, sizes.count - 1))
-    }
-
-    private func lineHeight(_ sizes: some Collection<CGSize>) -> CGFloat {
-        max(rowHeight, sizes.map(\.height).max() ?? 0)
-    }
-
     /// Ideal sizes; where they overflow, the search field gives up the missing width.
-    /// If that is not enough, the entries wrap and the search field keeps what a line offers.
     private func sizes(of subviews: Subviews, available: CGFloat) -> [CGSize] {
         var sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let overflow = totalWidth(sizes) - available
+        let overflow = sizes.map(\.width).reduce(0, +) + gap * CGFloat(max(0, sizes.count - 1)) - available
         if overflow > 0, let search = entries.firstIndex(where: { $0.item == .search }), subviews.indices.contains(search) {
-            let ideal = sizes[search].width
-            sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: max(0, ideal - overflow), height: nil))
-            if totalWidth(sizes) > available {
-                sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: min(ideal, available), height: nil))
-            }
+            let width = max(0, sizes[search].width - overflow)
+            sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: width, height: nil))
         }
         return sizes
     }
 
+    /// Without a proposed width: the narrowest line, which `ViewThatFits` compares.
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let available = proposal.width.map { max(0, $0) } ?? .infinity
+        let available = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 0
         let sizes = sizes(of: subviews, available: available)
-        let rows = ToolbarRows.split(widths: sizes.map(\.width), gap: gap, available: available)
-        let widest = rows.map { totalWidth(sizes[$0]) }.max() ?? 0
-        let height = rows.reduce(CGFloat(0)) { $0 + lineHeight(sizes[$1]) }
-        return CGSize(width: available.isFinite ? max(available, widest) : widest, height: height)
+        let minimum = sizes.map(\.width).reduce(0, +) + gap * CGFloat(max(0, sizes.count - 1))
+        return CGSize(width: max(available, minimum), height: sizes.map(\.height).max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let sizes = sizes(of: subviews, available: bounds.width)
-        var y = bounds.minY
-        for row in ToolbarRows.split(widths: sizes.map(\.width), gap: gap, available: bounds.width) {
-            let widths = sizes[row].map { $0.width + gap }
-            let flexible = widths.indices.filter { entries[row.lowerBound + $0].space == .flexible }
-            let filters = flexible.count == 2
-                ? entries[(row.lowerBound + flexible[0] + 1)..<(row.lowerBound + flexible[1])] : []
-            let centered = !filters.isEmpty && filters.allSatisfy { [.scope, .viewTabs, .direction].contains($0.item) }
-            let extra = max(0, bounds.width - widths.reduce(0, +) + gap)
-            let spaces = Dictionary(uniqueKeysWithValues: zip(flexible,
-                ToolbarSpacing.widths(extra: extra, flexible: flexible, widths: widths, centeredFilters: centered)))
-            let height = lineHeight(sizes[row])
-            var x = bounds.minX
-            for (offset, index) in row.enumerated() {
-                subviews[index].place(at: CGPoint(x: x, y: y + height / 2), anchor: .leading,
-                                      proposal: ProposedViewSize(sizes[index]))
-                x += widths[offset] + (spaces[offset] ?? 0)
-            }
-            y += height
+        let widths = sizes.map { $0.width + gap }
+        let flexible = entries.indices.filter { entries[$0].space == .flexible }
+        let filters = flexible.count == 2 ? entries[(flexible[0] + 1)..<flexible[1]] : []
+        let centered = !filters.isEmpty && filters.allSatisfy { [.scope, .viewTabs, .direction].contains($0.item) }
+        let extra = max(0, bounds.width - widths.reduce(0, +) + gap)
+        let spaces = Dictionary(uniqueKeysWithValues: zip(flexible,
+            ToolbarSpacing.widths(extra: extra, flexible: flexible, widths: widths, centeredFilters: centered)))
+        var x = bounds.minX
+        for index in subviews.indices {
+            subviews[index].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                                  proposal: ProposedViewSize(sizes[index]))
+            x += widths[index] + (spaces[index] ?? 0)
         }
     }
 }
@@ -3197,15 +3199,25 @@ struct DirectionPicker: View {
         Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
             ForEach(BookingDirection.ordered) { Text($0 == .all ? allTitle : $0.segmentTitle).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .fixedSize()
         .help("Eingänge oder Ausgänge zeigen")
     }
 }
 
+/// The buttons that left the line, as entries of its menu.
+struct ToolbarOverflowItems: View {
+    let items: [ToolbarLayout.Item]
+
+    var body: some View {
+        ForEach(items, id: \.self) { MainToolbarItem(item: $0, inMenu: true) }
+    }
+}
+
 private struct MainToolbarItem: View {
     let item: ToolbarLayout.Item
+    var inMenu = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -3227,16 +3239,22 @@ private struct MainToolbarItem: View {
                 .toolbarHelp(String(localized: "Suchen"))
             }
         default:
-            iconItem.labelStyle(.iconOnly).buttonStyle(.bordered)
+            if inMenu { iconItem } else { iconItem.labelStyle(.iconOnly).buttonStyle(.bordered) }
         }
     }
 
     @ViewBuilder private var iconItem: some View {
         switch item {
         case .navigation:
-            HStack(spacing: 2) {
+            // a menu lists the two buttons one below the other
+            if inMenu {
                 BackToolbarButton()
                 ForwardToolbarButton()
+            } else {
+                HStack(spacing: 2) {
+                    BackToolbarButton()
+                    ForwardToolbarButton()
+                }
             }
         case .header:
             DiagramToolbarToggle().toggleStyle(.button)
@@ -3355,6 +3373,19 @@ enum ClickModifiers {
     }
 }
 #endif
+
+extension EnvironmentValues {
+    @Entry var toolbarPickersAreMenus = false
+}
+
+/// Segments, or a pop-up menu where the toolbar is narrow.
+struct ToolbarPickerStyle: ViewModifier {
+    @Environment(\.toolbarPickersAreMenus) private var asMenu
+
+    func body(content: Content) -> some View {
+        if asMenu { content.pickerStyle(.menu) } else { content.pickerStyle(.segmented) }
+    }
+}
 
 /// The parts of a split booking, each with its category, optional loan link (#2345) and
 /// amount (#1662), in an opened row and in the detail view. Linux: SplitPartList.qml.
