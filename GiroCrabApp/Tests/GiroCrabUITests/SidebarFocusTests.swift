@@ -209,6 +209,14 @@ final class SidebarFocusTests: XCTestCase {
         return responder != nil
     }
 
+    /// Whether the menu item of the command is enabled: asked as the menu does.
+    private func enables(_ command: Selector) -> Bool {
+        var responder = window.firstResponder
+        while let current = responder, !current.responds(to: command) { responder = current.nextResponder }
+        let item = NSMenuItem(title: "", action: command, keyEquivalent: "")
+        return (responder as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item) ?? (responder != nil)
+    }
+
     /// Like a click on the second booking of the list, then ⌘C and ⌘A.
     private func assertListTakesCopyAndSelectAll(_ state: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         let booking = try XCTUnwrap(model.visibleBookings.dropFirst().first, file: file, line: line)
@@ -266,10 +274,12 @@ final class SidebarFocusTests: XCTestCase {
         model.selectedBookingID = nil
         model.focusListToken &+= 1
         try await focusSettles()
+        XCTAssertFalse(enables(#selector(NSText.copy(_:))), "no booking selected")
         perform(#selector(NSText.copy(_:)))
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "no booking selected")
 
         model.selectedBookingID = try XCTUnwrap(model.visibleBookings.first).id
+        try await wait(for: "Kopieren") { self.enables(#selector(NSText.copy(_:))) }
         try await focusSidebar()
         perform(#selector(NSText.copy(_:)))
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "from the sidebar")
