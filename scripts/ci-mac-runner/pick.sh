@@ -8,6 +8,8 @@ set -uo pipefail
 label=macmini-ci
 hosted() { echo macos-latest; exit 0; }
 
+# Started by a workflow, not a person: unreviewed updates of dependabot-cargo.yml.
+[ "${GITHUB_ACTOR:-}" != 'github-actions[bot]' ] || hosted
 if [ "${EVENT:-}" = pull_request ]; then
   case "${ASSOCIATION:-}" in OWNER|MEMBER|COLLABORATOR) ;; *) hosted ;; esac
 fi
