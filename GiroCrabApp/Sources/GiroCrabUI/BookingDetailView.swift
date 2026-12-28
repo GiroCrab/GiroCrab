@@ -15,6 +15,13 @@ struct InspectorView: View {
     private var detailBinding: Binding<InspectorDetail> {
         Binding(get: { detail }, set: { detailValue = $0.rawValue; editingLayout = false })
     }
+    private var showsBar: Bool {
+        #if os(macOS)
+        showsBookingCards && detail == .advanced
+        #else
+        showsBookingCards
+        #endif
+    }
     private var layout: InspectorLayout { InspectorLayout(storageValue: layoutValue) }
 
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
@@ -27,7 +34,7 @@ struct InspectorView: View {
         // The bar sits above the scroll view instead of in a `safeAreaInset` or as its first row:
         // there it got no clicks, and clicks below it landed a row too low (macOS 27, #448, #492).
         VStack(spacing: 0) {
-            if showsBookingCards {
+            if showsBar {
                 InspectorLayoutBar(editing: $editingLayout, detail: detailBinding, canReset: !layout.isStandard) {
                     updateLayout { $0 = .standard }
                 }
@@ -99,6 +106,9 @@ struct InspectorView: View {
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
                 .onChange(of: detailValue) { _, _ in editingLayout = false }
+                #if os(macOS)
+                .onChange(of: model.inspectorLayoutRequest) { _, _ in editingLayout = detail == .advanced }
+                #endif
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }

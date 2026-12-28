@@ -155,7 +155,9 @@ Sheet {
                 Button {
                     id: skipButton
                     anchors.fill: parent
-                    text: qsTr("TAN auslassen")
+                    // what is left out: an approval, the rest of a download or a typed TAN (#3718)
+                    text: sheet.c !== null && sheet.c.kind === "DecoupledPush" ? qsTr("Freigabe auslassen")
+                        : sheet.c !== null && sheet.c.kind === "Progress" ? qsTr("Dokumente auslassen") : qsTr("TAN auslassen")
                     // also not while a poll runs: core may move on to the next order meanwhile
                     enabled: sheet.active !== null && !sheet.active.busy && !sheet.active.polling
                     onClicked: { code.text = ""; redirectField.text = ""; consentLoader.active = false; AppModel.skipOrder() }

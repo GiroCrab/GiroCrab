@@ -941,6 +941,24 @@ interface OwnVault : AutoCloseable {
         untaggedOnly: Boolean,
     ): List<CoreCategory>
 
+    /**
+     * Signed sum of entries without a category (`uncategorized_filtered_amount`), with the same
+     * filters as [listCategoriesFilteredAmount] including the independent tag filter. Unlike
+     * [listCategoriesFilteredAmount], which never emits a NULL-category row, this aggregate
+     * exposes the „Ohne Kategorie“ amount directly (including uncategorized split parts).
+     */
+    fun uncategorizedFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): Long
+
     /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
     fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
 
@@ -1597,6 +1615,30 @@ class NativeVaultOpener {
                 untaggedOnly,
             ) as? List<CoreCategory>
                 ?: throw IllegalStateException("listCategoriesFilteredAmount did not return a list")
+
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = callWith(
+            "uncategorizedFilteredAmount",
+            dateFrom,
+            dateTo,
+            accountIds,
+            checked,
+            direction,
+            amountMinCents,
+            amountMaxCents,
+            tagIds,
+            untaggedOnly,
+        ) as? Long
+            ?: throw IllegalStateException("uncategorizedFilteredAmount did not return a Long")
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) {
             callWith("setCategoryBudget", categoryId, budgetCents)

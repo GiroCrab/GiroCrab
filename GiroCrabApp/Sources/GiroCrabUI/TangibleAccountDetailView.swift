@@ -48,7 +48,7 @@ struct TangibleAccountDetailView: View {
             analysis: {
                 if classificationLoaded, classificationError == nil, heldAssets.contains(where: { $0.holding.valueCents > 0 }) {
                     AssetCompositionCard(assets: heldAssets, currency: currency, modes: [.position, .assetClass],
-                                         mode: $compositionMode, filter: $compositionFilter, expandedKey: "tangibleAnalysisExpanded",
+                                         mode: $compositionMode, filter: $compositionFilter, expandedKey: ViewLayout.tangibleCompositionKey,
                                          displayKey: "tangibleCompositionDisplay",
                                          note: model.selectedAssetItem(in: account.id) != nil ? "Zusammensetzung des gesamten Kontos, nicht nur des gewählten Objekts" : nil)
                 }

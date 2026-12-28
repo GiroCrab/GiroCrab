@@ -41,6 +41,16 @@ struct ToolbarLayout: Codable, Equatable {
     static let standard = ToolbarLayout(
         showsScope: true, showsDirection: true, leading: [.transfer, .newBooking, .sync, .inspector, .privacy], trailing: [])
 
+    #if os(macOS)
+    /// „Einfach“ keeps what is used every day; the rest stays in the menus and ⌘K.
+    static let simple: ToolbarLayout = {
+        let shown: Set<Item> = [.navigation, .viewTabs, .transfer, .sync, .inspector, .search]
+        var layout = standard
+        for i in layout.entries.indices { layout.entries[i].shown = layout.entries[i].item.map(shown.contains) ?? true }
+        return layout
+    }()
+    #endif
+
     static let defaultsKey = "toolbar.main.layout"
     static let legacyDefaultsKey = "NSToolbar Configuration girocrab.main"
 
@@ -135,8 +145,6 @@ struct ToolbarLayout: Codable, Equatable {
 
     func isShown(_ item: Item) -> Bool { entries.contains { $0.item == item && $0.shown } }
 
-    var hasStandardArrangement: Bool { entries == Self.standard.entries }
-
     /// One-time takeover: when GiroCrab has no layout of its own yet, converts AppKit's saved layout of the former
     /// customizable toolbar (`TB Item Identifiers`, and `TB Is Shown` = 0 for a hidden toolbar) and deletes it
     /// (that saved layout is what crashes SwiftUI at launch, #2010).
@@ -187,8 +195,6 @@ final class ToolbarLayoutStore {
     var layout: ToolbarLayout {
         didSet { layout.save(to: defaults) }
     }
-    /// The dialog „Symbolleiste anpassen“ is open (Ansicht menu, `--demo-sheet toolbar`).
-    var isCustomizing = false
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -196,10 +202,9 @@ final class ToolbarLayoutStore {
         layout = ToolbarLayout.load(from: defaults)
     }
 
-    /// An edit from the dialog: takes the entry order and visibility, keeps whether the toolbar is shown.
-    func arrange(_ arrangement: ToolbarLayout) {
-        var new = arrangement
-        new.toolbarShown = layout.toolbarShown
-        layout = new
+    /// The stored layout is another one now (another view, or a reset).
+    func reload() {
+        let stored = ToolbarLayout.load(from: defaults)
+        if stored != layout { layout = stored }
     }
 }

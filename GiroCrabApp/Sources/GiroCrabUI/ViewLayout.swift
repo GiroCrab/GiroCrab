@@ -18,6 +18,11 @@ enum ViewLayout {
         #endif
     }
 
+    /// Booking rows stand name above amount on an iPhone at accessibility text sizes (#4082).
+    static func stacksBookingRow(phone: Bool, typeSize: DynamicTypeSize) -> Bool {
+        phone && typeSize.isAccessibilitySize
+    }
+
     /// Top and bottom padding of a day header in the booking list.
     static func dayHeaderPadding(_ density: BookingDensity, phone: Bool) -> CGFloat {
         phone || density == .compact ? 3 : 6
@@ -32,6 +37,8 @@ enum ViewLayout {
     static let budgetsKey = "showBudgets"
     /// Balance after each booking and at the end of each day in the list (#577).
     static let runningBalanceKey = "showRunningBalance"
+    /// More space above and below each booking row, with the same content (`BookingRow.extraPadding`).
+    static let roomyRowsKey = "roomyBookingRows"
     /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
     /// Height of the header band (`ViewBand`) at standard text size.
@@ -39,6 +46,14 @@ enum ViewLayout {
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
+    /// „Tabelle: Jahre und Monate“ of the distributions opened or closed.
+    static let distributionTableKey = "distributions.table"
+    /// „Zusammensetzung“ folded or not: depot, Sachwerte account and the tabs of „Vermögen“.
+    static let depotCompositionKey = "depotAnalysisExpanded"
+    static let tangibleCompositionKey = "tangibleAnalysisExpanded"
+    static let wealthSecuritiesCompositionKey = "wealthSecuritiesCompositionExpanded"
+    static let wealthTangiblesCompositionKey = "wealthTangiblesCompositionExpanded"
+    static func wealthCompositionKey(_ scope: WealthScope) -> String { "wealth.\(scope)CompositionExpanded" }
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"
     static let legacyAmazonVisaUsedCreditKey = "amazonVisaUsedCredit"
@@ -108,7 +123,7 @@ enum ViewLayout {
         (!compact && !chartCollapsed, !compact, statistics && !compact)
     }
 
-    /// Budgets show until switched off (Ansicht › Budgets anzeigen).
+    /// Budgets show until switched off („Budgets anzeigen“).
     static func showsBudgets(_ defaults: UserDefaults = AppDefaults.store) -> Bool {
         defaults.object(forKey: budgetsKey) as? Bool ?? true
     }

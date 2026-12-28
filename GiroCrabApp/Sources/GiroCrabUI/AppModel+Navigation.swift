@@ -73,12 +73,12 @@ extension AppModel {
 
     /// The view shows a chart or diagram that „Diagramm ausblenden“ can hide (`docs/KOPFBAND_UI.md`).
     /// Without one the switch is greyed out: new and uncategorized bookings, search results, order accounts,
-    /// a depot's activities, the distributions, Sachwerte in „Vermögen“ and the lists (documents, planned, debits, subscriptions).
+    /// a depot's activities, the distributions and the lists (documents, planned, debits, subscriptions).
     var hasDiagram: Bool {
         guard isUnlocked else { return false }
         switch mainColumn {
         // the distributions pages' bars are their content, with their own year and unit pickers
-        case .wealth: return wealthScope != .tangibles && !(wealthScope == .securities && wealthShowsDistributions)
+        case .wealth: return !(wealthScope == .securities && wealthShowsDistributions)
         case .documents, .planned, .directDebits, .subscriptions: return false
         case .bookings:
             switch presentation {

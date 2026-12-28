@@ -6,7 +6,7 @@ const source = fs.readFileSync('GiroCrabApp/Sources/GiroCrabUI/AdvanziaScripts.s
 const hook = source.match(/static let hook = #"""\n([\s\S]*?)\n    """#/)[1];
 const id = '00000000-0000-4000-8000-000000000001';
 const base = '/api/accounts/' + id;
-function environment({origin='https://mein.advanzia.com',status=200,balance=-12.34,accountId=id,currency='EUR',creditLimit=5000,openToBuy=3201.07,statementResponse}={}) {
+function environment({origin='https://mein.advanzia.com',status=200,balance=-12.34,accountId=id,currency='EUR',creditLimit=5000,openToBuy=3201.07,statementResponse,script=hook}={}) {
     const calls = [];
     const context = {location:{origin,href:origin+'/'}, URL,Request,Response,TextDecoder,AbortController,btoa,setTimeout,clearTimeout,
         performance:{getEntriesByType:()=>[{name:'https://mein.advanzia.com'+base+'/transactions'}]},
@@ -19,7 +19,7 @@ function environment({origin='https://mein.advanzia.com',status=200,balance=-12.
             return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
         }};
     context.window=context;
-    vm.createContext(context);vm.runInContext(hook,context);
+    vm.createContext(context);vm.runInContext(script,context);
     return {context,calls};
 }
 (async()=>{
@@ -45,6 +45,14 @@ function environment({origin='https://mein.advanzia.com',status=200,balance=-12.
         assert.equal((await e.context.__gcAdvanzia.collect(id)).error,'BALANCE');
     }
     e=environment();assert.equal((await e.context.__gcAdvanzia.collect('not-a-card')).error,'ACCOUNT');assert.equal(e.calls.length,0);
+    // The Gebührenfrei card portal runs the same hook, bound to its own origin (AdvanziaScripts.hook(for:)).
+    const brandOrigin='https://mein.gebuhrenfrei.com';
+    e=environment({origin:brandOrigin,script:hook.replaceAll('https://mein.advanzia.com',brandOrigin)});
+    assert.deepEqual(Array.from(e.context.__gcAdvanzia.discover()),[]); // a request to the other portal names no card
+    e.context.performance.getEntriesByType=()=>[{name:brandOrigin+base+'/transactions'}];
+    assert.deepEqual(Array.from(e.context.__gcAdvanzia.discover()),[id]);
+    assert.equal(JSON.parse((await e.context.__gcAdvanzia.collect(id)).balance).balance,-12.34);
+    assert.equal(environment({origin:brandOrigin}).context.__gcAdvanzia,undefined);
     // Query parameters and /details must not prevent first-time account discovery.
     for(const suffix of ['/transactions?page=0','/details?refresh=true']) {
         e=environment();e.context.performance.getEntriesByType=()=>[{name:'https://mein.advanzia.com'+base+suffix}];
