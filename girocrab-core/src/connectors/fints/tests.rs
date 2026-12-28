@@ -415,6 +415,59 @@ async fn sync_dialog_9040_explains_the_refused_login() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// akf Bank's answer to a wrong customer ID or PIN (#3859, #4122): 9210 instead of 9040.
+const REFUSED_9210: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9800::Es sind Fehler aufgetreten. Die Verarbeitung wurde abgebrochen.'HIRMS:3:2:3+9210::Falsche Kunden-Id oder PIN.+9210::Aus Sicherheitsgründen wird nach einer mehrmaligen Falscheingabe Ihr Onlinebanking-Zugang für einige Minuten gesperrt.'";
+
+fn assert_customer_id_or_pin_refused(result: CoreResult<impl std::fmt::Debug>) {
+    let Err(CoreError::Bank { code, message }) = result else {
+        panic!("expected a bank error, got {result:?}");
+    };
+    assert_eq!(code, "9210");
+    assert!(message.contains("Kunden-ID oder PIN"), "{message}");
+    assert!(message.contains("Falsche Kunden-Id oder PIN"), "{message}");
+    assert!(!message.contains("TAN-Medium"), "{message}");
+}
+
+#[tokio::test]
+async fn wrong_customer_id_or_pin_as_9210_is_sent_only_once() {
+    // every attempt counts towards the lock: neither the "SO:" retry nor an HKEND may
+    // follow, and the bank does not ask for a TAN medium
+    for (system_id, medium) in [("", ""), ("123", ""), ("123", "Mein Gerät")] {
+        let (url, seen) = mock_bank(vec![REFUSED_9210, ACCEPT, ACCEPT]);
+        let mut state = state_with_functions("913", &[("913", "chipTAN QR")]);
+        state["system_id"] = system_id.into();
+        state["tan_medium"] = medium.into();
+        let mut c = two_step_connector(&url, state);
+        assert_customer_id_or_pin_refused(c.login(&test_ctx()).await);
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "{system_id:?} {medium:?}");
+        assert_eq!(c.st.tan_medium, medium);
+    }
+}
+
+#[tokio::test]
+async fn other_9210_answers_still_try_the_tan_medium_with_its_prefix() {
+    for text in [
+        "TAN-Medium unbekannt.",
+        "Name des TAN-Medium erforderlich",
+        "Kundensystem-ID ungültig",
+        "PIN/TAN-Verfahren ungültig",
+        "Auftrag abgelehnt.",
+    ] {
+        let refused: &'static str = format!(
+            "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::{text}'"
+        )
+        .leak();
+        let (url, seen) = mock_bank(vec![refused, ACCEPT]);
+        let mut state = state_with_functions("913", &[("913", "chipTAN QR")]);
+        state["tan_medium"] = "Mein Gerät".into();
+        let mut c = two_step_connector(&url, state);
+        assert!(c.open_dialog(&test_ctx()).await.is_ok(), "{text}");
+        assert_eq!(seen.lock().unwrap().len(), 2, "{text}");
+        assert_eq!(c.st.tan_medium, "SO:Mein Gerät", "{text}");
+    }
+}
+
 /// BW-Bank's warning on a locked access (#2084): no error code, the dialog stays open.
 const LOCKED_3938: &str = "+3938::Ihr Zugang ist vorläufig gesperrt - Bitte PIN-Sperre aufheben.";
 
