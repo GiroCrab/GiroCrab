@@ -4,12 +4,13 @@
 
 use rusqlite::Connection;
 
+use super::DEVICE_SETTINGS_WHERE;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
-use crate::vault::Vault;
+use crate::vault::{KNOWN_SETTINGS, Vault};
 
 /// The user's own data in this vault, all of which a restore replaces (#4049). Deleted rows,
-/// the untouched starter categories and rules, caches and settings do not count.
+/// the untouched starter categories and rules, caches and display settings do not count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RestorePreview {
@@ -23,8 +24,8 @@ pub struct RestorePreview {
     pub tags: u32,
     /// Stored documents and linked receipts.
     pub documents: u32,
-    /// Anything else, for example bank connections without accounts, transfer templates or
-    /// own merchants.
+    /// Anything else, for example bank connections without accounts, transfer templates,
+    /// own merchants or the user's own API credentials.
     pub other: bool,
     /// The state these figures belong to, for `restore_confirmed_backup`.
     pub state: String,
@@ -32,8 +33,9 @@ pub struct RestorePreview {
 
 /// Rows of the user's that need no account, with the condition for a live one. What hangs on
 /// an account or a booking goes with it and is not listed.
-const OTHER: [(&str, &str); 12] = [
+const OTHER: [(&str, &str); 13] = [
     ("account_groups", "builtin_role IS NULL"),
+    ("asset_prices", "source = 'manual'"),
     ("bank_connections", "deleted_ms IS NULL"),
     ("custom_merchants", "deleted_ms IS NULL"),
     ("hidden_recipients", "hidden = 1"),
@@ -46,6 +48,24 @@ const OTHER: [(&str, &str); 12] = [
     ("transfer_templates", "1"),
     ("user_groups", "deleted_ms IS NULL"),
 ];
+
+/// Groups of [`KNOWN_SETTINGS`] that only say how the app shows or fetches things.
+const PREFERENCE_GROUPS: [&str; 2] = ["Händler-Logos", "Allgemein"];
+
+/// Whether the user entered access data for a bank or service, such as an API key. What
+/// a restore keeps on this device (`DEVICE_SETTINGS_WHERE`) is not lost and does not count.
+fn has_own_access_data(conn: &Connection) -> CoreResult<bool> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1 AND value NOT IN ('', ?2)
+            AND NOT ({DEVICE_SETTINGS_WHERE}))"
+    ))?;
+    for (key, _, _, group, _, default) in KNOWN_SETTINGS {
+        if !PREFERENCE_GROUPS.contains(group) && stmt.query_row([key, default], |r| r.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 fn preview(conn: &Connection) -> CoreResult<RestorePreview> {
     let count = |table: &str, live: &str| -> CoreResult<u32> {
@@ -65,6 +85,7 @@ fn preview(conn: &Connection) -> CoreResult<RestorePreview> {
         rules: own("rules")?,
         tags: count("tags", live)?,
         documents: count("booking_documents", "1")? + count("document_links", live)?,
+        other: has_own_access_data(conn)?,
         ..Default::default()
     };
     for (table, live) in OTHER {

@@ -59,6 +59,44 @@ fn a_new_vault_has_nothing_to_lose() {
     assert!(v.account_count().unwrap() > 0);
 }
 
+#[test]
+fn own_access_data_without_a_bank_connection_needs_a_confirmation() {
+    let file = backup();
+    for key in [
+        "enablebanking.private_key_pem",
+        "comdirect.client_id",
+        "fints.product_id",
+    ] {
+        let v = fresh(key);
+        v.set_setting(key.into(), "test-value".into()).unwrap();
+        let p = v.restore_preview().unwrap();
+        assert!(p.needs_confirmation && p.other, "{key}");
+        assert!(restore(&v, &file, "").is_err(), "{key}: not confirmed");
+        let kept = v.get_setting(key.into()).unwrap();
+        assert_eq!(kept.as_deref(), Some("test-value"), "{key}");
+    }
+}
+
+/// Defaults, display settings, values a restore keeps on this device and loaded prices.
+#[test]
+fn settings_and_prices_that_are_not_lost_need_no_confirmation() {
+    let v = fresh("not-lost");
+    for (key, value) in [
+        ("paypal.environment", "live"),
+        ("merchants.online_logos", "duckduckgo"),
+        ("sync.days_back", "90"),
+        ("sync.psd2_auto_hours", "12"),
+        ("fints.url.52090000", "https://bank.example/fints"),
+    ] {
+        v.set_setting(key.into(), value.into()).unwrap();
+    }
+    run(
+        &v,
+        "INSERT INTO asset_prices(symbol, date, price_cents) VALUES ('XAU', '2026-01-02', 200000)",
+    );
+    assert!(!v.restore_preview().unwrap().needs_confirmation);
+}
+
 /// (what the vault holds, SQL that adds it, the expected figures)
 fn data_without_accounts() -> Vec<(&'static str, &'static str, RestorePreview)> {
     let p = RestorePreview::default;
@@ -93,6 +131,12 @@ fn data_without_accounts() -> Vec<(&'static str, &'static str, RestorePreview)> 
         (
             "bank connection",
             "INSERT INTO bank_connections(connector, display_name) VALUES ('fints', 'Bank')",
+            RestorePreview { other: true, ..p() },
+        ),
+        (
+            "metal price entered by hand",
+            "INSERT INTO asset_prices(symbol, date, price_cents, source)
+             VALUES ('XAU', '2026-01-02', 200000, 'manual')",
             RestorePreview { other: true, ..p() },
         ),
     ]
@@ -199,15 +243,13 @@ fn a_wrong_password_loses_nothing_after_a_confirmation() {
 /// A new table that stands on its own must be counted or named here as not the user's.
 #[test]
 fn every_table_without_a_parent_is_classified() {
-    const COUNTED: [&str; 1] = ["tags"];
-    const NOT_COUNTED: [&str; 9] = [
+    const COUNTED: [&str; 2] = ["settings", "tags"];
+    const NOT_COUNTED: [&str; 7] = [
         "asset_price_fetch",
-        "asset_prices",
         "crypto_prices",
         "document_tombstones",
         "mandate_deletions",
         "merchant_logo_cache",
-        "settings",
         "sqlite_sequence",
         "sync_log",
     ];
