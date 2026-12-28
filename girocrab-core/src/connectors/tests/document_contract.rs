@@ -233,8 +233,9 @@ fn check(c: &Contract) {
         "{name}: second fetch changes nothing"
     );
 
-    // rule 7 (#3020): a document deleted in GiroCrab is fetched again while the bank offers
-    // it, exactly once and without a duplicate; the fetch after that stores nothing
+    // rule 7 (#3020), storage side: a document deleted in GiroCrab and offered again is stored
+    // again, exactly once and without a duplicate; the fetch after that stores nothing. Whether
+    // the connector offers it again (no `KnownDocuments` entry left) is the connector's part.
     v.delete_document(document_id(&v, &format!("{}2", c.prefix)))
         .unwrap();
     assert_eq!(stored(&v).len(), 3, "{name}");
