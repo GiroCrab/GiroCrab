@@ -79,10 +79,13 @@ final class SyncLogPrivacyTests: XCTestCase {
     }
 
     func testSearchHitsAreHiddenOnlyWhilePersonalDataIs() {
-        XCTAssertTrue(SyncLogView.hidesSearchHits("Zebra", PrivacyMode.Scope.personal.redaction))
-        XCTAssertFalse(SyncLogView.hidesSearchHits("", PrivacyMode.Scope.personal.redaction))
-        XCTAssertFalse(SyncLogView.hidesSearchHits("Zebra", PrivacyMode.Scope.amounts.redaction))
-        XCTAssertFalse(SyncLogView.hidesSearchHits("Zebra", []))
+        let personal = PrivacyMode.Scope.personal.redaction
+        XCTAssertTrue(SyncLogView.hidesSearchHits("Zebra", loaded: "", personal))
+        // the search is cleared, the rows still are the hits of the old one
+        XCTAssertTrue(SyncLogView.hidesSearchHits("", loaded: "Zebra", personal))
+        XCTAssertFalse(SyncLogView.hidesSearchHits("", loaded: "", personal))
+        XCTAssertFalse(SyncLogView.hidesSearchHits("Zebra", loaded: "Zebra", PrivacyMode.Scope.amounts.redaction))
+        XCTAssertFalse(SyncLogView.hidesSearchHits("Zebra", loaded: "Zebra", []))
     }
 }
 #endif

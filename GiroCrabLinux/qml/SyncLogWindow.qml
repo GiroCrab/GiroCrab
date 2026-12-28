@@ -23,6 +23,8 @@ ApplicationWindow {
 
     property var entries: []
     property string search: ""
+    /// The search `entries` were read with: still a subset of hits while the next read runs.
+    property string loadedSearch: ""
     property bool onlyErrors: false
     property var connectionID: null
     /// Sort column ("time" | "connection") and direction.
@@ -31,7 +33,7 @@ ApplicationWindow {
     property var selection: ({})
     readonly property bool filtered: search !== "" || onlyErrors || connectionID !== null
     /// Privacy mode covers names and messages, so a search must not tell which rows hold a text.
-    readonly property bool searchHidden: search !== "" && AppModel.masking(search) !== search
+    readonly property bool searchHidden: (search !== "" || loadedSearch !== "") && (AppModel.effectiveRedaction & AppModel.redactPersonal) !== 0
     readonly property var sorted: {
         const out = searchHidden ? [] : entries.slice()
         const k = sortKey === "time" ? (e => e.timestamp_ms) : (e => e.connection_name.toLowerCase())
@@ -51,8 +53,11 @@ ApplicationWindow {
     function reload() {
         if (!AppModel.isUnlocked) { entries = []; return }
         const filter = { connection_id: connectionID, only_errors: onlyErrors, search: search === "" ? null : search, limit: 0 }
-        AppModel.coreAsync("list_sync_log", { filter: filter }, loaded => {
+        // latest wins: an earlier search that answers late must not replace a newer one
+        AppModel.loadOffMain("syncLog", () => ({ calls: [["list_sync_log", { filter: filter }]], ctx: filter.search }), (results, searched) => {
+            const loaded = results[0]
             entries = loaded
+            loadedSearch = searched || ""
             const s = {}
             for (const e of loaded) if (selection[e.id]) s[e.id] = true
             selection = s

@@ -21,15 +21,17 @@ function bodyAfter(marker) {
     return qml.slice(start + 1, end - 1);
 }
 
-function makeWindow(privacy, search) {
+function makeWindow(privacy, search, loadedSearch = search) {
     const copied = [];
     const ctx = vm.createContext({
         AppModel: {
             exportAllowed: !privacy,
-            masking: text => privacy && text ? "•••" : text,
+            effectiveRedaction: privacy ? 1 : 0,
+            redactPersonal: 1,
             copyToClipboard: s => copied.push(s),
         },
         search,
+        loadedSearch,
         sortKey: "time",
         ascending: false,
         entries: [{ id: 1, timestamp_ms: 1, connection_name: "Musterbank Erika" }],
@@ -46,6 +48,14 @@ function makeWindow(privacy, search) {
 
 test("privacy mode: a search shows no rows", () => {
     assert.equal(makeWindow(true, "Erika").ctx.sorted.length, 0);
+});
+
+test("privacy mode: a search for the mask itself shows no rows", () => {
+    assert.equal(makeWindow(true, "•••").ctx.sorted.length, 0);
+});
+
+test("privacy mode: the hits of a cleared search stay hidden until the next read", () => {
+    assert.equal(makeWindow(true, "", "Erika").ctx.sorted.length, 0);
 });
 
 test("privacy mode: without a search the rows stay", () => {

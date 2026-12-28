@@ -110,6 +110,8 @@ struct SyncLogView: View {
     @Environment(\.reportRedaction) private var redaction
     @State private var entries: [SyncLogEntry] = []
     @State private var search = ""
+    /// The search `entries` were read with: still a subset of hits while the next read runs.
+    @State private var loadedSearch = ""
     @State private var onlyErrors = false
     @State private var connectionID: Int64?
     @State private var sortOrder = [KeyPathComparator(\SyncLogEntry.timestampMs, order: .reverse)]
@@ -124,12 +126,12 @@ struct SyncLogView: View {
     }
 
     /// Privacy mode covers names and messages, so a search must not tell which rows hold a text.
-    static func hidesSearchHits(_ search: String, _ redaction: ReportRedaction) -> Bool {
-        !search.isEmpty && redaction.effective.contains(.personal)
+    static func hidesSearchHits(_ search: String, loaded: String, _ redaction: ReportRedaction) -> Bool {
+        !(search.isEmpty && loaded.isEmpty) && redaction.effective.contains(.personal)
     }
 
     private var sorted: [SyncLogEntry] {
-        Self.hidesSearchHits(search, redaction) ? [] : entries.sorted(using: sortOrder)
+        Self.hidesSearchHits(search, loaded: loadedSearch, redaction) ? [] : entries.sorted(using: sortOrder)
     }
 
     var body: some View {
@@ -230,8 +232,10 @@ struct SyncLogView: View {
         guard model.isUnlocked else { entries = []; return }
         let filter = filter
         Task {
-            guard let loaded = try? await model.vaultOffMain({ try $0.listSyncLog(filter: filter) }) else { return }
+            guard let loaded = try? await model.vaultOffMain({ try $0.listSyncLog(filter: filter) }),
+                  filter == self.filter else { return } // a later read may already have answered
             entries = loaded
+            loadedSearch = filter.search ?? ""
             selection = selection.filter { id in entries.contains { $0.id == id } }
         }
     }
