@@ -68,7 +68,7 @@ struct DistributionsView: View {
     @AppStorage("distributions.chartMode") private var mode = ChartMode.years
     /// The year × month table under the year chart: the user's choice, remembered; nil: open where its
     /// twelve columns fit (`wide`), folded on narrow widths.
-    @AppStorage("distributions.table") private var tablePick: Bool?
+    @AppStorage(ViewLayout.distributionTableKey) private var tablePick: Bool?
     /// Width of the month tiles card, for its number of columns.
     @State private var tilesWidth: CGFloat = 0
     /// Width of the payments table: the context menu covers the gaps between its cells too.

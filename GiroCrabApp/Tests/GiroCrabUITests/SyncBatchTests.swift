@@ -448,10 +448,10 @@ final class SyncBatchTests: XCTestCase {
         model.syncRun = SyncRun(logins: [(dabID, "DAB")])
         model.syncRun?.start(dabID)
         model.webLoginConnection = dab
-        model.endPortalBatch(for: dab)
-        model.webLoginImportedInSyncRun(dabID, imported: 0)
-        model.webLoginConnection = nil
-        try await waitUntil("zero-transaction DAB completion") { model.syncRun?.isFinished == true }
+        model.completeDABLogin(dab, imported: 0)
+        // The row is terminal before another browser request can interleave.
+        XCTAssertEqual(model.syncRun?.isFinished, true)
+        XCTAssertNil(model.webLoginConnection)
         guard case .done(let imported, _)? = model.syncRun?.status(of: dabID) else {
             return XCTFail("DAB completion with no new transactions must not be skipped")
         }

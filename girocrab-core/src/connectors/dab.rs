@@ -1076,6 +1076,7 @@ impl Vault {
         bytes: Vec<u8>,
         document_id: Option<String>,
     ) -> CoreResult<bool> {
+        use rusqlite::OptionalExtension;
         use sha2::{Digest, Sha256};
         if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab
             || !bytes.starts_with(b"%PDF-")
@@ -1097,11 +1098,8 @@ impl Vault {
             return Err(invalid());
         }
         let account = dab_document_account(&tx, connection_id, &number)?;
-        let manual_source = format!(
-            "{}:file:{}",
-            dab_source_prefix(&tx, connection_id)?,
-            hex::encode(Sha256::digest(&bytes))
-        );
+        let hash = hex::encode(Sha256::digest(&bytes));
+        let manual_source = format!("{}:file:{hash}", dab_source_prefix(&tx, connection_id)?);
         let post = document_id.is_some();
         let source = if let Some(document_id) = document_id {
             if dab_post_known(&tx, connection_id, &number, &document_id)? {
@@ -1119,14 +1117,39 @@ impl Vault {
                 // The portable login and exact bytes prove the manual capture
                 // belongs here; retain its existing account assignment even if
                 // another currency now makes the bank number ambiguous.
-                tx.execute(
-                    "UPDATE booking_documents SET source_url=?1
-                     WHERE source_url=?2 AND pdf_bytes=?3",
-                    rusqlite::params![source, manual_source, bytes],
-                )?;
+                let manual_uuid: Option<String> = tx
+                    .query_row(
+                        "SELECT uuid FROM booking_documents WHERE source_url=?1 AND pdf_bytes=?2",
+                        rusqlite::params![manual_source, bytes],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(manual_uuid) = manual_uuid {
+                    // A shared manual PDF may be promoted to different bank IDs
+                    // on two devices. Keep the local row and metadata, but bind
+                    // its new portable UUID deterministically to this bank ID.
+                    let key = format!("girocrab-dab-promoted-post-v1\0{manual_uuid}\0{source}");
+                    let uuid =
+                        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, key.as_bytes()).to_string();
+                    tx.execute(
+                        "UPDATE booking_documents SET source_url=?1,uuid=?2
+                         WHERE source_url=?3 AND pdf_bytes=?4",
+                        rusqlite::params![source, uuid, manual_source, bytes],
+                    )?;
+                }
                 tx.commit()?;
             }
             return Ok(false);
+        }
+        if crate::documents::merge::dab_recapture_conflict(
+            &tx,
+            &source,
+            &hash,
+            crate::dates::now_ms() / 1000,
+        )? {
+            return Err(CoreError::InvalidInput {
+                message: tr("DAB: Das Dokument wurde gerade gelöscht. Bitte in einer späteren Sekunde erneut speichern.").into(),
+            });
         }
         let inserted = crate::documents::insert_doc(
             &tx,
@@ -2867,7 +2890,62 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(still, original);
+        assert_eq!((still.0, still.1), (original.0, original.1));
+        assert_ne!(
+            still.2, original.2,
+            "promoted UUID distinguishes bank identities across vaults"
+        );
+    }
+
+    #[test]
+    fn dab_recapture_cannot_report_success_before_known_deletion_second() {
+        let dir = crate::test_support::TempDir::new("dab_recapture_guard");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        let capture = json!({"product":"cash","number":number,"currency":"EUR","opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+        v.clone()
+            .import_dab_snapshot_inner(id, incarnation, capture.to_string())
+            .unwrap();
+        let save = || {
+            v.clone().import_dab_post_inner(
+                id,
+                incarnation,
+                number.into(),
+                "Test".into(),
+                "03.02.2026".into(),
+                b"%PDF-1.4\n%%EOF".to_vec(),
+                "42".into(),
+            )
+        };
+        assert!(save().unwrap());
+        let doc = v
+            .db()
+            .unwrap()
+            .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        v.delete_document(doc).unwrap();
+        // Fix a known future/equal-second timestamp, so the test cannot race the clock.
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE document_tombstones SET deleted_ms=?1",
+                [crate::dates::now_ms() + 60_000],
+            )
+            .unwrap();
+        assert!(save().is_err());
+        let count: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        v.db()
+            .unwrap()
+            .execute("UPDATE document_tombstones SET deleted_ms=1", [])
+            .unwrap();
+        assert!(save().unwrap());
     }
 
     #[test]
@@ -2878,6 +2956,8 @@ mod tests {
             "post",
             "manual",
             "promoted",
+            "shared_promoted",
+            "shared_promoted_deleted",
             "legacy",
             "deleted",
             "deleted_same_second",
@@ -2940,7 +3020,50 @@ mod tests {
                     )
                     .unwrap()
             };
-            if mode == "promoted" {
+            if mode == "shared_promoted" || mode == "shared_promoted_deleted" {
+                assert!(manual(&a, 7));
+                assert!(manual(&b, 42));
+                let shared: String = a
+                    .db()
+                    .unwrap()
+                    .query_row("SELECT uuid FROM booking_documents", [], |r| r.get(0))
+                    .unwrap();
+                b.db()
+                    .unwrap()
+                    .execute("UPDATE booking_documents SET uuid=?1", [&shared])
+                    .unwrap();
+                assert!(!post(&a, 7));
+                assert!(
+                    !b.clone()
+                        .import_dab_post_inner(
+                            42,
+                            b.dab_sync_incarnation_inner(42).unwrap(),
+                            number.into(),
+                            "Test".into(),
+                            "03.02.2026".into(),
+                            bytes.clone(),
+                            "43".into()
+                        )
+                        .unwrap()
+                );
+                let uuid = |v: &Vault| -> String {
+                    v.db()
+                        .unwrap()
+                        .query_row("SELECT uuid FROM booking_documents", [], |r| r.get(0))
+                        .unwrap()
+                };
+                assert_ne!(uuid(&a), uuid(&b));
+                assert_ne!(uuid(&a), shared);
+                assert_ne!(uuid(&b), shared);
+                if mode == "shared_promoted_deleted" {
+                    let id = a
+                        .db()
+                        .unwrap()
+                        .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+                        .unwrap();
+                    a.delete_document(id).unwrap();
+                }
+            } else if mode == "promoted" {
                 assert!(manual(&a, 7));
                 assert!(manual(&b, 42));
                 assert!(!post(&a, 7));
@@ -3044,7 +3167,7 @@ mod tests {
                     .unwrap();
                 let expected = match mode {
                     "deleted" | "deleted_same_second" => 0,
-                    "distinct_access" | "distinct_bank_id" => 2,
+                    "distinct_access" | "distinct_bank_id" | "shared_promoted" => 2,
                     _ => 1,
                 };
                 assert_eq!(count, expected, "{mode}");
@@ -3288,7 +3411,12 @@ mod tests {
             !v.dab_post_needed_inner(id, token, number.into(), "42".into())
                 .unwrap()
         );
-        assert_eq!(identity(), before);
+        let promoted = identity();
+        assert_eq!(promoted.0, before.0, "promotion keeps the local stored row");
+        assert_ne!(
+            promoted.1, before.1,
+            "bank document has its own portable UUID"
+        );
         // A disabled connection is not an account-local exclusion.
         v.set_documents_fetch(id, false).unwrap();
         assert!(
@@ -3320,6 +3448,7 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
+        assert_eq!(identity(), promoted);
     }
 
     #[test]

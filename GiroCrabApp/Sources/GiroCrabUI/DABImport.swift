@@ -1557,6 +1557,8 @@ struct DABAccountProgress {
     private(set) var selected: Result = .idle
     private(set) var documentFailure: String?
     var isComplete: Bool { result == .complete && documentFailure == nil }
+    private(set) var completionInFlight = false
+    private(set) var closeAfterCompletion = false
 
     var result: Result {
         if batch == .incomplete || selected == .incomplete { return .incomplete }
@@ -1582,6 +1584,22 @@ struct DABAccountProgress {
         batch = .incomplete
         selected = .idle
         documentFailure = nil
+        completionInFlight = false
+        closeAfterCompletion = false
+    }
+
+    mutating func beginCompletion() { completionInFlight = true }
+    mutating func endCompletion(success: Bool) {
+        completionInFlight = false
+        finishBatch(success: success)
+    }
+
+    /// Stop bank contact immediately, but do not publish a terminal result
+    /// until the already-authorized local commit reports its actual outcome.
+    mutating func deferCloseIfCommitting() -> Bool {
+        guard completionInFlight else { return false }
+        closeAfterCompletion = true
+        return true
     }
 
     mutating func finishBatch(success: Bool) { batch = success ? .complete : .incomplete }
@@ -1905,15 +1923,12 @@ struct DABImportSheet: View {
     private func finishLogin() {
         if !finishedPresentation, presentationRevision == model.vaultRevision,
            let c = connection, model.webLoginConnection?.id == c.id {
+            if accountProgress.deferCloseIfCommitting() { return }
             finishedPresentation = true
             if allExcluded {
                 model.skipDABLogin(c)
             } else if synced {
-                // Only webLoginClosedInSyncRun advances after the receipt.
-                // Prevent a separate portal-dismiss continuation in either presentation.
-                model.endPortalBatch(for: c)
-                model.webLoginImportedInSyncRun(c.id, imported: imported)
-                if model.webLoginConnection?.id == c.id { model.webLoginConnection = nil }
+                model.completeDABLogin(c, imported: imported)
             } else if let postFailureMessage = accountProgress.documentFailure {
                 model.failDABLogin(c, message: postFailureMessage)
             } else if accountResult == .incomplete {
@@ -1925,6 +1940,7 @@ struct DABImportSheet: View {
     }
 
     private func finish() {
+        if accountProgress.deferCloseIfCommitting() { return }
         finishLogin()
         if inline { details = false } else { dismiss() }
     }
@@ -2266,7 +2282,17 @@ struct DABImportSheet: View {
                 pendingAccess = nil
                 navigating = false
                 batch = nil
-                if current {
+                // A policy lock stopped the browser, but a durable completion
+                // that was already in flight may have succeeded. Publish only
+                // in the original vault/presentation and never contact the bank.
+                if accountProgress.closeAfterCompletion {
+                    if model.isCurrent(pin), presentationRevision == model.vaultRevision,
+                       model.webLoginConnection?.id == connection.id {
+                        model.reloadAll()
+                        model.checkPendingAccountSelection()
+                        finish()
+                    }
+                } else if current {
                     model.reloadAll()
                     model.checkPendingAccountSelection()
                     if inline && !details && model.webLoginConnection?.id == connection.id && !needsManualConfirmation {
@@ -2429,12 +2455,18 @@ struct DABImportSheet: View {
                 }
                 try checkSession(pin)
                 if failures.isEmpty && done > 0 {
-                    try await DABAccountProgress.commitBatch {
-                        try await pin.run { [capturedRefs] in
-                            try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation, capturedRefs: capturedRefs)
+                    accountProgress.beginCompletion()
+                    do {
+                        try await DABAccountProgress.commitBatch {
+                            try await pin.run { [capturedRefs] in
+                                try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation, capturedRefs: capturedRefs)
+                            }
                         }
+                        accountProgress.endCompletion(success: true)
+                    } catch {
+                        accountProgress.endCompletion(success: false)
+                        throw error
                     }
-                    accountProgress.finishBatch(success: true)
                     if includePost && !model.documentsOffConnectionIDs.contains(id) {
                         accountProgress.finishDocuments(success: false, message: String(localized: "P27 · Postmanager unterbrochen") + String(localized: " · Bitte auch gelesene Dokumente prüfen"))
                     }
@@ -2795,6 +2827,7 @@ struct DABImportSheet: View {
             quickTask?.cancel()
             batch?.cancel()
             session.stop()
+            if accountProgress.deferCloseIfCommitting() { return }
             if accountResult != .complete && !allExcluded { accountProgress.finishBatch(success: false) }
             finish()
         }

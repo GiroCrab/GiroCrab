@@ -201,6 +201,33 @@ fn compatible_dab_sources(left: &str, right: &str) -> bool {
         && (a_id.is_none() || b_id.is_none() || a_id == b_id)
 }
 
+/// A local recapture must not report a successful new save with a timestamp
+/// that an already-known tombstone would immediately cover on merge. The
+/// vault stores creation seconds; reject this narrow window, rather than
+/// silently losing the newly created PDF or inventing a future timestamp.
+pub(crate) fn dab_recapture_conflict(
+    conn: &Connection,
+    source: &str,
+    hash: &str,
+    created_second: i64,
+) -> CoreResult<bool> {
+    let mut read = conn.prepare(
+        "SELECT source_url,content_sha256 FROM document_tombstones
+          WHERE deleted_ms >= ?1 AND (source_url=?2 OR content_sha256=?3)",
+    )?;
+    let mut rows = read.query(params![created_second.saturating_mul(1000), source, hash])?;
+    while let Some(row) = rows.next()? {
+        let deleted_source: String = row.get(0)?;
+        let deleted_hash: String = row.get(1)?;
+        if deleted_source == source
+            || (deleted_hash == hash && compatible_dab_sources(source, &deleted_source))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Which local row each row of `other` is: by `uuid`, else by source, else by content.
 fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
     let mut found = vec![None; other.len()];
@@ -304,7 +331,7 @@ fn promoted_dab_source(mine: &Row, theirs: &Row) -> bool {
 }
 
 /// What `mine` becomes next to `theirs` (ids of `theirs` already local).
-fn combine(mine: &Row, theirs: &Row) -> Row {
+fn combine(mine: &Row, theirs: &Row, same_uuid_account_prefers_theirs: bool) -> Row {
     let mut out = mine.clone();
     if promoted_dab_source(mine, theirs) {
         out.source = theirs.source.clone();
@@ -338,7 +365,13 @@ fn combine(mine: &Row, theirs: &Row) -> Row {
             out.booking = theirs.booking;
         }
         out.account = match (out.account, theirs.account) {
-            (Some(_), Some(t)) if theirs_decides && !theirs.lost_account => Some(t),
+            (Some(_), Some(t))
+                if (theirs_decides
+                    || (mine.uuid == theirs.uuid && same_uuid_account_prefers_theirs))
+                    && !theirs.lost_account =>
+            {
+                Some(t)
+            }
             (m, t) => m.or(t),
         };
     }
@@ -352,6 +385,24 @@ fn combine(mine: &Row, theirs: &Row) -> Row {
         out.doc_date = theirs.doc_date.clone();
     }
     out
+}
+
+/// Account IDs are local. When promotion made two untouched rows share
+/// one UUID, compare portable keys instead of keeping the receiver's account.
+fn dab_account_tiebreak(conn: &Connection, mine: &Row, theirs: &Row) -> CoreResult<bool> {
+    Ok(match (mine.account, theirs.account) {
+        (Some(a), Some(b))
+            if a != b
+                && mine.uuid == theirs.uuid
+                && mine.updated_ms == theirs.updated_ms
+                && mine.source.starts_with("dab:")
+                && theirs.source.starts_with("dab:")
+                && !theirs.lost_account =>
+        {
+            crate::sync_merge::account_key(conn, b)? < crate::sync_merge::account_key(conn, a)?
+        }
+        _ => false,
+    })
 }
 
 fn set_unlinked(conn: &Connection, id: i64, unlinked: bool) -> CoreResult<()> {
@@ -427,7 +478,8 @@ pub(crate) fn merge_attached(
             }
             continue;
         };
-        let mut new = combine(mine, theirs);
+        let prefer_theirs = dab_account_tiebreak(conn, mine, theirs)?;
+        let mut new = combine(mine, theirs, prefer_theirs);
         // A pre-existing row already knows the bank ID; do not violate the
         // unique source index or overwrite that row's association.
         if new.source != mine.source && super::source_known(conn, &new.source)? {
@@ -515,7 +567,7 @@ mod tests {
                     pair(std::slice::from_ref(mine), std::slice::from_ref(theirs)),
                     vec![Some(0)]
                 );
-                combine(mine, theirs)
+                combine(mine, theirs, false)
             };
             let a = merge(&p42);
             let b = merge(&p43);
@@ -532,6 +584,43 @@ mod tests {
                 vec![None]
             );
         }
+    }
+
+    #[test]
+    fn dab_equal_bank_uuid_reconciles_accounts_after_promotion() {
+        let mut manual = dab_row("a", "dab:v2:login:file:hash", 1);
+        let mut bank = dab_row("b", "dab:v2:login:post:123456:42", 1);
+        manual.account = Some(2);
+        bank.account = Some(1);
+        let promoted = combine(&manual, &bank, false);
+        assert_eq!(promoted.uuid, bank.uuid);
+        assert_eq!(promoted.account, Some(2));
+        // The portable identity, not a local numeric ordering, decides.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY, connection_id INTEGER, external_ref TEXT); INSERT INTO accounts VALUES (1,NULL,'a'),(2,NULL,'z');").unwrap();
+        let a = combine(
+            &promoted,
+            &bank,
+            dab_account_tiebreak(&conn, &promoted, &bank).unwrap(),
+        );
+        let b = combine(
+            &bank,
+            &promoted,
+            dab_account_tiebreak(&conn, &bank, &promoted).unwrap(),
+        );
+        assert_eq!(a.account, Some(1));
+        assert_eq!(a.account, b.account);
+    }
+
+    #[test]
+    fn dab_recapture_rejects_known_equal_second_tombstone() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE document_tombstones(uuid TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, source_url TEXT NOT NULL, deleted_ms INTEGER NOT NULL); INSERT INTO document_tombstones VALUES ('gone','hash','dab:v2:login:post:123456:42',1001);").unwrap();
+        let source = "dab:v2:login:post:123456:42";
+        assert!(dab_recapture_conflict(&conn, source, "hash", 1).unwrap());
+        assert!(dab_recapture_conflict(&conn, "dab:v2:login:file:hash", "hash", 1).unwrap());
+        assert!(!dab_recapture_conflict(&conn, "dab:v2:login:post:123456:43", "hash", 1).unwrap());
+        assert!(!dab_recapture_conflict(&conn, source, "hash", 2).unwrap());
     }
 
     #[test]

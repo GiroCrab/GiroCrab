@@ -30,7 +30,7 @@ extension AppModel {
             afterSettingsDismiss = { [weak self] in
                 // locked or another vault meanwhile: the id may name another login there
                 guard let self, let current, self.vault === current,
-                      (connection.connector != .dab || self.vaultRevision == revision),
+                      self.vaultRevision == revision,
                       let c = self.connections.first(where: { $0.id == id }) else { return }
                 // startSync still drops a target that is not of exactly this login
                 self.statementsAccountID = statements
@@ -48,9 +48,9 @@ extension AppModel {
         let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
-            // A standalone DAB request can wait for policy just like a batch.
+            // A standalone request can wait for policy just like a batch.
             // Its connection ID belongs to the revision at the original click.
-            guard connection.connector != .dab || vaultRevision == currentVaultRevision else { return }
+            guard vaultRevision == currentVaultRevision else { return }
             if let selectedAccountID {
                 guard vaultRevision == currentVaultRevision,
                       let selected = selectedAccountForSync, selected.id == selectedAccountID,
@@ -570,13 +570,18 @@ extension AppModel {
         }
         guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
+        let revision = vaultRevision
         if showSettings {
-            afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
+            afterSettingsDismiss = { [weak self] in
+                guard let self, self.vaultRevision == revision else { return }
+                self.requestSyncBatch(logins)
+            }
             showSettings = false
             return
         }
         refreshAssetPrices()
         withFreshBankingPolicy { [self] in
+            guard vaultRevision == revision else { return }
             guard webLoginConnection?.connector != .dab, !syncRunPromptShown else {
                 toast = String(localized: "Abruf läuft")
                 return
@@ -688,6 +693,12 @@ extension AppModel {
         }
     }
 
+    /// Inline DAB has no outer sheet dismissal. Make the receipt terminal
+    /// before releasing the browser, so a competing browser cannot strand it.
+    func completeDABLogin(_ connection: BankConnection, imported: Int) {
+        finishDABLogin(connection, failure: nil, skipReason: Self.skippedByUser, imported: imported)
+    }
+
     /// A partial browser import stays retryable even if earlier products committed.
     func failDABLogin(_ connection: BankConnection,
                       message: String = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")) {
@@ -699,13 +710,20 @@ extension AppModel {
         finishDABLogin(connection, failure: nil, skipReason: String(localized: "DAB: Alle Produkte bewusst übersprungen."))
     }
 
-    private func finishDABLogin(_ connection: BankConnection, failure: String?, skipReason: String) {
+    private func finishDABLogin(_ connection: BankConnection, failure: String?, skipReason: String, imported: Int? = nil) {
         guard connection.connector == .dab, webLoginConnection?.id == connection.id else { return }
         let running = syncRun?.running?.connectionID
         endPortalBatch(for: connection)
         syncRunBrowserImports[connection.id] = nil
-        syncQueue.removeAll { $0.id == connection.id }
-        if let failure {
+        // A standalone successful selection must not consume a waiting row
+        // of a different run. Only the running batch login owns that receipt.
+        if imported == nil || running == connection.id { syncQueue.removeAll { $0.id == connection.id } }
+        if let imported {
+            if running == connection.id {
+                syncRun?.finish(connection.id, imported: imported,
+                                detail: String(localized: "Im Browser-Fenster abgerufen"))
+            }
+        } else if let failure {
             logSync(connectionID: connections.contains(where: { $0.id == connection.id && $0.connector == .dab }) ? connection.id : nil,
                     source: syncLogSource(for: connection.id), outcome: .error, message: failure)
             syncRun?.fail(connection.id, message: failure)
@@ -751,6 +769,33 @@ extension AppModel {
             syncRunBrowserImports[id] = nil
         }
         syncNextInQueue()
+    }
+
+    /// Discard sync state rather than letting an old vault's cancellation or
+    /// completion callback advance the new vault's queue or write its log.
+    func invalidateSyncForVaultChange() {
+        syncGeneration &+= 1
+        let oldSession = activeSession
+        activeSession = nil
+        if activeTransfer == nil {
+            pollTask?.cancel()
+            pollTask = nil
+            activeChallenge = nil
+        }
+        resetSyncBatch()
+        afterSettingsDismiss = nil
+        afterWebLoginDismiss = nil
+        webLoginConnection = nil
+        setupRequest = nil
+        pendingLogin = nil
+        quietSyncConnectionID = nil
+        syncingAccountID = nil
+        syncingConnectionIDBeforeError = nil
+        failedSyncSecret = nil
+        strictAccountSyncConnectionID = nil
+        clearSyncTargets()
+        syncingConnectionID = nil
+        Task { await oldSession?.cancel() }
     }
 
     /// Ends a run at once, its window included (lock, off to Settings).
@@ -1004,45 +1049,56 @@ extension AppModel {
         let quiet = quietSyncConnectionID == connection.id
         syncingConnectionID = connection.id
         syncingAccountID = statementsFor ?? accountOnly
-        syncVaultRevision = vaultRevision
+        let revision = vaultRevision
+        let demo = isDemo
         syncGeneration &+= 1
         let generation = syncGeneration
         Task {
+            // Even the task that opens a session can have been delayed until
+            // after a vault switch, cancellation, or another login started.
+            guard self.syncGeneration == generation, self.vaultRevision == revision,
+                  self.vault === vault, self.syncingConnectionID == connection.id else { return }
             var started: SyncSession?
             do {
                 let session: SyncSession
                 if let accountID = statementsFor {
-                    session = try vault.fetchAccountStatements(accountId: accountID, secret: secret, demo: isDemo)
+                    session = try vault.fetchAccountStatements(accountId: accountID, secret: secret, demo: demo)
                 } else if postboxNow {
-                    session = try vault.fetchComdirectPostbox(connectionId: connection.id, secret: secret, demo: isDemo)
+                    session = try vault.fetchComdirectPostbox(connectionId: connection.id, secret: secret, demo: demo)
                 } else if strict, let accountID = accountOnly {
-                    let demo = isDemo, cid = connection.id
+                    let cid = connection.id
                     session = try await Self.offMain {
                         try vault.beginStrictAccountSync(accountId: accountID, connectionId: cid, secret: secret, demo: demo)
                     }
-                    guard syncingConnectionID == cid, syncGeneration == generation, self.vault === vault else {
+                    guard syncingConnectionID == cid, syncGeneration == generation, self.vaultRevision == revision, self.vault === vault else {
                         await session.cancel()
                         return
                     }
                 } else if let accountID = accountOnly {
-                    session = try vault.beginAccountSync(accountId: accountID, secret: secret, demo: isDemo)
+                    session = try vault.beginAccountSync(accountId: accountID, secret: secret, demo: demo)
                 } else if quiet {
                     // no new approval in the background (e.g. the comdirect Postbox, #838)
-                    session = try vault.beginQuietSync(connectionId: connection.id, secret: secret, demo: isDemo)
+                    session = try vault.beginQuietSync(connectionId: connection.id, secret: secret, demo: demo)
                 } else {
-                    session = try vault.beginSync(connectionId: connection.id, secret: secret, demo: isDemo)
+                    session = try vault.beginSync(connectionId: connection.id, secret: secret, demo: demo)
+                }
+                guard self.syncGeneration == generation, self.vaultRevision == revision,
+                      self.vault === vault, self.syncingConnectionID == connection.id else {
+                    await session.cancel()
+                    return
                 }
                 started = session
                 self.activeSession = session
                 let step = try await session.start()
-                guard self.activeSession === session else { return }  // skipped / cancelled meanwhile
+                guard self.activeSession === session, self.syncGeneration == generation,
+                      self.vaultRevision == revision else { return }  // skipped / cancelled meanwhile
                 // a TAN or skip answered meanwhile owns the sheet, unless the sync ended with .finished
                 if self.activeChallenge?.busy == true {
                     guard case .finished = step else { return }
                 }
                 self.handle(step, connection: connection)
             } catch {
-                if strict, self.syncGeneration != generation || self.vault !== vault { return }
+                guard self.syncGeneration == generation, self.vaultRevision == revision, self.vault === vault else { return }
                 if let started, self.activeSession !== started { return }
                 // Kept for the "use GiroCrab's registration" retry of a rejected product ID,
                 // so the login is not asked again; finishSync takes it and clears it.
@@ -1053,6 +1109,7 @@ extension AppModel {
     }
 
     func handle(_ step: SyncStep, connection: BankConnection) {
+        guard syncVaultRevision == vaultRevision else { return }
         // A scheduled sync never asks for a login: the bank wants a new
         // consent, so stop quietly – the connection view shows it.
         if quietSyncConnectionID == connection.id {
@@ -1128,7 +1185,9 @@ extension AppModel {
                 let warnings = s.warnings
                 let hints = s.hints
                 let finTS = [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector)
+                let revision = vaultRevision
                 let report = { [self] (unplaced: Int) in
+                    guard vaultRevision == revision else { return }
                     documentsVersion += 1
                     let n = max(0, accountDocuments(accountID).count - before)
                     var note = Self.statementsNote(name, added: n, hints: hints, finTS: finTS)
@@ -1140,6 +1199,7 @@ extension AppModel {
                 if connection.connector == .bhw {
                     // BHW: mailbox PDFs reach their account only once their text was read.
                     Task { @MainActor in
+                        guard self.vaultRevision == revision else { return }
                         report(await self.placeBhwDocuments().failed)
                     }
                 } else {
@@ -1390,6 +1450,7 @@ extension AppModel {
     }
 
     func finishSync(error: Error) {
+        guard syncVaultRevision == vaultRevision else { return }
         let failedID = quietSyncConnectionID ?? syncingConnectionID
         logSync(connectionID: failedID, source: syncLogSource(for: failedID), outcome: .error, message: describe(error))
         // A scheduled fetch that died in an approval the bank demanded (FinTS:

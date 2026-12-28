@@ -32,7 +32,10 @@ den nächsten Schnellabruf gespeichert. Die TAN wird im Bankformular eingegeben,
   bei manueller Anmeldung wird höchstens fünf Minuten beobachtet; danach
   bleibt die Original-Bankseite verfügbar.
 - Fortschritt und Ergebnis erscheinen im Dialog; bereits abgeschlossene Importe
-  bleiben bei einem Abbruch erhalten.
+  bleiben bei einem Abbruch erhalten. Auch bei einer während des letzten
+  lokalen Abschlusses eintreffenden Sicherheitssperre wird der Bankkontakt
+  sofort beendet; der Dialog wartet nur noch auf das bereits begonnene
+  lokale Schreibergebnis und meldet es korrekt.
 - Der gesamte Zugang gilt erst als aktuell, wenn der vollständige Abruf
   erfolgreich war. Bei einem Teilabruf bleibt ein unvollständiger Sammelabruf
   als solcher erkennbar. Sind sämtliche erfassten Produkte bewusst
