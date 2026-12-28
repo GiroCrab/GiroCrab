@@ -382,9 +382,9 @@ final class DABImportTests: XCTestCase {
         let candidates = post16("mode='list';display.innerHTML='updated';display.textContent='Titel';results=[{rows}]")["items"] as! [[String]]
         XCTAssertTrue(candidates == [["101","Dokument","000000001234","01.03.2026"]])
         pm.setObject(candidates[0], forKeyedSubscript:"candidate" as NSString)
-        XCTAssertTrue(post16("mode='download';expected=candidate;rows[1].cells[3].textContent='000000005678'")["state"] as? String == "listed")
+        XCTAssertTrue(post16("mode='download';expected=candidate;rows[1].cells[3].textContent='000000005678'")["state"] as? String == "notFound")
         XCTAssertTrue(post16("rows[1].cells[3].textContent=candidate[2]")["state"] as? String == "clicked")
-        XCTAssertTrue(post16("rows[1].cells[4].textContent='Gelesen'")["state"] as? String == "listed")
+        XCTAssertTrue(post16("rows[1].cells[4].textContent='Gelesen'")["state"] as? String == "notFound")
         XCTAssertTrue(post16("auth=false")["state"] as? String == "blocked")
         XCTAssertTrue(pm.evaluateScript("opened.join(',')")!.toString() == "101")
     }
@@ -483,6 +483,9 @@ final class DABImportTests: XCTestCase {
         checkNotice("warning=false;body.innerText='Ihre Sitzung ist abgelaufen.'","Q01a")
         checkNotice("body.innerText='Auftrag freigeben'","Q01a")
         checkLayout("body.innerText='SecurePlus';warning=false",true)
+        checkLayout("body.textContent='Ungewöhnliche Anmeldung erkannt'",false)
+        checkNotice("","Q01a")
+        checkLayout("body.textContent='SecurePlus';body.innerText='SecurePlus'",true)
         checkLayout("compact=false",false)
         XCTAssertTrue(layoutContext.evaluateScript("!field.mark && !qr.mark && !body.mark")!.toBool())
         checkLayout("compact=true",true)
@@ -509,7 +512,7 @@ final class DABImportTests: XCTestCase {
         let submit=false,access="test-number",identifier="test-id",sent=0,challenge=false,auth=false;
         const getComputedStyle=()=>({visibility:"visible"});
         const form={isConnected:true,method:"post",action:location.href,innerText:"Kunden-Login Zugangsnummer Identifier"};
-        const input=(type,id)=>({type,id,name:id,form,value:"",labels:[],getClientRects:()=>[1],dispatchEvent:()=>{}});
+        const input=(type,id)=>({type,id,name:id,form,value:"",labels:[],getAttribute:()=>null,getClientRects:()=>[1],dispatchEvent:()=>{}});
         const fields=[input("text","access"),input("password","identifier")];
         const button={tagName:"A",innerText:"Login",getClientRects:()=>[1],getAttribute:k=>k==="href"?"#":null,hasAttribute:()=>false,click:()=>sent++};
         let controls=[button]; form.querySelectorAll=s=>s==="input"?fields:controls;
@@ -519,7 +522,10 @@ final class DABImportTests: XCTestCase {
             js19.evaluateScript(change)
             XCTAssertTrue(js19.evaluateScript(DABLogin.script)!.toString()==result,result)
         }
-        stage19("","ready")
+        stage19("","manual")
+        stage19("fields[0].labels=[{textContent:'Zugangsnummer'}];fields[1].labels=[{textContent:'Identifier'}]","ready")
+        stage19("fields.reverse()","manual")
+        stage19("fields.reverse()","ready")
         stage19("location.origin='https://invalid.example';submit=true","blocked")
         stage19("location.origin='https://b2b.dab-bank.de';form.action='https://invalid.example/Tradingcenter/'","form")
         stage19("form.action=location.href;challenge=true","challenge")
@@ -538,6 +544,7 @@ final class DABImportTests: XCTestCase {
         stage19(resetLogin+"controls=[]","click")
         stage19(resetLogin+"controls=[{...button,getAttribute:()=> 'https://invalid.example'}]","click")
         stage19(resetLogin+"controls=[{...button,innerText:'Login vergessen'}]","click")
+        stage19(resetLogin+"controls=[button];fields[0].dispatchEvent=()=>{fields[0].value='changed'}","click")
         XCTAssertTrue(js19.evaluateScript("sent")!.toInt32()==3)
 
     }
@@ -606,6 +613,12 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(try DABSecrets.read(testID, using: fake)?.requiresConfirmation, first.requiresConfirmation)
         XCTAssertTrue(try DABSecrets.savePreferences(testID, documents: false, filter: true, using: fake))
         XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
+        // Unchanged preferences must still upgrade a legacy fallback item.
+        let legacy = fakeStore.removeValue(forKey: testID.uuidString + ":true")
+        fakeStore[testID.uuidString + ":false"] = legacy
+        XCTAssertTrue(try DABSecrets.savePreferences(testID, documents: nil, filter: true, using: fake))
+        XCTAssertNil(fakeStore[testID.uuidString + ":false"])
+        XCTAssertNotNil(fakeStore[testID.uuidString + ":true"])
         try DABSecrets.delete(testID,using:fake)
         XCTAssertFalse(try DABSecrets.savePreferences(testID, documents: true, filter: false, using: fake))
         XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))

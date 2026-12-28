@@ -47,12 +47,19 @@ enum DABLogin {
       // Keep those notices in the bank view. Only report fixed local codes to Swift.
       const messages = Array.from(document.querySelectorAll(warning)).filter(shown);
       const invalid = el => el.getAttribute("aria-invalid") === "true";
+      const riskNotice = text => (text || "").split(/[.!?\n]+/).some(line =>
+        !/^\s*(?:wenn|falls|sollte|sofern|was tun|hilfe bei)\b/i.test(line) &&
+        /Sicherheitswarnung|(?:ungewöhnlich|verdächtig|unbekannt)\w*\s+(?:Anmeldung|Aktivität|Zugriff|Gerät)|(?:Anmeldung|Zugriff)\s+(?:war|ist)\s+(?:ungewöhnlich|verdächtig)/i.test(line));
       const problem = text => (text || "").split(/[.!?\n]+/).some(line => {
         if (/Auftrag freigeben|Order bestätigen|Überweisung freigeben|Fehlversuch|Zugang gesperrt/i.test(line)) return true;
         if (/^\s*(?:wenn|falls|sollte|sofern|was tun|hilfe bei)\b/i.test(line)) return false;
+        if (riskNotice(line)) return true;
         return /(?:\bTAN\b|SecurePlusTAN|QR[ -]?Code|Sitzung|Anmeldung|Freigabe|Login|Gültigkeitsdauer|Zeitlimit|Zugang)[^.!?]{0,55}\b(?:ungültig|abgelaufen|fehlgeschlagen|falsch|inkorrekt|gesperrt|nicht (?:mehr )?(?:gültig|korrekt|erfolgreich))\b|(?:ungültige|falsche|abgelaufene) (?:TAN|Sitzung)|Fehler bei (?:der )?(?:Anmeldung|TAN-Eingabe)/i.test(line);
       });
-      const critical = messages.some(el => invalid(el) || problem(el.innerText));
+      // The compact CSS can hide a newly inserted, unmarked warning.
+      // Inspect its text even while the bank's full page is not visible.
+      const hiddenWarning = () => riskNotice(document.body.textContent || document.body.innerText);
+      const critical = hiddenWarning() || messages.some(el => invalid(el) || problem(el.innerText));
       if (previous) {
         if (!previous.validSubmission()) {
           globalThis.gcSecureLayoutInvalidated = true;
@@ -155,7 +162,7 @@ enum DABLogin {
         delete globalThis.gcSecureLayout;
       };
       const beforeSubmit = event => {
-        if (!validSubmission() || (event.submitter && event.submitter !== button)) {
+        if (!validSubmission() || hiddenWarning() || (event.submitter && event.submitter !== button)) {
           event.preventDefault();
           event.stopImmediatePropagation();
           invalidate();
@@ -214,8 +221,11 @@ enum DABLogin {
       if (inputs.length !== 2 || inputs.some(el=>el.form !== form || /tan|otp/i.test(el.id+" "+el.name)))
         return "manual";
       const [user,secret] = inputs;
-      const label = el => Array.from(el.labels || []).map(l=>clean(l.textContent)).join(" ");
-      if (/Identifier/i.test(label(user)) || /Zugangsnummer/i.test(label(secret)) ||
+      // Require positive semantic evidence on both fields, not just DOM order.
+      const label = el => [el.getAttribute("aria-label"),el.placeholder,el.name,el.id,
+        ...Array.from(el.labels || [], l=>clean(l.textContent))].map(clean).join(" ");
+      if (!/Zugangsnummer/i.test(label(user)) || !/Identifier/i.test(label(secret)) ||
+          /Identifier/i.test(label(user)) || /Zugangsnummer/i.test(label(secret)) ||
           /(^|\s)(TAN|OTP)\b/i.test(label(user)+" "+label(secret)) ||
           form.innerText.search(/Zugangsnummer/i) > form.innerText.search(/Identifier/i)) return "manual";
       if (globalThis.dabLoginSent) return "pending";
@@ -247,7 +257,8 @@ enum DABLogin {
           return loginLabel(title || el.alt || el.getAttribute("aria-label") || el.title);
         });
       if (buttons.length !== 1 || !form.isConnected || form.method.toLowerCase() !== "post" ||
-          form.action !== originalAction ||
+          form.action !== originalAction || user.form !== form || secret.form !== form ||
+          user.value !== access || secret.value !== identifier ||
           (form.target && form.target !== "_self")) return "click";
       buttons[0].click();
       return "sent";
@@ -337,14 +348,19 @@ enum DABPost {
         const handler = anchor?.getAttribute("onclick") || "";
         if (!anchor || anchor.getAttribute("href") !== "#" || !handler.includes("submitForm") ||
             !handler.includes("documentId") || !handler.includes("setDocumentRead("+id+")")) { skipped++; continue; }
+        if (mode === "download" && id !== expected[0]) continue;
         const item = [id,flat(c[2]),flat(c[3]).replace(/\s/g,""),flat(c[5])];
-        if (mode === "download" && item.every((v,i)=>v===expected[i])) {
-          anchor.click();
-          return {state:"clicked"};
+        if (mode === "download") {
+          if (item.every((v,i)=>v===expected[i])) {
+            anchor.click();
+            return {state:"clicked"};
+          }
+          continue;
         }
         items.push(item);
       }
       delete globalThis.dabPendingSearch;
+      if (mode === "download") return {state:"notFound"};
       return {state:"listed",items,skipped,paged};
     })()
     """#
@@ -899,7 +915,8 @@ enum DABSecrets {
         let updated = DABAccess(access: stored.access, identifier: stored.identifier,
                                 requiresConfirmation: stored.requiresConfirmation,
                                 documents: documents ?? stored.documents, filter: filter)
-        if updated != stored { try save(updated, profile, using: client, whileMapped: whileMapped) }
+        // Also migrate a legacy fallback item when preferences are unchanged.
+        try save(updated, profile, using: client, whileMapped: whileMapped)
         return true
     }
 
@@ -967,6 +984,8 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
     private var folder: URL?
     private var timeout: Task<Void, Never>?
     private var sizeWatch: Task<Void, Never>?
+    private var pdfReadTask: Task<Void, Never>?
+    private var pdfReadToken: UUID?
 
     func selectedDocument(_ fields: [String]) {
         guard popup == nil || metadata == nil else { return }
@@ -979,6 +998,9 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
         timeout?.cancel()
         sizeWatch?.cancel()
         sizeWatch = nil
+        pdfReadToken = nil
+        pdfReadTask?.cancel()
+        pdfReadTask = nil
         currentDownload?.delegate = nil
         currentDownload?.cancel(nil)
         currentDownload = nil
@@ -1045,17 +1067,36 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
     func downloadDidFinish(_ download: WKDownload) {
         guard download === currentDownload else { return }
         currentDownload = nil
-        guard let folder, let fields = metadata,
-              let data = DABOriginal.read(folder.appendingPathComponent("Original.pdf")) else {
+        guard let directory = folder, let fields = metadata else {
             stopTransfer(String(localized: "P18 · Keine lesbare Original-PDF erhalten."))
             return
         }
-        cleanDownload()
-        metadata = nil
-        previewData = data
-        saveStatus = String(localized: "PDF wird im Tresor gespeichert …")
-        if batchPDF { return }
-        receivedPDF.send(DABPDF(title: fields[0], number: fields[1], date: fields[2], data: data))
+        // Transfer ownership of the temporary directory to the reader. A
+        // close/timeout invalidates its token but cannot remove a file in use.
+        folder = nil
+        sizeWatch?.cancel()
+        sizeWatch = nil
+        let token = UUID()
+        pdfReadToken = token
+        let reader = Task.detached(priority: .utility) {
+            defer { try? FileManager.default.removeItem(at: directory) }
+            return DABOriginal.read(directory.appendingPathComponent("Original.pdf"))
+        }
+        pdfReadTask = Task { @MainActor [weak self] in
+            let data = await reader.value
+            guard let self, !Task.isCancelled, self.pdfReadToken == token,
+                  self.permitted, self.transferring else { return }
+            guard let data else {
+                self.stopTransfer(String(localized: "P18 · Keine lesbare Original-PDF erhalten."))
+                return
+            }
+            self.cleanDownload()
+            self.metadata = nil
+            self.previewData = data
+            self.saveStatus = String(localized: "PDF wird im Tresor gespeichert …")
+            if self.batchPDF { return }
+            self.receivedPDF.send(DABPDF(title: fields[0], number: fields[1], date: fields[2], data: data))
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -1461,6 +1502,8 @@ struct DABImportSheet: View {
     @State private var phase: Phase = .checking
     @State private var profile: UUID?
     @State private var incarnation: Int64?
+    @State private var presentationRevision: Int?
+    @State private var finishedPresentation = false
     @State private var access = ""
     @State private var identifier = ""
     @State private var remembered = false
@@ -1582,8 +1625,9 @@ struct DABImportSheet: View {
                     if state as? String == "signedIn" || state as? String == "challenge" { break }
                     waits += 1
                     if waits >= 8 {
-                        // The form may still be submitting. Keep the pending
-                        // credentials for a verified login, never submit twice.
+                        // The user may now correct the bank form manually.
+                        // Never save credentials whose actual submission is uncertain.
+                        pendingAccess = nil
                         manualContinuation = true
                         break
                     }
@@ -1629,13 +1673,18 @@ struct DABImportSheet: View {
                     in:nil, contentWorld:.defaultClient)
                 guard !Task.isCancelled else { return }
                 if result as? String == "click" {
-                    pendingAccess = value
+                    pendingAccess = nil
                     phase = .challenge
                     syncAll(manualLogin: true)
                     return
                 }
-                if result as? String == "sent" || (result == nil && web.isLoading) {
+                if result as? String == "sent" {
                     pendingAccess = value
+                } else if result == nil && web.isLoading {
+                    // The click may have navigated before WebKit returned. Do
+                    // not retry, but do not claim a verified credential submission.
+                    pendingAccess = nil
+                    manualContinuation = true
                 } else { attempted = false; break }
             }
             guard !Task.isCancelled else { return }
@@ -1649,10 +1698,10 @@ struct DABImportSheet: View {
         }
     }
 
-    private func saveAfterLogin(_ pin: VaultPin) async {
-        guard let uuid = profile, let id = connection?.id, pendingAccess != nil || remembered else { return }
-        let pending = pendingAccess
+    private func saveAfterLogin(_ pin: VaultPin, manualLogin: Bool) async {
+        let pending = manualLogin ? nil : pendingAccess
         pendingAccess = nil
+        guard let uuid = profile, let id = connection?.id, pending != nil || remembered else { return }
         do {
             let documents = model.documentsOffConnectionIDs.contains(id) ? nil : includePost
             let filter = excludeExAnte
@@ -1717,8 +1766,10 @@ struct DABImportSheet: View {
         }.frame(maxWidth: 480).padding().sensitive()
     }
 
-    private func finish() {
-        if let c = connection, model.webLoginConnection?.id == c.id {
+    private func finishLogin() {
+        if !finishedPresentation, presentationRevision == model.vaultRevision,
+           let c = connection, model.webLoginConnection?.id == c.id {
+            finishedPresentation = true
             if allExcluded {
                 model.skipDABLogin(c)
             } else if synced {
@@ -1735,6 +1786,10 @@ struct DABImportSheet: View {
                 model.cancelWebLogin()
             }
         }
+    }
+
+    private func finish() {
+        finishLogin()
         if inline { details = false } else { dismiss() }
     }
 
@@ -2015,6 +2070,7 @@ struct DABImportSheet: View {
     private func syncAll(manualLogin: Bool = false) {
         guard !saving, !savingPDF, session.popup == nil, !session.transferring,
               session.permitted, let connection, let incarnation, let pin = model.pinVault() else { return }
+        if manualLogin { pendingAccess = nil }
         accountProgress.beginBatch()
         allExcluded = false
         saving = true
@@ -2077,6 +2133,16 @@ struct DABImportSheet: View {
                     try checkSession(pin)
                     if phase == .challenge {
                         guard !session.web.isLoading else { continue }
+                        // Even a confirmed automatic click can return to the
+                        // credential form, where the user may change the login.
+                        if pendingAccess != nil {
+                            let state = try? await session.web.callAsyncJavaScript("return " + DABLogin.script,
+                                arguments: ["submit":false], in:nil, contentWorld:.defaultClient)
+                            try checkSession(pin)
+                            if let state = state as? String, ["ready","manual","form","pending","blocked"].contains(state) {
+                                pendingAccess = nil
+                            }
+                        }
                         // A layout probe never submits the bank form or reads the QR payload or TAN.
                         let active = await showSecurePlus(!fullPage)
                         try checkSession(pin)
@@ -2108,7 +2174,7 @@ struct DABImportSheet: View {
                 awaitingBank = false
                 phase = .running
                 navigating = true
-                await saveAfterLogin(pin)
+                await saveAfterLogin(pin, manualLogin: manualLogin)
                 try checkSession(pin)
                 for product in ["cash","depot"] {
                     let label = product == "cash" ? String(localized: "Konto") : String(localized: "Depot")
@@ -2187,6 +2253,10 @@ struct DABImportSheet: View {
                         try await pin.run { [capturedRefs] in
                             try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation, capturedRefs: capturedRefs)
                         }
+                    }
+                    accountProgress.finishBatch(success: true)
+                    if includePost && !model.documentsOffConnectionIDs.contains(id) {
+                        accountProgress.finishDocuments(success: false, message: String(localized: "P27 · Postmanager unterbrochen") + String(localized: " · Bitte auch gelesene Dokumente prüfen"))
                     }
                     await pin.checkpoint()
                     // Do not publish into a replaced/locked vault, but an ordinary
@@ -2434,8 +2504,12 @@ struct DABImportSheet: View {
             }.padding(20).frame(width: 470).interactiveDismissDisabled()
         }
         .onReceive(session.receivedPDF) { capture in storePDF(capture) }
+        .onAppear {
+            if presentationRevision == nil { presentationRevision = model.vaultRevision }
+        }
         .task {
             let owner = model
+            if presentationRevision == nil { presentationRevision = owner.vaultRevision }
             let original = owner.pinVault()
             if let connection {
                 guard let original else { return }
@@ -2465,11 +2539,14 @@ struct DABImportSheet: View {
             quickTask?.cancel()
             batch?.cancel()
             session.stop()
-            if !synced && !allExcluded { accountProgress.finishBatch(success: false) }
+            if accountResult != .complete && !allExcluded { accountProgress.finishBatch(success: false) }
             finish()
         }
         .task(id: phase) { await watchManualLogin() }
         .onDisappear {
+            // Escape/window dismissal must not leave the old run waiting.
+            // Never terminalize a login from a different, newly opened vault.
+            finishLogin()
             session.stop()
             quickTask?.cancel()
             batch?.cancel()

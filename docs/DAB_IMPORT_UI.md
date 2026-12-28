@@ -10,8 +10,10 @@ Zugangsnummer und Identifier abgefragt; das Speichern im lokalen Schlüsselbund
 ist optional. Alternativ kann die Anmeldung direkt auf der Bankseite erfolgen.
 Der Schnellabruf zeigt den Anmeldefortschritt und die SecurePlus-Freigabe in einer
 kompakten Ansicht der Original-Bankseite. Bei nicht eindeutig erkannten
-Bedienelementen lässt sich die vollständige Bankseite öffnen.
-Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
+Bedienelementen oder nicht eindeutig beschrifteten Anmeldefeldern fällt der
+Schnellabruf auf die vollständige Bankseite zurück. Manuell korrigierte oder
+nicht nachweislich automatisch abgesendete Zugangsdaten werden nicht für
+den nächsten Schnellabruf gespeichert. Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
 
 ## Abruf und Ergebnis
 
