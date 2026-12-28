@@ -117,6 +117,7 @@ async fn run(batch_booking: bool, last: bool, unknown: bool) -> (i64, i64, i64, 
         ctx,
         OrderKind::Debit(DebitSubmission {
             job,
+            known: vault.collection_status(ids.iter().copied()).unwrap(),
             mandate_ids: ids,
         }),
         account_id,
@@ -153,6 +154,6 @@ async fn final_collection_switches_the_mandates_off() {
 }
 
 #[tokio::test]
-async fn unknown_outcome_records_nothing() {
+async fn unknown_outcome_plans_nothing_and_collects_nothing() {
     assert_eq!(run(true, false, true).await, (0, 0, 2, 0));
 }

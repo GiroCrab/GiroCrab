@@ -35,4 +35,14 @@ final class TempVaultTests: XCTestCase {
             XCTAssertEqual(try other.listAccounts().first { $0.id == account.id }?.name, account.name)
         }
     }
+
+    /// A model of an earlier test can outlive it while its tasks are pending (#3872).
+    @MainActor
+    func testFreshVaultOpensWhileAnotherModelStillHoldsOne() {
+        let options = LaunchOptions(arguments: ["--fresh-vault"], environment: [:])
+        let first = AppModel(options: options), second = AppModel(options: options)
+        XCTAssertEqual(first.vaultState, .open)
+        XCTAssertEqual(second.vaultState, .open)
+        XCTAssertNotEqual(first.vaultFilePath, second.vaultFilePath)
+    }
 }

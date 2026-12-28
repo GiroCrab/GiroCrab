@@ -429,36 +429,17 @@ final class PrintReportTests: XCTestCase {
     /// selection row are hidden under `.amounts` redaction; removing `.sensitive(.amounts)` from
     /// either text fails this test.
     func testPrintSheetRowAmountHidesBothAmountsUnderAmountsRedaction() throws {
-        func picture(shown: Int64, whole: Int64, redaction: ReportRedaction) throws -> Data {
-            let row = PrintRow(
+        let cases: [(Int64, Int64)] = [(-12_345, -111_111), (-98_765, -111_111), (-12_345, -888_888)]
+        for (shown, whole) in cases {
+            let row = PrintSheetRowAmount(row: PrintRow(
                 id: 60, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: whole,
                 counterparty: "Supermarkt", purpose: "Einkauf", shownCents: shown
-            )
-            let renderer = ImageRenderer(
-                content: PrintSheetRowAmount(row: row).environment(\.reportRedaction, redaction)
-            )
-            renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage)
-            return try XCTUnwrap(image.dataProvider?.data as Data?)
+            ))
+            let visible = try DrawnContent(row)
+            XCTAssertTrue(visible.contains(Money.format(shown)), "the filtered share")
+            XCTAssertTrue(visible.contains(Money.format(whole)), "the full 'von' amount")
+            try assertMasked(row.environment(\.reportRedaction, .amounts))
         }
-
-        // Unredacted controls: changing either the filtered share or the whole amount changes pixels.
-        XCTAssertNotEqual(
-            try picture(shown: -12_345, whole: -111_111, redaction: []),
-            try picture(shown: -98_765, whole: -111_111, redaction: []),
-            "visible: filtered share is drawn"
-        )
-        XCTAssertNotEqual(
-            try picture(shown: -12_345, whole: -111_111, redaction: []),
-            try picture(shown: -12_345, whole: -888_888, redaction: []),
-            "visible: full 'von' amount is drawn"
-        )
-        // Redacted: changing both amounts of equal length yields identical pixels.
-        XCTAssertEqual(
-            try picture(shown: -12_345, whole: -111_111, redaction: .amounts),
-            try picture(shown: -98_765, whole: -888_888, redaction: .amounts),
-            "hidden: neither filtered share nor full 'von' amount is drawn"
-        )
     }
 
     // MARK: - Report through the core (#3066)

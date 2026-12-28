@@ -8,33 +8,24 @@ import XCTest
 /// scope, and the backup sheet with its suggested password goes when the vault locks.
 @MainActor
 final class SecretVisibilityTests: XCTestCase {
-    private func pixels(_ view: some View, _ redaction: ReportRedaction) throws -> Data {
-        let renderer = ImageRenderer(content: view.environment(\.reportRedaction, redaction)
-            .frame(width: 300, height: 40).background(Color.white))
-        return try XCTUnwrap(renderer.cgImage?.dataProvider?.data as Data?)
-    }
+    /// Without the underscore of a real key: PDFKit ends the line there.
+    private static let secret = "gcapi4711"
 
-    /// Two secrets of the same length in the same monospaced font leave the same picture.
-    /// One step of 255 per channel is allowed: the first rendering of the smudge's
-    /// gradient can be rounded differently, even for the same text.
-    private func hides(_ redaction: ReportRedaction, hasSecret: Bool = true) throws -> Bool {
-        let a = SecretText(text: "gcapi_aaaaaaaa", hasSecret: hasSecret).font(.system(.body, design: .monospaced))
-        let b = SecretText(text: "gcapi_wwwwwwww", hasSecret: hasSecret).font(.system(.body, design: .monospaced))
-        let (first, second) = (try pixels(a, redaction), try pixels(b, redaction))
-        return first.count == second.count
-            && zip(first, second).allSatisfy { abs(Int($0) - Int($1)) <= 1 }
+    private func secret(_ redaction: ReportRedaction, hasSecret: Bool = true) -> some View {
+        SecretText(text: Self.secret, hasSecret: hasSecret).environment(\.reportRedaction, redaction)
     }
 
     func testASecretIsHiddenInEveryPrivacyScope() throws {
-        XCTAssertFalse(try hides([]), "precondition: visible without privacy mode")
+        XCTAssertEqual(try DrawnContent(secret([])).text, Self.secret, "precondition: visible without privacy mode")
         for scope in PrivacyMode.Scope.allCases {
-            XCTAssertTrue(try hides(PrivacyMode.redaction(enabled: true, scope: scope)), "scope \(scope)")
+            try assertMasked(secret(PrivacyMode.redaction(enabled: true, scope: scope)))
         }
     }
 
     func testAnEntryWithoutAKeyStaysReadable() throws {
         for scope in PrivacyMode.Scope.allCases {
-            XCTAssertFalse(try hides(PrivacyMode.redaction(enabled: true, scope: scope), hasSecret: false), "scope \(scope)")
+            let shown = secret(PrivacyMode.redaction(enabled: true, scope: scope), hasSecret: false)
+            XCTAssertEqual(try DrawnContent(shown).text, Self.secret, "scope \(scope)")
         }
     }
 

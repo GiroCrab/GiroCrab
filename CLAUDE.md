@@ -81,6 +81,8 @@ When introducing or changing a [recurring UI pattern](DESIGN.md#wiederkehrende-u
   --workflow <name>` (other open PRs red on the same job = main's fault). Report it in the PR instead of "fixing" it there.
   Logs of a run that is still going: `gh api repos/GiroCrab/GiroCrab/actions/jobs/<job id>/logs --allow-escape-sequences`
   (`gh run view --log-failed` waits for the whole run).
+- **Never push an empty commit to restart CI** (it runs everything again): comment `/rerun` (all failed jobs) or `/rerun <job>` on the PR
+  (`.github/workflows/pr-rerun.yml`; PR author and collaborators). It tests the same commit; for a fix on `main`, merge `main`.
 - Every `uniffi::Record` / `uniffi::Enum` in `girocrab-core` carries `#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]` right below its `#[derive(…)]` (front ends without UniFFI, e.g. Linux, exchange JSON). `scripts/lint-serde-feature.sh` checks it (CI) and `cargo check -q -p girocrab-core --features serde` must build; run both before pushing Rust changes.
 
 ## User-visible texts (no third-party brands)
@@ -122,7 +124,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing. Every demo vault of a test run is
   its own copy of one seeded file (`AppModel.openSeededDemoVault`): build a model per test, don't share one between tests.
-- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). In der parallelen Phase teilen sich die Tests einer Klasse einen Prozess; stören sie sich dabei, bekommt die Datei `// test: own-process` (bei `--fresh-vault` nicht nötig, das erkennt das Skript). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
+- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). In der parallelen Phase teilen sich die Tests einer Klasse einen Prozess; stören sie sich dabei, bekommt die Datei `// test: own-process`. Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
@@ -211,9 +213,13 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   or `--privacy` / `--privacy=all` (privacy mode).
   A dialog in the picture: `--demo-seed --demo-sheet report:<sheet>` (e.g. `report:transfer`, `report:category`)
   opens the report over that demo sheet.
-- Redaction tests compare the masked text (`redaction.masking`, pattern: `SelectionSummaryTests.testCategorizerHiddenAmountsAreAllAlike`),
-  not the bytes of two rendered pictures: the same content is not reliably drawn identically, so such a test fails at random.
-  `PrivacyModeTests` checks once that `.sensitive()` draws nothing of its content. For layout compare sizes, not pictures.
+- Tests of redaction and layout read what a view draws: `DrawnContent(view)` (texts, their places, size) and `drawsColor(view)`
+  in `Tests/GiroCrabUITests/DrawnContent.swift`. Check that the text is there while visible, then that it is gone while hidden.
+  An empty PDF selection can also mean rasterization. Keep a nonsensitive label readable in the hidden state or use
+  `assertMasked` for isolated content on a transparent surface. Test bars, backgrounds and icons separately with
+  visible controls (`assertHidesColor`, `drawsColor`). Only opt into `PlainDisclosureGroupStyle` for text extraction
+  when the standard style rasterizes the page. It changes layout. Use localized strings and the app formatter.
+  Never compare two pictures byte for byte. CI checks common picture APIs (`scripts/lint-picture-tests.sh`).
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.
