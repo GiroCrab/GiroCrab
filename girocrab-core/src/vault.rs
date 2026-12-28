@@ -534,6 +534,8 @@ impl Vault {
         let _ = crate::sync_merge::fill_missing_uuids(conn);
         // merge duplicate bank logins left by older versions (keeps bookings)
         let _ = connections::deduplicate(conn);
+        // a restore that broke off before this left the logins it brought back listed for removal
+        let _ = Self::keep_stores_in_use(conn);
         // fold MoneyMoney accounts a merge added next to the bank account
         // that took them over (keeps bookings)
         let _ = crate::sync_merge::twins::fold_twins(conn);

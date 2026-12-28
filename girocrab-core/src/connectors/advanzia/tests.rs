@@ -777,6 +777,22 @@ fn a_password_written_meanwhile_outlives_the_acknowledgement() {
     assert_eq!(v.portal_store_removals().unwrap()[0].store_id, profile);
 }
 
+/// A restore broke off after it brought a login back, before it took it off the list: opening the
+/// vault does that, so that the clean-up that follows leaves the login's data alone.
+#[test]
+fn opening_the_vault_takes_a_live_login_off_the_list() {
+    let (v, id, _dir) = setup();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let path = v.file_path();
+    for store in [profile, "of-another-login".into()] {
+        v.queue_portal_store_removal(store).unwrap();
+    }
+    let listed = v.portal_store_removals().unwrap();
+    drop(v);
+    let v = Vault::open(path, vec![7; 32]).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap(), listed[1..]);
+}
+
 /// Entries of an app version without orders are kept, worked off and renewed like others, and
 /// a restore leaves the orders of this device alone.
 #[test]
