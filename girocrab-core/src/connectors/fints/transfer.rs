@@ -1047,6 +1047,11 @@ impl FinTsConnector {
         match classify_submit_reply_for(reply, instant, debit, self.order_seg_no) {
             OrderReply::Accepted => Ok(None),
             OrderReply::Rejected => {
+                self.refused_debit_may_be_open = debit
+                    && matches!(
+                        classify_submit_reply_for(reply, instant, false, self.order_seg_no),
+                        OrderReply::Unknown(_)
+                    );
                 self.rejected(reply)?;
                 unreachable!("Rejected implies errors")
             }
