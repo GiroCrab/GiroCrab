@@ -123,12 +123,14 @@ public final class AppModel {
         }
     }
     /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
-    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String) = ([], "EUR")
+    /// Nil until the shown view has its own.
+    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
     /// Sets the sidebar's rows and the pie's parts from one load.
     func publish(_ sums: CategorySums) {
         categories = sums.rows
         categoryShares = (sums.base, sumCurrency(forAccounts: sums.baseAccounts))
     }
+    func dropCategoryShares() { categoryShares = nil }
     /// What `categories` were loaded for: a column without a booking list reloads them only
     /// when it needs other sums (#1413).
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?

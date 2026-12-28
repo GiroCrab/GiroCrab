@@ -198,6 +198,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
     }
 
     /// While a slow load runs and after a failed one, the slices of the view before must not stand under the new title.
+    /// Neither when a search then loads the list alone.
     func testCategoryPieShowsNoOldSlicesWhileItsFiguresAreMissing() async throws {
         let pinKeys = [AppModel.pinnedCategoryKeysKey, AppModel.categorySetsKey]
         defer { pinKeys.forEach(AppDefaults.store.removeObject) }
@@ -215,16 +216,29 @@ final class AccountCurrencyInChartsTests: XCTestCase {
             model.sidebarSelection = .allAccounts // the shares count all accounts now
             model.selectionPlaceholderDelay = failing ? .seconds(30) : .zero
             model.interactiveSidebarSelection = .category(category)
-            if failing { model.failSelectionLoad(CocoaError(.fileReadUnknown)) }
+            if failing {
+                model.selectionLoadTask?.cancel()
+                model.failSelectionLoad(CocoaError(.fileReadUnknown))
+            }
             XCTAssertEqual(model.shownSelection, .category(category))
             XCTAssertTrue(model.selectionFiguresMissing)
-            let host = NSHostingView(rootView: StreamHeaderCard(part: .diagram).frame(width: 760, height: 260)
-                .environment(model).defaultAppStorage(defaults))
-            host.frame = NSRect(x: 0, y: 0, width: 760, height: 260)
-            host.layoutSubtreeIfNeeded()
-            let text = try readable(host)
-            XCTAssertFalse(text.contains(Money.plain(203_53)) || text.contains(Money.plain(80_08)), "\(failing): \(text)")
-            XCTAssertFalse(text.contains("Keine Buchungen"), "\(failing): \(text)")
+            try assertEmptyPie("failing: \(failing)")
+            guard failing else { continue }
+            model.searchText = "Reise"
+            try await waitUntil { !self.model.selectionFiguresMissing }
+            try assertEmptyPie("search after a failed load")
+            model.searchText = ""
+        }
+    }
+
+    private func assertEmptyPie(_ state: String, line: UInt = #line) throws {
+        let host = NSHostingView(rootView: StreamHeaderCard(part: .diagram).frame(width: 760, height: 260)
+            .environment(model).defaultAppStorage(defaults))
+        host.frame = NSRect(x: 0, y: 0, width: 760, height: 260)
+        host.layoutSubtreeIfNeeded()
+        let text = try readable(host)
+        for old in [Money.plain(203_53), Money.plain(80_08), "Keine Buchungen"] {
+            XCTAssertFalse(text.contains(old), "\(state): \(text)", line: line)
         }
     }
 

@@ -337,15 +337,17 @@ struct StreamHeaderCard: View {
                 .frame(height: headerChartHeight)
         } else if chartStyle == .pie {
             Group {
-                if case .category = model.shownSelection, model.selectionFiguresMissing {
-                    Color.clear // the shares are still those of the view before
-                } else if case .category(let id) = model.shownSelection {
-                    HeaderPieChart(
-                        slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categoryShares.rows), limit: HeaderPieSlices.limit),
-                        emptyText: "Keine Buchungen im Zeitraum",
-                        currency: model.categoryShares.currency
-                    ) { slice in
-                        if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
+                if case .category(let id) = model.shownSelection {
+                    if let shares = model.categoryShares {
+                        HeaderPieChart(
+                            slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: shares.rows), limit: HeaderPieSlices.limit),
+                            emptyText: "Keine Buchungen im Zeitraum",
+                            currency: shares.currency
+                        ) { slice in
+                            if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
+                        }
+                    } else {
+                        Color.clear
                     }
                 } else {
                     AccountExpensePie()

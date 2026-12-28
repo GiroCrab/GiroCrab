@@ -365,6 +365,7 @@ extension AppModel {
         historyCreditSnapshot = nil
         categoryHistory = []
         categoryOtherCurrencies = []
+        dropCategoryShares()
     }
 
     /// Everything a selection change needs, loaded off the main thread and
