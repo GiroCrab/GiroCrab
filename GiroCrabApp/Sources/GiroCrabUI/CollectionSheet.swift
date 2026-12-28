@@ -43,9 +43,13 @@ struct CollectionSheet: View {
                         HStack(spacing: 10) {
                             Toggle("", isOn: $line.included).labelsHidden()
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(line.mandate.debtorName).fontWeight(.medium).sensitive()
+                                Text(line.mandate.debtorName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                                 Text("\(line.mandate.reference) · \(line.mandate.sequenceText)")
                                     .appFont(.caption).foregroundStyle(Theme.secondary).sensitive()
+                                if let hint = line.mandate.openCollectionHint {
+                                    Text(hint)
+                                        .appFont(.caption).foregroundStyle(Theme.warning)
+                                }
                             }
                             Spacer()
                             if line.mandate.nextSequence == "RCUR" {
@@ -91,7 +95,7 @@ struct CollectionSheet: View {
                 ForEach(model.collectionFiles, id: \.fileName) { f in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(f.fileName).fontWeight(.medium)
+                            Text(f.fileName).fontWeight(ViewLayout.rowTitleWeight)
                             Text("\(f.scheme.title) · \(f.sequence) · \(f.count) Lastschriften · \(Money.format(f.totalCents))")
                                 .appFont(.caption).foregroundStyle(Theme.secondary).sensitive(.amounts)
                         }
