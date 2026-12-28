@@ -643,6 +643,9 @@ extension AppModel {
     /// The rule editor on `draft` (nil: the rule list).
     func openRuleEditor(draft: Rule?) {
         ruleDraft = draft
+        // iOS: the rules cannot present over the detail sheet they were opened from; the selection
+        // stays. (macOS has no detail sheet, so no effect there.)
+        showBookingSheet = false
         showRuleEditor = true
         #if os(macOS)
         ruleEditorRequest &+= 1

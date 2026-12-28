@@ -1115,6 +1115,7 @@ struct MainSplitView: View {
         #if os(iOS)
         .capturableSheet(isPresented: $model.showRuleEditor) {
             RuleEditorView()
+                .toastOverlay() // the root's notice stays behind the sheet
                 .environment(model)
         }
         #endif

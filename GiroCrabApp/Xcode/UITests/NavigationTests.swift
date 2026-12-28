@@ -104,6 +104,38 @@ final class NavigationTests: XCTestCase {
         }
     }
 
+    /// Regelansicht: „Fertig“ steht genau einmal auf der Liste und auf dem Formular, „Alle Regeln anwenden“ bei der Liste.
+    func testRulesCanBeAppliedAndClosed() {
+        XCUIDevice.shared.orientation = .portrait
+        // ohne Demo-Hinweis: Mit ihm wartet der Test je Menü eine Minute auf das Ende der Animationen
+        let app = launchApp(extraArguments: ["--demo-sheet", "rules", "--screenshot", "/dev/null"])
+        let add = app.buttons["Neue Regel"].firstMatch
+        let done = app.buttons.matching(NSPredicate(format: "label == 'Fertig'"))
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "Regelliste öffnet sich nicht")
+        XCTAssertEqual(done.count, 1, "„Fertig“ auf der Liste")
+        app.navigationBars["Regeln"].buttons["Weitere"].tap()
+        tapMenuEntry("Alle Regeln anwenden", in: app)
+        let applied = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Regeln angewendet'")).firstMatch
+        XCTAssertTrue(applied.waitForExistence(timeout: 5), "„Alle Regeln anwenden“ meldet kein Ergebnis")
+        app.cells.element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["Speichern & anwenden"].firstMatch.waitForExistence(timeout: 5), "Formular öffnet sich nicht")
+        XCTAssertEqual(done.count, 1, "„Fertig“ auf dem Formular")
+        done.firstMatch.tap()
+        XCTAssertTrue(add.waitForNonExistence(timeout: 5), "„Fertig“ schließt die Regeln nicht")
+    }
+
+    /// „Regel erstellen“ im Detailblatt zeigt die Regeln sofort, nicht erst nach dem Schließen der Details.
+    func testRuleFromTheDetailSheetOpensAtOnce() throws {
+        try XCTSkipIf(isPad, "Das Detail steht auf dem iPad als Spalte neben der Liste")
+        let app = launchApp(extraArguments: ["--pick", "edeka"])
+        let create = app.buttons["Regel erstellen"].firstMatch
+        XCTAssertTrue(app.buttons["Fertig"].firstMatch.waitForExistence(timeout: 10), "Detailblatt öffnet sich nicht")
+        for _ in 0..<6 where !(create.exists && create.isHittable) { app.swipeUp() }
+        create.tap()
+        let rules = app.buttons.matching(NSPredicate(format: "label IN {'Neue Regel', 'Speichern & anwenden'}")).firstMatch
+        XCTAssertTrue(rules.waitForExistence(timeout: 5), "Regeln öffnen sich nicht")
+    }
+
     func testSidebarOpens() {
         let app = launchApp(view: "alle")
         showSidebar(in: app)

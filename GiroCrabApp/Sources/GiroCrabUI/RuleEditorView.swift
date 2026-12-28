@@ -97,6 +97,7 @@ struct RuleEditorView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     #else
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
 
     @State private var selection: Int64?
@@ -234,15 +235,30 @@ struct RuleEditorView: View {
                 ToolbarItem {
                     Button { newRule() } label: { Label("Neue Regel", systemImage: "plus") }
                 }
+                #if os(iOS)
+                // iOS shows only the toolbars of the columns, not one on the split view.
+                ToolbarItem(placement: .secondaryAction) { applyAllButton }
+                // side by side, the detail column's button is enough
+                if sizeClass == .compact {
+                    ToolbarItem(placement: .confirmationAction) { doneButton }
+                }
+                #endif
             }
         } detail: {
-            if let current = draft {
-                RuleForm(rule: Binding(get: { draft ?? current }, set: { draft = $0 }),
-                         onSave: save, onDelete: { ruleToDelete = $0 })
-                    .id(draftRevision)
-            } else {
-                ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
+            Group {
+                if let current = draft {
+                    RuleForm(rule: Binding(get: { draft ?? current }, set: { draft = $0 }),
+                             onSave: save, onDelete: { ruleToDelete = $0 })
+                        .id(draftRevision)
+                } else {
+                    ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
+                }
             }
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { doneButton }
+            }
+            #endif
         }
         .macFrame(minWidth: 860, minHeight: 600)
         // the detail column's toolbar background must not poke into the rule list (as in the main window, #1531)
@@ -251,21 +267,12 @@ struct RuleEditorView: View {
         .overlay {
             if isSaving { ProgressView("Speichern & anwenden") }
         }
+        #if os(macOS)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Fertig") {
-                    #if os(macOS)
-                    dismissWindow(id: RuleEditorWindow.id)
-                    #else
-                    dismiss()
-                    #endif
-                }
-            }
-            ToolbarItem(placement: .automatic) {
-                Button { model.applyAllRules() } label: { Label("Alle Regeln anwenden", systemImage: "play.fill") }
-                    .disabled(isSaving)
-            }
+            ToolbarItem(placement: .confirmationAction) { doneButton }
+            ToolbarItem(placement: .automatic) { applyAllButton }
         }
+        #endif
         .alert(saveError?.title ?? "", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }
         )) {
@@ -296,6 +303,21 @@ struct RuleEditorView: View {
             if let new, let r = model.rules.first(where: { $0.id == new }) { draft = r }
         }
         .ruleTagExchange(export: $exchange, importing: $importing)
+    }
+
+    private var doneButton: some View {
+        Button("Fertig") {
+            #if os(macOS)
+            dismissWindow(id: RuleEditorWindow.id)
+            #else
+            dismiss()
+            #endif
+        }
+    }
+
+    private var applyAllButton: some View {
+        Button { model.applyAllRules() } label: { Label("Alle Regeln anwenden", systemImage: "play.fill") }
+            .disabled(isSaving)
     }
 
     /// Bottom of the rule list: rules (with their tags) to and from a file (#1057),
