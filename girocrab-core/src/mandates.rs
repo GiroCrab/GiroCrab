@@ -423,7 +423,7 @@ pub(crate) fn store_mandate(
         )));
     }
     // also after a deletion under this key: a merge must not take the new mandate for the deleted one
-    let deleted = merge::deleted_ms(db, input.account_id, &reference)?;
+    let deleted = merge::deleted_ms(db, input.account_id, &reference)?.unwrap_or(0);
     Ok(match id {
         Some(id) => {
             // a changed reference or account is a deletion of the old key for the merge

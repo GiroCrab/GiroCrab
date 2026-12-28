@@ -1333,12 +1333,14 @@ mod apply_rule_tests {
             refresh_stamp > 250,
             "supersedes an older manual edit from another device"
         );
-        assert_eq!(stamp("fallback"), refresh_stamp);
+        // each booking its own stamp: the clock may move on between two of them
+        let fallback_stamp = stamp("fallback");
+        assert!(fallback_stamp > 250);
         assert_eq!(stamp("manual"), 200);
         assert_eq!(stamp("unrelated"), 200);
         assert_eq!(stamp("new-match"), new_match_stamp);
         assert_eq!(vault.apply_rule(1, false).unwrap(), 0);
-        assert_eq!(stamp("fallback"), refresh_stamp);
+        assert_eq!(stamp("fallback"), fallback_stamp);
         assert_eq!(stamp("new-match"), new_match_stamp);
 
         rule.enabled = false;

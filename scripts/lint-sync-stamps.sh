@@ -33,13 +33,17 @@ for path in filter(None, sys.stdin.read().split("\0")):
         body = lines[a:b]
         if a > test or not any("now_ms()" in l for l in body):
             continue
-        for i, l in enumerate(body, a):
-            m = PLAIN.search(l)
-            if not m or l.lstrip().startswith("//") or WHERE.search(l[: m.start()]):
+        # the whole function, so that a line break inside an assignment hides nothing
+        text = "\n".join("" if l.lstrip().startswith("//") else l for l in body)
+        for m in PLAIN.finditer(text):
+            i = a + text.count("\n", 0, m.start())
+            before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
+            # after `ON CONFLICT .. DO UPDATE SET` it is an assignment again
+            if WHERE.search(re.split(r"\bSET\b", before, flags=re.I)[-1]):
                 continue
             if any("// stamp: " in p for p in lines[max(0, i - 8) : i]):
                 continue
-            print(f"{path}:{i + 1}: {l.strip()}")
+            print(f"{path}:{i + 1}: {lines[i].strip()}")
             bad = 1
 if bad:
     print("Use next_version_stamp(<column>) instead of the plain time or a sum by hand (girocrab-core/src/dates.rs).", file=sys.stderr)

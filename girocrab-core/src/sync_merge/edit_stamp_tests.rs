@@ -576,8 +576,10 @@ fn different_edits_of_one_mandate_end_alike() {
     assert_eq!((a.as_deref(), b.as_deref()), (Some("b"), Some("b")));
 }
 
+/// Coming back, it could be collected again: the deleting device may know of a collection
+/// the other one has not heard of.
 #[test]
-fn a_mandate_edited_here_and_deleted_there_stays_on_both() {
+fn a_mandate_edited_here_and_deleted_there_is_gone_on_both() {
     let (a, b) = converges(
         "UPDATE mandates SET updated_ms = ?1",
         |v, who| {
@@ -587,9 +589,53 @@ fn a_mandate_edited_here_and_deleted_there_stays_on_both() {
                 v.delete_mandate(1).unwrap();
             }
         },
-        "SELECT group_concat(note) FROM mandates WHERE note = 'a'",
+        "SELECT count(*) FROM mandates WHERE note = 'a'",
     );
-    assert_eq!((a.as_deref(), b.as_deref()), (Some("a"), Some("a")));
+    assert_eq!((a.as_deref(), b.as_deref()), (Some("0"), Some("0")));
+}
+
+#[test]
+fn a_mandate_given_a_new_reference_here_and_edited_there_is_not_doubled() {
+    let (a, b) = converges(
+        "UPDATE mandates SET updated_ms = ?1",
+        |v, who| {
+            let mut input = mandate_input(v, 1, "doppelt?");
+            if who == "a" {
+                input.reference = "NEU-1".into();
+            }
+            v.save_mandate(Some(1), input).unwrap();
+        },
+        "SELECT group_concat(reference) FROM mandates WHERE note = 'doppelt?'",
+    );
+    assert_eq!((a.as_deref(), b.as_deref()), (Some("NEU-1"), Some("NEU-1")));
+}
+
+/// A peer that still has an account in a group combined into another since, at the same stamp.
+#[test]
+fn an_old_place_in_a_combined_group_changes_nothing() {
+    for flip in [false, true] {
+        let dir = crate::test_support::TempDir::new("edit-stamp");
+        let v = open(&dir, "a.db");
+        v.seed_demo_data().unwrap();
+        let sql = "SELECT uuid FROM user_groups WHERE deleted_ms IS NULL AND parent_uuid IS NULL
+                    ORDER BY uuid LIMIT 1 OFFSET ?1";
+        let group = |n: i64| -> String {
+            let db = v.db().unwrap();
+            db.query_row(sql, [n], |r| r.get(0)).unwrap()
+        };
+        let (from, into) = (group(i64::from(flip)), group(i64::from(!flip)));
+        v.move_account_to_group(1, Some(from.clone()), None)
+            .unwrap();
+        let peer: String = dir.join("peer.db").to_string_lossy().into();
+        v.write_snapshot(peer.clone()).unwrap();
+        v.merge_user_groups(from, into.clone()).unwrap();
+        v.merge_other_vault(peer.clone(), vec![7u8; 32]).unwrap();
+        let again = v.merge_other_vault(peer, vec![7u8; 32]).unwrap();
+        assert_eq!(again.groups_updated, 0, "flip: {flip}");
+        let place = "SELECT user_group_uuid FROM accounts WHERE id = 1";
+        let place: String = v.db().unwrap().query_row(place, [], |r| r.get(0)).unwrap();
+        assert_eq!(place, into);
+    }
 }
 
 #[test]

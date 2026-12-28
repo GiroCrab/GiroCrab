@@ -7,8 +7,8 @@
 //! overrides someone else's edit). A deleted mandate leaves a mark in `mandate_deletions`
 //! and stays deleted unless it was edited again after that. Creditor IDs: the
 //! newest value wins (a removed ID is an empty value with a stamp). Two edits after the same
-//! stamp get the same one (`next_version_stamp`): then the larger content wins, and an edit
-//! wins over a deletion. Unclear collections: see `unclear`.
+//! stamp get the same one (`next_version_stamp`): then the larger content wins, and a
+//! deletion wins over an edit: a mandate that comes back could be collected again. Unclear collections: see `unclear`.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -31,16 +31,19 @@ pub(super) fn mark_deleted(
     Ok(())
 }
 
-/// The stamp of the deletion under this key, 0 if there is none.
-pub(super) fn deleted_ms(db: &Connection, account_id: i64, reference: &str) -> CoreResult<i64> {
+/// The stamp of the deletion under this key.
+pub(super) fn deleted_ms(
+    db: &Connection,
+    account_id: i64,
+    reference: &str,
+) -> CoreResult<Option<i64>> {
     Ok(db
         .query_row(
             "SELECT deleted_ms FROM mandate_deletions WHERE account_id = ?1 AND reference = ?2",
             params![account_id, reference],
             |r| r.get(0),
         )
-        .optional()?
-        .unwrap_or(0))
+        .optional()?)
 }
 
 /// A mandate saved again under this key is no longer a deleted one.
@@ -139,7 +142,7 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             .optional()?;
         match updated {
             // edited after the other side deleted it: the edit wins
-            Some(u) if u >= ms => {}
+            Some(u) if u > ms => {}
             Some(_) => {
                 conn.execute(
                     "DELETE FROM mandates WHERE account_id = ?1 AND reference = ?2",
@@ -154,8 +157,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         let Some(&local) = acc_map.get(&r.account_id) else {
             continue;
         };
-        if deleted_ms(conn, local, &r.reference)? > r.updated_ms {
-            continue; // deleted here after the other side's last edit
+        if deleted_ms(conn, local, &r.reference)?.is_some_and(|d| d >= r.updated_ms) {
+            continue; // deleted here, not before the other side's last edit
         }
         let mine: Option<(i64, (i64, String), Option<String>)> = conn
             .query_row(

@@ -667,7 +667,10 @@ pub(crate) fn merge_attached(
         changed += tx.execute(
             "UPDATE accounts SET user_group_uuid = ?2, user_sort_order = ?3, placement_ms = ?4
              WHERE id = ?1 AND (?5 OR placement_ms < ?4 OR (placement_ms = ?4 AND ?4 > 0
-                   AND (IFNULL(user_group_uuid, ''), user_sort_order) < (IFNULL(?2, ''), ?3)))",
+                   AND (IFNULL(user_group_uuid, ''), user_sort_order) < (IFNULL(?2, ''), ?3)
+                   -- a group combined into another since: `follow_merges` would only move it back
+                   AND NOT EXISTS (SELECT 1 FROM user_groups g
+                                    WHERE g.uuid = ?2 AND g.merged_into IS NOT NULL)))",
             params![id, uuid, order, placed, fresh],
         )? as u32;
         // counted like the other fields: a merge that only renames reloads the app.
@@ -1722,14 +1725,20 @@ pub(crate) fn set_archived_inner(
     account_id: i64,
     archived: bool,
 ) -> CoreResult<usize> {
+    let keep = format!(
+        "(archived_unix IS NOT NULL AND NOT {})",
+        crate::schema::WRONGLY_ARCHIVED
+    );
     Ok(conn.execute(
-        "UPDATE accounts SET archived_unix = CASE WHEN ?2 THEN CASE WHEN archived_unix IS NOT NULL
-                                 AND archived_unix * 1000 >= archived_ms - ?4 THEN archived_unix ELSE ?3 END END,
-                             archived_ms = CASE WHEN ?2 AND archived_unix IS NOT NULL
-                                 AND archived_unix * 1000 >= archived_ms - ?4 THEN archived_ms ELSE next_version_stamp(archived_ms) END,
-                             archive_unknown = 0
-         WHERE id = ?1",
-        params![account_id, archived, now_ms() / 1000, crate::schema::ARCHIVE_STAMP_GAP_MS],
+        &format!(
+            "UPDATE accounts SET
+                archived_unix = CASE WHEN NOT ?2 THEN NULL WHEN {keep} THEN archived_unix ELSE ?3 END,
+                archived_ms = CASE WHEN ?2 AND {keep} THEN archived_ms
+                                   ELSE next_version_stamp(archived_ms) END,
+                archive_unknown = 0
+              WHERE id = ?1"
+        ),
+        params![account_id, archived, now_ms() / 1000],
     )?)
 }
 

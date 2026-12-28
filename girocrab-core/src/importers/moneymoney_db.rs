@@ -4774,20 +4774,17 @@ impl ImportCtx<'_> {
                 ""
             };
             let (own, wrongly_archived, marked): (bool, bool, bool) = conn.query_row(
-                "SELECT external_ref = ?2
+                &format!(
+                    "SELECT external_ref = ?2
                         OR (?3 <> '' AND external_ref NOT LIKE 'moneymoney-db:%'
                             AND upper(replace(IFNULL(iban, ''), ' ', '')) = ?3
-                            AND upper(IFNULL(currency, '')) IN ('', ?5)),
-                        archived_unix IS NOT NULL AND archived_unix * 1000 < archived_ms - ?4,
+                            AND upper(IFNULL(currency, '')) IN ('', ?4)),
+                        {},
                         archive_unknown != 0
                    FROM accounts WHERE id = ?1",
-                params![
-                    id,
-                    ext,
-                    iban_source,
-                    crate::schema::ARCHIVE_STAMP_GAP_MS,
-                    a.currency.trim().to_uppercase()
-                ],
+                    crate::schema::WRONGLY_ARCHIVED
+                ),
+                params![id, ext, iban_source, a.currency.trim().to_uppercase()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             let chosen = self
