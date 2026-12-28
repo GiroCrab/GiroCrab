@@ -468,7 +468,7 @@ fi
 attach_android() { # <release tag>
   if [ "$BUILD_ANDROID" -ne 1 ]; then
     echo "warning: no --android: $1 gets NO Android APK (CI no longer attaches one, its debug key changed per build, #3159)." >&2
-    echo "         Add --android, or attach it later: GiroCrabAndroid/scripts/signing.sh build && gh release upload $1 dist/GiroCrab-Android-alpha.apk --clobber" >&2
+    echo "         Add --android, or attach it later: GIROCRAB_ANDROID_APK= GiroCrabAndroid/scripts/signing.sh build && gh release upload $1 dist/GiroCrab-Android-alpha.apk --clobber" >&2
     return 0
   fi
   gh release upload "$1" dist/GiroCrab-Android-alpha.apk --clobber
