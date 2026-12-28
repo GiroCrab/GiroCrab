@@ -632,6 +632,7 @@ struct MainSplitView: View {
             HStack(spacing: 0) {
                 bookingColumn
                     .heldAtWidth(bookingHold.frozenWidth) { bookingWidth.value = $0 }
+                    .environment(\.inspectorReplacesRowDetails, model.inspectorReplacesRowDetails(shown: showInspector))
                 // Belege & Postbox has its own preview and Vermögen no booking list (#1808): the booking
                 // inspector has nothing to show there.
                 if showInspector, model.showsBookingInspector {

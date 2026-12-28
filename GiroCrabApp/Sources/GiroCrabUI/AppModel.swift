@@ -28,17 +28,12 @@ public final class AppModel {
         didSet {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
-            let dabRun = syncRunActive && (dabConflictPausedByBrowserID != nil ||
-                connections.contains { $0.connector == .dab && syncRun?.contains($0.id) == true })
-            if webLoginConnection?.connector == .dab || dabRun || (vault !== oldValue && syncRunActive) {
-                // A browser and its queue belong to the previous vault, even
-                // when the DAB browser just closed and advancement is pending.
-                // Discard them without logging or advancing into the new vault.
-                syncGeneration &+= 1
-                resetSyncBatch()
-                afterWebLoginDismiss = nil
-                webLoginConnection = nil
-                clearSyncTargets()
+            // Sync IDs are scoped to one vault revision, including a
+            // single abruf or a batch whose dialog cancellation is suspended.
+            if syncRunActive || syncingConnectionID != nil || activeSession != nil ||
+                webLoginConnection != nil || pendingLogin != nil || setupRequest != nil ||
+                !syncQueue.isEmpty || dabConflictPausedByBrowserID != nil {
+                invalidateSyncForVaultChange()
             }
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             selectionKpiTask?.cancel()
@@ -570,10 +565,8 @@ public final class AppModel {
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String { filterSymbol(direction: directionFilter) }
-
-    func filterSymbol(direction: BookingDirection) -> String {
-        statusFilter == .all && direction == .all && !excludesSubcategories
+    var filterSymbol: String {
+        statusFilter == .all && directionFilter == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.
@@ -768,8 +761,8 @@ public final class AppModel {
     /// The individual filters of the pinned categories, saved (#1469).
     @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
-    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
-        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
+        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
@@ -1060,7 +1053,12 @@ public final class AppModel {
     @ObservationIgnored var localApiReloadPending: ObjectIdentifier?
     var activeChallenge: ActiveChallenge?
     var payeeCheck: PendingPayeeCheck?
-    var syncingConnectionID: Int64? { didSet { if syncingConnectionID == nil { resumePaymentLink() } } }
+    var syncingConnectionID: Int64? {
+        didSet {
+            if syncingConnectionID != nil { syncVaultRevision = vaultRevision }
+            else { resumePaymentLink() }
+        }
+    }
     /// The one account the running sync of `syncingConnectionID` covers
     /// ("<Konto> abrufen", statements), nil for the whole login. Set with it by
     /// `startSync`; read only through `isSyncing(_:)` (#1572).
@@ -1393,6 +1391,9 @@ public final class AppModel {
     public init(options: LaunchOptions = .current) {
         self.options = options
         StartupClock.mark("AppModel.init begin")
+        #if os(macOS)
+        startSimpleIfNew() // before anything is written
+        #endif
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()

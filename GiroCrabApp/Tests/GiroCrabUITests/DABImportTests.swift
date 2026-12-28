@@ -74,6 +74,23 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(progress.result(requiringBatch: true), .complete)
     }
 
+    func testPolicyBlockDefersClosingUntilCompletionOutcome() {
+        for committed in [false, true] {
+            var progress = DABAccountProgress()
+            progress.beginBatch()
+            XCTAssertFalse(progress.deferCloseIfCommitting())
+            progress.beginCompletion()
+            XCTAssertTrue(progress.deferCloseIfCommitting())
+            XCTAssertEqual(progress.result, .incomplete)
+            // Banking permission was revoked during the local completion call.
+            progress.endCompletion(success: committed)
+            XCTAssertFalse(progress.completionInFlight)
+            XCTAssertTrue(progress.closeAfterCompletion)
+            XCTAssertEqual(progress.result, committed ? .complete : .incomplete)
+            XCTAssertFalse(progress.deferCloseIfCommitting())
+        }
+    }
+
     @MainActor
     func testCancellationCannotUndoCommittedBatch() async throws {
         let task = Task { @MainActor in
