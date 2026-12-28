@@ -28,8 +28,11 @@ public final class AppModel {
         didSet {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
-            if webLoginConnection?.connector == .dab {
-                // A DAB browser and its queue belong to the previous vault.
+            let dabRun = syncRunActive && (dabConflictPausedByBrowserID != nil ||
+                connections.contains { $0.connector == .dab && syncRun?.contains($0.id) == true })
+            if webLoginConnection?.connector == .dab || dabRun || (vault !== oldValue && syncRunActive) {
+                // A browser and its queue belong to the previous vault, even
+                // when the DAB browser just closed and advancement is pending.
                 // Discard them without logging or advancing into the new vault.
                 syncGeneration &+= 1
                 resetSyncBatch()

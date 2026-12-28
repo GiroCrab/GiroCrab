@@ -985,7 +985,7 @@ enum DABSecrets {
             throw Failure.unavailable
         }
         let cleanup = client.delete(key(profile, false))
-        guard [errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(cleanup) else {
+        guard [errSecSuccess,errSecItemNotFound].contains(cleanup) else {
             throw Failure.cleanupRequired
         }
     }
@@ -1010,10 +1010,14 @@ enum DABSecrets {
     static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
         attemptLock.lock()
         defer { attemptLock.unlock() }
+        // An entitlement error does not prove a protected item is absent.
+        // Attempt both stores before reporting whether cleanup is complete.
+        var incomplete = false
         for protected in [true,false] {
             let status = client.delete(key(profile,protected))
-            if ![errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(status) { throw Failure.unavailable }
+            if ![errSecSuccess,errSecItemNotFound].contains(status) { incomplete = true }
         }
+        if incomplete { throw Failure.cleanupRequired }
     }
 
     enum Failure: Error { case unavailable, cleanupRequired }
@@ -2055,9 +2059,11 @@ struct DABImportSheet: View {
 
     private func postStep(_ mode: String, _ expected: [String] = []) async throws -> [String:Any] {
         try Task.checkCancellation()
-        guard session.permitted else { throw CancellationError() }
+        guard session.permitted, let id = connection?.id,
+              !model.documentsOffConnectionIDs.contains(id) else { throw CancellationError() }
         let web = session.web
         guard !web.isLoading, DABTable.allowed(web.url) else { return [:] }
+        // Recheck the live permission immediately before any bank action.
         let value = try await web.callAsyncJavaScript("return " + DABPost.batch,
             arguments: ["mode":mode, "expected":expected], in: nil, contentWorld: .defaultClient)
         return value as? [String:Any] ?? [:]
@@ -2158,6 +2164,9 @@ struct DABImportSheet: View {
             }
             try checkSession(pin)
             try budget.check()
+            // Preflight awaited the vault. The not-yet-opened PDF must not be
+            // marked read if the user revoked permission in the meantime.
+            guard !model.documentsOffConnectionIDs.contains(id) else { throw CancellationError() }
             session.closePDF()
             session.selectedDocument(fields)
             let response: [String:Any]
@@ -2444,7 +2453,12 @@ struct DABImportSheet: View {
                     if allExcluded {
                         accountProgress.finishBatch(success: true)
                         completed = true
-                        if !manualLogin && !Task.isCancelled { await saveAfterLogin(pin, manualLogin: false) }
+                        // Excluded products are an intentional skip, not proof
+                        // of a completed account fetch or credential confirmation.
+                        // Existing preferences may still be saved, without
+                        // re-enabling or replacing any stored credential.
+                        if !manualLogin && !Task.isCancelled { await saveAfterLogin(pin, manualLogin: true) }
+                        else { pendingAccess = nil }
                         guard model.isCurrent(pin), session.permitted else { return }
                         notice = String(localized: "DAB: Alle Produkte bewusst übersprungen.")
                         return

@@ -19098,6 +19098,17 @@
         }
       }
     },
+    "Einmalmandat, bereits eingezogen am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "One-off mandate, already collected on %@"
+          }
+        }
+      }
+    },
     "Einnahme" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30581,6 +30592,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last error"
+          }
+        }
+      }
+    },
+    "Letzter Konto-/Depotabruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last account/portfolio fetch"
           }
         }
       }

@@ -543,6 +543,29 @@ final class SyncBatchTests: XCTestCase {
         XCTAssertEqual(model.syncRun?.failedCount, 1)
     }
 
+    func testDABClosedBrowserCannotAdvanceAfterVaultRevisionChange() async throws {
+        let next = try XCTUnwrap(batch.first)
+        let vault = try XCTUnwrap(model.vault)
+        let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == dabID })
+        model.syncRun = SyncRun(logins: [(dabID, "DAB"), (next.id, next.displayName)])
+        model.syncRun?.start(dabID)
+        model.syncQueue = [next]
+        model.webLoginConnection = dab
+        model.endPortalBatch(for: dab)
+        model.webLoginImportedInSyncRun(dabID, imported: 0)
+        model.webLoginConnection = nil
+        // The browser-close continuation has been queued but has not run yet.
+        model.useVault(vault, demo: true)
+        XCTAssertNil(model.syncRun)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.activeChallenge)
+    }
+
     func testDABVaultRevisionChangeClearsOldRun() throws {
         let vault = try XCTUnwrap(model.vault)
         let dabID = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")

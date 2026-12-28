@@ -183,6 +183,13 @@ To avoid two people building the same thing (it has happened, e.g. account group
   must fail without the fix and pass with it (Swift and port fixes are not checked yet). Check before pushing:
   `python3 -I tools/fix_proof.py check --base upstream/main`. If a fix cannot be tested automatically, write
   `Fix-Proof: skip – <reason>` in the PR body.
+* **Restart failed checks with a comment, not with an empty commit** (a new commit runs the whole CI again). As the author
+  of the PR, comment `/rerun` to restart everything that failed or was cancelled, or `/rerun swift` for a single job (its
+  name as shown in the checks, or a unique part of it). If no failed job has that name, it can also be a workflow: `/rerun ci`
+  restarts all failed jobs of CI. Checks that depend on a restarted one run again too, other passed checks do not. This works
+  once the workflow has finished. If CI jobs found no runner and nothing else failed, they are restarted automatically
+  (twice); if something else failed as well, use `/rerun`. A restart tests the same state as before: if the fix is on `main`
+  by now, merge `main` into your branch instead.
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 

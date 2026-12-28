@@ -19,6 +19,7 @@ extension AppModel {
         if showSettings {
             let id = connection.id
             let current = vault
+            let revision = vaultRevision
             // What this request asked for besides the bookings (statements, Postbox, one
             // account): another login's sync while the sheet closes would clear it.
             let statements = statementsAccountID
@@ -29,6 +30,7 @@ extension AppModel {
             afterSettingsDismiss = { [weak self] in
                 // locked or another vault meanwhile: the id may name another login there
                 guard let self, let current, self.vault === current,
+                      (connection.connector != .dab || self.vaultRevision == revision),
                       let c = self.connections.first(where: { $0.id == id }) else { return }
                 // startSync still drops a target that is not of exactly this login
                 self.statementsAccountID = statements
@@ -46,6 +48,9 @@ extension AppModel {
         let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
+            // A standalone DAB request can wait for policy just like a batch.
+            // Its connection ID belongs to the revision at the original click.
+            guard connection.connector != .dab || vaultRevision == currentVaultRevision else { return }
             if let selectedAccountID {
                 guard vaultRevision == currentVaultRevision,
                       let selected = selectedAccountForSync, selected.id == selectedAccountID,
@@ -817,8 +822,10 @@ extension AppModel {
            let next = syncQueue.first?.id, afterWebLoginDismiss == nil {
             let generation = syncGeneration
             let batchGeneration = syncBatchGeneration
+            let revision = vaultRevision
             Task { @MainActor [weak self] in
                 guard let self, self.syncGeneration == generation, self.syncBatchGeneration == batchGeneration,
+                      self.vaultRevision == revision,
                       self.dabConflictPausedByBrowserID == paused,
                       self.syncRunActive, self.syncRun?.running == nil, self.syncQueue.first?.id == next,
                       self.syncingConnectionID == nil, !self.syncRunPromptShown,
@@ -830,9 +837,12 @@ extension AppModel {
         // Explicit DAB failure/skip already made its row terminal before closing.
         guard syncRun?.running?.connectionID == connection.id else { return }
         let generation = syncGeneration
+        let batchGeneration = syncBatchGeneration
+        let revision = vaultRevision
         Task { @MainActor [weak self] in
             // a skip, a sync started from the browser session or a cancel acts first
-            guard let self, self.syncGeneration == generation, self.syncingConnectionID == nil,
+            guard let self, self.syncGeneration == generation, self.syncBatchGeneration == batchGeneration,
+                  self.vaultRevision == revision, self.syncingConnectionID == nil,
                   self.syncRun?.running?.connectionID == connection.id,
                   self.pendingLogin == nil, self.setupRequest == nil, self.activeChallenge == nil,
                   self.webLoginConnection == nil else { return }

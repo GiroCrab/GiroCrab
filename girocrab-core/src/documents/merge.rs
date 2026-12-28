@@ -5,7 +5,8 @@
 //! (the bank's own document), or, for files without one, the same bytes on the same
 //! booking (or on none on one side). DAB imports also deduplicate byte-identical PDFs
 //! across compatible source keys (legacy local IDs or manual/automatic capture). Such copies
-//! then share the smaller `uuid`.
+//! then share the smaller `uuid`, except when a manual DAB capture is paired
+//! with an independently known bank ID: that row keeps its bank-document UUID.
 //!
 //! A deletion stays. It takes the row with its `uuid` and any copy of the same
 //! `source_url` (or byte-identical compatible DAB source) stored before it; a later fetch of
@@ -90,6 +91,35 @@ struct Tombstones {
 impl Tombstones {
     /// The union of both vaults', written to `main`.
     fn merge(conn: &Connection) -> CoreResult<Self> {
+        // A shared DAB document can acquire a bank source on only one device.
+        // When both devices delete it, keep the UUID tombstone and each source
+        // with its own time. The variant keys are deterministic UUIDs in a
+        // separate namespace; they never refer to a stored document. Keeping
+        // them in the existing tombstone table also carries them to third peers.
+        let variants = conn.prepare(
+            "SELECT m.uuid, m.content_sha256, m.source_url, m.deleted_ms, o.source_url, o.deleted_ms
+               FROM main.document_tombstones m JOIN other.document_tombstones o ON o.uuid=m.uuid
+              WHERE m.content_sha256=o.content_sha256 AND m.content_sha256<>''
+                AND m.source_url<>o.source_url
+                AND (m.source_url='' OR m.source_url LIKE 'dab:%')
+                AND (o.source_url='' OR o.source_url LIKE 'dab:%')",
+        )?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (original, hash, a, a_ms, b, b_ms) in &variants {
+            for (source, at) in [(a, a_ms), (b, b_ms)] {
+                if source.is_empty() {
+                    continue;
+                }
+                let key = format!("girocrab-dab-tombstone-source-v1\0{original}\0{hash}\0{source}");
+                let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, key.as_bytes()).to_string();
+                conn.execute(
+                    "INSERT INTO main.document_tombstones(uuid,content_sha256,source_url,deleted_ms)
+                     VALUES (?1,?2,?3,?4) ON CONFLICT(uuid) DO UPDATE SET deleted_ms=MAX(deleted_ms,excluded.deleted_ms)",
+                    params![id, hash, source, at],
+                )?;
+            }
+        }
         conn.execute(
             "INSERT INTO main.document_tombstones(uuid, content_sha256, source_url, deleted_ms)
              SELECT uuid, content_sha256, source_url, deleted_ms FROM other.document_tombstones
@@ -98,6 +128,14 @@ impl Tombstones {
               WHERE excluded.deleted_ms > deleted_ms",
             [],
         )?;
+        // The shared original UUID still wins outright, but must not attach
+        // the newer deletion time to the older, possibly broader source.
+        for (original, ..) in variants {
+            conn.execute(
+                "UPDATE main.document_tombstones SET source_url='' WHERE uuid=?1",
+                [original],
+            )?;
+        }
         let mut stones = Self {
             uuids: HashSet::new(),
             sources: HashMap::new(),
@@ -271,7 +309,13 @@ fn combine(mine: &Row, theirs: &Row) -> Row {
     if promoted_dab_source(mine, theirs) {
         out.source = theirs.source.clone();
     }
-    if mine.uuid > theirs.uuid {
+    // When pairing independent manual and Postmanager copies, keep the
+    // bank document's UUID. Otherwise the smaller manual UUID can be adopted
+    // by different bank IDs on separate devices and erroneously pair them
+    // by UUID in a later merge.
+    if promoted_dab_source(mine, theirs) {
+        out.uuid = theirs.uuid.clone();
+    } else if !promoted_dab_source(theirs, mine) && mine.uuid > theirs.uuid {
         out.uuid = theirs.uuid.clone();
     }
     if theirs.updated_ms > mine.updated_ms {
@@ -435,6 +479,104 @@ pub(crate) fn merge_attached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dab_row(uuid: &str, source: &str, created_at: i64) -> Row {
+        Row {
+            id: 1,
+            uuid: uuid.into(),
+            hash: "hash".into(),
+            source: source.into(),
+            created_at,
+            booking: None,
+            account: None,
+            doc_date: String::new(),
+            seen_at: None,
+            updated_ms: 0,
+            seen_ms: 0,
+            unlinked: false,
+            lost_booking: false,
+            lost_account: false,
+        }
+    }
+
+    #[test]
+    fn dab_independent_manual_pairing_preserves_both_bank_identities() {
+        let manual = dab_row("a", "dab:v2:login:file:hash", 1);
+        let p42 = dab_row("b", "dab:v2:login:post:123456:42", 1);
+        let p43 = dab_row("c", "dab:v2:login:post:123456:43", 1);
+        for reverse in [false, true] {
+            let merge = |post: &Row| {
+                let (mine, theirs) = if reverse {
+                    (post, &manual)
+                } else {
+                    (&manual, post)
+                };
+                assert_eq!(
+                    pair(std::slice::from_ref(mine), std::slice::from_ref(theirs)),
+                    vec![Some(0)]
+                );
+                combine(mine, theirs)
+            };
+            let a = merge(&p42);
+            let b = merge(&p43);
+            assert_eq!(a.source, p42.source);
+            assert_eq!(b.source, p43.source);
+            assert_eq!(a.uuid, p42.uuid);
+            assert_eq!(b.uuid, p43.uuid);
+            assert_eq!(
+                pair(std::slice::from_ref(&a), std::slice::from_ref(&b)),
+                vec![None]
+            );
+            assert_eq!(
+                pair(std::slice::from_ref(&b), std::slice::from_ref(&a)),
+                vec![None]
+            );
+        }
+    }
+
+    #[test]
+    fn dab_tombstone_variants_keep_separate_times_in_both_directions() {
+        for reverse in [false, true] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("ATTACH ':memory:' AS other;
+                CREATE TABLE main.document_tombstones(uuid TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, source_url TEXT NOT NULL, deleted_ms INTEGER NOT NULL);
+                CREATE TABLE other.document_tombstones(uuid TEXT PRIMARY KEY, content_sha256 TEXT NOT NULL, source_url TEXT NOT NULL, deleted_ms INTEGER NOT NULL);").unwrap();
+            for (schema, source, at) in [
+                (
+                    if reverse { "other" } else { "main" },
+                    "dab:v2:login:file:hash",
+                    1000,
+                ),
+                (
+                    if reverse { "main" } else { "other" },
+                    "dab:v2:login:post:123456:42",
+                    3000,
+                ),
+            ] {
+                conn.execute(
+                    &format!(
+                        "INSERT INTO {schema}.document_tombstones VALUES ('shared','hash',?1,?2)"
+                    ),
+                    params![source, at],
+                )
+                .unwrap();
+            }
+            for _ in 0..2 {
+                let stones = Tombstones::merge(&conn).unwrap();
+                assert!(stones.covers(&dab_row("shared", "dab:v2:login:post:123456:42", 50)));
+                assert!(stones.covers(&dab_row("old-42", "dab:v2:login:post:123456:42", 3)));
+                assert!(stones.covers(&dab_row("old-43", "dab:v2:login:post:123456:43", 1)));
+                assert!(!stones.covers(&dab_row("new-43", "dab:v2:login:post:123456:43", 2)));
+                assert!(!stones.covers(&dab_row("new-42", "dab:v2:login:post:123456:42", 4)));
+                let count: i64 = conn
+                    .query_row("SELECT count(*) FROM main.document_tombstones", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(count, 3);
+            }
+        }
+    }
 
     #[test]
     fn comparing_documents_does_not_read_their_files() {

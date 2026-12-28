@@ -766,7 +766,9 @@ struct ConnectionEditSheet: View {
                         }
                     }
                     if let t = connection.lastSyncUnix {
-                        LabeledContent("Letzter Abruf") { Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative) }
+                        LabeledContent(connection.connector == .dab ? String(localized: "Letzter Konto-/Depotabruf") : String(localized: "Letzter Abruf")) {
+                            Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative)
+                        }
                     }
                     if isTR || isComdirect || [.fnz, .quirion].contains(connection.connector) {
                         Button("Dokumente neu einsortieren …") { confirmResort = true }
