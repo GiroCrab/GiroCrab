@@ -671,7 +671,7 @@ struct ConnectionEditSheet: View {
                                     }
                                 }
                             } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
                         }
                     } header: {
                         Text("Post-Box").appSectionHeader()
@@ -967,7 +967,7 @@ struct ConnectionEditSheet: View {
         Button("Speichern") { saveAll() }
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
             .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            .disabled(!hasChanges)
+            .disabled(!hasChanges || selection.saving)
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {

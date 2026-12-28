@@ -139,7 +139,7 @@ jobs:
           # The action only logs an error when it cannot save. A new cache may take a moment to be listed.
           for try in 1 2 3 4 5; do
             [ "$try" = 1 ] || sleep 10
-            problem="$SAVED was not saved"
+            problem="$SAVED is missing (not saved, or evicted because the caches exceed 10 GB)"
             keys=$(gh cache list --ref refs/heads/main --key "$SAVED" --json key --jq '.[].key') ||
               { problem="The list of caches could not be read"; continue; }
             if grep -qxF "$SAVED" <<<"$keys"; then problem=; break; fi

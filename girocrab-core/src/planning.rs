@@ -15,6 +15,7 @@ use crate::vault::bookings::{SumsScope, sums_over_totals};
 pub(crate) mod entry_sql;
 pub(crate) mod parts;
 mod split_ids;
+pub(crate) mod split_state;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
 pub(crate) const PLANNING_SCHEMA: &str = "
@@ -157,8 +158,8 @@ impl Vault {
         }
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE categories SET budget_cents = ?1, budget_ms = ?3 WHERE id = ?2",
-            params![budget_cents, category_id, crate::dates::now_ms()],
+            "UPDATE categories SET budget_cents = ?1, budget_ms = next_version_stamp(budget_ms) WHERE id = ?2",
+            params![budget_cents, category_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -267,14 +268,18 @@ impl Vault {
             parts,
             tags_by_uuid,
             common_tag_ids: crate::tags::common_tags(&db, transaction_id)?,
+            split_state: split_state::of(&db, transaction_id)?,
         })
     }
 
     /// Save draft tags and amounts in one transaction, even for parts without a UUID.
+    /// `expected_split_state`: the `SplitEditorState::split_state` the draft started from; when
+    /// the stored split differs by now, nothing is saved (#4049).
     pub fn save_tagged_splits(
         &self,
         transaction_id: i64,
         rows: Vec<TaggedSplitInput>,
+        expected_split_state: String,
     ) -> Result<(), CoreError> {
         let mut parts = Vec::with_capacity(rows.len());
         let mut edits = Vec::new();
@@ -285,6 +290,11 @@ impl Vault {
             }
         }
         let mut db = self.db()?;
+        if split_state::of(&db, transaction_id)? != expected_split_state {
+            return Err(CoreError::invalid(tr(
+                "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert.",
+            )));
+        }
         set_transaction_splits_on(&mut db, transaction_id, &parts, edits)
     }
 
