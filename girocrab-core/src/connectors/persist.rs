@@ -2952,7 +2952,8 @@ fn store_fetch_inner(
                     if d.source_url.starts_with("comdirect:postbox:")
                         || d.source_url
                             .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
-                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX) =>
+                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX)
+                        || d.source_url.starts_with(super::c24_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -3466,7 +3467,7 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) || is_ing_fints(&key) {
+        if is_consorsbank_fints(&key) || is_ing_fints(&key) || key == super::c24_postbox::C24_KEY {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -4026,6 +4027,16 @@ impl Vault {
                 since,
             ));
         } else if !demo
+            && key_str == super::c24_postbox::C24_KEY
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let known = self.c24_known_documents()?;
+            connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
+                connector,
+                Box::new(super::c24_postbox::C24Postbox::new(known)),
+                since,
+            ));
+        } else if !demo
             && is_ing_fints(&key_str)
             && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
         {
@@ -4207,6 +4218,25 @@ impl Vault {
         let db = self.db()?;
         let prefix = super::ing_postbox::SOURCE_PREFIX;
         // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
+    }
+
+    /// Keys of the C24 statements already stored (from `source_url`).
+    pub(crate) fn c24_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::c24_postbox::SOURCE_PREFIX;
         let end = format!("{};", prefix.trim_end_matches(':'));
         let mut st = db.prepare(
             "SELECT source_url FROM booking_documents

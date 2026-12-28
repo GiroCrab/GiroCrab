@@ -68,6 +68,12 @@ struct TwoFactorSheet: View {
                         #endif
                         .padding(.top, 6)
                     Text(c.title).appFont(.title3, weight: .bold)
+                    if let data = c.image, let img = platformImage(data) {
+                        img.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 220, maxHeight: 220)
+                            .background(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .sensitive() // a login QR code
+                    }
                     Text(c.message).multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .sensitive() // a transfer TAN names payee and amount
                     if let comparison = model.tanComparison { TanComparisonHint(comparison: comparison) }

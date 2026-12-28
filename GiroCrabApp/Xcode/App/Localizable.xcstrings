@@ -28013,6 +28013,17 @@
         }
       }
     },
+    "Kontoauszüge aus dem C24 Web-Banking, höchstens einmal pro Woche beim Abruf. Sie scannen dafür einen QR-Code mit der C24-App und geben Ihre Web-PIN ein. Die PIN wird nicht gespeichert. Die Schnittstelle ist inoffiziell." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statements from C24 web banking, at most once a week when syncing. You scan a QR code with the C24 app and enter your web PIN. The PIN is not stored. The interface is unofficial."
+          }
+        }
+      }
+    },
     "Kontoauszüge automatisch beim Sync abrufen" : {
       "extractionState" : "manual",
       "localizations" : {

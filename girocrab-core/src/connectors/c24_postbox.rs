@@ -1,0 +1,436 @@
+//! C24 account statements next to an Enable Banking connection.
+//!
+//! PSD2 delivers no documents, so [`C24Postbox`] signs in to the web banking
+//! (`banking.c24.de`): a rotating QR code is scanned with the C24 app, then the
+//! web PIN is typed. The PIN is never stored. The interface is unofficial.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use qrcode::{Color, EcLevel, QrCode};
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use super::comdirect_postbox::PostboxSource;
+use super::{
+    Challenge, ChallengeKind, ChallengeResponse, ConnectContext, MAX_DOC_BYTES, Phase,
+    RemoteAccount, client_builder, read_body_limited,
+};
+use crate::documents::RemoteDocument;
+use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
+
+/// Connector key of C24 through Enable Banking.
+pub(crate) const C24_KEY: &str = "enablebanking:DE:C24";
+/// `source_url` prefix of C24 statements.
+pub(crate) const SOURCE_PREFIX: &str = "c24:statement:";
+const BASE: &str = "https://api.c24.de/api";
+const METHOD: &str = "C24 · Web-Banking";
+/// QR codes shown before giving up (each lives about 6.5 s).
+const MAX_QR_CHANGES: u32 = 8;
+
+enum Login {
+    Idle,
+    Qr { token: String, changes: u32 },
+    Pin { token: String, uuid: String },
+    Ready { access: String, uuid: String },
+}
+
+pub(crate) struct C24Postbox {
+    known: HashSet<String>,
+    login: Login,
+    /// `source_url` -> (IBAN, account or pocket number) of the listed statements.
+    owners: HashMap<String, (String, String)>,
+    incomplete: bool,
+}
+
+impl C24Postbox {
+    pub(crate) fn new(known: HashSet<String>) -> Self {
+        Self {
+            known,
+            login: Login::Idle,
+            owners: HashMap::new(),
+            incomplete: false,
+        }
+    }
+
+    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> CoreResult<Vec<u8>> {
+        let client = client_builder(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let mut req = client
+            .request(method, format!("{BASE}{path}"))
+            .header("Origin", "https://banking.c24.de");
+        if let Login::Ready { access, uuid } = &self.login {
+            req = req
+                .bearer_auth(access)
+                .header("x-c24-guid", uuid::Uuid::new_v4().to_string())
+                .header(
+                    "x-c24-timestamp",
+                    jiff::Timestamp::now().as_second().to_string(),
+                )
+                .header("x-c24-unicorn-guid", uuid)
+                .header("x-c24-tracingSession", uuid);
+        }
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let resp = req.send().await?;
+        if !resp.status().is_success() {
+            return Err(CoreError::Authentication {
+                message: format!("C24: HTTP {}", resp.status().as_u16()),
+            });
+        }
+        read_body_limited(resp, MAX_DOC_BYTES).await
+    }
+
+    async fn get(&self, path: &str) -> CoreResult<Value> {
+        parse(&self.call(Method::GET, path, None).await?)
+    }
+
+    async fn post(&self, path: &str, body: Value) -> CoreResult<Value> {
+        parse(&self.call(Method::POST, path, Some(body)).await?)
+    }
+
+    /// The statements of one account or pocket since the month of `since`.
+    async fn statements(
+        &mut self,
+        path: &str,
+        kind: &str,
+        owner: (String, String),
+        since: &str,
+        out: &mut Vec<Value>,
+    ) -> Option<()> {
+        let data = self.get(path).await.ok()?;
+        for e in data[format!("{kind}_statements")].as_array()? {
+            let field = |name: &str| e[format!("{kind}_statement_{name}")].as_str();
+            let (Some(date), Some(link)) = (field("date").and_then(month_end), field("link"))
+            else {
+                self.incomplete = true;
+                continue;
+            };
+            if date.get(..7) < since.get(..7) {
+                continue;
+            }
+            let name = field("file_name").unwrap_or("Kontoauszug.pdf");
+            let source = format!("{SOURCE_PREFIX}{}:{date}:{name}", owner.1);
+            self.owners.insert(source.clone(), owner.clone());
+            out.push(json!({"source": source, "date": date, "link": link, "name": name}));
+        }
+        Some(())
+    }
+}
+
+fn parse(bytes: &[u8]) -> CoreResult<Value> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(bytes).map_err(|_| CoreError::protocol("C24: unreadable answer"))
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `MM/yyyy` -> last day of that month as `YYYY-MM-DD`.
+fn month_end(s: &str) -> Option<String> {
+    let (month, year) = s.split_once('/')?;
+    let first = jiff::civil::Date::new(year.parse().ok()?, month.parse().ok()?, 1).ok()?;
+    Some(first.last_of_month().to_string())
+}
+
+/// The path below [`BASE`] of a statement link; `None` for anything that could
+/// leave the API.
+fn api_path(link: &str) -> Option<String> {
+    let rest = link.strip_prefix("/api/").unwrap_or(link);
+    let rest = rest.trim_start_matches('/');
+    (!rest.is_empty() && !rest.contains("://") && !rest.contains("..")).then(|| format!("/{rest}"))
+}
+
+fn qr_challenge(token: &str) -> CoreResult<Challenge> {
+    let code = QrCode::with_error_correction_level(token.as_bytes(), EcLevel::M)
+        .map_err(|_| CoreError::protocol("C24: QR code"))?;
+    Ok(Challenge {
+        kind: ChallengeKind::DecoupledPush,
+        title: tr("QR-Code mit der C24-App scannen").into(),
+        message: tr("Scannen Sie den Code mit der C24-App. Er wechselt alle paar Sekunden.").into(),
+        method_name: METHOD.into(),
+        redirect_url: None,
+        image: Some(png(&code)),
+        expires_in_seconds: None,
+        poll_interval_seconds: 1,
+    })
+}
+
+fn pin_challenge() -> Challenge {
+    Challenge {
+        kind: ChallengeKind::Code,
+        title: tr("Web-PIN eingeben").into(),
+        message: tr(
+            "Gescannt. Geben Sie jetzt Ihre C24 Web-PIN ein, Sie haben dafür etwa 25 Sekunden.",
+        )
+        .into(),
+        method_name: METHOD.into(),
+        redirect_url: None,
+        image: None,
+        expires_in_seconds: None,
+        poll_interval_seconds: 1,
+    }
+}
+
+/// The QR code as a grayscale PNG (8 px per module, 4 modules of border).
+fn png(code: &QrCode) -> Vec<u8> {
+    const SCALE: usize = 8;
+    const BORDER: usize = 4;
+    let modules = code.width();
+    let colors = code.to_colors();
+    let size = (modules + 2 * BORDER) * SCALE;
+    let mut raw = Vec::with_capacity(size * (size + 1));
+    for y in 0..size {
+        raw.push(0); // filter: none
+        for x in 0..size {
+            let (mx, my) = (x / SCALE, y / SCALE);
+            let dark = (BORDER..BORDER + modules).contains(&mx)
+                && (BORDER..BORDER + modules).contains(&my)
+                && colors[(my - BORDER) * modules + mx - BORDER] == Color::Dark;
+            raw.push(if dark { 0 } else { 255 });
+        }
+    }
+    // zlib stream of stored blocks
+    let mut zlib = vec![0x78, 0x01];
+    let blocks = raw.chunks(0xFFFF).count();
+    for (i, block) in raw.chunks(0xFFFF).enumerate() {
+        let len = block.len() as u16;
+        zlib.push(u8::from(i + 1 == blocks));
+        zlib.extend(len.to_le_bytes());
+        zlib.extend((!len).to_le_bytes());
+        zlib.extend(block);
+    }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| {
+        let a = (a + u32::from(v)) % 65521;
+        (a, (b + a) % 65521)
+    });
+    zlib.extend(((b << 16) | a).to_be_bytes());
+
+    let mut header = Vec::new();
+    header.extend((size as u32).to_be_bytes());
+    header.extend((size as u32).to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (name, data) in [(b"IHDR", header), (b"IDAT", zlib), (b"IEND", Vec::new())] {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(name);
+        out.extend(data);
+        let crc = crc32(&out[start..]);
+        out.extend(crc.to_be_bytes());
+    }
+    out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1))
+        })
+    })
+}
+
+#[async_trait]
+impl PostboxSource for C24Postbox {
+    async fn begin(&mut self, _ctx: &ConnectContext) -> CoreResult<Phase> {
+        let token = text(&self.get("/qrtoken/generate/").await?["qrtoken"]);
+        if token.is_empty() {
+            return Err(CoreError::protocol("C24: no QR token"));
+        }
+        let challenge = qr_challenge(&token)?;
+        self.login = Login::Qr { token, changes: 0 };
+        Ok(Phase::Pending(challenge))
+    }
+
+    async fn respond(&mut self, _ctx: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        match std::mem::replace(&mut self.login, Login::Idle) {
+            Login::Qr { token, mut changes } => {
+                let status = self
+                    .post("/qrtoken/status/", json!({"qrtoken": token}))
+                    .await?;
+                let new = Some(text(&status["qrtoken"]))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| token.clone());
+                let uuid = text(&status["web_login_uuid"]);
+                if !uuid.is_empty() {
+                    self.login = Login::Pin { token: new, uuid };
+                    return Ok(Phase::Challenge(pin_challenge()));
+                }
+                changes += u32::from(new != token);
+                if changes > MAX_QR_CHANGES {
+                    return Err(CoreError::Authentication {
+                        message: tr("Der QR-Code wurde nicht gescannt.").into(),
+                    });
+                }
+                let challenge = qr_challenge(&new)?;
+                self.login = Login::Qr {
+                    token: new,
+                    changes,
+                };
+                Ok(Phase::Pending(challenge))
+            }
+            Login::Pin { token, uuid } => {
+                let ChallengeResponse::Code(pin) = r else {
+                    self.login = Login::Pin { token, uuid };
+                    return Ok(Phase::Challenge(pin_challenge()));
+                };
+                let body = json!({
+                    "web_login_pin": pin.expose().trim(),
+                    "qrtoken": token,
+                    "web_login_uuid": uuid,
+                });
+                let result = self.post("/web-login/complete/", body).await?;
+                let access = text(&result["access_token"]);
+                if access.is_empty() {
+                    return Err(CoreError::protocol("C24: no access token"));
+                }
+                self.login = Login::Ready { access, uuid };
+                Ok(Phase::Ready)
+            }
+            other => {
+                self.login = other;
+                Err(CoreError::protocol("C24: no open login step"))
+            }
+        }
+    }
+
+    async fn list(&mut self, since: &str) -> Option<Vec<Value>> {
+        let accounts = self.get("/user/me/accounts/internal/").await.ok()?;
+        let pockets = self.get("/v3/pockets/").await.ok()?;
+        let mut out = Vec::new();
+        for (list, key, kind) in [
+            (&accounts["accounts"], "account_number", "account"),
+            (&pockets["pockets"], "pocket_number", "pocket"),
+        ] {
+            for item in list.as_array()? {
+                let number = text(&item[key]);
+                if number.is_empty() || !number.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    self.incomplete = true;
+                    continue;
+                }
+                let path = if kind == "account" {
+                    format!("/account/{number}/statements/")
+                } else {
+                    format!("/v3/pockets/{number}/statements/")
+                };
+                let owner = (text(&item["iban"]), number);
+                if self
+                    .statements(&path, kind, owner, since, &mut out)
+                    .await
+                    .is_none()
+                {
+                    self.incomplete = true;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    async fn download(&mut self, _ctx: &ConnectContext, entry: &Value) -> Option<RemoteDocument> {
+        let path = api_path(entry["link"].as_str()?)?;
+        let bytes = self.call(Method::GET, &path, None).await.ok()?;
+        if !bytes.starts_with(b"%PDF") {
+            return None;
+        }
+        let mut doc = self.stub(entry)?;
+        doc.bytes = bytes;
+        Some(doc)
+    }
+
+    fn stub(&self, entry: &Value) -> Option<RemoteDocument> {
+        let date = entry["date"].as_str()?;
+        let mut file_name = entry["name"].as_str()?.replace(['/', '\\'], "_");
+        if !file_name.to_lowercase().ends_with(".pdf") {
+            file_name.push_str(".pdf");
+        }
+        Some(RemoteDocument {
+            account_ref: String::new(),
+            booking_external_id: None,
+            title: format!("{} {}", tr("Kontoauszug"), date.get(..7)?),
+            doc_type: "statement".into(),
+            mime_type: "application/pdf".into(),
+            file_name,
+            bytes: Vec::new(),
+            source_url: entry["source"].as_str()?.to_string(),
+            date: date.to_string(),
+            delivered: String::new(),
+        })
+    }
+
+    fn is_known(&self, source_url: &str) -> bool {
+        source_url
+            .strip_prefix(SOURCE_PREFIX)
+            .is_some_and(|k| self.known.contains(k))
+    }
+
+    fn listing_incomplete(&self) -> bool {
+        self.incomplete
+    }
+
+    async fn finish(&mut self, _ctx: &ConnectContext) {
+        if matches!(self.login, Login::Ready { .. }) {
+            let _ = self
+                .call(Method::POST, "/web-login/logout/", Some(json!({})))
+                .await;
+        }
+        self.login = Login::Idle;
+    }
+
+    fn label(&self) -> String {
+        "C24".into()
+    }
+
+    fn assign<'a>(
+        &self,
+        doc: &RemoteDocument,
+        accounts: &[&'a RemoteAccount],
+    ) -> Option<&'a RemoteAccount> {
+        let (iban, number) = self.owners.get(&doc.source_url)?;
+        let compact = |s: &str| s.replace(' ', "").to_uppercase();
+        accounts.iter().copied().find(|a| {
+            (!iban.is_empty() && compact(&a.iban) == compact(iban))
+                || compact(&a.account_number) == compact(number)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn month_end_is_the_last_day() {
+        assert_eq!(month_end("02/2028").as_deref(), Some("2028-02-29"));
+        assert_eq!(month_end("13/2028"), None);
+    }
+
+    #[test]
+    fn links_stay_on_the_api() {
+        assert_eq!(api_path("/api/a/b/").as_deref(), Some("/a/b/"));
+        assert_eq!(api_path("https://example.org/a"), None);
+        assert_eq!(api_path("/api/../a"), None);
+    }
+
+    #[test]
+    fn qr_png_has_header_and_end() {
+        let image = qr_challenge("token").unwrap().image.unwrap();
+        assert!(image.starts_with(b"\x89PNG"));
+        assert!(image.ends_with(&[0xAE, 0x42, 0x60, 0x82]));
+    }
+
+    #[test]
+    fn crc32_matches_the_reference() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+}

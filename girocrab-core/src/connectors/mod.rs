@@ -32,6 +32,7 @@ pub mod bitpanda;
 pub mod broker_documents;
 pub mod bunq;
 pub mod bwbank;
+pub(crate) mod c24_postbox;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
 pub(crate) mod consorsbank_archive;

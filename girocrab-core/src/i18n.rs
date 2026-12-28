@@ -1301,6 +1301,16 @@ fn english(de: &str) -> Option<&'static str> {
             "Banks usually hand out the last 90 days of bookings without a TAN. For a new account, the period of the first fetch can be set to 90 days in Settings."
         }
         "Kontenliste (HKSPA) – {0}" => "Account list (HKSPA) – {0}",
+        "QR-Code mit der C24-App scannen" => "Scan the QR code with the C24 app",
+        "Scannen Sie den Code mit der C24-App. Er wechselt alle paar Sekunden." => {
+            "Scan the code with the C24 app. It changes every few seconds."
+        }
+        "Web-PIN eingeben" => "Enter web PIN",
+        "Gescannt. Geben Sie jetzt Ihre C24 Web-PIN ein, Sie haben dafür etwa 25 Sekunden." => {
+            "Scanned. Now enter your C24 web PIN, you have about 25 seconds."
+        }
+        "Der QR-Code wurde nicht gescannt." => "The QR code was not scanned.",
+        "Kontoauszug" => "Statement",
         "Kontoauszug {0}" => "Statement {0}",
         "Die heruntergeladene Datei ist kein PDF-Dokument der norisbank." => {
             "The downloaded file is not a norisbank PDF document."
