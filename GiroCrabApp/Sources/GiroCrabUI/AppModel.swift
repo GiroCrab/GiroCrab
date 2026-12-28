@@ -2558,7 +2558,8 @@ public final class AppModel {
         vaultState = .locked
     }
 
-    /// Shows the lock screen in place of the main view without releasing a vault (demo).
+    /// Shows the lock screen in place of the main view without releasing a vault (leaving the demo,
+    /// or a demo that does not open).
     /// `lock()` and the reset end the text editing in `releaseVaultState()`.
     private func leaveMainView(to state: VaultState) {
         #if os(macOS)
