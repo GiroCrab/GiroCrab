@@ -132,15 +132,20 @@ fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let Some((kind, name, raw)) = row else {
         return Err(invalid("Bankzugang nicht gefunden."));
     };
-    if kind != "advanzia" {
+    let gebuhrenfrei = kind == ConnectorKind::ADVANZIA_GEBUHRENFREI;
+    if kind != "advanzia" && !gebuhrenfrei {
         return Err(invalid("Falscher Bankzugang."));
     }
-    let state = if raw.is_empty() {
+    let mut state = if raw.is_empty() {
         State::default()
     } else {
         raw.decode()
             .map_err(|_| invalid("Ungültiger Sitzungszustand."))?
     };
+    // The connector key decides, also after a merge or rename cleared the state.
+    if gebuhrenfrei {
+        state.portal = settings::PORTAL_GEBUHRENFREI.into();
+    }
     Ok((name, state))
 }
 fn login_scope(db: &Connection, id: i64) -> CoreResult<String> {

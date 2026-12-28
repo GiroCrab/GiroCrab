@@ -33,33 +33,73 @@ impl Vault {
         Ok(())
     }
 
-    /// Chooses the portal before the first capture. Once an account is bound,
-    /// changing it would orphan that account, so it is refused.
-    pub fn set_advanzia_portal(&self, connection_id: i64, portal: String) -> CoreResult<()> {
+    /// Adds a login together with its portal, or returns the existing one with the same
+    /// user name at the same portal. Gebührenfrei logins have their own connector key.
+    pub fn add_advanzia_connection(&self, login_name: String, portal: String) -> CoreResult<i64> {
         if !valid_portal(&portal) {
             return Err(invalid("Ungültiges Portal."));
         }
+        let own_key = portal == PORTAL_GEBUHRENFREI;
+        let key = if own_key {
+            ConnectorKind::ADVANZIA_GEBUHRENFREI
+        } else {
+            ConnectorKind::Advanzia.as_str()
+        };
+        if !crate::demo::is_magic_demo_login(&login_name) {
+            crate::banking_gate::check_connector(key)?;
+        }
         let db = self.db()?;
-        let (_, mut state) = connection(&db, connection_id)?;
-        if portal_or_default(&state.portal) == portal {
-            state.portal = portal;
-            return Ok(());
-        }
-        let bound: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL)",
-            [connection_id],
-            |r| r.get(0),
+        let tx = db.unchecked_transaction()?;
+        let (id, created) = Self::add_bank_connection_keyed(
+            &tx,
+            ConnectorKind::Advanzia,
+            key,
+            None,
+            String::new(),
+            login_name,
         )?;
-        if bound {
-            return Err(invalid(
-                "Das Portal lässt sich nicht mehr ändern, solange ein Konto zugeordnet ist.",
-            ));
+        if created {
+            crate::connectors::history::request_default(&tx, id)?;
         }
-        state.portal = portal;
-        // A new portal is a new browser namespace; never reuse the old profile.
-        state.profile_id = uuid::Uuid::new_v4().to_string();
-        state.bank_account_id = None;
-        store_state(&db, connection_id, &encode_state(&state)?)?;
-        Ok(())
+        if !own_key {
+            choose_portal(&tx, id, portal)?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
+
+    /// Chooses between the card and the savings portal before the first capture. Once an
+    /// account is bound, changing it would orphan that account, so it is refused. A
+    /// Gebührenfrei login is one from the start (`add_advanzia_connection`).
+    pub fn set_advanzia_portal(&self, connection_id: i64, portal: String) -> CoreResult<()> {
+        choose_portal(&*self.db()?, connection_id, portal)
+    }
+}
+
+fn choose_portal(db: &Connection, connection_id: i64, portal: String) -> CoreResult<()> {
+    let (_, mut state) = connection(db, connection_id)?;
+    if portal_or_default(&state.portal) == portal {
+        return Ok(());
+    }
+    if !matches!(portal.as_str(), PORTAL_CARD | PORTAL_TAGESGELD)
+        || state.portal == PORTAL_GEBUHRENFREI
+    {
+        return Err(invalid("Ungültiges Portal."));
+    }
+    let bound: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND deleted_ms IS NULL)",
+        [connection_id],
+        |r| r.get(0),
+    )?;
+    if bound {
+        return Err(invalid(
+            "Das Portal lässt sich nicht mehr ändern, solange ein Konto zugeordnet ist.",
+        ));
+    }
+    state.portal = portal;
+    // A new portal is a new browser namespace; never reuse the old profile.
+    state.profile_id = uuid::Uuid::new_v4().to_string();
+    state.bank_account_id = None;
+    store_state(db, connection_id, &encode_state(&state)?)?;
+    Ok(())
 }

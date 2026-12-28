@@ -22,6 +22,12 @@ Das Gebührenfrei-Portal hat dieselbe Anmeldeseite und dieselben Schnittstellen 
 `mein.advanzia.com`, aber eigene Adressen. Es nutzt deshalb denselben
 Kreditkartenabruf, fest an seine eigenen Adressen gebunden.
 
+Ein Gebührenfrei-Zugang hat im Tresor eine eigene Kennung
+(`advanzia:gebuhrenfrei`). Derselbe Benutzername bei beiden Kreditkartenportalen
+ergibt deshalb zwei Zugänge, auch nach dem Abgleich zwischen Geräten. App-Versionen
+ohne dieses Portal zeigen den Zugang nicht an und rufen ihn nicht ab; die bereits
+geladenen Konten und Umsätze bleiben dort sichtbar.
+
 ## Funktionsumfang
 
 - Ersteinrichtung mit Benutzername, Passwort, Portalauswahl (Kreditkarte,

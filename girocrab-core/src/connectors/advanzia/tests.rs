@@ -1102,31 +1102,130 @@ fn advanzia_rules_do_not_mistake_a_manual_clear_and_a_deleted_posting_for_a_tran
     assert_eq!(transaction_edits(&v, hold).0, Some(category));
 }
 
+const GEBUHRENFREI_CARD: &str = "00000000-0000-4000-8000-000000000002";
+fn sync_gebuhrenfrei(v: &Arc<Vault>, id: i64) -> CoreResult<SyncSummary> {
+    v.clone().import_advanzia_capture(
+        id,
+        GEBUHRENFREI_CARD.into(),
+        v.advanzia_profile(id)?.profile_id,
+        vec![body("APPROVED", "invented", "-12.34", "TEST SHOP")],
+        r#"{"balance":-12.34,"creditLimit":5000,"openToBuy":4987.66}"#.into(),
+        None,
+    )
+}
+
 #[test]
 fn the_gebuhrenfrei_portal_imports_a_card_and_stays_bound_to_it() {
-    let (v, id, _directory) = setup();
-    let before = v.advanzia_profile(id).unwrap();
-    assert_eq!(before.portal, "card");
-    v.set_advanzia_portal(id, "gebuhrenfrei".into()).unwrap();
-    let profile = v.advanzia_profile(id).unwrap();
-    assert_eq!(profile.portal, "gebuhrenfrei");
-    // The other portal's browser session is never reused.
-    assert_ne!(profile.profile_id, before.profile_id);
-    let summary = sync(
-        &v,
-        id,
-        vec![body("APPROVED", "invented", "-12.34", "TEST SHOP")],
-        r#"{"balance":-12.34,"creditLimit":5000,"openToBuy":4987.66}"#,
-    )
-    .unwrap();
+    let (v, _, _directory) = setup();
+    let id = v
+        .add_advanzia_connection("fictional-login".into(), "gebuhrenfrei".into())
+        .unwrap();
+    assert_eq!(v.advanzia_profile(id).unwrap().portal, "gebuhrenfrei");
+    let summary = sync_gebuhrenfrei(&v, id).unwrap();
     assert_eq!(summary.transactions_imported, 1);
     let accounts = v.list_accounts().unwrap();
     assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].connector, Some(ConnectorKind::Advanzia));
     assert_eq!(accounts[0].kind, AccountKind::CreditCard);
     assert_eq!(accounts[0].balance_cents, -1234);
+    assert_eq!(accounts[0].available_credit_cents, Some(498_766));
     assert!(v.advanzia_has_saved_card(id).unwrap());
     for other in ["card", "tagesgeld"] {
         assert!(v.set_advanzia_portal(id, other.into()).is_err());
     }
+    assert_eq!(v.advanzia_profile(id).unwrap().portal, "gebuhrenfrei");
+}
+
+#[test]
+fn the_same_user_name_at_two_card_portals_is_two_logins() {
+    let (v, card, _directory) = setup();
+    let before = v.advanzia_profile(card).unwrap();
+    let add = |portal: &str| v.add_advanzia_connection("fictional-login".into(), portal.into());
+    let gebuhrenfrei = add("gebuhrenfrei").unwrap();
+    assert_ne!(gebuhrenfrei, card);
+    // Adding either one again finds it, and the first login keeps its browser session.
+    assert_eq!(add("gebuhrenfrei").unwrap(), gebuhrenfrei);
+    assert_eq!(add("card").unwrap(), card);
+    let after = v.advanzia_profile(card).unwrap();
+    assert_eq!(
+        (after.portal.as_str(), after.profile_id),
+        ("card", before.profile_id)
+    );
+    // An existing login is never turned into one of the other portal.
+    assert!(v.set_advanzia_portal(card, "gebuhrenfrei".into()).is_err());
+    assert_eq!(v.deduplicate_bank_connections().unwrap(), 0);
+    sync(
+        &v,
+        card,
+        vec![body("APPROVED", "other", "-5", "TEST")],
+        "-5",
+    )
+    .unwrap();
+    sync_gebuhrenfrei(&v, gebuhrenfrei).unwrap();
+    assert_eq!(v.list_bank_connections().unwrap().len(), 2);
+}
+
+#[test]
+fn merging_devices_keeps_logins_of_two_card_portals_apart() {
+    let (a, card, a_dir) = setup();
+    sync(
+        &a,
+        card,
+        vec![body("APPROVED", "other", "-5", "TEST")],
+        "-5",
+    )
+    .unwrap();
+    let b_dir = crate::test_support::TempDir::new("advanzia-peer");
+    let b = Vault::open(
+        b_dir.join("fake.girocrab").to_string_lossy().into(),
+        vec![7; 32],
+    )
+    .unwrap();
+    let id = b
+        .add_advanzia_connection("fictional-login".into(), "gebuhrenfrei".into())
+        .unwrap();
+    sync_gebuhrenfrei(&b, id).unwrap();
+    let path = |dir: &crate::test_support::TempDir| {
+        dir.join("fake.girocrab").to_string_lossy().into_owned()
+    };
+    a.merge_other_vault(path(&b_dir), vec![7; 32]).unwrap();
+    b.merge_other_vault(path(&a_dir), vec![7; 32]).unwrap();
+    for v in [&a, &b] {
+        let mut seen: Vec<_> = v
+            .list_bank_connections()
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                let profile = v.advanzia_profile(c.id).unwrap();
+                let accounts = v.list_accounts().unwrap();
+                let bound = accounts.iter().filter(|a| a.connection_id == Some(c.id));
+                (profile.portal, profile.bank_account_id, bound.count())
+            })
+            .collect();
+        seen.sort();
+        assert_eq!(
+            seen,
+            [
+                ("card".to_string(), Some(BANK.to_string()), 1),
+                ("gebuhrenfrei".into(), Some(GEBUHRENFREI_CARD.into()), 1),
+            ]
+        );
+    }
+}
+
+/// A rename or a deletion clears the stored state; the login must not fall back to
+/// the other bank site.
+#[test]
+fn a_gebuhrenfrei_login_keeps_its_portal_without_stored_state() {
+    let (v, _, _directory) = setup();
+    let add = || v.add_advanzia_connection("first".into(), "gebuhrenfrei".into());
+    let id = add().unwrap();
+    v.update_bank_connection(id, String::new(), "second".into())
+        .unwrap();
+    assert_eq!(v.advanzia_profile(id).unwrap().portal, "gebuhrenfrei");
+    v.update_bank_connection(id, String::new(), "first".into())
+        .unwrap();
+    v.delete_bank_connection(id).unwrap();
+    assert_eq!(add().unwrap(), id);
     assert_eq!(v.advanzia_profile(id).unwrap().portal, "gebuhrenfrei");
 }
