@@ -1062,12 +1062,6 @@ export component MainWindow inherits Window {
     in property <string> view-note;
     in property <string> view-status;
     in-out property <int> period-index: 0;
-    // Freistellungsaufträge (#616): total allowance, allocation per bank, realized capital income
-    in-out property <bool> allowance-couple: false;
-    in property <string> allowance-total: "1.000 € / 2.000 €";
-    in property <[string]> allowance-banks: [];
-    in property <string> allowance-income: "0,00 €";
-    in property <int> allowance-allocated: 0;
     in-out property <int> export-format: 0;
     in-out property <int> export-range: 0;
     in-out property <bool> export-iban: false;
@@ -1933,25 +1927,6 @@ export component MainWindow inherits Window {
                 ticks: root.cashflow-ticks;
                 period <=> root.cashflow-period;
                 changed => { root.cashflow-changed(); }
-            }
-            if root.view-mode == 0 && root.show-statistics && !root.compact-header: Rectangle {
-                height: 112px + max(root.allowance-banks.length, 1) * 20px;
-                background: Theme.surface;
-                border-radius: 8px;
-                VerticalLayout {
-                    padding: 10px; spacing: 4px;
-                    Text { text: "Freistellungsaufträge & Sparer-Pauschbetrag (#616)"; font-size: 13px; font-weight: 700; color: Theme.text; overflow: elide; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: root.allowance-couple ? "Ehepaar (2.000 €)" : "Einzelperson (1.000 €)"; font-size: 12px; color: Theme.text; vertical-alignment: center; }
-                        Switch { checked <=> root.allowance-couple; }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    Text { text: "Verfügbar / Nicht verteilt: " + ((root.allowance-couple ? 2000 : 1000) - root.allowance-allocated) + " €"; font-size: 12px; color: Theme.text; }
-                    Text { text: root.allowance-income; font-size: 12px; color: Theme.text; overflow: elide; }
-                    if root.allowance-banks.length == 0: Text { text: "Keine Freistellungsaufträge je Bank erfasst."; font-size: 12px; color: Theme.text; }
-                    for b in root.allowance-banks: Text { text: b; font-size: 12px; color: Theme.text; overflow: elide; }
-                }
             }
             if root.view-mode == 0 && root.show-statistics && !root.compact-header: Rectangle {
                 height: 84px;
