@@ -250,6 +250,24 @@ final class AdvanziaBackgroundTests: XCTestCase {
         for _ in 0..<8 { await job.advance() }
         XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
     }
+    func testPasswordPromptStaysUsableAfterAVerySlowPage() async throws {
+        fake.authentication = .loading
+        let job = try await started()
+        for _ in 0..<112 { await job.advance() }
+        fake.authentication = .credentials
+        for _ in 0..<60 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials, "The time the page took to load must not end the password prompt")
+        XCTAssertTrue(job.showPrompt); XCTAssertNil(job.error)
+    }
+    func testPageSwitchingBetweenLoadingAndFormStillTimesOut() async throws {
+        fake.authentication = .loading
+        let job = try await started()
+        for tick in 0..<130 {
+            fake.authentication = tick.isMultiple(of: 2) ? .credentials : .loading
+            await job.advance()
+        }
+        XCTAssertEqual(job.phase, .failed, "Only the first form renews the waiting time")
+    }
     func testRejectedLoginKeepsItsReasonUntilThePageMovesOn() async throws {
         fake.authentication = .rejected
         let job = try await started()

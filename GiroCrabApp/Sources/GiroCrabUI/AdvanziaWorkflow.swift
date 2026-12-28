@@ -30,6 +30,7 @@ final class AdvanziaWorkflow {
     private var authorizationTicks = 0
     private var stalledTicks = 0
     private var credentialTicks = 0
+    private var formAppeared = false
     private var previousAuthentication = AdvanziaAuthentication.loading
     var candidates: [Account] {
         let legacy = session?.profile.legacyAccountId
@@ -132,6 +133,9 @@ final class AdvanziaWorkflow {
             if previousAuthentication != .app { showPrompt = true }
         case .credentials:
             phase = .signingIn
+            // A slow page must not use up the time for the form. Only once: a page that keeps
+            // switching between loading and form still times out.
+            if !formAppeared { formAppeared = true; stalledTicks = 0 }
             // Give saved credentials time to submit, counted from when the form appears
             // (not while the page loads); never resubmit them in a loop.
             if previousAuthentication != .credentials { credentialTicks = 0 }
