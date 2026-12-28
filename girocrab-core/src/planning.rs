@@ -947,6 +947,11 @@ pub(crate) fn store_splits(
     }
     let mut loans_changed = false;
     let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
+    // another device may still show what this edit removes (#3974)
+    crate::tags::hide_entries(conn, id, &dropped)?;
+    if existing.is_empty() && !lines.is_empty() {
+        crate::tags::hide_entries(conn, id, &[String::new()])?;
+    }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {

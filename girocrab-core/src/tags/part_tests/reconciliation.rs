@@ -1,8 +1,8 @@
 //! Two devices independently upgrade a split booking from before schema 68.
 use super::{BookingFilter, Connection, TempDir, Vault, part_names, totals};
-use crate::tags::merge::{EntryTags, entry_tags, merge_part_tags};
-use std::collections::BTreeSet;
 use std::path::Path;
+
+mod hidden;
 
 const KEY: [u8; 32] = [0x47; 32];
 const BOOKING: i64 = 70001;
@@ -395,25 +395,4 @@ fn a_tag_edit_survives_a_device_that_had_replaced_the_part() {
             )
         },
     );
-}
-
-#[test]
-fn equal_stamps_of_a_part_and_the_whole_booking_do_not_depend_on_the_order() {
-    let state = |entry: &str, ms: i64, tag: &str| {
-        EntryTags::from([(entry.to_string(), (ms, BTreeSet::from([tag.to_string()])))])
-    };
-    let parts = ["p".to_string()];
-    let merge = |a: &EntryTags, b: &EntryTags| {
-        let (tags, tags_ms, part_ms) = merge_part_tags(a, b, &parts, 200);
-        entry_tags(&parts, &tags, tags_ms, &part_ms)
-    };
-    let (whole, part, older) = (
-        state("", 200, "z"),
-        state("p", 200, "a"),
-        state("p", 100, "a"),
-    );
-    let direct = merge(&whole, &part);
-    assert_eq!(direct, state("p", 200, "z"));
-    assert_eq!(direct, merge(&part, &whole));
-    assert_eq!(direct, merge(&merge(&whole, &older), &part));
 }

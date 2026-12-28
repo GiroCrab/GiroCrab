@@ -1,0 +1,356 @@
+//! The tags of entries a booking does not show at the moment (#3974).
+use std::sync::Arc;
+
+use super::*;
+
+/// What a merge must leave the same on every device: parts, tags, stamps and hidden entries.
+fn state(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut out = Vec::new();
+    for sql in [
+        "SELECT 'booking ' || splits_ms FROM transactions WHERE id = 70001",
+        "SELECT 'part ' || position || ' ' || uuid || ' ' || amount_cents || ' '
+                || COALESCE(tags_ms, (SELECT tags_ms FROM transactions WHERE id = 70001))
+           FROM transaction_splits WHERE transaction_id = 70001 ORDER BY 1",
+        "SELECT 'tag ' || x.part_uuid || ' ' || g.uuid FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+          WHERE x.transaction_id = 70001 ORDER BY 1",
+        "SELECT 'hidden ' || part_uuid || ' ' || tags_ms || ' ' || tag_uuids FROM hidden_part_tags
+          WHERE transaction_id = 70001 ORDER BY 1",
+    ] {
+        let mut stmt = db.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        out.extend(rows.map(Result::unwrap));
+    }
+    out
+}
+
+fn hidden(v: &Vault) -> Vec<String> {
+    let mut rows = state(v);
+    rows.retain(|r| r.starts_with("hidden"));
+    rows
+}
+
+fn merge_into(v: &Vault, other: &Vault) -> u32 {
+    v.merge_other_vault(other.file_path(), KEY.to_vec())
+        .unwrap()
+        .bookings_updated
+}
+
+const NEW_FIRST: [(Option<&str>, i64); 2] = [(None, -7000), (Some("second"), -3000)];
+const RESIZED: [(Option<&str>, i64); 2] = [(Some("first"), -6000), (Some("second"), -4000)];
+
+#[test]
+fn removed_tags_stay_removed_when_the_part_comes_back() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![]).unwrap();
+            pin(&v[0], "first", 400);
+            resplit(&v[1], 200, &NEW_FIRST);
+            resplit(&v[2], 300, &RESIZED);
+        },
+        |v| check(v, [vec![], vec!["Sync-Urlaub"]], &[(TRIP, -4000)]),
+    );
+}
+
+#[test]
+fn the_newest_of_two_edits_of_a_hidden_part_wins() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", 400);
+            // edited before the part went
+            v[1].set_part_tags(BOOKING, "first".into(), vec![TRIP, WORK])
+                .unwrap();
+            pin(&v[1], "first", 500);
+            resplit(&v[1], 200, &NEW_FIRST);
+            resplit(&v[2], 300, &RESIZED);
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit", "Sync-Urlaub"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -10000), (WORK, -6000)],
+            )
+        },
+    );
+}
+
+#[test]
+fn an_edit_of_the_whole_booking_reaches_the_parts_of_a_later_split() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![TRIP, WORK])
+                .unwrap();
+            pin(&v[0], "first", 400);
+            resplit(&v[1], 200, &[]);
+            v[1].set_booking_tags(BOOKING, vec![WORK]).unwrap();
+            v[1].db()
+                .unwrap()
+                .execute("UPDATE transactions SET tags_ms=500 WHERE id=70001", [])
+                .unwrap();
+            resplit(&v[2], 300, &RESIZED);
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit"], vec!["Sync-Arbeit"]],
+                &[(WORK, -10000)],
+            )
+        },
+    );
+}
+
+#[test]
+fn a_part_removed_for_good_changes_nothing_and_further_merges_neither() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", 400);
+            resplit(&v[1], 300, &NEW_FIRST);
+            resplit(&v[2], 200, &RESIZED);
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Urlaub"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -10000)],
+            );
+            assert_eq!(hidden(v), [r#"hidden first 400 ["work"]"#]);
+        },
+    );
+}
+
+/// Two devices: the part "first" is hidden on the second one, `edit` changes the tags there,
+/// then a later split of the first one shows the part again.
+fn after_hiding(edit: impl Fn(&Vault), expected: [Vec<&str>; 2]) {
+    let dir = TempDir::new("split-tag-hidden");
+    let (pa, pb) = (dir.join("a.db"), dir.join("b.db"));
+    legacy_copy(&pa, "");
+    legacy_copy(&pb, "");
+    let open = |p: &Path| Vault::open(p.to_string_lossy().into(), KEY.to_vec()).unwrap();
+    let (a, b) = (open(&pa), open(&pb));
+    a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+        .unwrap();
+    pin(&a, "first", 400);
+    resplit(&b, 200, &NEW_FIRST);
+    merge_into(&b, &a);
+    assert_eq!(hidden(&b), [r#"hidden first 400 ["work"]"#]);
+    edit(&b);
+    resplit(&a, 300, &RESIZED);
+    pin(&a, "first", 100);
+    merge_into(&b, &a);
+    assert_eq!(part_names(&b, BOOKING), expected);
+    assert_eq!(hidden(&b).len(), 1, "only the replacement is hidden now");
+    merge_into(&a, &b);
+    assert_eq!(state(&a), state(&b));
+    assert_eq!((merge_into(&a, &b), merge_into(&b, &a)), (0, 0));
+}
+
+#[test]
+fn a_tag_deleted_or_merged_while_the_part_is_hidden_follows() {
+    after_hiding(|_| {}, [vec!["Sync-Arbeit"], vec!["Sync-Urlaub"]]);
+    after_hiding(
+        |b| b.delete_tag(WORK).unwrap(),
+        [vec![], vec!["Sync-Urlaub"]],
+    );
+    after_hiding(
+        |b| b.merge_tag_into(WORK, TRIP).unwrap(),
+        [vec!["Sync-Urlaub"], vec!["Sync-Urlaub"]],
+    );
+}
+
+#[test]
+fn an_edit_is_newer_than_the_hidden_tags_it_replaces() {
+    let dir = TempDir::new("split-tag-hidden-clock");
+    let path = dir.join("a.db");
+    legacy_copy(&path, "");
+    let v = Vault::open(path.to_string_lossy().into(), KEY.to_vec()).unwrap();
+    resplit(&v, 200, &[]);
+    // from a device whose clock is far ahead
+    let ahead = 1i64 << 50;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE hidden_part_tags SET tags_ms=?1 WHERE part_uuid='first'",
+            [ahead],
+        )
+        .unwrap();
+    v.set_booking_tags(BOOKING, vec![WORK]).unwrap();
+    let stamp: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT tags_ms FROM transactions WHERE id=70001", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stamp, ahead + 1);
+}
+
+/// A peer from before schema 83 has no hidden entries: its parts count as they are.
+#[test]
+fn a_vault_from_before_the_table_opens_and_merges() {
+    let dir = TempDir::new("split-tag-hidden-v82");
+    let (own, peer) = (dir.join("own.db"), dir.join("peer.db"));
+    legacy_copy(&own, "");
+    legacy_copy(&peer, "");
+    for path in [&own, &peer] {
+        drop(Vault::open(path.to_string_lossy().into(), KEY.to_vec()).unwrap());
+        let db = Connection::open(path).unwrap();
+        Vault::apply_key(&db, &KEY).unwrap();
+        db.execute_batch("DROP TABLE hidden_part_tags; PRAGMA user_version=82;")
+            .unwrap();
+    }
+    let v = Vault::open(own.to_string_lossy().into(), KEY.to_vec()).unwrap();
+    assert_eq!(hidden(&v), [""; 0]);
+    resplit(&v, 200, &NEW_FIRST);
+    v.merge_other_vault(peer.to_string_lossy().into(), KEY.to_vec())
+        .unwrap();
+    check(
+        &v,
+        [vec!["Sync-Urlaub"], vec!["Sync-Urlaub"]],
+        &[(TRIP, -10000)],
+    );
+    assert_eq!(hidden(&v), [r#"hidden first 100 ["trip"]"#]);
+}
+
+/// A small generator, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) % sides
+    }
+}
+
+/// One random edit through the API; the wall clock's stamps become small ones, so that the
+/// devices' edits interleave and sometimes meet at the same stamp.
+fn random_edit(v: &Vault, dice: &mut Dice) {
+    let parts: Vec<String> = v
+        .list_transaction_splits(BOOKING)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.uuid)
+        .collect();
+    let mut tags = vec![TRIP, WORK];
+    tags.retain(|_| dice.roll(2) == 0);
+    match dice.roll(10) {
+        0..=4 if parts.is_empty() => v.set_booking_tags(BOOKING, tags).unwrap(),
+        0..=4 => {
+            let part = parts[dice.roll(parts.len() as u64) as usize].clone();
+            v.set_part_tags(BOOKING, part, tags).unwrap();
+        }
+        5 => resplit(v, 1 << 45, &[]),
+        _ => {
+            let mut lines: Vec<Option<&str>> = parts.iter().map(|p| Some(p.as_str())).collect();
+            lines.retain(|_| dice.roll(5) < 3);
+            let fresh = 2usize
+                .saturating_sub(lines.len())
+                .max(dice.roll(2) as usize);
+            lines.extend(vec![None; fresh]);
+            let share = 10000 / lines.len() as i64;
+            let first = 10000 - share * (lines.len() as i64 - 1);
+            let lines: Vec<_> = lines
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| (p, if i == 0 { -first } else { -share }))
+                .collect();
+            resplit(v, 1 << 45, &lines);
+        }
+    }
+    let ahead = dice.roll(60) as i64;
+    let db = v.db().unwrap();
+    let last = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let tags_ms = ahead.max(
+        1 + last(
+            "SELECT MAX(ms) FROM (SELECT 0 AS ms UNION ALL SELECT tags_ms FROM transactions WHERE id=70001
+               UNION ALL SELECT tags_ms FROM transaction_splits UNION ALL SELECT tags_ms FROM hidden_part_tags)
+              WHERE ms < 1000000",
+        ),
+    );
+    for table in ["transactions", "transaction_splits", "hidden_part_tags"] {
+        db.execute(
+            &format!("UPDATE {table} SET tags_ms=?1 WHERE tags_ms >= 1000000"),
+            [tags_ms],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE transactions SET splits_ms=?1 WHERE splits_ms >= 1000000",
+        [100 + dice.roll(60) as i64],
+    )
+    .unwrap();
+}
+
+/// Random edits on three devices, with a merge in between now and then: every order of the
+/// following merges ends in the same parts, tags and hidden entries on every device. These two
+/// seeds end with different tags on the parts when the hidden entries are ignored.
+#[test]
+fn random_edits_on_three_devices_end_the_same_in_every_merge_order() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let dir = TempDir::new("split-tag-random");
+    let open = |p: &Path| Vault::open(p.to_string_lossy().into(), KEY.to_vec()).unwrap();
+    let base = dir.join("base.db");
+    legacy_copy(&base, "");
+    drop(open(&base));
+    for round in [6, 38] {
+        let mut dice = Dice(round);
+        let paths: Vec<_> = (0..3)
+            .map(|i| dir.join(&format!("{round}-{i}.db")))
+            .collect();
+        let v: Vec<Arc<Vault>> = paths
+            .iter()
+            .map(|p| {
+                std::fs::copy(&base, p).unwrap();
+                open(p)
+            })
+            .collect();
+        for _ in 0..1 + dice.roll(3) {
+            for v in &v {
+                for _ in 0..dice.roll(3) {
+                    random_edit(v, &mut dice);
+                }
+            }
+            let (i, j) = (dice.roll(3) as usize, dice.roll(3) as usize);
+            if i != j {
+                merge_into(&v[i], &v[j]);
+            }
+        }
+        drop(v);
+        let mut ends = std::collections::BTreeSet::new();
+        for (n, order) in orders.iter().enumerate() {
+            let v: Vec<_> = (0..3)
+                .map(|i| {
+                    let copy = dir.join(&format!("{round}-{n}-{i}.db"));
+                    std::fs::copy(&paths[i], &copy).unwrap();
+                    open(&copy)
+                })
+                .collect();
+            for _ in 0..2 {
+                for &i in order {
+                    for &j in order.iter().filter(|&&j| j != i) {
+                        merge_into(&v[i], &v[j]);
+                    }
+                }
+            }
+            ends.extend(v.iter().map(|v| state(v)));
+        }
+        assert_eq!(ends.len(), 1, "round {round}: {ends:#?}");
+    }
+}

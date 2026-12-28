@@ -191,6 +191,11 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
+            // with the tags of the parts it had before (#3974)
+            conn.execute(
+                "UPDATE OR IGNORE hidden_part_tags SET transaction_id = ?1 WHERE transaction_id = ?2",
+                params![k, o],
+            )?;
         }
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
@@ -1920,6 +1925,12 @@ mod tests {
                 )
                 .unwrap();
             }
+            // a part it had before (#3974)
+            db.execute(
+                "INSERT INTO hidden_part_tags VALUES (?1, 'old', 5, '[]')",
+                [bookings[1]],
+            )
+            .unwrap();
             bookings
         };
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
@@ -1940,6 +1951,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!((parts, category), (2, None));
+        let hidden: i64 = db
+            .query_row(
+                "SELECT count(*) FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = 'old'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden, 1, "moved with the parts");
     }
 
     /// A duplicate login: a booking present in both accounts keeps its own tags and

@@ -6389,6 +6389,10 @@ fn folded_twin_preserves_split_uuids() {
         .into_iter()
         .map(|p| p.uuid)
         .collect();
+    exec(
+        &v,
+        &format!("INSERT INTO hidden_part_tags VALUES ({id}, 'old', 5, '[]')"),
+    );
     drop(v);
     let v = open(&dir, "a.db");
     let id = n(
@@ -6404,6 +6408,16 @@ fn folded_twin_preserves_split_uuids() {
         expected
     );
     assert_eq!(n(&v, "SELECT COUNT(*) FROM transaction_splits"), 2);
+    assert_eq!(
+        n(
+            &v,
+            &format!(
+                "SELECT COUNT(*) FROM hidden_part_tags WHERE transaction_id={id} AND part_uuid='old'"
+            ),
+        ),
+        1,
+        "the tags of a part it had before come along (#3974)"
+    );
 }
 
 #[test]

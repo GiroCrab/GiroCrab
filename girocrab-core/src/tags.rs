@@ -18,7 +18,9 @@
 //! (`transactions.tags_ms`, like `splits_ms`): the newest edit wins as a whole. On a
 //! split booking that holds per part (`transaction_splits.tags_ms`, NULL = the
 //! booking's stamp), so edits of different parts on two devices both stay
-//! ([`merge::merge_part_tags`]).
+//! ([`merge::merge_part_tags`]). The tags of a part that is removed, and those of the whole
+//! booking while it is split, stay in `hidden_part_tags` with their stamp (#3974): a split
+//! from another device can show the entry again, whatever the order of the merges.
 //! A deleted tag drops off every booking without a stamp (like a deleted
 //! category); a tag merged into another (`merged_into`) moves its bookings to
 //! the survivor, on every device.
@@ -212,6 +214,29 @@ pub(crate) fn rename_part(conn: &Connection, id: i64, old: &str, new: &str) -> C
     Ok(())
 }
 
+/// Keeps the tags and stamps of `entries` of booking `id` (parts, or `""` for the whole booking)
+/// in `hidden_part_tags`, for an edit that is about to remove them (#3974).
+pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> CoreResult<()> {
+    let mut keep = conn.prepare_cached(
+        "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+         SELECT t.id, ?2,
+                COALESCE((SELECT sp.tags_ms FROM transaction_splits sp
+                           WHERE sp.transaction_id = t.id AND sp.uuid = ?2), t.tags_ms),
+                (SELECT json_group_array(uuid) FROM
+                    (SELECT g.uuid FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                      WHERE x.transaction_id = t.id AND x.part_uuid = ?2 AND g.deleted_ms IS NULL
+                      ORDER BY g.uuid))
+           FROM transactions t WHERE t.id = ?1
+         ON CONFLICT(transaction_id, part_uuid) DO UPDATE
+            SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
+          WHERE excluded.tags_ms >= hidden_part_tags.tags_ms",
+    )?;
+    for entry in entries {
+        keep.execute(params![id, entry])?;
+    }
+    Ok(())
+}
+
 /// Stamps the tag sets of the parts `parts` of booking `id` as edited now; its other parts
 /// keep the stamp they had.
 pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreResult<()> {
@@ -224,13 +249,19 @@ pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreR
     let now = now_ms();
     for part in parts {
         conn.execute(
-            "UPDATE transaction_splits SET tags_ms = MAX(tags_ms + 1, ?3)
+            "UPDATE transaction_splits SET tags_ms = MAX(tags_ms + 1, ?3,
+                    COALESCE((SELECT h.tags_ms + 1 FROM hidden_part_tags h
+                               WHERE h.transaction_id = ?1 AND h.part_uuid = ?2), 0))
               WHERE transaction_id = ?1 AND uuid = ?2",
             params![id, part, now],
         )?;
     }
     conn.execute(
-        "UPDATE transactions SET tags_ms = MAX(tags_ms + 1, ?2) WHERE id = ?1",
+        "UPDATE transactions
+            SET tags_ms = MAX(tags_ms + 1, ?2,
+                COALESCE((SELECT MAX(sp.tags_ms) FROM transaction_splits sp
+                           WHERE sp.transaction_id = ?1), 0))
+          WHERE id = ?1",
         params![id, now],
     )?;
     Ok(())
@@ -452,14 +483,20 @@ pub(crate) fn copy_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<usi
 }
 
 /// Stamps the tag sets of `ids` with `now`, at least one past their last stamp: an edit on
-/// a device whose clock is behind still wins over the set it changed (#2773).
+/// a device whose clock is behind still wins over the set it changed (#2773), hidden entries
+/// included (#3974).
 fn stamp_bookings(conn: &Connection, ids: &[i64], now: i64) -> CoreResult<()> {
     for chunk in ids.chunks(500) {
         let ph = vec!["?"; chunk.len()].join(",");
         let mut args: Vec<i64> = vec![now];
         args.extend_from_slice(chunk);
         conn.execute(
-            &format!("UPDATE transactions SET tags_ms = MAX(tags_ms + 1, ?1) WHERE id IN ({ph})"),
+            &format!(
+                "UPDATE transactions SET tags_ms = MAX(tags_ms + 1, ?1,
+                        COALESCE((SELECT MAX(h.tags_ms) + 1 FROM hidden_part_tags h
+                                   WHERE h.transaction_id = transactions.id), 0))
+                  WHERE id IN ({ph})"
+            ),
             params_from_iter(args),
         )?;
         for &id in chunk {
