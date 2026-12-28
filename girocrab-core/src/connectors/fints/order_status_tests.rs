@@ -3,7 +3,7 @@
 //! end as "executed", and an unclear one is never sent again.
 
 use super::tests::{mock_bank, order_for, reply, test_ctx};
-use super::transfer::{OrderReply, classify_approval_reply};
+use super::transfer::{OrderReply, classify_approval_reply, classify_submit_reply};
 use super::{FinTsConnector, Phase, sepa};
 use crate::connectors::{
     BankConnector, CancelOutcome, ChallengeKind, ChallengeResponse, TransferResult,
@@ -452,35 +452,82 @@ async fn an_order_executed_with_the_name_check_needs_no_confirmation() {
     }
 }
 
-/// "Executed", yet the approval is still open and the name does not match: the user sees the name
-/// first, then the challenge the bank already sent. Confirming never sends the order again; without a
-/// challenge to go on with (no 3091) its state is unclear.
+/// The approval of the order is already open and the name does not match: the user sees the name
+/// first, then the challenge the bank already sent, and the order never goes out again. It does only
+/// if the bank wants the confirmation (3945) and has not executed the order. Without a challenge to go
+/// on with, its state is unclear.
 #[tokio::test]
-async fn an_open_approval_waits_for_the_name_even_if_the_bank_says_executed() {
-    let mismatch = "HIVPP:6:1:3+@4@ABCD+++++DE89370400440532013000::::RVNM'";
-    let challenge = "HITAN:7:7:5+4++ORDER+Bitte in der App freigeben.'";
-    for (code, asks) in [
-        ("3091::Kein VOP-Auftrag noetig.", true),
-        ("3060::Hinweis.", false),
+async fn confirming_the_name_never_sends_an_order_again_that_waits_for_its_approval() {
+    let app = "3955::Bitte in der App freigeben.";
+    let tan = "0030::Sicherheitsfreigabe erforderlich.";
+    let hitan = "HITAN:7:7:5+4++ORDER+Bitte freigeben.'";
+    let (unneeded, wanted) = ("3091::Nicht benoetigt.", "3945::Bestaetigung noetig.");
+    let (received, executed) = ("0010::Auftrag erhalten.", "0020::Auftrag ausgefuehrt.");
+    // name check, order, approval, challenge => asked for the name, messages, unclear
+    for (check, order, approval, challenge, asks, sent, unclear) in [
+        (unneeded, received, app, hitan, true, 1, false),
+        ("3060::Hinweis.", received, app, hitan, true, 1, false),
+        (
+            "3090::Ergebnis pruefen.",
+            received,
+            tan,
+            hitan,
+            true,
+            1,
+            false,
+        ),
+        ("3060::Hinweis.", executed, app, hitan, true, 1, false),
+        ("3060::Hinweis.", received, tan, "", false, 1, true),
+        (wanted, executed, app, hitan, false, 1, true),
+        // control: the bank wants the confirmation, which goes out with the order
+        (wanted, "3060::Hinweis.", app, hitan, true, 2, false),
     ] {
         let answer = format!(
-            "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+{code}'HIRMS:4:2:4+0020::Auftrag ausgefuehrt.'HIRMS:5:2:5+3955::Bitte in der App freigeben.'{mismatch}{challenge}"
+            "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+{check}'HIRMS:4:2:4+{order}'HIRMS:5:2:5+{approval}'HIVPP:6:1:3+@4@ABCD+++++DE89370400440532013000::::RVNM'{challenge}"
         );
-        let (url, seen) = mock_bank(vec![message(&answer), message(EXECUTED)]);
+        let case = format!("{check} {order} {approval} {challenge}");
+        let again = format!("HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:5+{app}'{hitan}");
+        let (url, seen) = mock_bank(vec![message(&answer), message(&again)]);
         let mut c = name_checking(url, true);
         let phase = c.submit_order(&test_ctx(), "HKCCS").await;
+        assert_eq!(
+            matches!(phase, Ok(Phase::ConfirmPayee(_))),
+            asks,
+            "{case}: {phase:?}"
+        );
         if asks {
-            assert!(matches!(phase, Ok(Phase::ConfirmPayee(_))), "{phase:?}");
             let phase = c.confirm_payee(&test_ctx()).await;
             let open = matches!(phase, Ok(Phase::Challenge(_) | Phase::Pending(_)));
-            assert!(open, "{phase:?}");
-        } else {
-            assert!(
-                matches!(phase, Ok(Phase::Ready)) && is_unclear(&c),
-                "{phase:?}"
-            );
+            assert!(open, "{case}: {phase:?}");
         }
-        assert_eq!(seen.lock().unwrap().len(), 1, "{code}");
+        assert_eq!(seen.lock().unwrap().len(), sent, "{case}");
+        assert_eq!(is_unclear(&c), unclear, "{case}");
+        if asks && sent == 1 {
+            // the approval goes on alone, with HKVPA unless the bank needs none
+            let _ = c.respond(&test_ctx(), ChallengeResponse::Poll).await;
+            let approval = seen.lock().unwrap()[1].join(" ");
+            assert!(!approval.contains("HKCCS"), "{case}: {approval}");
+            let with_check = approval.contains("HKVPA");
+            assert_eq!(with_check, check != unneeded, "{case}: {approval}");
+        }
+    }
+}
+
+/// "Executed" on the approval that went along with the order, next to a refusal: contradictory.
+#[test]
+fn an_order_executed_on_its_approval_and_refused_at_once_is_unclear() {
+    for refusal in ["9210::Auftrag abgelehnt.", "9941::TAN ungueltig."] {
+        let classify = |code: &str| {
+            let answer = format!("HIRMG:2:2+9050::Fehler.'HIRMS:3:2:4+{code}+{refusal}'");
+            let mut bank = reply(answer.as_bytes());
+            bank.sent = [(3, "HKCCS".to_string()), (4, "HKTAN".to_string())].into();
+            classify_submit_reply(&bank, false, 3)
+        };
+        let got = classify("0020::Auftrag ausgefuehrt.");
+        assert!(matches!(got, OrderReply::Unknown(_)), "{refusal} {got:?}");
+        // control: what the bank says of the approval alone does not blur the refusal
+        let got = classify("0010::Entgegengenommen.");
+        assert_eq!(got, OrderReply::Rejected, "{refusal}");
     }
 }
 

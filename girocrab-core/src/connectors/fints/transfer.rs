@@ -201,7 +201,16 @@ pub(super) fn classify_submit_reply_for(
         .codes
         .iter()
         .any(|c| c.0.starts_with('0') && c.1 == Some(order_seg));
-    if order_confirmed || message_executed(reply) || reply.has(STATUS_INDIFFERENT) {
+    // said of the approval that went along, "executed" means the order as well
+    let approval_executed = reply.codes.iter().any(|c| {
+        let sent = c.1.and_then(|n| reply.sent.get(&n));
+        is_executed(&c.0) && sent.is_some_and(|id| id == "HKTAN")
+    });
+    if order_confirmed
+        || approval_executed
+        || message_executed(reply)
+        || reply.has(STATUS_INDIFFERENT)
+    {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
@@ -871,9 +880,11 @@ impl FinTsConnector {
             return self.finish_submit(&reply);
         };
         self.keep_challenge_on_3091(&reply, polled)?;
-        // Executed, yet to be approved: the user sees the name first, but only if confirming it goes
-        // on with the bank's challenge instead of sending the order again.
-        if executed && self.vop_resume.is_none() {
+        // Executed, or held by the bank until it is approved: the user sees the name first, but only if
+        // confirming it goes on with the bank's challenge instead of sending the order again. Only a
+        // bank that wants the confirmation (3945) gets it together with the order.
+        let held = !polled && demands_sca(&reply) && !reply.has("3945");
+        if (executed || held) && self.vop_resume.is_none() {
             let reason = unconfirmed_text(&reply);
             self.result = TransferResult::Unknown { reason };
             return Ok(Phase::Ready);
@@ -1140,26 +1151,27 @@ impl FinTsConnector {
         })
     }
 
-    /// 3091 ("VOP-Ausführungsauftrag nicht benötigt"): the bank needs no HKVPA
-    /// and has accepted the order already; its challenge (e.g. the app
-    /// approval, 3955) is in this reply. Keeps it for the user's confirmation:
-    /// HKVPA + the order sent again would be a second order in the same dialog,
-    /// which banks reject (9010 on the order). Not after polling, where the
-    /// last reply answers a bare HKVPP and carries no challenge.
+    /// The bank holds the order already and its challenge (e.g. the app approval, 3955) is in this
+    /// reply, unless it wants the name confirmed first (3945). Keeps the challenge for the user's
+    /// confirmation: HKVPA + the order sent again would be a second order in the same dialog, which
+    /// banks reject (9010 on the order, #1120). With 3091 ("VOP-Ausführungsauftrag nicht benötigt") the
+    /// bank needs no HKVPA; without it HKVPA goes along with the approval, as after a match. Not after
+    /// polling, where the last reply answers a bare HKVPP and carries no challenge.
     pub(super) fn keep_challenge_on_3091(
         &mut self,
         reply: &BankReply,
         polled: bool,
     ) -> CoreResult<()> {
-        if polled || !reply.has("3091") || reply.has("3945") {
+        let unneeded = reply.has("3091");
+        if polled || reply.has("3945") || !(unneeded || demands_sca(reply)) {
             return Ok(());
         }
-        self.vop_with_tan = false;
         self.vop_resume = match self.challenge_from(reply)? {
             Some(Phase::Challenge(c)) => Some((c, false)),
             Some(Phase::Pending(c)) => Some((c, true)),
             _ => None,
         };
+        self.vop_with_tan = !unneeded && self.vop_resume.is_some() && self.vop_id.is_some();
         Ok(())
     }
 
@@ -1226,8 +1238,7 @@ impl FinTsConnector {
                 message: "no name check awaiting confirmation".into(),
             });
         }
-        // The bank asked for no HKVPA (3091) and already issued the challenge
-        // for the order it holds: carry on with that, send nothing.
+        // The bank already issued the challenge for the order it holds: carry on with that, send nothing.
         if let Some((challenge, pending)) = self.vop_resume.take() {
             return Ok(if pending {
                 Phase::Pending(challenge)

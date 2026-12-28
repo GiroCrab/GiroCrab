@@ -2805,10 +2805,10 @@ fn the_3091_challenge_is_only_kept_when_the_reply_carries_it() {
     );
     c.keep_challenge_on_3091(&confirm, false).unwrap();
     assert!(c.vop_resume.is_none());
-    // No 3091: unchanged.
+    // Neither: the bank holds the order for its approval, HKVPA goes along with that.
     let plain = reply(b"HIRMG:2:2+3060::Hinweise.'HIRMS:4:2:5+3955::Bitte in der App freigeben.'");
     c.keep_challenge_on_3091(&plain, false).unwrap();
-    assert!(c.vop_resume.is_none());
+    assert!(c.vop_resume.is_some());
     // A new order forgets what the previous one kept.
     c.keep_challenge_on_3091(&with_3091, false).unwrap();
     assert!(c.vop_resume.is_some());
