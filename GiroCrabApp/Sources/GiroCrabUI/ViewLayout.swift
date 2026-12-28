@@ -18,6 +18,10 @@ enum ViewLayout {
         #endif
     }
 
+    /// The lists of the main column take the keyboard focus for ↑/↓ etc. Not on an iPhone: there a
+    /// focused list brought up the on-screen keyboard as soon as the ⋯ menu opened.
+    @MainActor static var listsTakeFocus: Bool { !isPhone }
+
     /// Booking rows stand name above amount on an iPhone at accessibility text sizes (#4082).
     static func stacksBookingRow(phone: Bool, typeSize: DynamicTypeSize) -> Bool {
         phone && typeSize.isAccessibilitySize
