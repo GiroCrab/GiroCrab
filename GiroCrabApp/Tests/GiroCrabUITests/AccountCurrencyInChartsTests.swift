@@ -197,6 +197,37 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(pie, money(123_45, "USD"), not: "€")
     }
 
+    /// While a slow load runs and after a failed one, the slices of the view before must not stand under the new title.
+    func testCategoryPieShowsNoOldSlicesWhileItsFiguresAreMissing() async throws {
+        let pinKeys = [AppModel.pinnedCategoryKeysKey, AppModel.categorySetsKey]
+        defer { pinKeys.forEach(AppDefaults.store.removeObject) }
+        defaults.set(BalanceChartStyle.pie.rawValue, forKey: BalanceChartStyle.defaultsKey)
+        defaults.set(PieValueMode.amount.rawValue, forKey: PieValueMode.headerPieKey)
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id
+        try book(-80_08, "Reisebüro", on: cash)
+        model.sidebarSelection = .category(category)
+        model.toggleCategoryPin()
+        model.categoryAccountFilter = [cash]
+        for failing in [false, true] {
+            model.selectionPlaceholderDelay = .seconds(30)
+            model.sidebarSelection = .category(category)
+            try await assertDrawn(show(StreamHeaderCard(part: .diagram), height: 260), money(80_08, "EUR"), not: "$") // control
+            model.sidebarSelection = .allAccounts // the shares count all accounts now
+            model.selectionPlaceholderDelay = failing ? .seconds(30) : .zero
+            model.interactiveSidebarSelection = .category(category)
+            if failing { model.failSelectionLoad(CocoaError(.fileReadUnknown)) }
+            XCTAssertEqual(model.shownSelection, .category(category))
+            XCTAssertTrue(model.selectionFiguresMissing)
+            let host = NSHostingView(rootView: StreamHeaderCard(part: .diagram).frame(width: 760, height: 260)
+                .environment(model).defaultAppStorage(defaults))
+            host.frame = NSRect(x: 0, y: 0, width: 760, height: 260)
+            host.layoutSubtreeIfNeeded()
+            let text = try readable(host)
+            XCTAssertFalse(text.contains(Money.plain(203_53)) || text.contains(Money.plain(80_08)), "\(failing): \(text)")
+            XCTAssertFalse(text.contains("Keine Buchungen"), "\(failing): \(text)")
+        }
+    }
+
     func testTagSumsShowTheAccountCurrency() async throws {
         let vault = try XCTUnwrap(model.vault)
         model.reloadTags()

@@ -337,7 +337,9 @@ struct StreamHeaderCard: View {
                 .frame(height: headerChartHeight)
         } else if chartStyle == .pie {
             Group {
-                if case .category(let id) = model.shownSelection {
+                if case .category = model.shownSelection, model.selectionFiguresMissing {
+                    Color.clear // the shares are still those of the view before
+                } else if case .category(let id) = model.shownSelection {
                     HeaderPieChart(
                         slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categoryShares.rows), limit: HeaderPieSlices.limit),
                         emptyText: "Keine Buchungen im Zeitraum",
