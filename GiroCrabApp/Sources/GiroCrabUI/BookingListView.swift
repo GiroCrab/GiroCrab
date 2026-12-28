@@ -17,9 +17,10 @@ struct BookingListCommands: ViewModifier {
         content
             // Bearbeiten › Alles auswählen selects all listed bookings
             .onCommand(#selector(NSResponder.selectAll(_:)), perform: shown ? { model.selectAllBookings() } : nil)
-            // Bearbeiten › Kopieren copies the selected booking. Not `onCopyCommand`: without a booking to copy
-            // it empties the clipboard. The sidebar passes ⌘C on, but it means no booking there.
-            .onCommand(#selector(NSText.copy(_:)), perform: shown ? {
+            // Bearbeiten › Kopieren copies the selected booking, and is disabled without one. Not `onCopyCommand`:
+            // that empties the clipboard then. The sidebar passes ⌘C on, but it means no booking there.
+            .onCommand(#selector(NSText.copy(_:)), perform: shown && model.selectedBooking != nil ? {
+                // asked now, not when the view was drawn: privacy mode is a setting the view does not observe
                 guard !model.sidebarHasKeyboardFocus, model.exportAllowed, redaction.allowsWholeBookingCopy,
                       let booking = model.selectedBooking else { return }
                 copyToPasteboard(booking.clipboardLine)
@@ -314,7 +315,7 @@ struct BookingStreamView: View {
         // ⌘A and ⌘C: `BookingListCommands` on the split view
         .onKeyPress(characters: CharacterSet(charactersIn: "cCrR")) { press in
             guard !Self.isTypingText() else { return .ignored }
-            // leave ⌘C to the copy command above
+            // leave ⌘C to the copy command (`BookingListCommands`)
             guard !press.modifiers.contains(.command) else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
             if press.characters.lowercased() == "c" {

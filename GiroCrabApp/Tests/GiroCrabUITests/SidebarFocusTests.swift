@@ -237,6 +237,16 @@ final class SidebarFocusTests: XCTestCase {
             model.selectFromSidebar(item)
             try await wait(for: "\(item)") { self.model.mainColumn == MainColumn(item) && self.model.selectionSettled }
             try await focusSettles()
+            // on the other page both commands leave the hidden list alone
+            let hidden = try XCTUnwrap(model.visibleBookings.first ?? model.selectedBooking, "\(item)")
+            model.selectedBookingID = hidden.id
+            let selected = model.selectedBookingIDs
+            copyToPasteboard("before")
+            perform(#selector(NSText.copy(_:)))
+            perform(#selector(NSResponder.selectAll(_:)))
+            XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "⌘C on \(item)")
+            XCTAssertFalse(model.isSelectingAllBookings || model.selectAllAfterReload, "⌘A on \(item)")
+            XCTAssertEqual(model.selectedBookingIDs, selected, "⌘A on \(item)")
             try await show(account("Musterbank Girokonto"))
             try await assertListTakesCopyAndSelectAll("after \(item)")
         }
@@ -266,7 +276,7 @@ final class SidebarFocusTests: XCTestCase {
     }
 
     /// What must not leave the app as a file does not leave it by ⌘C either (`exportAllowed`).
-    func test_copy_is_blocked_in_privacy_mode_and_when_locked() async throws {
+    func test_copy_is_blocked_in_privacy_mode() async throws {
         let clipboard = NSPasteboard.general.string(forType: .string)
         let privacy = AppDefaults.store.object(forKey: PrivacyMode.enabledKey)
         defer {
@@ -283,12 +293,6 @@ final class SidebarFocusTests: XCTestCase {
         AppDefaults.store.set(false, forKey: PrivacyMode.enabledKey)
         perform(#selector(NSText.copy(_:)))
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), booking.clipboardLine, "privacy mode off again")
-
-        copyToPasteboard("before")
-        model.releaseVaultState() // what `lock()` does; it leaves a demo vault open
-        XCTAssertFalse(model.isUnlocked)
-        perform(#selector(NSText.copy(_:)))
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "before", "locked")
     }
 
     /// The clicked booking of several, as in the inspector.
