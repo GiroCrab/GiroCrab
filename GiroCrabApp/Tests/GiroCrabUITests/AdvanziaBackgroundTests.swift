@@ -286,7 +286,16 @@ final class AdvanziaBackgroundTests: XCTestCase {
         let reason = try XCTUnwrap(job.error)
         fake.authentication = .unknown
         await job.advance()
-        XCTAssertEqual(job.error, reason); XCTAssertEqual(job.phase, .credentials, "The password can still be entered")
+        XCTAssertEqual(job.error, reason); XCTAssertEqual(job.phase, .credentials, "The password field stays")
+        job.submitPassword("fictional-one-time-password")
+        XCTAssertFalse(job.submittingCode, "The session would refuse it, and the reason would be lost")
+        XCTAssertEqual(job.error, reason)
+        fake.authentication = .rejected
+        await job.advance()
+        job.submitPassword("fictional-one-time-password")
+        XCTAssertTrue(job.submittingCode)
+        for _ in 0..<200 where job.submittingCode { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(fake.credentialsSubmitted, 1)
         fake.authentication = .sms
         await job.advance()
         XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)

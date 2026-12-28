@@ -103,7 +103,7 @@ struct AdvanziaPrompt: View {
                     Button("Bankseite ausblenden") { flow.showBrowser = false }
                 } else if flow.phase == .credentials {
                     Button("Anmelden", action: submitPassword).buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction).disabled(password.isEmpty || flow.submittingCode)
+                        .keyboardShortcut(.defaultAction).disabled(password.isEmpty || !flow.canSubmitPassword)
                 } else if flow.phase == .sms {
                     Button("Bestätigen", action: submitCode).buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
@@ -118,7 +118,10 @@ struct AdvanziaPrompt: View {
             .task(id: flow.showBrowser) { flow.browser?.webView.uiDelegate = uiDelegate }
             .onDisappear { code = ""; password = "" }
     }
-    private func submitPassword() { let submitted = password; password = ""; flow.submitPassword(submitted) }
+    private func submitPassword() {
+        guard flow.canSubmitPassword else { return } // keeps what was typed
+        let submitted = password; password = ""; flow.submitPassword(submitted)
+    }
     private func submitCode() { let submitted = code; code = ""; flow.submitCode(submitted) }
 }
 

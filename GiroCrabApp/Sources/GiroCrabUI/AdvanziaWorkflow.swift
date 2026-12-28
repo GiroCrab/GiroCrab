@@ -45,6 +45,11 @@ final class AdvanziaWorkflow {
     var browser: PortalBrowser? { session?.portal }
     var active: Bool { !stopped && model?.isCurrent(pin) == true }
     var canSubmitCode: Bool { active && phase == .sms && !submittingCode }
+    /// Not while the page cannot be read: the session takes a password only for a form it sees.
+    var canSubmitPassword: Bool {
+        active && phase == .credentials && !submittingCode
+            && (previousAuthentication == .credentials || previousAuthentication == .rejected)
+    }
 
     init(connection: BankConnection, model: AppModel, pin: VaultPin,
          password: String? = nil, statementAccount: Int64? = nil, months: UInt8 = 0,
@@ -182,7 +187,7 @@ final class AdvanziaWorkflow {
         }
     }
     func submitPassword(_ password: String) {
-        guard active, phase == .credentials, !submittingCode, !password.isEmpty, let session else { return }
+        guard canSubmitPassword, !password.isEmpty, let session else { return }
         submittingCode = true; error = nil; rejectionShown = false
         codeTask = Task { [weak self] in
             guard let self else { return }
