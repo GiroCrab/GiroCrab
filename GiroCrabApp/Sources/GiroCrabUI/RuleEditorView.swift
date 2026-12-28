@@ -106,7 +106,6 @@ struct RuleEditorView: View {
     @State private var searchText: String = ""
     @State private var ruleToDelete: Rule?
     @State private var isSaving = false
-    @State private var saveError: (title: String, message: String)?
     /// Matching bookings that carry all of a rule's tags (#580), loaded off main.
     @State private var tagCounts: [Int64: UInt32] = [:]
     /// Rules file being written / chosen (#1057).
@@ -280,12 +279,13 @@ struct RuleEditorView: View {
             ToolbarItem(placement: .automatic) { applyAllButton }
         }
         #endif
-        .alert(saveError?.title ?? "", isPresented: Binding(
-            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        // only „OK“ clears the error: an alert that goes down with the editor leaves it to the main view (`showRuleEditor`)
+        .alert(model.ruleSaveError?.title ?? "", isPresented: Binding(
+            get: { model.showRuleEditor && model.ruleSaveError != nil }, set: { _ in }
         )) {
-            Button("OK", role: .cancel) {}
+            Button("OK", role: .cancel) { model.ruleSaveError = nil }
         } message: {
-            Text(saveError?.message ?? "")
+            Text(model.ruleSaveError?.message ?? "")
         }
         .confirmationDialog("Regel löschen?",
                             isPresented: Binding(get: { ruleToDelete != nil }, set: { if !$0 { ruleToDelete = nil } }),
@@ -421,10 +421,10 @@ struct RuleEditorView: View {
                 case .success(let count):
                     model.toast = String(localized: "Regel gespeichert – geänderte Buchungen: \(count)")
                 case .failure(let error):
-                    saveError = (String(localized: "Regel gespeichert, Anwenden fehlgeschlagen"), describe(error))
+                    model.ruleSaveFailed(String(localized: "Regel gespeichert, Anwenden fehlgeschlagen"), describe(error))
                 }
             } catch {
-                saveError = (String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
+                model.ruleSaveFailed(String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
             }
         }
     }

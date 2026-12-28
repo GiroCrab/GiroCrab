@@ -49,6 +49,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                ruleSaveError = nil
                 reloadSecuritySymbols()
             }
             showRuleEditor = false
@@ -879,13 +880,22 @@ public final class AppModel {
         didSet { AppDefaults.store.set(Array(expandedCategories), forKey: Self.expandedCategoriesKey(demo: demoActive)) }
     }
     var showRuleEditor = false {
-        didSet { if showRuleEditor, rulesStale { reloadRules() } }
+        didSet {
+            if showRuleEditor, rulesStale { reloadRules() }
+            // an error that came while the editor was closing: its alert went down with it
+            if !showRuleEditor, let error = ruleSaveError {
+                ruleSaveError = nil
+                showError(error.title, error.message)
+            }
+        }
     }
     /// Rule match counts / investment dashboard are out of date (category change);
     /// reloaded when the rule editor opens or the Investments scope is shown.
     @ObservationIgnored var rulesStale = false
     @ObservationIgnored var dashboardStale = false
     var ruleDraft: Rule?
+    /// A failed save the rule editor still has to show; cleared by its „OK“ (`ruleSaveFailed`).
+    var ruleSaveError: (title: String, message: String)?
     #if os(macOS)
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0

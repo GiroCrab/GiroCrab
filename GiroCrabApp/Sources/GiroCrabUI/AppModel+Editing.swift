@@ -675,6 +675,11 @@ extension AppModel {
         return result
     }
 
+    /// A save goes on after the editor was closed: its error then shows in the main view.
+    func ruleSaveFailed(_ title: String, _ message: String) {
+        if showRuleEditor { ruleSaveError = (title, message) } else { showError(title, message) }
+    }
+
     func deleteRule(_ id: Int64) {
         guard let vault else { return }
         runCore { try vault.deleteRule(ruleId: id) }

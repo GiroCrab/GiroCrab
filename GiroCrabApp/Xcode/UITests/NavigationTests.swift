@@ -116,12 +116,15 @@ final class NavigationTests: XCTestCase {
         app.navigationBars["Regeln"].buttons["Mehr"].tap()
         tapMenuEntry("Alle Regeln anwenden", in: app)
         let applied = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Regeln angewendet'")).firstMatch
-        XCTAssertTrue(applied.waitForExistence(timeout: 5), "„Alle Regeln anwenden“ meldet kein Ergebnis")
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND isHittable == true"), object: applied)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed, "„Alle Regeln anwenden“ meldet kein sichtbares Ergebnis")
         app.cells.element(boundBy: 1).tap()
-        XCTAssertTrue(app.buttons["Speichern & anwenden"].firstMatch.waitForExistence(timeout: 5), "Formular öffnet sich nicht")
+        let save = app.buttons["Speichern & anwenden"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 5), "Formular öffnet sich nicht")
         XCTAssertEqual(done.count, 1, "„Fertig“ auf dem Formular")
         done.firstMatch.tap()
-        XCTAssertTrue(add.waitForNonExistence(timeout: 5), "„Fertig“ schließt die Regeln nicht")
+        // nicht „+“: Das verdeckt auf dem iPhone schon das Formular
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5), "„Fertig“ schließt die Regeln nicht")
     }
 
     /// „Regel erstellen“ im Detailblatt zeigt die Regeln sofort, nicht erst nach dem Schließen der Details.
