@@ -789,6 +789,9 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** 4.7: result of refreshing crypto prices (`Vault::refresh_crypto_prices`). */
+data class CryptoRefreshResult(val updated: Int, val unknown: List<String>, val error: String?)
+
 /** 4.7: one crypto position of a crypto account (`Vault::list_crypto_positions`). */
 data class CryptoPositionRow(
     val accountId: String,

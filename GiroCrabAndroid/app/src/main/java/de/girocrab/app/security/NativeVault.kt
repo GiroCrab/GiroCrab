@@ -15,6 +15,7 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.CryptoRefreshResult
 import de.girocrab.app.model.CryptoPositionRow
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
@@ -97,6 +98,7 @@ import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
 import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
 import uniffi.girocrab_core.CryptoPosition as CoreCryptoPosition
+import uniffi.girocrab_core.CryptoPriceRefresh as CoreCryptoPriceRefresh
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -367,6 +369,10 @@ interface OwnVault : AutoCloseable {
     /** 4.7: deletes one crypto position. */
     fun deleteCryptoPosition(accountId: Long, symbol: String): Unit =
         throw UnsupportedOperationException("deleteCryptoPosition läuft hier nicht über den Kern")
+
+    /** 4.7: refreshes crypto prices from the core's price source. */
+    suspend fun refreshCryptoPrices(): CryptoRefreshResult =
+        throw UnsupportedOperationException("refreshCryptoPrices läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -2047,6 +2053,16 @@ class NativeVaultOpener {
 
         override fun deleteCryptoPosition(accountId: Long, symbol: String) {
             callWith("deleteCryptoPosition", accountId, symbol)
+        }
+
+        override suspend fun refreshCryptoPrices(): CryptoRefreshResult {
+            val value = callSuspendWith("refreshCryptoPrices") as? CoreCryptoPriceRefresh
+                ?: throw IllegalStateException("refreshCryptoPrices lieferte kein Ergebnis")
+            return CryptoRefreshResult(
+                updated = value.updated.toInt(),
+                unknown = value.unknown,
+                error = value.error,
+            )
         }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =

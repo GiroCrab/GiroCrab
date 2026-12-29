@@ -89,6 +89,7 @@ fun PortfolioAndAssetsScreen(
     /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
     onDepotHistoryDays: (Int?) -> Unit = {},
     onLoadCrypto: () -> Unit = {},
+    onRefreshCrypto: () -> Unit = {},
     onSaveCrypto: (CryptoPositionRow?, String, Double, Double?) -> Unit = { _, _, _, _ -> },
     onDeleteCrypto: (CryptoPositionRow) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -104,7 +105,7 @@ fun PortfolioAndAssetsScreen(
         when (tab) {
             0 -> DepotTab(state, onScope, onDepotHistoryDays)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
-            else -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onLoadCrypto, onSaveCrypto, onDeleteCrypto)
+            else -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onLoadCrypto, onRefreshCrypto, onSaveCrypto, onDeleteCrypto)
         }
     }
 }
@@ -437,6 +438,7 @@ private fun AssetsTab(
     onUpsert: (TangibleAsset) -> Unit,
     onDelete: (String) -> Unit,
     onLoadCrypto: () -> Unit,
+    onRefreshCrypto: () -> Unit,
     onSaveCrypto: (CryptoPositionRow?, String, Double, Double?) -> Unit,
     onDeleteCrypto: (CryptoPositionRow) -> Unit,
 ) {
@@ -493,7 +495,13 @@ private fun AssetsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Krypto-Positionen", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { cryptoCreating = true }) { Text("Anlegen") }
+                Row {
+                    TextButton(
+                        onClick = onRefreshCrypto,
+                        enabled = !state.cryptoRefreshing,
+                    ) { Text(if (state.cryptoRefreshing) "Lade Kurse …" else "Kurse") }
+                    TextButton(onClick = { cryptoCreating = true }) { Text("Anlegen") }
+                }
             }
         }
         when {

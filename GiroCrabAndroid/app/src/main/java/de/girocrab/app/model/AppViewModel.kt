@@ -387,6 +387,7 @@ data class AppUiState(
     /** 4.7: crypto positions loaded from the core's crypto accounts. */
     val cryptoPositions: List<CryptoPositionRow> = emptyList(),
     val cryptoLoading: Boolean = false,
+    val cryptoRefreshing: Boolean = false,
     val cryptoError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
@@ -4058,6 +4059,46 @@ class AppViewModel(
             { it },
             onResult = { if (it) loadCryptoPositions() },
         ) { v -> v.deleteCryptoPosition(accountId, position.symbol) }
+    }
+
+    /** 4.7: refreshes crypto prices and reloads the positions afterwards. */
+    fun refreshCryptoPrices() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        _state.update { it.copy(cryptoRefreshing = true) }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.refreshCryptoPrices() }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { result ->
+                        val notice = when {
+                            result.error != null -> "Krypto-Kurse: ${result.error}"
+                            result.unknown.isNotEmpty() -> {
+                                val unknown = result.unknown.joinToString(", ")
+                                "${result.updated} Krypto-Kurse aktualisiert; unbekannt: $unknown"
+                            }
+                            else -> "${result.updated} Krypto-Kurse aktualisiert."
+                        }
+                        _state.update {
+                            it.copy(cryptoRefreshing = false, notice = notice)
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                cryptoRefreshing = false,
+                                notice = errorText("Krypto-Kurse", e),
+                            )
+                        }
+                    },
+                )
+            }
+            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                loadCryptoPositions()
+            }
+        }
     }
 
     /**

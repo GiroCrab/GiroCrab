@@ -1062,6 +1062,7 @@ fun GiroCrabRoot(
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                             onDepotHistoryDays = vm::setDepotHistoryDays,
                             onLoadCrypto = vm::loadCryptoPositions,
+                            onRefreshCrypto = vm::refreshCryptoPrices,
                             onSaveCrypto = vm::saveCryptoPosition,
                             onDeleteCrypto = vm::deleteCryptoPosition,
                           )
