@@ -118,6 +118,8 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertNil(model.pendingOwnVaultAction)
         XCTAssertFalse(ranAction)
         XCTAssertTrue(model.demoDismissedLock, "no automatic prompt after locking")
+        XCTAssertFalse(model.isUnlocked, "the demo it was opened from is gone too")
+        XCTAssertFalse(model.isDemo)
 
         // would throw while the dropped vault still held the file
         model.onOpeningOwnVault = nil
@@ -130,13 +132,49 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertFalse(ranAction)
     }
 
+    /// The last start found the vault empty, a sync has filled it since: what counts is what it holds.
+    func testLockWhileOpeningAFilledVaultLastSeenEmptyLocks() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        _ = try makeVault()
+        AppDefaults.store.set(false, forKey: realDataKey)
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        let v = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
+        model.stopAutoSync()
+        XCTAssertNil(v)
+        XCTAssertEqual(model.vaultState, .locked)
+    }
+
+    /// Locked while the demo is being loaded for a vault without accounts: the lock screen stays.
+    func testLockWhileTheDemoLoadsForAnEmptyVaultKeepsTheLockScreen() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        _ = try makeVault()
+        AppDefaults.store.set(true, forKey: realDataKey)
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        _ = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32)) // on the lock screen now
+        XCTAssertFalse(model.demoActive)
+
+        let v = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
+        model.vaultState = .unlocking
+        let opening = Task { await model.adoptOpenedOwnVault(v, isEmpty: true) }
+        while model.ownVault == nil { await Task.yield() }
+        model.lock()
+        await opening.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isDemo)
+        XCTAssertNil(model.toast)
+    }
+
     /// First start and empty vault: nothing to protect yet, the demo comes as before.
     func testLockWhileOpeningAnEmptyVaultStillShowsTheDemo() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         AppDefaults.store.set(false, forKey: realDataKey)
         model.vaultState = .unlocking
-        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        var asked = false
+        model.onOpeningOwnVault = { [weak model] in model?.lock(); asked = true }
         _ = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
+        XCTAssertTrue(asked)
         XCTAssertTrue(model.isDemo)
         XCTAssertTrue(model.hasOwnVault)
         XCTAssertEqual(model.vaultState, .open)

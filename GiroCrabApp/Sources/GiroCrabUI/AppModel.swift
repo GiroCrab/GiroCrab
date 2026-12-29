@@ -1757,12 +1757,13 @@ public final class AppModel {
     @ObservationIgnored var bootstrapped = false
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
-    /// vault is handed back to the main actor.
-    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
+    /// vault is handed back to the main actor, and shown if `stillWanted` says so by then.
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false, stillWanted: () -> Bool = { true }) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
+        guard stillWanted() else { return }
         switch result {
         case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
@@ -2093,8 +2094,7 @@ public final class AppModel {
     /// and the vault, with its file lock, is released.
     func openOwnVault(path: String, key: Data) async throws -> Vault? {
         lockAfterOpening = false
-        // Asked before the file exists: a first start or an empty vault (demo) has nothing to lock.
-        isOpeningOwnVault = Self.vaultMayHoldRealData
+        isOpeningOwnVault = true
         onOpeningOwnVault?()
         // Opening (key derivation, migrations) and the emptiness check run off the
         // main thread: the lock screen's crab keeps moving meanwhile.
@@ -2113,7 +2113,10 @@ public final class AppModel {
         // only here, not when this returns: by then the flag can belong to the next unlock
         isOpeningOwnVault = false
         StartupClock.mark("own vault opened (background)")
-        if lockAfterOpening {
+        // A first start or an empty vault (demo) has nothing to lock.
+        if lockAfterOpening, !isEmpty {
+            // Unlocked from the demo: that goes as well. Not otherwise, it would forget a paused sync.
+            if demoActive { releaseVaultState() }
             // as after `lock()`: no automatic prompt, a waiting add or import is dropped
             demoDismissedLock = true
             pendingOwnVaultAction = nil
@@ -2146,8 +2149,11 @@ public final class AppModel {
             // Nothing synced yet: show demo bookings so the UI can be judged.
             AppDefaults.store.set(false, forKey: Self.realDataKey)
             await hop.value
-            await openDemoVaultAsync(emptyVaultFallback: true)
-            toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            await openDemoVaultAsync(emptyVaultFallback: true) { self.ownVault === v && self.vaultState == .unlocking }
+            // locked meanwhile: the lock screen stays
+            if demoActive, ownVault === v {
+                toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            }
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
             if vault === v, !demoActive { pending?() }
