@@ -1097,6 +1097,8 @@ struct SplitSheet: View {
     @State private var splitState = ""
     /// Saving was refused because the stored split is another one by now (#4049, e.g. after a sync).
     @State private var outdated = false
+    /// The stored split is being read; after a failed read another try is possible.
+    @State private var loading = false
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
     /// first part shows the rest instead of what was stored (#1663), so the sheet says so.
     @State private var storedPartsDiffer = false
@@ -1262,7 +1264,7 @@ struct SplitSheet: View {
                         .appFont(.callout).foregroundStyle(BandText.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Aufteilung neu laden", systemImage: "arrow.clockwise") { Task { await load() } }
-                        .disabled(!loaded)
+                        .disabled(loading)
                 }
             }
             HStack {
@@ -1310,6 +1312,8 @@ struct SplitSheet: View {
 
     /// Reads the stored split into the sheet; also the way on after another edit won (#4049).
     private func load() async {
+        loading = true
+        defer { loading = false }
         loaded = false
         guard let state = await model.splitEditorState(for: booking) else {
             // never offer a fresh split over one that could not be read
@@ -1338,8 +1342,8 @@ struct SplitSheet: View {
         guard error != nil else { return dismiss() }
         // refused because of another edit: only loading again helps
         Task {
-            guard let now = await model.splitEditorState(for: booking) else { return }
-            outdated = now.splitState != splitState
+            // not readable: it may be another one, so offer the reload, too
+            outdated = await model.splitEditorState(for: booking)?.splitState != splitState
         }
     }
 
