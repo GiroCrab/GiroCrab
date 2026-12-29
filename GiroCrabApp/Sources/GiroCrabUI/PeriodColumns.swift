@@ -3,16 +3,19 @@ import SwiftUI
 import GiroCrabCore
 
 /// The period the pointer is over. A class, so that moving the pointer redraws the card and the highlight, never the chart.
-/// Two values, because the highlight changes with `period` only.
+/// Separate values, because the highlight changes with `period` and `lane` only.
 @Observable @MainActor
 final class ColumnPointer {
     private(set) var period: String?
+    /// The column of the period a click would open; nil: the whole period stands out.
+    private(set) var lane: Int?
     private(set) var point = CGPoint.zero
     /// A mouse or trackpad is over the chart, also on the iPad: its click finds the card open already.
     @ObservationIgnored var isHovering = false
 
-    func move(to period: String?, at point: CGPoint = .zero) {
+    func move(to period: String?, lane: Int? = nil, at point: CGPoint = .zero) {
         if self.period != period { self.period = period }
+        if self.lane != lane { self.lane = lane }
         if period != nil, self.point != point { self.point = point }
     }
 
@@ -53,6 +56,9 @@ struct PeriodColumns: View {
     var lanes = 1
     let currency: String
     let pointer: ColumnPointer
+    /// What a click or tap does, for columns side by side: the nearest one of the period takes it, so that a low one is as easy
+    /// to hit as a high one, and only that one stands out. nil: a tap shows the card.
+    var tap: ((Piece) -> Void)?
 
     var body: some View {
         let columns = Column.columns(pieces)
@@ -99,17 +105,20 @@ struct PeriodColumns: View {
                 if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0), let one = proxy.position(forY: 1.0) {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
                     YearLines(years: years.compactMap { year in layout.start(of: year.key).map { ($0, year.isNamed ? String(year.key.prefix(4)) : "") } }, plot: plot, textScale: textScale)
-                    PlacedColumns(columns: columns.compactMap { layout.place($0) }, sums: showsSums ? currency : nil, pointer: pointer)
+                    let placed = columns.compactMap { layout.place($0) }
+                    let meant = { (point: CGPoint) in tap == nil ? nil : layout.period(at: point).flatMap { Placed.nearest(to: point.x, in: $0, of: placed) } }
+                    PlacedColumns(columns: placed, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
-                        #if os(iOS)
                         .onTapGesture { point in
+                            if let tap { return meant(point).map(tap) ?? () }
+                            #if os(iOS)
                             pointer.toggle(period(at: point, layout, in: columns), at: cardPoint(point, geo))
+                            #endif
                         }
-                        #endif
                         .onContinuousHover { phase in
                             guard case .active(let point) = phase else { pointer.isHovering = false; return pointer.move(to: nil) }
                             pointer.isHovering = true
-                            pointer.move(to: period(at: point, layout, in: columns), at: cardPoint(point, geo))
+                            pointer.move(to: period(at: point, layout, in: columns), lane: meant(point)?.lane, at: cardPoint(point, geo))
                         }
                 }
             }
@@ -177,6 +186,12 @@ extension PeriodColumns {
         let frame: CGRect
         let cents: Int64
         let pieces: [(piece: Piece, frame: CGRect)]
+        var lane: Int? { pieces.first?.piece.lane }
+
+        /// Of the columns side by side in a period the one closest to `x`, however low it is.
+        static func nearest(to x: CGFloat, in period: String, of columns: [Placed]) -> Piece? {
+            columns.filter { $0.period == period }.min { abs($0.frame.midX - x) < abs($1.frame.midX - x) }?.pieces.first?.piece
+        }
     }
 
     /// Every period has the same width, like the names Swift Charts puts below.
@@ -255,8 +270,8 @@ private struct PlacedColumns: View {
     let pointer: ColumnPointer
 
     var body: some View {
-        let period = pointer.period
-        let isFaded = { (column: PeriodColumns.Placed) in period != nil && column.period != period }
+        let period = pointer.period, lane = pointer.lane
+        let isFaded = { (column: PeriodColumns.Placed) in period != nil && (column.period != period || lane != nil && column.lane != lane) }
         ZStack(alignment: .topLeading) {
             Canvas { context, _ in
                 for column in columns {

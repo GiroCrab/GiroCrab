@@ -277,8 +277,9 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **VoiceOver** liest jeden Zeitraum mit den Namen und Beträgen seiner Stücke.
 
 Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem Zug. Der Mauszeiger ändert nur Hervorhebung und
-Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzt es „Konsum vs. Investition“. Cashflow, Sparpläne, Kategorie-Summen,
-Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
+Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzen es „Konsum vs. Investition“ und der
+Cashflow: Dort hebt der Zeiger nur die nächste Säule hervor, ein Klick oder Tipp öffnet ihre Buchungen. Sparpläne,
+Kategorie-Summen, Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
 
 ### Flat Sections
 

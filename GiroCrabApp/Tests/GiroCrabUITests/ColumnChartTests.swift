@@ -128,6 +128,17 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertGreaterThan(columns[1].frame.minX, 50)
     }
 
+    /// A low column is a target as large as a high one, and what lights up is what a click opens.
+    func testSideBySideTheNearestColumnIsMeant() {
+        let layout = PeriodColumns.Layout(plot: layout.plot, zero: 100, unit: 1, periods: ["a", "b", "c"], lanes: 2)
+        let columns = PeriodColumns.Column.columns([piece("a", 1, lane: 0), piece("a", 60, lane: 1), piece("b", 60, lane: 1)]).compactMap(layout.place)
+        let meant = { (x: CGFloat, period: String) in PeriodColumns.Placed.nearest(to: x, in: period, of: columns)?.lane }
+        XCTAssertEqual(meant(columns[0].frame.midX, "a"), 0)
+        XCTAssertEqual(meant(columns[1].frame.midX, "a"), 1)
+        XCTAssertEqual(meant(columns[2].frame.minX - 5, "b"), 1, "the only one of its period")
+        XCTAssertNil(meant(150, "c"))
+    }
+
     func testThePeriodUnderThePointer() {
         XCTAssertEqual(layout.period(at: CGPoint(x: 99, y: 5)), "a")
         XCTAssertEqual(layout.period(at: CGPoint(x: 101, y: 5)), "b")

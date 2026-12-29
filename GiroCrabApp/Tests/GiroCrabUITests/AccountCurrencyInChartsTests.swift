@@ -117,8 +117,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
     /// A test process gets no hover events, so the card is drawn directly.
     func testCashflowHoverCardShowsItsCurrency() throws {
         let row = PeriodCashflow(key: "2026-12", incomeCents: 500_00, expenseCents: 123_45)
-        let drawn = try DrawnContent(CashflowCard.hoverCard(row, title: "Dez. 26", income: "Einnahmen", expense: "Ausgaben",
-                                                            currency: "USD", onBand: false))
+        let drawn = try DrawnContent(DistributionHintCard(hint: CashflowCard.hint(row, title: "Dez. 26", currency: "USD", palette: .girocrab)))
         XCTAssertEqual(drawn.occurrences(of: "$"), 3, drawn.text) // income, expenses, balance
         XCTAssertFalse(drawn.contains("€"), drawn.text)
     }
