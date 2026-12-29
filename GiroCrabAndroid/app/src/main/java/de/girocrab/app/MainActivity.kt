@@ -936,6 +936,7 @@ fun GiroCrabRoot(
                             onMarkAllChecked = vm::markAllChecked,
                             selectedIds = state.selectedBookingIds,
                             onToggleSelection = vm::toggleBookingSelection,
+                            onAddSelection = vm::addBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
                             onSetCategory = vm::setCategoryForBookings,

@@ -3067,6 +3067,16 @@ class AppViewModel(
         refreshSelectionKpi()
     }
 
+    /** Auswahl um eine Buchung erweitern, ohne eine bereits markierte abzuwählen. */
+    fun addBookingSelection(id: String) {
+        if (id in _state.value.selectedBookingIds) return
+        _state.update { s ->
+            if (id in s.selectedBookingIds) s
+            else s.copy(selectedBookingIds = s.selectedBookingIds + id)
+        }
+        refreshSelectionKpi()
+    }
+
     /** Auswahl auf genau diese Buchung setzen (iOS `selectBooking`). */
     fun selectBooking(id: String) {
         _state.update { it.copy(selectedBookingIds = setOf(id)) }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -67,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -74,9 +77,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +103,7 @@ import de.girocrab.app.model.Tag
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.selectionTotals
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -191,6 +197,7 @@ fun BookingStreamScreen(
     onMarkAllChecked: (List<String>) -> Unit = {},
     selectedIds: Set<String> = emptySet(),
     onToggleSelection: (String) -> Unit = {},
+    onAddSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
     onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
     onSetCategory: (bookingIds: List<String>, categoryId: String?) -> Unit = { _, _ -> },
@@ -200,6 +207,45 @@ fun BookingStreamScreen(
 ) {
     val masked = state.privacyMode
     val selectionActive = selectedIds.isNotEmpty()
+    val listState = rememberLazyListState()
+    val bookingIds = remember(bookings) { bookings.map { it.id }.toSet() }
+    val currentOnAddSelection by rememberUpdatedState(onAddSelection)
+    var dragSelecting by remember { mutableStateOf(false) }
+    var dragY by remember { mutableStateOf(0f) }
+    var edgeScroll by remember { mutableStateOf(0f) }
+    fun selectBookingsBetween(y1: Float, y2: Float) {
+        val top = minOf(y1, y2)
+        val bottom = maxOf(y1, y2)
+        listState.layoutInfo.visibleItemsInfo.forEach { item ->
+            if (item.offset + item.size > top && item.offset < bottom + 1f) {
+                val id = item.key as? String ?: return@forEach
+                if (id in bookingIds) currentOnAddSelection(id)
+            }
+        }
+    }
+    fun selectBookingAt(y: Float) = selectBookingsBetween(y, y)
+    val density = LocalDensity.current
+    LaunchedEffect(dragSelecting) {
+        if (!dragSelecting) return@LaunchedEffect
+        val edge = with(density) { 64.dp.toPx() }
+        val maxStep = with(density) { 14.dp.toPx() }
+        while (dragSelecting) {
+            val viewport = listState.layoutInfo.viewportSize.height.toFloat()
+            if (viewport > 0f) {
+                val y = dragY
+                edgeScroll = when {
+                    y < edge -> -((edge - y) / edge).coerceIn(0f, 1f) * maxStep
+                    y > viewport - edge -> ((y - (viewport - edge)) / edge).coerceIn(0f, 1f) * maxStep
+                    else -> 0f
+                }
+            }
+            selectBookingAt(dragY)
+            val step = edgeScroll
+            if (step != 0f) listState.scrollBy(step)
+            delay(16L)
+        }
+        edgeScroll = 0f
+    }
     var range by rememberSaveable { mutableStateOf(TimeRange.All) }
     var flow by rememberSaveable { mutableStateOf(FlowFilter.All) }
     var docsOnly by rememberSaveable { mutableStateOf(false) }
@@ -271,7 +317,36 @@ fun BookingStreamScreen(
         modifier = Modifier.fillMaxWidth().weight(1f),
     ) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().pointerInput(selectionActive, bookingIds) {
+            if (!selectionActive) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var dragging = false
+                var movedY = 0f
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    movedY += change.positionChange().y
+                    if (!dragging && abs(movedY) > viewConfiguration.touchSlop) {
+                        dragging = true
+                        dragY = down.position.y
+                        selectBookingsBetween(down.position.y, down.position.y)
+                        dragSelecting = true
+                    }
+                    if (dragging) {
+                        change.consume()
+                        dragY = change.position.y
+                        selectBookingsBetween(down.position.y, change.position.y)
+                    }
+                }
+                if (dragging) {
+                    dragSelecting = false
+                    edgeScroll = 0f
+                }
+            }
+        },
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item {
@@ -411,7 +486,6 @@ fun BookingStreamScreen(
                     },
                     onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
-                    onSwipeToggle = { onToggleSelection(b.id) },
                 )
             }
         }
@@ -953,37 +1027,12 @@ private fun BookingRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpen: () -> Unit,
-    onSwipeToggle: () -> Unit = onLongClick,
 ) {
     // iOS: merchant name, else booking text; the purpose line is the cleaned text.
     val titleLine = bookingListTitle(booking)
     val purposeLine = bookingPurposeLine(booking)
     Row(
         Modifier.fillMaxWidth()
-            .pointerInput(selectionActive, booking.id) {
-                if (!selectionActive) return@pointerInput
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var totalX = 0f
-                    var totalY = 0f
-                    var horizontal = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        val delta = change.positionChange()
-                        totalX += delta.x
-                        totalY += delta.y
-                        if (!horizontal) {
-                            if (abs(totalY) > slop && abs(totalY) > abs(totalX)) break
-                            if (abs(totalX) > slop && abs(totalX) > abs(totalY)) horizontal = true
-                        }
-                        if (horizontal) change.consume()
-                    }
-                    if (horizontal && abs(totalX) >= 56.dp.toPx()) onSwipeToggle()
-                }
-            }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .background(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
