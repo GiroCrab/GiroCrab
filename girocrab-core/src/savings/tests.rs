@@ -584,6 +584,21 @@ fn merge_converges_overlapping_credits_of_different_intervals() {
         let loser_before = credit_rows(loser, loser_id, true);
         assert!(!winner_before.is_empty() && !loser_before.is_empty());
         assert_ne!(winner_before.len(), loser_before.len());
+        {
+            // a credit can be linked to a loan; the link goes with the credit
+            let db = loser.db().unwrap();
+            db.execute_batch(
+                "INSERT INTO accounts(group_id, external_ref, name, kind, created_ms)
+                 SELECT group_id, 'offline-loan-1', 'Kredit', 'loan', 1000 FROM accounts LIMIT 1;",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO loan_links(transaction_id, loan_account_id)
+                 SELECT id, ?2 FROM transactions WHERE account_id = ?1 AND deleted_ms IS NULL",
+                params![loser_id, db.last_insert_rowid()],
+            )
+            .unwrap();
+        }
         let winner_periods =
             credit_periods(&winner_before, parse_iso(&winner_setup.start_date).unwrap());
         let loser_periods =
@@ -597,6 +612,9 @@ fn merge_converges_overlapping_credits_of_different_intervals() {
         b.merge_other_vault(a.file_path(), key.clone()).unwrap();
         assert_eq!(live_a, credit_rows(&a, a_id, true));
         assert_eq!(live_a, credit_rows(&b, b_id, true));
+
+        crate::sync_merge::assert_no_dangling_refs(&a);
+        crate::sync_merge::assert_no_dangling_refs(&b);
 
         // the winning schedule's credits survive with their amounts
         let merged: HashMap<_, _> = live_a

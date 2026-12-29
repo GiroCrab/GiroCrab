@@ -850,12 +850,16 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                 if winner_live
                     .iter()
                     .any(|&(start, end)| periods_overlap(period, (start, end)))
+                    && let Some(id) = conn
+                        .query_row(
+                            "SELECT id FROM transactions
+                              WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
+                            params![acc, c.key],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?
                 {
-                    conn.execute(
-                        "UPDATE transactions SET deleted_ms = ?3
-                          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
-                        params![acc, c.key, crate::dates::now_ms()],
-                    )?;
+                    crate::sync_merge::soft_delete_booking(conn, id)?;
                 }
             }
         }
