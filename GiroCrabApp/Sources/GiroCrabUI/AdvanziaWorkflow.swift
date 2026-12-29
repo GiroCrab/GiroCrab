@@ -141,6 +141,8 @@ final class AdvanziaWorkflow {
             if previousAuthentication != .app { showPrompt = true }
         case .credentials where rejectionShown:
             stalledTicks = 0 // waits for the user, as below
+            // back from "Bankseite öffnen" after a timeout: the password field and the reason return
+            if phase != .credentials { showRejection() }
         case .credentials:
             phase = .signingIn
             // A slow page must not use up the time for the form. Only once: a page that keeps
@@ -159,8 +161,7 @@ final class AdvanziaWorkflow {
             } else {
                 // Waits for the user, not for the bank: the timeout must not replace the reason.
                 stalledTicks = 0
-                phase = .credentials; showPrompt = true; rejectionShown = true
-                error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
+                showRejection()
             }
         // The password field stays while the page cannot be read; `canSubmitPassword` holds it back.
         case .unknown where phase == .credentials: break
@@ -309,6 +310,10 @@ final class AdvanziaWorkflow {
         return imported + " · " + retry
     }
 
+    private func showRejection() {
+        phase = .credentials; showPrompt = true; rejectionShown = true
+        error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
+    }
     private func fail(_ message: String) {
         guard active else { return }
         phase = .failed; error = message; showPrompt = true

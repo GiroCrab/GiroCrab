@@ -325,6 +325,20 @@ final class AdvanziaBackgroundTests: XCTestCase {
         job.submitPassword("fictional-one-time-password")
         XCTAssertNil(job.error)
     }
+    /// Rejected, then unreadable for too long: once the form is back after "Bankseite öffnen", so is the password field.
+    func testPasswordFieldReturnsWhenARejectedLoginIsResumed() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        let reason = try XCTUnwrap(job.error)
+        fake.authentication = .unknown
+        for _ in 0..<21 { await job.advance() }
+        XCTAssertEqual(job.phase, .failed); XCTAssertNotEqual(job.error, reason)
+        job.resumeInBrowser()
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertEqual(job.error, reason); XCTAssertTrue(job.canSubmitPassword)
+    }
     func testRetryGivesTheFormItsTimeAgainAfterAVerySlowPage() async throws {
         fake.authentication = .credentials
         let job = try await started()
