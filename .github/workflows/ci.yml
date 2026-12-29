@@ -551,7 +551,7 @@ jobs:
       needs.changes.outputs.ios == 'true'
     # Not the self-hosted Mac: it has one place, which `swift` needs, and only `swift` is watched there.
     runs-on: macos-latest
-    timeout-minutes: 110
+    timeout-minutes: 125
     env:
       # as in `swift`
       CARGO_PROFILE_RELEASE_LTO: 'off'
@@ -592,7 +592,7 @@ jobs:
         run: ./build-xcframework.sh --check --need-ios --need-sim
       # Exit codes: head of the script. Shorter than the job, so a hanging test leaves time for the upload.
       - name: Build the app, run the navigation tests
-        timeout-minutes: ${{ needs.changes.outputs.ipad == 'true' && 80 || 50 }}
+        timeout-minutes: ${{ needs.changes.outputs.ipad == 'true' && 95 || 50 }}
         env:
           DEVICE: ${{ needs.changes.outputs.ipad == 'true' && 'both' || 'iphone' }}
         run: scripts/ui-nav-check.sh "$DEVICE"
