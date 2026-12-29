@@ -3,7 +3,9 @@
 //! end as "executed", and an unclear one is never sent again.
 
 use super::tests::{mock_bank, order_for, reply, test_ctx};
-use super::transfer::{OrderReply, classify_approval_reply, classify_submit_reply};
+use super::transfer::{
+    OrderReply, classify_approval_reply, classify_approval_reply_for, classify_submit_reply,
+};
 use super::{FinTsConnector, Phase, sepa};
 use crate::connectors::{
     BankConnector, CancelOutcome, ChallengeKind, ChallengeResponse, TransferResult,
@@ -381,11 +383,10 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
     .await;
 }
 
-/// 9210 after the approval may mean that the bank no longer finds an instant payment because it has
-/// carried it out (#1121, there with 3045 before it): unclear. Any other order was refused, and so was
-/// an instant one whose approval the bank never asked for.
+/// 9210 after the approval may mean that the bank no longer finds the order because it has
+/// carried it out (#1121, there with 3045 before it): unclear. Before the approval it is a refusal.
 #[tokio::test]
-async fn a_refusal_after_the_approval_leaves_an_instant_transfer_unclear() {
+async fn a_refusal_after_the_approval_leaves_the_order_unclear() {
     // the approval is given, but the bank does not say 3045
     let passed_on =
         "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3982::Status kann einige Minuten dauern.'";
@@ -393,13 +394,17 @@ async fn a_refusal_after_the_approval_leaves_an_instant_transfer_unclear() {
     for before in [&[ASK_TAN][..], &[ASK_APP], &[ASK_APP, passed_on]] {
         for answer in [REFUSED, not_found] {
             for order in ALL {
-                let want = if order == Instant { Unclear } else { Refused };
+                // the run of a direct debit keeps its files
+                let want = if order == Debit { Refused } else { Unclear };
                 let got = status(order, &[before, &[answer]].concat()).await;
                 assert_eq!(got, want, "{order:?} {before:?} {answer}");
             }
         }
     }
-    assert_eq!(status(Instant, &[REFUSED]).await, Refused);
+    // before the approval it is a refusal
+    for order in ALL {
+        assert_eq!(status(order, &[REFUSED]).await, Refused, "{order:?}");
+    }
 }
 
 /// The bank already has the order: no order may be offered or sent again. Direct debits stay refused,
@@ -914,7 +919,7 @@ fn an_approval_executed_and_refused_at_once_is_unclear() {
         }
         // control: the refusal alone
         bank.codes.retain(|c| c.0 != "0020");
-        let got = classify_approval_reply(&bank, false);
+        let got = classify_approval_reply_for(&bank, false, true);
         assert_eq!(got, OrderReply::Rejected, "{refusal}");
     }
 }

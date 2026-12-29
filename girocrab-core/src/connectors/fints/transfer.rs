@@ -76,10 +76,11 @@ fn is_generic_error(code: &str) -> bool {
 }
 
 /// Order-specific rejections after the approval that unambiguously mean "not executed" (invalid
-/// order, limit exceeded, account is blocked). Not 9210 on an instant payment: it also means
-/// "reference unknown", which is what a bank answers once it has carried the payment out (#1121).
-fn is_clear_rejection(code: &str, instant: bool) -> bool {
-    matches!(code, "9380" | "9391") || (code == "9210" && !instant)
+/// order, limit exceeded, account is blocked). Not 9210: it also means "reference unknown", which is
+/// what a bank answers once it has carried an instant payment out (#1121). A direct-debit group stays
+/// a refusal, which keeps the files of its run.
+fn is_clear_rejection(code: &str, debit: bool) -> bool {
+    matches!(code, "9380" | "9391") || (code == "9210" && debit)
 }
 
 /// Codes that leave an order open, or say that it came to nothing: 0031 withdrawn; 3042 recipient's
@@ -176,6 +177,10 @@ fn unconfirmed_text(reply: &BankReply) -> String {
 
 /// Bank errors in user-facing form ("9380 Der Betrag überschreitet …").
 fn reason_text(reply: &BankReply) -> String {
+    reason_text_with(reply, explain_transfer_code)
+}
+
+fn reason_text_with(reply: &BankReply, explain: impl Fn(&BankCode) -> String) -> String {
     let errs = reply.errors();
     let specific: Vec<_> = errs.iter().filter(|e| !is_generic_error(&e.0)).collect();
     let shown: Vec<_> = if specific.is_empty() {
@@ -185,7 +190,7 @@ fn reason_text(reply: &BankReply) -> String {
     };
     shown
         .iter()
-        .map(|e| explain_transfer_code(e))
+        .map(|e| explain(e))
         .collect::<Vec<_>>()
         .join(" / ")
 }
@@ -265,7 +270,18 @@ pub(super) fn classify_submit_reply_for(
 /// auth errors and clear order rejections count as "not executed"; generic
 /// codes, 9800 (dialog aborted) and anything else mean the instant payment
 /// may already have been executed.
+#[cfg(test)]
 pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> OrderReply {
+    classify_approval_reply_for(reply, instant, false)
+}
+
+/// `classify_approval_reply` with the kind of order: `debit` for a group of a
+/// direct-debit collection run.
+pub(super) fn classify_approval_reply_for(
+    reply: &BankReply,
+    instant: bool,
+    debit: bool,
+) -> OrderReply {
     let errs = reply.errors();
     if errs.is_empty() {
         return accepted_or_unknown(reply, instant);
@@ -290,14 +306,12 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
     let specific: Vec<_> = errs.iter().filter(|e| !is_generic_error(&e.0)).collect();
     let clear = !reply.has("9800")
         && !specific.is_empty()
-        && specific.iter().all(|e| is_clear_rejection(&e.0, instant));
-    let mut reason = reason_text(reply);
-    if instant && reply.has("9210") {
-        // the text of the code says "refused"
-        let hint =
-            tr("Nach der Freigabe kann das auch heißen, dass die Zahlung schon ausgeführt ist.");
-        reason = format!("{}. {hint}", reason.trim_end_matches('.'));
-    }
+        && specific.iter().all(|e| is_clear_rejection(&e.0, debit));
+    // the usual text of 9210 says "refused"
+    let reason = reason_text_with(reply, |e| match e.0.as_str() {
+        "9210" => explain_code(e, tr(AFTER_APPROVAL)),
+        _ => explain_transfer_code(e),
+    });
     match (clear, instant) {
         (true, true) => OrderReply::InstantDeclined(reason),
         (true, false) => OrderReply::Rejected,
@@ -642,8 +656,13 @@ impl BankReply {
     }
 }
 
+/// A bank return code: code, segment it is about, text, parameters.
+type BankCode = (String, Option<u32>, String, Vec<String>);
+
+const AFTER_APPROVAL: &str = "Die Bank meldet einen Fehler zum Auftrag. Nach der Freigabe kann er trotzdem schon ausgeführt sein.";
+
 /// Localised text for a bank return code (HIRMG/HIRMS) during a transfer.
-fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> String {
+fn explain_transfer_code(c: &BankCode) -> String {
     let hint = match c.0.as_str() {
         STATUS_INDIFFERENT => tr("Ob die Bank den Auftrag verarbeitet hat, ist unklar."),
         "9050" => tr("Die Nachricht enthält Fehler."),
@@ -666,6 +685,10 @@ fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> Stri
         }
         _ => "",
     };
+    explain_code(c, hint)
+}
+
+fn explain_code(c: &BankCode, hint: &str) -> String {
     let params = if c.3.is_empty() {
         String::new()
     } else {
@@ -1349,7 +1372,11 @@ impl FinTsConnector {
             return Ok(Phase::Ready);
         }
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
-        match classify_approval_reply(&reply, instant) {
+        let debit = self
+            .order
+            .as_ref()
+            .is_some_and(|o| o.debit_layout.is_some());
+        match classify_approval_reply_for(&reply, instant, debit) {
             OrderReply::Accepted => {
                 self.note_new_order_id(&reply);
                 self.result = TransferResult::Executed { instant };
