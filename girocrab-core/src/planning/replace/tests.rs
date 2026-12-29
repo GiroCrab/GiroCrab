@@ -87,6 +87,18 @@ fn a_confirmed_replacement_categorises_all_bookings() {
     assert!(v.replace_splits_with_category(shown.targets, None).is_err());
 }
 
+/// A drag may name a booking twice.
+#[test]
+fn a_booking_named_twice_counts_once() {
+    let (v, _dir) = vault();
+    split(&v, 1, &[(-1000, ""), (-2000, "")]);
+    let shown = v.category_replacement(vec![1, 2, 1]).unwrap();
+    assert_eq!((shown.split_count, shown.targets.len()), (1, 2));
+    v.replace_splits_with_category(shown.targets, Some(900))
+        .unwrap();
+    assert_eq!(stored(&v, 1), (0, Some(900)));
+}
+
 /// #4049: a sync changes one of several bookings while the question is open.
 #[test]
 fn a_changed_split_keeps_every_booking_as_it_is() {

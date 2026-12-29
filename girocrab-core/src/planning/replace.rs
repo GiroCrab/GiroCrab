@@ -19,7 +19,7 @@ pub struct CategoryTarget {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CategoryReplacement {
-    /// The bookings asked for, in that order; for `replace_splits_with_category`.
+    /// The bookings asked for, in that order, each once; for `replace_splits_with_category`.
     pub targets: Vec<CategoryTarget>,
     /// How many of them are split. 0: nothing is lost, no question needed.
     pub split_count: u32,
@@ -55,7 +55,11 @@ impl Vault {
             refunds: false,
             loans: false,
         };
+        let mut seen = std::collections::HashSet::new();
         for transaction_id in transaction_ids {
+            if !seen.insert(transaction_id) {
+                continue;
+            }
             let split_state = states.remove(&transaction_id).unwrap_or_default();
             if !split_state.is_empty() {
                 let (notes, refunds, loans): (bool, bool, bool) =
