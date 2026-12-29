@@ -86,6 +86,8 @@ fun PortfolioAndAssetsScreen(
     onScope: (String?) -> Unit = {},
     /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
     onDepotHistoryDays: (Int?) -> Unit = {},
+    /** 4.7: selected single depot whose detail lists should be loaded; null = none. */
+    onDepotDetailsAccount: (String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -97,7 +99,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope, onDepotHistoryDays)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays, onDepotDetailsAccount)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -111,12 +113,18 @@ private fun DepotTab(
     state: AppUiState,
     onScope: (String?) -> Unit = {},
     onDepotHistoryDays: (Int?) -> Unit = {},
+    onDepotDetailsAccount: (String?) -> Unit = {},
 ) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
     val days = DepotRanges[range].second
     LaunchedEffect(days, state.vaultSession) { onDepotHistoryDays(days) }
     DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
+    val detailAccountId = state.selectedAccountId?.takeIf { id ->
+        state.data.accounts.any { it.id == id && it.kind == AccountKind.Depot }
+    }
+    LaunchedEffect(detailAccountId, state.vaultSession) { onDepotDetailsAccount(detailAccountId) }
+    DisposableEffect(Unit) { onDispose { onDepotDetailsAccount(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
@@ -164,6 +172,92 @@ private fun DepotTab(
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(holdings.sortedByDescending { it.valueCents }, key = { it.id }) { HoldingRow(it, m) }
+        if (detailAccountId != null && state.depotDetailsAccountId == detailAccountId) {
+            item {
+                Text("Wertpapieraktivitäten", style = MaterialTheme.typography.titleMedium)
+            }
+            when {
+                state.depotDetailsLoading -> item { Text("Depot-Details werden geladen …") }
+                state.depotDetailsError != null -> item {
+                    Text(state.depotDetailsError, color = MaterialTheme.colorScheme.error)
+                }
+                state.depotSecurityTransactions.isEmpty() -> item {
+                    Text("Keine Wertpapieraktivitäten.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                else -> items(
+                    state.depotSecurityTransactions.take(50),
+                    key = { "st-${it.id}" },
+                ) { tx ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(tx.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                                Text(money(tx.valueCents, tx.currency, m), fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                "${tx.date} · ${tx.direction} · ${if (m) MASK else qtyText(tx.quantity)} Stk.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+            val sold = state.depotValuePositions.filter { !it.held }.sortedByDescending { it.lastDate }
+            if (sold.isNotEmpty()) {
+                item { Text("Verkaufte Positionen", style = MaterialTheme.typography.titleMedium) }
+                items(sold, key = { "vp-${it.id}" }) { p ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${p.firstDate} bis ${p.lastDate}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(money(p.lastValueCents, p.currency, m))
+                        }
+                    }
+                }
+            }
+            item { Text("Sparpläne (12 Monate)", style = MaterialTheme.typography.titleMedium) }
+            if (state.depotSavingsPlans.isEmpty()) {
+                item {
+                    Text("Keine Sparpläne erkannt.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                items(state.depotSavingsPlans, key = { "sp-${it.id}" }) { plan ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(12.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(plan.merchant, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${if (plan.active) "aktiv" else "beendet"} · zuletzt ${plan.lastDate}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("${money(plan.monthlyCents, masked = m)} / Monat")
+                                Text(
+                                    "insgesamt ${money(plan.totalInvestedCents, masked = m)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
