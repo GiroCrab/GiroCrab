@@ -100,6 +100,8 @@ struct RuleEditorView: View {
     #endif
 
     @State private var selection: Int64?
+    /// iPhone: the page on top. A new rule has no row to select, so nothing else opens its form.
+    @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var draft: Rule?
     @State private var draftRevision = 0
     @State private var searchText: String = ""
@@ -129,7 +131,7 @@ struct RuleEditorView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -283,6 +285,7 @@ struct RuleEditorView: View {
         }
         .onChange(of: model.ruleDraft, initial: true) { _, incoming in
             guard let incoming else { return }
+            compactColumn = .detail
             draft = incoming
             selection = incoming.id == 0 ? nil : incoming.id
             draftRevision &+= 1
@@ -368,6 +371,7 @@ struct RuleEditorView: View {
     }
 
     private func newRule() {
+        compactColumn = .detail
         selection = nil
         draft = model.newRuleDraft()
     }
@@ -402,6 +406,7 @@ struct RuleEditorView: View {
 
     private func delete(_ rule: Rule) {
         model.deleteRule(rule.id)
+        compactColumn = .sidebar
         selection = nil
         draft = nil
     }

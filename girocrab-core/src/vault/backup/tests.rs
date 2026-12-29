@@ -847,3 +847,125 @@ fn a_backup_may_have_the_longest_name_the_file_system_takes() {
     super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"new");
 }
+
+// #4049: the backup is brought up to date before it replaces anything
+
+/// The backup at `file` as an older app wrote it, with a row its migration refuses.
+fn make_unmigratable(file: &Path) {
+    let c = Connection::open(file).unwrap();
+    c.pragma_update(None, "key", PASSWORD).unwrap();
+    c.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO accounts(group_id, name) VALUES (999, 'Waise');
+         PRAGMA user_version = {};",
+        SCHEMA_VERSION - 1
+    ))
+    .unwrap();
+}
+
+fn account_names(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut stmt = db.prepare("SELECT name FROM accounts ORDER BY id").unwrap();
+    let names = stmt.query_map([], |r| r.get(0)).unwrap();
+    names.collect::<Result<_, _>>().unwrap()
+}
+
+#[test]
+fn a_backup_that_cannot_be_migrated_leaves_the_vault_as_it_was() {
+    let src = Vault::open(path(&temp_path("src")), vec![1; 32]).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    make_unmigratable(&backup);
+
+    let (dst, dst_path) = filled(2);
+    dst.create_tag("Urlaub".into(), String::new()).unwrap();
+    let before = (account_names(&dst), bookings(&dst));
+    assert!(before.1 > 0);
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!((account_names(&dst), bookings(&dst)), before);
+
+    // on the disk too: the app starts with the same data
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!((account_names(&dst), bookings(&dst)), before);
+    assert!(dst.list_tags().unwrap().iter().any(|t| t.name == "Urlaub"));
+    assert!(!Path::new(&format!("{}.restore", path(&dst_path))).exists());
+}
+
+#[test]
+fn a_replacement_that_breaks_off_leaves_the_vault_as_it_was() {
+    let (src, _) = filled(1);
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let dst_path = temp_path("dest");
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    dst.create_tag("Urlaub".into(), String::new()).unwrap();
+    // no room for the larger backup, like a full disk
+    dst.db()
+        .unwrap()
+        .query_row("PRAGMA max_page_count = 1", [], |_| Ok(()))
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!(dst.account_count().unwrap(), 0);
+
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!(dst.account_count().unwrap(), 0);
+    assert_eq!(dst.list_tags().unwrap()[0].name, "Urlaub");
+}
+
+#[test]
+fn a_backup_of_an_older_app_is_migrated_and_counts_as_a_change() {
+    let old = temp_path("old");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/vault-v37.girocrab"
+        ),
+        &old,
+    )
+    .unwrap();
+    let backup = temp_path("bak");
+    let c = Connection::open(&old).unwrap();
+    Vault::apply_key(&c, &[0x47; 32]).unwrap();
+    c.execute(
+        "ATTACH DATABASE ?1 AS bak KEY ?2",
+        [&path(&backup), PASSWORD],
+    )
+    .unwrap();
+    Vault::export_at_once(&c, "SELECT sqlcipher_export('bak')").unwrap();
+    c.execute_batch("PRAGMA bak.user_version = 37; DETACH DATABASE bak")
+        .unwrap();
+    let count = |table: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        c.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+
+    let (dst, dst_path) = filled(2);
+    let before = dst.change_count();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    // the app notices the replaced data and hands it to the other devices
+    assert!(dst.change_count() > before);
+    let check = |v: &Vault| {
+        assert_eq!(v.account_count().unwrap() as i64, count("accounts"));
+        assert_eq!(bookings(v), count("transactions"));
+        let db = v.db().unwrap();
+        let pragma = |name: &str| -> String {
+            db.query_row(
+                &format!("SELECT CAST({name} AS TEXT) FROM pragma_{name}"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(pragma("user_version"), SCHEMA_VERSION.to_string());
+        assert_eq!(pragma("journal_mode"), "wal");
+        assert_eq!(pragma("foreign_keys"), "1");
+    };
+    check(&dst);
+    drop(dst);
+    check(&Vault::open(path(&dst_path), vec![2; 32]).unwrap());
+}

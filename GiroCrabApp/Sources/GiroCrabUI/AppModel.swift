@@ -558,10 +558,8 @@ public final class AppModel {
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String { filterSymbol(direction: directionFilter) }
-
-    func filterSymbol(direction: BookingDirection) -> String {
-        statusFilter == .all && direction == .all && !excludesSubcategories
+    var filterSymbol: String {
+        statusFilter == .all && directionFilter == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.
@@ -756,8 +754,8 @@ public final class AppModel {
     /// The individual filters of the pinned categories, saved (#1469).
     @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
-    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
-        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
+        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
@@ -894,6 +892,10 @@ public final class AppModel {
     #endif
     /// iOS: Einstellungen as a sheet over the main view (macOS opens its own window, `openSettings`).
     var showSettings = false
+    #if os(iOS)
+    /// That sheet shows „Ansicht anpassen“ (`openViewCustomize`) instead, with these pages open, until it is closed.
+    var settingsCustomizePath: [ViewCustomizeSubpage]?
+    #endif
     /// A sync started in the Einstellungen sheet, run once the sheet is gone (#1831).
     @ObservationIgnored var afterSettingsDismiss: (@MainActor () -> Void)?
     var showCommandPalette = false
@@ -1373,6 +1375,9 @@ public final class AppModel {
     public init(options: LaunchOptions = .current) {
         self.options = options
         StartupClock.mark("AppModel.init begin")
+        #if os(macOS)
+        startSimpleIfNew() // before anything is written
+        #endif
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
@@ -1622,6 +1627,10 @@ public final class AppModel {
             openRuleEditor(draft: rules.first { $0.categoryId == 0 } ?? rules.first)
         case "palette":
             showCommandPalette = true
+        #if os(iOS)
+        case "customize":
+            openViewCustomize()
+        #endif
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true
@@ -2153,7 +2162,7 @@ public final class AppModel {
         keyAdoption = .working
         Task {
             do {
-                let current = try await VaultKeyManager.shared.unlock()
+                let current = try await readCurrentKey()
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2180,6 +2189,8 @@ public final class AppModel {
                     }
                 }
                 await cloud.sync(vault: v)
+                // Locked (or swapped) during the awaits: a released vault is never shown again.
+                guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
                 self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
@@ -2192,6 +2203,7 @@ public final class AppModel {
 
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
+    @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
     @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
 
     /// True when the last unlock failed because the keychain entry for an existing vault is missing.

@@ -66,7 +66,6 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
-    @AppStorage(InspectorDetail.defaultsKey) private var inspectorDetail: InspectorDetail = .advanced
 
     var body: some View {
         @Bindable var model = model
@@ -90,13 +89,6 @@ struct GeneralSettings: View {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                #if os(iOS)
-                SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
-                    Picker("Detailgrad", selection: $inspectorDetail) {
-                        ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
-                    }
-                }
-                #endif
                 if NaturalSearch.isAvailable {
                     SettingsInfoRow("Suche in natürlicher Sprache", help: Text("Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen.")) {
                         Toggle("Suche in natürlicher Sprache", isOn: $naturalSearch)
@@ -149,13 +141,6 @@ struct AppearanceSettings: View {
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     #if os(iOS)
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
-    @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var stackSurfaceStyle: Bool { sizeClass == .compact }
     #else
@@ -169,6 +154,18 @@ struct AppearanceSettings: View {
 
     var body: some View {
         Form {
+            #if os(iOS)
+            Section {
+                NavigationLink { ViewCustomizePage() } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ansicht anpassen")
+                        Text("Diagramm, Auswertungen, Budgets, Kontokopf, Buchungsliste, Buchungsdetails und Seitenleiste")
+                            .appFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("settings.customize")
+            }
+            #endif
             Section {
                 #if os(macOS)
                 SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt.")) {
@@ -190,39 +187,9 @@ struct AppearanceSettings: View {
                         ForEach(AppTextSize.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                negativeAmounts
                 #endif
-            } header: { Text("Erscheinungsbild").appSectionHeader() }
-            #if os(iOS)
-            // Mac: „Ansicht anpassen“
-            Section {
-                SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
-                    Picker("Buchungsdichte", selection: $bookingDensity) {
-                        ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
-                SettingsInfoRow("Kategorie in Buchungen anzeigen", help: Text("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.")) {
-                    Toggle("Kategorie in Buchungen anzeigen", isOn: $showCategoryChips)
-                        .appFont(.body)
-                }
-                SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
-                    Picker("Seitenleiste", selection: $sidebarDensity) {
-                        ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
                 negativeAmounts
-            } header: { Text("Buchungen").appSectionHeader() }
-            Section {
-                SettingsInfoRow("Auswertungen in der Übersicht anzeigen", help: Text("Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter.")) {
-                    Toggle("Auswertungen in der Übersicht anzeigen", isOn: $showStatistics)
-                }
-                Toggle("Budgets anzeigen", isOn: $showBudgets)
-                SettingsInfoRow("Saldo in der Buchungsliste anzeigen", help: Text("Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen.")) {
-                    Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
-                }
-                Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-            } header: { Text("Übersicht").appSectionHeader() }
-            #endif
+            } header: { Text("Erscheinungsbild").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()
             Section {

@@ -279,6 +279,103 @@ fn a_pain008_file_is_imported_as_mandates_with_their_sequence() {
     assert_eq!(v.list_mandates(Some(acc)).unwrap()[0].next_sequence, "FRST");
 }
 
+/// A `pain.008` file with the one mandate M-IMP, signed on 2024-03-01.
+fn file_due(iban: &str, sequence: &str, due: &str) -> String {
+    format!(
+        "<Document><CstmrDrctDbtInitn><PmtInf><PmtTpInf><LclInstrm><Cd>CORE</Cd></LclInstrm><SeqTp>{sequence}</SeqTp></PmtTpInf>\
+{due}<CdtrAcct><Id><IBAN>{iban}</IBAN></Id></CdtrAcct>\
+<DrctDbtTxInf><PmtId><EndToEndId>E1</EndToEndId></PmtId><InstdAmt Ccy=\"EUR\">12.50</InstdAmt>\
+<DrctDbtTx><MndtRltdInf><MndtId>M-IMP</MndtId><DtOfSgntr>2024-03-01</DtOfSgntr></MndtRltdInf></DrctDbtTx>\
+<Dbtr><Nm>Mia Beispiel</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct>\
+</DrctDbtTxInf></PmtInf></CstmrDrctDbtInitn></Document>"
+    )
+}
+
+/// Sequence of the next collection, last collection and unclear due date after importing files that
+/// are due `due` days from today (`None`: the file names no date).
+fn after_import(sequence: &str, due: &[Option<i64>], collected: Option<i64>) -> [String; 3] {
+    let day = |n| crate::dates::iso(crate::dates::today() + crate::dates::days(n));
+    let relative = |date: Option<String>| match date {
+        Some(d) if d == "2024-03-01" => "signed".to_string(),
+        Some(d) => (-40..40)
+            .find(|n| day(*n) == d)
+            .map_or(d, |n| n.to_string()),
+        None => "-".into(),
+    };
+    let (v, _dir) = vault();
+    let acc = v.list_accounts().unwrap()[0].clone();
+    for (n, due) in due.iter().enumerate() {
+        let due = due.map_or(String::new(), |n| {
+            format!("<ReqdColltnDt>{}</ReqdColltnDt>", day(n))
+        });
+        v.import_pain008(acc.id, file_due(&acc.iban, sequence, &due))
+            .unwrap();
+        if let (0, Some(c)) = (n, collected) {
+            let id = v.list_mandates(Some(acc.id)).unwrap()[0].id;
+            v.mark_collected(vec![id], day(c)).unwrap();
+        }
+    }
+    let m = v.list_mandates(Some(acc.id)).unwrap().remove(0);
+    [
+        m.next_sequence,
+        relative(m.last_collected),
+        relative(m.unclear_due),
+    ]
+}
+
+#[test]
+fn an_imported_file_that_is_due_later_makes_its_mandates_unclear() {
+    for (sequence, next, last) in [
+        ("RCUR", "RCUR", "signed"),
+        ("FNAL", "RCUR", "signed"),
+        ("FRST", "FRST", "-"),
+        ("OOFF", "OOFF", "-"),
+    ] {
+        for due in [0, 5] {
+            let got = after_import(sequence, &[Some(due)], None);
+            assert_eq!(got, [next, last, &due.to_string()], "{sequence}, due {due}");
+        }
+        let past = if sequence == "FRST" { "-" } else { "-30" };
+        let got = after_import(sequence, &[Some(-30)], None);
+        assert_eq!(got, [next, past, "-"], "{sequence}, past");
+        let got = after_import(sequence, &[None], None);
+        assert_eq!(got, [next, last, "-"], "{sequence}, without a date");
+    }
+}
+
+#[test]
+fn an_import_does_not_touch_what_is_known_for_certain() {
+    // the file of a collection already marked as collected
+    assert_eq!(
+        after_import("RCUR", &[Some(5), Some(5)], Some(5)),
+        ["RCUR", "5", "-"]
+    );
+    // the file of one before the last
+    assert_eq!(
+        after_import("RCUR", &[Some(-30), Some(5)], Some(9)),
+        ["RCUR", "9", "-"]
+    );
+    // imported before the later one was marked: that says nothing about this one
+    assert_eq!(
+        after_import("RCUR", &[Some(5), Some(5)], Some(9)),
+        ["RCUR", "9", "5"]
+    );
+    // the file of the next one
+    assert_eq!(
+        after_import("RCUR", &[Some(5), Some(9)], Some(5)),
+        ["RCUR", "5", "9"]
+    );
+    // an older file
+    assert_eq!(
+        after_import("RCUR", &[Some(-3), Some(-30)], None),
+        ["RCUR", "-3", "-"]
+    );
+    assert_eq!(
+        after_import("RCUR", &[Some(9), Some(5)], None),
+        ["RCUR", "signed", "9"]
+    );
+}
+
 #[test]
 fn csv_export_is_read_back_by_the_import() {
     let (v, _dir) = vault();

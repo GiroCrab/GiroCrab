@@ -262,6 +262,8 @@ jobs:
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies
         run: scripts/check-third-party-notices.sh
+      - name: THIRD_PARTY_NOTICES.md names no crate version that is missing from the lock files
+        run: python3 -I scripts/update-notice-versions.py --check
       - name: No vault access from views (only via AppModel)
         run: scripts/lint-vault-access.sh
       - name: AppModel internals only in AppModel*.swift
