@@ -633,9 +633,7 @@ mod rest_tests {
         );
         assert!(t[0].purpose.contains("0,35"), "{}", t[0].purpose);
         // it is named in its own currency, so that the deduction stays visible
-        assert!(t[1].purpose.starts_with("Gebühr"), "{}", t[1].purpose);
-        assert!(t[1].purpose.contains("0,50"), "{}", t[1].purpose);
-        assert!(!t[1].purpose.contains('€'), "{}", t[1].purpose);
+        assert_eq!(t[1].purpose, "Gebühr -0,50 USD");
     }
 
     #[tokio::test]
