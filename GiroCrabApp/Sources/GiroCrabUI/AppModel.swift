@@ -2445,7 +2445,9 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            isLeavingDemo = true
             await MenuBarTracking.closeOpenMenu()
+            isLeavingDemo = false
             // locked, or switched to the demo, meanwhile
             guard vaultState == .unlocking else { return }
         }
@@ -2571,7 +2573,9 @@ public final class AppModel {
     }
 
     /// The personal vault is what is shown (not the demo): must be locked in the background.
-    var holdsRealData: Bool { ownVault != nil && !demoActive }
+    var holdsRealData: Bool { ownVault != nil && (!demoActive || isLeavingDemo) }
+    /// The own vault is open and shown as soon as the menu bar's menu is closed; the demo stays until then.
+    @ObservationIgnored private var isLeavingDemo = false
 
     /// Demo only: shows the lock screen once so the protection can be tried out.
     /// Unlocking afterwards opens the personal vault (or comes back to the demo while it is empty).

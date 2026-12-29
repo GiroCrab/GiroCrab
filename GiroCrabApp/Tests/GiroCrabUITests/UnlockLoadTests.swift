@@ -215,6 +215,26 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .open)
     }
 
+    /// The auto lock counts while the opened vault still loads; the open menu holds it there.
+    func testAutoLockIsArmedWhileTheVaultLoads() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        XCTAssertFalse(MacAutoLock.armed(model), "Touch ID is still asking")
+        let load = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
+        try await waitForCancel(menu)
+        XCTAssertEqual(model.vaultState, .unlocking)
+        XCTAssertTrue(MacAutoLock.armed(model))
+        model.lock()
+        menu.close()
+        await load.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(MacAutoLock.armed(model))
+    }
+
     func testLockWhileTheMenuClosesKeepsTheLockScreen() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let v = try makeVault()

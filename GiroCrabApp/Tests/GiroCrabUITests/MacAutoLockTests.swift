@@ -30,7 +30,8 @@ final class MacAutoLockTests: XCTestCase {
         return window
     }
 
-    /// Put into the Dock right after Touch ID, while the vault still opens and loads: armed as well.
+    /// Put into the Dock right after Touch ID, while the vault still opens: armed as well
+    /// (while it loads: `UnlockLoadTests`).
     func testArmedWhileTheVaultOpens() async throws {
         let realDataKey = "girocrab.hasRealData"
         let hadRealData = AppDefaults.store.object(forKey: realDataKey)
@@ -50,11 +51,6 @@ final class MacAutoLockTests: XCTestCase {
         let opening = Task { try await model.openOwnVault(path: url.path, key: key) }
         for _ in 0..<50 where !model.isOpeningOwnVault { await Task.yield() }
         XCTAssertTrue(MacAutoLock.armed(model), "file being opened")
-        // yielding, not sleeping: this goes on at the first wait after the vault is there, before its lists are
-        let deadline = ContinuousClock.now + .seconds(30)
-        while !model.holdsRealData, .now < deadline { await Task.yield() }
-        XCTAssertEqual(model.vaultState, .unlocking)
-        XCTAssertTrue(MacAutoLock.armed(model), "lists loading")
         model.lock()
         _ = try await opening.value
         XCTAssertEqual(model.vaultState, .locked)
