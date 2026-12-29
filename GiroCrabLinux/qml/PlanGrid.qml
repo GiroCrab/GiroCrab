@@ -55,7 +55,7 @@ Card {
                                            const parts = []; if (p.merchant.isin) parts.push(p.merchant.isin); if (p.merchant.wkn) parts.push("WKN " + p.merchant.wkn)
                                            if (!parts.length) parts.push(p.merchant.asset_class || qsTr("Sparplan"))
                                            parts.push(qsTr("am %1.").arg(p.day_of_month)); return parts.join(" · ") }
-                                   Sensitive {} } }
+                                   Sensitive {} Sensitive { labels: true } } }
                     }
                     Repeater {
                         model: grid.d ? grid.d.months : []
