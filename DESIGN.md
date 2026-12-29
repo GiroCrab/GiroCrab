@@ -242,10 +242,12 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Farbe:** einfarbig, kein Verlauf. Eine Farbe je Bedeutung.
 - **Form:** 66 % der Breite eines Zeitraums, unten gerade, am freien Ende 3 pt gerundet. In einer gestapelten Säule ist nur
   das oberste Stück gerundet.
-- **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Keine senkrechten Linien.
+- **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Bei großer Schrift nennt sie weniger
+  Beträge. Keine senkrechten Linien außer am Jahresanfang.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
-- **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name,
-  reicht die Höhe nicht, entfallen „bis heute“ und die Beträge.
+- **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
+  dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe
+  nicht, entfallen „bis heute“ und die Beträge.
 - **Höhe:** `.columnChartHeight()`, ohne die Legende. Auf iPhone und iPad wächst sie mit der Schriftgröße.
 - **Legende** darüber, ab zwei Farben.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
