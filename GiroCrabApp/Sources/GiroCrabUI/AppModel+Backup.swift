@@ -33,6 +33,12 @@ extension AppModel {
             toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
             return nil
         }
+        return await stageBackupForRestore(from: url, password: password, vault: v)
+    }
+
+    private func stageBackupForRestore(
+        from url: URL, password: String, vault v: Vault
+    ) async -> (staged: URL, prompt: String)? {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         do {
             let prompt = try await trackBackupWork {
@@ -56,11 +62,18 @@ extension AppModel {
     /// Replaces the own vault's contents with a staged copy after an explicit decision
     /// on legacy RAH-10 key adoption (GCI-FD-2), and deletes `staged` in all cases.
     func restoreStagedBackup(_ staged: URL, password: String, confirmLegacyRah10: Bool) async -> Bool {
-        defer { try? FileManager.default.removeItem(at: staged) }
         guard let v = ownVault else {
             toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
             return false
         }
+        return await restoreStagedBackup(
+            staged, password: password, confirmLegacyRah10: confirmLegacyRah10, vault: v)
+    }
+
+    private func restoreStagedBackup(
+        _ staged: URL, password: String, confirmLegacyRah10: Bool, vault v: Vault
+    ) async -> Bool {
+        defer { try? FileManager.default.removeItem(at: staged) }
         let result: (String?, String)
         do {
             result = try await trackBackupWork {
@@ -107,7 +120,14 @@ extension AppModel {
     /// the password is wrong or the file is no backup; then nothing changed.
     /// Without an explicit decision, legacy RAH-10 keys are never adopted (GCI-FD-2).
     func restoreBackup(from url: URL, password: String) async -> Bool {
-        guard let prepared = await stageBackupForRestore(from: url, password: password) else { return false }
-        return await restoreStagedBackup(prepared.staged, password: password, confirmLegacyRah10: false)
+        guard let v = ownVault else {
+            toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
+            return false
+        }
+        guard let prepared = await stageBackupForRestore(from: url, password: password, vault: v) else {
+            return false
+        }
+        return await restoreStagedBackup(
+            prepared.staged, password: password, confirmLegacyRah10: false, vault: v)
     }
 }
