@@ -207,7 +207,7 @@ extension AppModel {
     }
 
     private var canStartScheduledBankSync: Bool {
-        vault != nil && !isDemo && syncingConnectionID == nil && activeChallenge == nil
+        vault != nil && !isDemo && closingSyncDialogs == 0 && syncingConnectionID == nil && activeChallenge == nil
             && !transferBusy && pendingLogin == nil && webLoginConnection == nil
             // a finished sync window waits for "Fertig" and only shows its result (#1997)
             && setupRequest == nil && syncQueue.isEmpty && !syncRunActive
