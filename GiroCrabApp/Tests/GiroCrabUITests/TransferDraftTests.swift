@@ -42,6 +42,80 @@ final class TransferDraftTests: XCTestCase {
         XCTAssertFalse(model.transferDraft.ownTransfer)
     }
 
+    /// ⌘N while an order is typed or reviewed must not empty it.
+    func testNewTransferLeavesAnOpenFormAlone() {
+        model.openTransfer()
+        fillDraft()
+        model.openTransfer()
+        XCTAssertEqual(model.transferDraft.name, "Stadtwerke München")
+        XCTAssertEqual(model.transferDraft.amountText, "85,00")
+        XCTAssertTrue(model.showTransferSheet)
+    }
+
+    /// Else the empty form would come up once the other sheet closes.
+    func testNewTransferDoesNotQueueBehindAnotherOrderSheet() {
+        model.openBatchTransfer()
+        model.openTransfer()
+        XCTAssertFalse(model.showTransferSheet)
+        model.cancelBatchSheet()
+        model.newStandingOrder()
+        XCTAssertTrue(model.showStandingSheet)
+        model.openTransfer()
+        XCTAssertFalse(model.showTransferSheet)
+    }
+
+    func testNewTransferDoesNotQueueBehindTheCollectionSheet() async throws {
+        model.sidebarSelection = .directDebits
+        _ = await model.reloadMandates()
+        model.openCollection()
+        XCTAssertTrue(model.showCollectionSheet)
+        model.openTransfer()
+        XCTAssertFalse(model.showTransferSheet)
+    }
+
+    /// A collection cancelled at the TAN after the user went to another page: its sheet is back only on
+    /// „Lastschriften“ and must not keep „Neue Überweisung“ off elsewhere.
+    func testACancelledCollectionOnAnotherPageLeavesNewTransferUsable() async throws {
+        model.sidebarSelection = .directDebits
+        _ = await model.reloadMandates()
+        model.openCollection()
+        let account = try XCTUnwrap(model.batchAccounts.first)
+        let payment = BatchPaymentInput(name: "A B", iban: "DE89370400440532013000", bic: nil, amountCents: 100, purpose: "x")
+        clearBankingBlock() // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let session = try XCTUnwrap(model.vault).beginBatchTransfer(
+            request: BatchTransferRequest(accountId: account.id, payments: [payment], batchBooking: true, executionDate: nil),
+            secret: "demo", demo: true)
+        model.showCollectionSheet = false
+        model.activeTransferIsDebit = true
+        model.activeTransfer = session
+        model.sidebarSelection = .documents
+        XCTAssertEqual(model.mainColumn, .documents)
+        model.cancelSync()
+        // the form comes back once the bank has answered the cancel
+        for _ in 0..<200 where model.orderEnding { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.showCollectionSheet, "it waits on its page")
+        XCTAssertFalse(model.showsOrderSheet)
+        model.openTransfer()
+        XCTAssertTrue(model.showTransferSheet)
+
+        model.showTransferSheet = false
+        model.sidebarSelection = .directDebits
+        XCTAssertTrue(model.showsOrderSheet, "back on its page the sheet counts again")
+        model.openTransfer()
+        XCTAssertFalse(model.showTransferSheet)
+    }
+
+    /// The booking's context menu follows the same rule.
+    func testTransferFromBookingLeavesAnOpenFormAlone() throws {
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.counterparty.isEmpty })
+        model.openTransfer()
+        fillDraft()
+        model.openTransfer(from: booking)
+        XCTAssertEqual(model.transferDraft.name, "Stadtwerke München")
+        XCTAssertEqual(model.transferDraft.amountText, "85,00")
+    }
+
     func testTransferFromBookingReplacesTheOldDraft() throws {
         let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.counterparty.isEmpty })
         model.openTransfer()
