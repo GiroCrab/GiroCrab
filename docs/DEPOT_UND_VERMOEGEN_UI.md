@@ -131,7 +131,7 @@ Regeln:
   (Name, Marktwert, Anteil, Anzahl der Positionen).
 - **Filter**: Klick/Tipp auf ein Segment, einen Balken, eine Legendenzeile oder eine Kachel filtert die darunter
   stehende Positionstabelle auf die Positionen dieses Segments (`DepotSlice.memberKeys`). Nochmaliges Klicken
-  oder „Auswahl aufheben“ in der Titelzeile der Karte hebt den Filter auf; die Karte ändert dabei ihre Größe nicht. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
+  oder „Filter aufheben“ in der Titelzeile (bei wenig Platz nur das Symbol) der Karte hebt den Filter auf; die Karte ändert dabei ihre Größe nicht. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
   Ein veralteter Filter (Schlüssel existieren nicht mehr) wird ignoriert, die Liste wird nie leer.
 - Die Auswahl der Darstellung wird je Ansicht gemerkt (`@AppStorage`: `depotCompositionDisplay`,
   `tangibleCompositionDisplay`, `wealthSecuritiesCompositionDisplay`, `wealthTangiblesCompositionDisplay`).
@@ -143,8 +143,9 @@ Regeln:
 
 - **Weitere aufklappen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Weitere aufklappen“ unter dem
   letzten Eintrag klappt ihn in seine Positionen auf, „Weitere zusammenfassen“ faltet wieder.
-- **Legende des Kreises**: so breit wie ihre Einträge, damit die Beträge nahe bei den Namen stehen. Unter dem Mauszeiger treten
-  die anderen Einträge zurück.
+- **Legende des Kreises**: neben dem Kreis so breit wie ihre Einträge, damit die Beträge nahe bei den Namen stehen; unter dem
+  Kreis (iPhone) füllt sie die Breite. Unter dem Mauszeiger treten die anderen Einträge zurück. Eine Auswahl zeigen nur die
+  Punkte, der Kreis und die fettere Zeile: Alle Texte bleiben lesbar.
 - **Teilen** (`CompositionShare.swift`): Ein Knopf neben dem Umschalter gibt die Darstellung als Bild an das
   System-Teilen (`ShareLink`, PNG). Das Bild wird erst gezeichnet, wenn jemand ein Ziel wählt, mit
   derselben Zeichnung (`CompositionDrawing`) wie die Karte, im aktuellen Erscheinungsbild und in der Textgröße der App.

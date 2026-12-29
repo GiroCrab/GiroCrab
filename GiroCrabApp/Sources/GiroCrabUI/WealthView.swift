@@ -629,7 +629,7 @@ struct WealthView: View {
         #if os(macOS)
         .onDisappear { unwatchEscapeKey() }
         #endif
-        .onChange(of: scope) { classFilter = "all" }
+        .onChange(of: scope) { (classFilter, compositionFilter) = ("all", nil) }
         .onChange(of: ownerFilter) { classFilter = "all" }
         .onChange(of: storedGrouping) { classFilter = "all" }
         .onChange(of: cashGrouping) { classFilter = "all" }

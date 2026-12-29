@@ -34,7 +34,7 @@ struct CompositionDrawing: View {
         showAll ? all : DepotComposition.fold(all, keep: DepotComposition.maxTiles)
     }
 
-    /// Whether this display folds something away that `showAll` would bring back.
+    /// Whether this display folds something away, or would without `showAll`.
     static func isFolded(_ display: CompositionDisplay, all: [DepotSlice], foldsRing: Bool) -> Bool {
         switch display {
         case .ring: foldsRing && DepotComposition.fold(all, keep: DepotComposition.maxPositionSlices).count != all.count
@@ -45,7 +45,7 @@ struct CompositionDrawing: View {
 
     var body: some View {
         let fold = toggleAll.flatMap { toggle in
-            showAll || Self.isFolded(display, all: all, foldsRing: foldsRing) ? CompositionFoldButton(isOpen: showAll, toggle: toggle) : nil
+            Self.isFolded(display, all: all, foldsRing: foldsRing) ? CompositionFoldButton(isOpen: showAll, toggle: toggle) : nil
         }
         switch display {
         case .ring:

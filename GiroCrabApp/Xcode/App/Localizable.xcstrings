@@ -5274,17 +5274,6 @@
         }
       }
     },
-    "Alle %lld anzeigen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show all %lld"
-          }
-        }
-      }
-    },
     "Alle (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20093,6 +20082,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apply the filters to the categories, too"
+          }
+        }
+      }
+    },
+    "Filter aufheben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear filter"
           }
         }
       }
@@ -45066,6 +45066,7 @@
       }
     },
     "Weitere aufklappen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45076,6 +45077,7 @@
       }
     },
     "Weitere zusammenfassen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {

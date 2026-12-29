@@ -21,39 +21,54 @@ struct AssetSectionCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button {
-                    withAnimation(Motion.animation(.easeInOut(duration: 0.2))) { expanded.toggle() }
-                } label: {
-                    HStack {
-                        Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                        Text(title).appFont(.subheadline, weight: .semibold)
-                        Spacer()
-                    }
-                    #if os(iOS)
-                    .mobileTouchTarget()
-                    #endif
-                    .foregroundStyle(BandText.secondary)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(expanded ? Text("Ausgeklappt") : Text("Eingeklappt"))
-                if let clearFilter {
-                    Button(action: clearFilter) {
-                        Label("Auswahl aufheben", systemImage: "xmark.circle.fill")
-                            #if os(iOS)
-                            .mobileTouchTarget()
-                            #endif
-                    }
-                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
-                }
+            // one line at every width and text size: the button gives up its name before anything wraps
+            ViewThatFits(in: .horizontal) {
+                titleLine(namesButton: true)
+                titleLine(namesButton: false)
             }
             if expanded { content() }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(CompositionSurface())
+    }
+
+    private func titleLine(namesButton: Bool) -> some View {
+        HStack {
+            Button {
+                withAnimation(Motion.animation(.easeInOut(duration: 0.2))) { expanded.toggle() }
+            } label: {
+                HStack {
+                    Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(title).appFont(.subheadline, weight: .semibold)
+                    Spacer(minLength: 0)
+                }
+                #if os(iOS)
+                .mobileTouchTarget()
+                #endif
+                .foregroundStyle(BandText.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? Text("Ausgeklappt") : Text("Eingeklappt"))
+            if let clearFilter {
+                Button(action: clearFilter) {
+                    Group {
+                        if namesButton {
+                            Label("Filter aufheben", systemImage: "xmark.circle.fill")
+                        } else {
+                            Image(systemName: "xmark.circle.fill").accessibilityLabel("Filter aufheben")
+                        }
+                    }
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #endif
+                }
+                .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
+                .help("Filter aufheben")
+            }
+        }
     }
 }
 
@@ -121,7 +136,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
     var body: some View {
         let all = slices
         let total = all.reduce(Int64(0)) { $0 + $1.cents }
-        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey, clearFilter: filter == nil ? nil : { filter = nil }) {
+        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey, clearFilter: Self.filters(filter, all) ? { filter = nil } : nil) {
             controls
             if let note {
                 Text(note).appFont(.caption).foregroundStyle(BandText.secondary)
@@ -142,7 +157,12 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
         }
     }
 
-    /// A click on a slice filters the list to its positions; the same slice again, or "Auswahl aufheben", ends it.
+    /// Whether the filter still shows something here: a position can be gone, or belong to another view.
+    static func filters(_ keys: Set<String>?, _ slices: [DepotSlice]) -> Bool {
+        keys.map { keys in slices.contains { !$0.memberKeys.isDisjoint(with: keys) } } ?? false
+    }
+
+    /// A click on a slice filters the list to its positions; the same slice again, or "Filter aufheben", ends it.
     private func choose(_ s: DepotSlice) {
         filter = filter == s.memberKeys ? nil : s.memberKeys
     }

@@ -28,6 +28,22 @@ private struct LegendSliceHover: ViewModifier {
     }
 }
 
+/// A text that turns heavier with the selection and always takes the room for that: nothing moves.
+private struct SelectableText: View {
+    let text: String
+    let isSelected: Bool
+    let alignment: Alignment
+
+    init(_ text: String, isSelected: Bool, alignment: Alignment = .topLeading) {
+        (self.text, self.isSelected, self.alignment) = (text, isSelected, alignment)
+    }
+
+    var body: some View {
+        Text(text).fontWeight(.semibold).hidden()
+            .overlay(alignment: alignment) { Text(text).fontWeight(isSelected ? .semibold : .regular) }
+    }
+}
+
 /// Name, amount and share per slice; a long name wraps to a second line and is complete in the tooltip.
 struct CompositionLegend: View {
     @Environment(\.chartColors) private var chartColors
@@ -43,8 +59,13 @@ struct CompositionLegend: View {
     /// Below the last entry, where "Weitere (n)" stands.
     var fold: CompositionFoldButton?
 
-    /// The other entries step back as a whole, so that a name and its amount are read together.
-    static func entryOpacity(id: String, selected: String?, hovered: String?) -> Double {
+    /// The texts step back only while one entry is pointed at, so that its name and amount are read together. A selection
+    /// lasts: there only the dots show it, and every text stays readable.
+    static func textOpacity(id: String, selected: String?, hovered: String?) -> Double {
+        hovered == nil || hovered == id || selected == id ? 1 : 0.5
+    }
+
+    static func markerOpacity(id: String, selected: String?, hovered: String?) -> Double {
         if let selected {
             if selected == id { return 1 }
             return hovered == id ? 0.75 : 0.35
@@ -53,23 +74,31 @@ struct CompositionLegend: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: chartColors == nil ? 6 : 3) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(slices) { s in
                 let isSelected = selected == s.id
+                let textOpacity = Self.textOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue)
                 Button { select?(s) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle().fill(s.color).frame(width: 9, height: 9)
+                            .opacity(Self.markerOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue))
                             .accessibilityHidden(true)
-                        Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(chartColors == nil ? 2 : 1)
-                            .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
-                        Spacer(minLength: 20)
-                        Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
-                        Text(shareText(s.cents, of: total)).sensitive(.amounts).foregroundStyle(Theme.secondary)
-                            .frame(minWidth: 46 * textScale, alignment: .trailing)
+                        Group {
+                            SelectableText(s.label, isSelected: isSelected).sensitive(s.personal ? .personal : .labels)
+                                .lineLimit(chartColors == nil ? 2 : 1)
+                                .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
+                            Spacer(minLength: 20)
+                            SelectableText(Money.format(s.cents, currency: currency), isSelected: isSelected, alignment: .topTrailing)
+                                .sensitive(.amounts).foregroundStyle(Theme.secondary)
+                            SelectableText(shareText(s.cents, of: total), isSelected: isSelected, alignment: .topTrailing)
+                                .sensitive(.amounts).foregroundStyle(Theme.secondary)
+                                .frame(minWidth: 46 * textScale, alignment: .trailing)
+                        }
+                        .opacity(textOpacity)
                     }
-                    // no heavier type for the selected one: the legend is as wide as its entries and would change
                     .appFont(.caption, monospacedDigit: true)
-                    .opacity(Self.entryOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue))
+                    // the entries touch: between two of them the pointer would light up all
+                    .padding(.vertical, chartColors == nil ? 3 : 1.5)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -78,7 +107,7 @@ struct CompositionLegend: View {
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityHint(select == nil ? "" : String(localized: "Positionen dieser Gruppe anzeigen oder Filter aufheben"))
             }
-            fold.padding(.leading, 17) // below the names
+            fold.padding(.leading, 17).padding(.top, 3) // below the names
         }
     }
 }
@@ -185,7 +214,7 @@ struct CompositionRankBars: View {
                 let isSelected = selected == s.id
                 Button { select?(s) } label: {
                     HStack(spacing: 10) {
-                        Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(2)
+                        SelectableText(s.label, isSelected: isSelected).sensitive(s.personal ? .personal : .labels).lineLimit(2)
                             .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
                             .frame(width: 150 * textScale, alignment: .leading)
                         GeometryReader { geo in
@@ -195,12 +224,14 @@ struct CompositionRankBars: View {
                         .frame(height: 12 * textScale)
                         .opacity(selected == nil || isSelected ? 1 : 0.35)
                         .sensitive()
-                        Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
+                        SelectableText(Money.format(s.cents, currency: currency), isSelected: isSelected, alignment: .topTrailing)
+                            .sensitive(.amounts).foregroundStyle(Theme.secondary)
                             .frame(minWidth: 96 * textScale, alignment: .trailing)
-                        Text(shareText(s.cents, of: total)).sensitive(.amounts).foregroundStyle(Theme.secondary)
+                        SelectableText(shareText(s.cents, of: total), isSelected: isSelected, alignment: .topTrailing)
+                            .sensitive(.amounts).foregroundStyle(Theme.secondary)
                             .frame(minWidth: 46 * textScale, alignment: .trailing)
                     }
-                    .appFont(.caption, weight: isSelected ? .semibold : nil, monospacedDigit: true)
+                    .appFont(.caption, monospacedDigit: true)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
