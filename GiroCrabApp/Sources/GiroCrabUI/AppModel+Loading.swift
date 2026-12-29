@@ -2067,7 +2067,7 @@ extension AppModel {
         default: return nil
         }
         let chosen = Set(categoryAccountIDs)
-        if !chosen.isEmpty { accounts = allAccounts.filter { chosen.contains($0.id) } }
+        if !chosen.isEmpty { accounts = accounts.filter { chosen.contains($0.id) } }
         let byID = Dictionary(connections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         // Per connection: the oldest fetch among its accounts here, i.e. up to when all of them are current.
         var fetched: [Int64: Int64?] = [:]

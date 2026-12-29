@@ -109,5 +109,13 @@ final class HeaderSyncTextTests: XCTestCase {
             XCTAssertEqual(model.categoryAccountIDs, [offline.id], "\(selection)")
             XCTAssertNil(model.headerSyncText, "never fetched: \(selection)")
         }
+        // an order account's import does not count, also when it is chosen
+        let orders = try XCTUnwrap(model.allAccounts.first { $0.kind == .order && $0.connectionId != nil && $0.connectionId != chosen.connectionId })
+        for selection: SidebarItem in [.allAccounts, .category(category.id), .uncategorized] {
+            model.sidebarSelection = selection
+            model.categoryAccountFilter = [chosen.id, orders.id]
+            XCTAssertEqual(Set(model.categoryAccountIDs), [chosen.id, orders.id], "\(selection)")
+            XCTAssertEqual(try XCTUnwrap(model.headerSyncText).text, AppModel.syncSpanText([("x", weekAgo)])?.text, "orders: \(selection)")
+        }
     }
 }
