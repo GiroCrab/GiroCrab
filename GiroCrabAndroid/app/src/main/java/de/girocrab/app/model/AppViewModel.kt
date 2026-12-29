@@ -1103,6 +1103,8 @@ class AppViewModel(
                     depotHistory = emptyList(),
                     wealthHistory = emptyList(),
                     wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
                     depotHistoryCurrency = "EUR",
@@ -1520,6 +1522,8 @@ class AppViewModel(
                     depotHistory = emptyList(),
                     wealthHistory = emptyList(),
                     wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -2954,6 +2958,8 @@ class AppViewModel(
                     depotHistory = emptyList(),
                     wealthHistory = emptyList(),
                     wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     merchantLogo = null,
                     recurring = emptyList(),
@@ -4023,33 +4029,43 @@ class AppViewModel(
             AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
             AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
         )
-        val cashIds = state.data.accounts.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
-        val depotIds = state.data.accounts.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
-        val liabilityIds = state.data.accounts
+        val visible = state.data.accounts.filterNot { it.hidden || !it.effectiveInTotal }
+        val currency = state.data.primaryCurrency()
+        val counted = visible.filter { it.currency.ifBlank { "EUR" } == currency }
+        val tangibleAccountIds = state.data.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
+        val plain = counted.filter { it.id !in tangibleAccountIds }
+        val countedIds = counted.map { it.id }.toSet()
+        val cashIds = plain.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
+        val depotIds = plain.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
+        val liabilityIds = plain
             .filter { it.kind == AccountKind.CreditCard || it.kind == AccountKind.Loan }
             .mapNotNull { it.id.toLongOrNull() }
-        val itemIds = state.data.assets.mapNotNull { it.id.toLongOrNull() }
+        val itemIds = state.data.assets
+            .filter { it.accountId.isBlank() || it.accountId in countedIds }
+            .mapNotNull { it.id.toLongOrNull() }
         _state.update { it.copy(wealthHistoryLoading = true, wealthHistoryError = null) }
         val owner = current ?: return
         viewModelScope.launch(ioDispatcher) {
-            val outcome = runCatching {
-                val main = owner.wealthHistory(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
-                val other = owner.wealthHistoryOtherCurrencies(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
-                main to other
+            val mainOutcome = runCatching {
+                owner.wealthHistory(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
             }
+            val other = runCatching {
+                owner.wealthHistoryOtherCurrencies(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }.getOrDefault(emptyList())
             synchronized(recipientLock) {
                 if (cleared || gen != wealthHistoryGen || ownVault !== owner ||
                     _state.value.vaultState != VaultState.Own
                 ) {
                     return@launch
                 }
-                outcome.fold(
-                    onSuccess = { (rows, other) ->
+                mainOutcome.fold(
+                    onSuccess = { rows ->
                         _state.update {
                             it.copy(
                                 wealthHistory = rows,
                                 wealthHistoryOther = other,
                                 wealthHistoryLoading = false,
+                                wealthHistoryError = null,
                             )
                         }
                     },
@@ -4057,7 +4073,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 wealthHistory = emptyList(),
-                    wealthHistoryOther = emptyList(),
+                                wealthHistoryOther = emptyList(),
                                 wealthHistoryLoading = false,
                                 wealthHistoryError = errorText("Gesamtverlauf", e),
                             )

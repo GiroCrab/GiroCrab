@@ -296,13 +296,22 @@ private fun WealthHistoryCard(
                     }
                 }
             }
+            val otherText = other.mapNotNull { series ->
+                val cents = series.points.lastOrNull()?.netCents ?: return@mapNotNull null
+                if (cents == 0L) null else money(cents, series.currency, masked = masked)
+            }
             when {
                 loading -> Text("Gesamtverlauf wird geladen …", style = MaterialTheme.typography.bodySmall)
                 error != null -> Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                points.isEmpty() -> Text(
+                points.isEmpty() && otherText.isEmpty() -> Text(
                     "Kein Gesamtverlauf verfügbar.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
+                )
+                points.isEmpty() -> Text(
+                    "Zusätzlich: ${otherText.joinToString(" · ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 else -> {
                     val first = points.first().netCents
@@ -315,14 +324,10 @@ private fun WealthHistoryCard(
                     ) {
                         Text(money(last, masked = masked), style = MaterialTheme.typography.titleLarge)
                         Text(
-                            pct(if (first != 0L) diff * 100.0 / first else 0.0, masked),
+                            if (first > 0L) pct(diff * 100.0 / first, masked) else if (masked) pct(0.0, true) else "—",
                             color = if (diff >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
                             style = MaterialTheme.typography.labelLarge,
                         )
-                    }
-                    val otherText = other.mapNotNull { series ->
-                        val cents = series.points.lastOrNull()?.netCents ?: return@mapNotNull null
-                        if (cents == 0L) null else "${money(cents, series.currency, masked = masked)}"
                     }
                     if (!masked && otherText.isNotEmpty()) {
                         Text(
