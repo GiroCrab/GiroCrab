@@ -124,11 +124,17 @@ extension AppModel {
         dropVanishedCategories()
     }
 
-    /// Several picked categories, one of which is gone (deleted, also via sync): the title and the sum would no longer match.
+    /// A selected category is gone (deleted, with its main category or on another device): title and sum would no longer match.
     func dropVanishedCategories() {
-        if case .categories(let ids) = sidebarSelection, !ids.allSatisfy({ categoryTree.node($0) != nil }) {
+        if let ids = sidebarSelection?.categoryIDs, !ids.allSatisfy({ categoryTree.node($0) != nil }) {
             sidebarSelection = .allAccounts
         }
+    }
+
+    /// All categories picked together with their main categories, as the title names two or how many; nil for any other selection.
+    var pickedCategoryNames: String? {
+        guard case .categories(let ids) = shownSelection else { return nil }
+        return categories.filter { ids.contains($0.id) }.map(\.path).joined(separator: ", ")
     }
 
     func applyAccountGroups(_ groups: [AccountGroup], _ userGroups: [UserGroup]) {

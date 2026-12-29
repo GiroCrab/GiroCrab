@@ -244,6 +244,7 @@ struct StreamHeaderCard: View {
             .sensitive(account == nil ? .labels : .personal)
             .foregroundStyle(Theme.text)
             .contentShape(Rectangle())
+            .help(redaction.masking(model.pickedCategoryNames ?? "", .labels))
         accountCopyTarget(account) { title }
     }
 

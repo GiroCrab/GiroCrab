@@ -633,10 +633,8 @@ extension AppModel {
 
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
-        let gone = Set(categoryTree.node(id)?.branchIDs ?? []).union([id]) // the subcategories go with it
         runCore { try vault.deleteCategory(id: id) }
-        if !gone.isDisjoint(with: sidebarSelection?.categoryIDs ?? []) { sidebarSelection = .allAccounts }
-        reloadAll()
+        reloadAll() // ends the selection of the category or one of its subcategories, which went with it
     }
 
     func newRuleDraft(from booking: Booking? = nil) -> Rule {
