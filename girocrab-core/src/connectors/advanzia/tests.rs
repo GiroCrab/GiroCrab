@@ -634,6 +634,118 @@ fn a_pending_clean_up_does_not_reach_a_login_a_merge_revives() {
     assert_eq!(removed(&v), None);
 }
 
+fn stores_to_remove(v: &Vault) -> Vec<String> {
+    let listed = v.portal_store_removals().unwrap();
+    listed.into_iter().map(|r| r.store_id).collect()
+}
+
+/// Another portal or user name gives a login a new profile: what the app keeps under the old one
+/// goes, what it keeps under the new one stays.
+#[test]
+fn a_replaced_profile_is_listed_for_removal() {
+    let (v, id, _dir) = setup();
+    let first = v.advanzia_profile(id).unwrap().profile_id;
+    assert!(stores_to_remove(&v).is_empty());
+
+    v.set_advanzia_portal(id, "tagesgeld".into()).unwrap();
+    let second = v.advanzia_profile(id).unwrap().profile_id;
+    assert_eq!(stores_to_remove(&v), std::slice::from_ref(&first));
+
+    v.update_bank_connection(id, String::new(), "renamed".into())
+        .unwrap();
+    let third = v.advanzia_profile(id).unwrap().profile_id;
+    assert_eq!(stores_to_remove(&v), [first, second]);
+    assert!(!v.advanzia_password_written(third.clone()).unwrap());
+    // nothing changed since: the profile stays
+    assert_eq!(v.advanzia_profile(id).unwrap().profile_id, third);
+}
+
+/// The new user name comes from another device.
+#[test]
+fn a_user_name_changed_by_a_merge_lists_the_old_profile() {
+    let (v, id, _dir) = setup();
+    let old = v.advanzia_profile(id).unwrap().profile_id;
+    let peer_dir = crate::test_support::TempDir::new("advanzia-renaming-peer");
+    let path = peer_dir.join("v.db").to_string_lossy().to_string();
+    let peer = Vault::open(path, vec![9; 32]).unwrap();
+    peer.merge_other_vault(v.file_path(), vec![7; 32]).unwrap();
+    let peer_id = peer.list_bank_connections().unwrap()[0].id;
+    peer.update_bank_connection(peer_id, String::new(), "renamed".into())
+        .unwrap();
+    v.merge_other_vault(peer.file_path(), vec![9; 32]).unwrap();
+    assert_eq!(v.list_bank_connections().unwrap()[0].login_name, "renamed");
+    assert_ne!(v.advanzia_profile(id).unwrap().profile_id, old);
+    assert_eq!(stores_to_remove(&v), [old]);
+}
+
+/// Another login still keeps its data under the old profile: that stays.
+#[test]
+fn a_replaced_profile_another_login_uses_is_not_listed() {
+    let (v, id, _dir) = setup();
+    let other = v
+        .add_bank_connection(ConnectorKind::Advanzia, "Zweite".into(), "other".into())
+        .unwrap();
+    let listed = || {
+        // as stored: `portal_store_removals` leaves out what a login uses
+        v.get_setting(crate::vault::accounts::PORTAL_STORES_REMOVED.into())
+            .unwrap()
+    };
+    for portal_change in [false, true] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE bank_connections SET state_json =
+                    (SELECT state_json FROM bank_connections WHERE id = ?1) WHERE id = ?2",
+                [id, other],
+            )
+            .unwrap();
+        if portal_change {
+            v.set_advanzia_portal(other, "tagesgeld".into()).unwrap();
+        }
+        // without it: the copied state belongs to another user name
+        let own = v.advanzia_profile(other).unwrap().profile_id;
+        assert_ne!(own, v.advanzia_profile(id).unwrap().profile_id);
+        assert_eq!(listed(), None, "portal change: {portal_change}");
+    }
+}
+
+/// A new login has no old profile, whichever portal it starts with.
+#[test]
+fn the_first_profile_of_a_login_lists_nothing() {
+    let (v, _id, _dir) = setup();
+    for portal in ["card", "gebuhrenfrei", "tagesgeld"] {
+        let id = v
+            .add_advanzia_connection(format!("new-{portal}"), portal.into())
+            .unwrap();
+        v.advanzia_profile(id).unwrap();
+        assert!(stores_to_remove(&v).is_empty(), "{portal}");
+    }
+}
+
+/// The old profile cannot be listed: the login keeps it, and its portal, until it can.
+#[test]
+fn a_profile_that_cannot_be_listed_is_not_replaced() {
+    let (v, id, _dir) = setup();
+    let old = v.advanzia_profile(id).unwrap().profile_id;
+    let stored = || profile_of(&v.db().unwrap(), id).unwrap();
+    let sql = |sql: &str| v.db().unwrap().execute_batch(sql).unwrap();
+    sql("CREATE TEMP TRIGGER fail BEFORE INSERT ON main.settings
+         WHEN NEW.key = 'web.portal_store.removed' BEGIN SELECT RAISE(ABORT, 'disk'); END");
+    assert!(v.set_advanzia_portal(id, "tagesgeld".into()).is_err());
+    assert_eq!(stored(), old);
+    assert_eq!(v.advanzia_profile(id).unwrap().portal, "card");
+
+    v.update_bank_connection(id, String::new(), "renamed".into())
+        .unwrap();
+    assert!(v.advanzia_profile(id).is_err());
+    assert_eq!(stored(), old);
+    assert!(stores_to_remove(&v).is_empty());
+
+    sql("DROP TRIGGER fail");
+    assert_ne!(v.advanzia_profile(id).unwrap().profile_id, old);
+    assert_eq!(stores_to_remove(&v), [old]);
+}
+
 /// Two rows of one login become one: what the app keeps for the removed row goes, unless the
 /// row that stays uses the same profile.
 #[test]

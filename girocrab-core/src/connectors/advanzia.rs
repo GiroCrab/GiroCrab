@@ -132,11 +132,25 @@ struct State {
 /// and the stored password the app keeps for it, so it goes on the list of stores
 /// the app removes, unless another live login uses the same profile.
 pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<()> {
-    let profile = profile_of(db, id)?;
-    if profile.is_empty() || profile_in_use(db, &profile)? {
+    list_unused_profile(db, &profile_of(db, id)?)
+}
+
+fn list_unused_profile(db: &Connection, profile: &str) -> CoreResult<()> {
+    if profile.is_empty() || profile_in_use(db, profile)? {
         return Ok(());
     }
-    Vault::add_portal_store_removal(db, &profile)
+    Vault::add_portal_store_removal(db, profile)
+}
+
+/// Stores `state` under a new random profile for the current user name. The old profile goes on
+/// the removal list like that of a deleted login, but only after the new state is stored: until
+/// then this login itself still uses it. Caller holds the transaction.
+fn store_with_new_profile(db: &Connection, id: i64, state: &mut State) -> CoreResult<()> {
+    let new = uuid::Uuid::new_v4().to_string();
+    let old = std::mem::replace(&mut state.profile_id, new);
+    state.login_scope = login_scope(db, id)?;
+    store_state(db, id, &encode_state(state)?)?;
+    list_unused_profile(db, &old)
 }
 
 /// The profile of login `id`, deleted or not; empty when it has none. Another portal of the
@@ -399,11 +413,10 @@ impl Vault {
     pub fn advanzia_profile(&self, connection_id: i64) -> CoreResult<AdvanziaProfile> {
         let db = self.db()?;
         let (_, mut state) = connection(&db, connection_id)?;
-        let scope = login_scope(&db, connection_id)?;
-        if state.profile_id.is_empty() || state.login_scope != scope {
-            state.login_scope = scope;
-            state.profile_id = uuid::Uuid::new_v4().to_string();
-            store_state(&db, connection_id, &encode_state(&state)?)?;
+        if state.profile_id.is_empty() || state.login_scope != login_scope(&db, connection_id)? {
+            let tx = db.unchecked_transaction()?;
+            store_with_new_profile(&tx, connection_id, &mut state)?;
+            tx.commit()?;
         }
         let portal = settings::portal_or_default(&state.portal).to_string();
         let has_account = if portal == settings::PORTAL_TAGESGELD {
