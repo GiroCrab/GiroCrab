@@ -107,7 +107,7 @@ struct CompositionRing: View {
     private var ring: some View {
         PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hole: 0.66, // the total stands inside
                 selected: selected, hovered: $hovered, spot: $spot,
-                tap: select.map { select in { id in slices.first { $0.id == id }.map(select) } })
+                tap: select.map { select in { id in slices.first { $0.id == id }.map(select) != nil } })
         .frame(width: ringSize, height: ringSize)
         .sensitive()
         .overlay {

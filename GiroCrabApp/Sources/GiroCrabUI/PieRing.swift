@@ -16,8 +16,15 @@ struct PieRing: View {
     var selected: String?
     @Binding var hovered: String?
     @Binding var spot: HoverCardSpot?
-    /// What a click on a slice does. nil: nothing, and on the iPhone and iPad a tap shows the card instead of the pointer.
-    var tap: ((String) -> Void)?
+    /// What a click on a slice does; false: this slice opens nothing.
+    var tap: ((String) -> Bool)?
+    /// Without a pointer a tap on a slice that opens nothing shows its card.
+    #if os(iOS)
+    var cardOnTap = true
+    #else
+    var cardOnTap = false
+    #endif
+    @Environment(\.privacyModeRedaction) private var privacyMode
 
     var body: some View {
         let arcs = Arc.arcs(slices, hole: hole), active = hovered ?? selected
@@ -41,22 +48,22 @@ struct PieRing: View {
                 report(Arc.at(CGPoint(x: point.x - origin.x, y: point.y - origin.y), in: geo.size, arcs)?.id, at: point)
             }
             .onTapGesture { point in
-                let id = Arc.at(point, in: geo.size, arcs)?.id
-                if let tap {
-                    if let id { tap(id) }
-                } else {
-                    #if os(iOS)
-                    let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
-                    // a second tap puts the card away
-                    report(id == hovered ? nil : id, at: CGPoint(x: origin.x + point.x, y: origin.y + point.y))
-                    #endif
-                }
+                let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
+                tapped(Arc.at(point, in: geo.size, arcs)?.id, at: CGPoint(x: origin.x + point.x, y: origin.y + point.y))
             }
         }
         // the card stands where the pointer was: not over another size, other data or a pie that comes back
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in report(nil) }
         .onChange(of: slices) { report(nil) }
+        // hidden, the ring takes no tap that would put the card away
+        .onChange(of: privacyMode) { report(nil) }
         .onDisappear { report(nil) }
+    }
+
+    /// Opens the slice, or shows its card; a second tap puts the card away.
+    func tapped(_ id: String?, at point: CGPoint) {
+        if let id, tap?(id) == true { return }
+        if cardOnTap { report(id == hovered ? nil : id, at: point) }
     }
 
     private func report(_ id: String?, at point: CGPoint = .zero) {

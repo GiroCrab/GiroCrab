@@ -235,10 +235,10 @@ struct HeaderPieChart: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: 14) {
-                PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hovered: $hovered, spot: $spot, tap: onSelect)
+                PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hovered: $hovered, spot: $spot, tap: open)
                     .aspectRatio(1, contentMode: .fit)
-                    .accessibilityHidden(true)
                     .sensitive(.amounts) // the size of a slice is its share
+                    .accessibilityHidden(true)
                 legend(total: total)
                 Spacer(minLength: 0)
             }
@@ -250,6 +250,15 @@ struct HeaderPieChart: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Anteile")
         }
+    }
+
+    /// Not every slice is a category: "Sonstige" and the bookings of the category itself open nothing.
+    private func opens(_ id: String) -> Bool { onSelect != nil && Int64(id) != nil }
+
+    func open(_ id: String) -> Bool {
+        guard opens(id) else { return false }
+        onSelect?(id)
+        return true
     }
 
     private func legend(total: Int64) -> some View {
@@ -286,8 +295,8 @@ struct HeaderPieChart: View {
         .appFont(.caption2)
         .opacity(hovered == nil || hovered == s.id ? 1 : 0.5)
         .sliceHover(id: s.id, hovered: $hovered, spot: $spot)
-        if let onSelect, Int64(s.id) != nil {
-            Button { onSelect(s.id) } label: { row.contentShape(Rectangle()) }
+        if opens(s.id) {
+            Button { _ = open(s.id) } label: { row.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
         } else {
             row

@@ -27,14 +27,38 @@ final class PieHoverTests: XCTestCase {
         XCTAssertNil(PieRing.Arc.at(CGPoint(x: 1, y: 1), in: .zero, []))
     }
 
-    /// Everywhere on the ring lies a slice, also just before twelve o'clock, where the shares no longer add up exactly.
+    /// Everywhere on the ring lies a slice, also a hair before twelve o'clock, where the angle rounds to a full turn.
     func testTheRingHasNoHoles() {
         let parts = (0..<7).map { ("\($0)", Int64(1 + $0 * 13)) }
         for step in 0..<3600 {
             let angle = Double(step) / 3600 * 2 * .pi
             XCTAssertNotNil(hit(100 + 80 * sin(angle), 100 - 80 * cos(angle), parts), "\(step)")
         }
-        XCTAssertEqual(hit(99.9999, 20, parts), "6")
+        XCTAssertEqual(hit(100.0.nextDown, 20, parts), "6")
+    }
+
+    /// iPhone and iPad: a slice opens what its legend entry opens; the others show their card, a second tap puts it away.
+    @MainActor func testATapOpensTheSliceOrShowsItsCard() {
+        var opened: [String] = [], hovered: String?, spot: HoverCardSpot?
+        let pie = HeaderPieChart(slices: [], emptyText: "") { opened.append($0) }
+        let ring = { (tap: ((String) -> Bool)?) in
+            PieRing(slices: [], hovered: Binding { hovered } set: { hovered = $0 }, spot: Binding { spot } set: { spot = $0 }, tap: tap, cardOnTap: true)
+        }
+        ring(pie.open).tapped("7", at: .zero)
+        XCTAssertEqual(opened, ["7"])
+        XCTAssertNil(spot)
+        for id in ["rest", "own"] {
+            ring(pie.open).tapped(id, at: CGPoint(x: 3, y: 4))
+            XCTAssertEqual(hovered, id)
+            XCTAssertEqual(spot, HoverCardSpot(id: id, point: CGPoint(x: 3, y: 4)))
+            ring(pie.open).tapped(id, at: .zero)
+            XCTAssertNil(spot)
+        }
+        ring(nil).tapped("income", at: .zero)
+        XCTAssertEqual(hovered, "income")
+        ring(nil).tapped(nil, at: .zero)
+        XCTAssertNil(hovered, "the hole")
+        XCTAssertEqual(opened, ["7"])
     }
 
     /// The gaps are cut out of the ring; a single slice has none.
