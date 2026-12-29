@@ -40,8 +40,11 @@ struct CompositionLegend: View {
     /// Hover highlight and card of the ring this legend belongs to (#889).
     var hovered: Binding<String?>?
     var spot: Binding<HoverCardSpot?>?
+    /// Below the last entry, where "Weitere (n)" stands.
+    var fold: CompositionFoldButton?
 
-    static func markerOpacity(id: String, selected: String?, hovered: String?) -> Double {
+    /// The other entries step back as a whole, so that a name and its amount are read together.
+    static func entryOpacity(id: String, selected: String?, hovered: String?) -> Double {
         if let selected {
             if selected == id { return 1 }
             return hovered == id ? 0.75 : 0.35
@@ -56,16 +59,17 @@ struct CompositionLegend: View {
                 Button { select?(s) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle().fill(s.color).frame(width: 9, height: 9)
-                            .opacity(Self.markerOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue))
                             .accessibilityHidden(true)
                         Text(s.label).sensitive(s.personal ? .personal : .labels).lineLimit(chartColors == nil ? 2 : 1)
                             .foregroundStyle(s.unclassified ? Theme.secondary : Theme.text)
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 20)
                         Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
                         Text(shareText(s.cents, of: total)).sensitive(.amounts).foregroundStyle(Theme.secondary)
                             .frame(minWidth: 46 * textScale, alignment: .trailing)
                     }
-                    .appFont(.caption, weight: isSelected ? .semibold : nil, monospacedDigit: true)
+                    // no heavier type for the selected one: the legend is as wide as its entries and would change
+                    .appFont(.caption, monospacedDigit: true)
+                    .opacity(Self.entryOpacity(id: s.id, selected: selected, hovered: hovered?.wrappedValue))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -74,6 +78,7 @@ struct CompositionLegend: View {
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityHint(select == nil ? "" : String(localized: "Positionen dieser Gruppe anzeigen oder Filter aufheben"))
             }
+            fold.padding(.leading, 17) // below the names
         }
     }
 }
@@ -100,9 +105,15 @@ struct CompositionRing: View {
     let currency: String
     var selected: String?
     var select: ((DepotSlice) -> Void)?
+    var fold: CompositionFoldButton?
     /// Slice under the pointer (macOS): highlighted in the ring and the legend, named in a card at the pointer (#889).
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?
+
+    private var legend: some View {
+        CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
+                          hovered: $hovered, spot: $spot, fold: fold)
+    }
 
     private var ring: some View {
         PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hole: 0.66, // the total stands inside
@@ -135,15 +146,13 @@ struct CompositionRing: View {
             // a long legend (all positions unfolded) starts at the top; the ring is not centred beside it
             HStack(alignment: (headColors != nil || slices.count > 9) ? .top : .center, spacing: headColors == nil ? 28 : 12) {
                 ring
-                CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
-                                  hovered: $hovered, spot: $spot)
-                    .frame(maxWidth: 560 * textScale, alignment: .leading)
+                // as wide as its entries: the amounts stay near the names
+                WidthLimit(width: 560 * textScale) { legend }
                 Spacer(minLength: 0)
             }
             VStack(alignment: .leading, spacing: 14) {
                 ring.frame(maxWidth: .infinity)
-                CompositionLegend(slices: slices, total: total, currency: currency, selected: selected, select: select,
-                                  hovered: $hovered, spot: $spot)
+                legend
             }
         }
         .hoverCardHost(spot) { id in

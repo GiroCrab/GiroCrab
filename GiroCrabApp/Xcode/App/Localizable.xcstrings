@@ -45065,6 +45065,26 @@
         }
       }
     },
+    "Weitere aufklappen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand others"
+          }
+        }
+      }
+    },
+    "Weitere zusammenfassen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Combine others"
+          }
+        }
+      }
+    },
     "Weitergeleitete Adresse hier einfügen" : {
       "extractionState" : "manual",
       "localizations" : {

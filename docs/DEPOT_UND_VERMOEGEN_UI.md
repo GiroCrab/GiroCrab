@@ -131,7 +131,7 @@ Regeln:
   (Name, Marktwert, Anteil, Anzahl der Positionen).
 - **Filter**: Klick/Tipp auf ein Segment, einen Balken, eine Legendenzeile oder eine Kachel filtert die darunter
   stehende Positionstabelle auf die Positionen dieses Segments (`DepotSlice.memberKeys`). Nochmaliges Klicken
-  oder „Alle anzeigen“ hebt den Filter auf. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
+  oder „Auswahl aufheben“ in der Titelzeile der Karte hebt den Filter auf; die Karte ändert dabei ihre Größe nicht. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
   Ein veralteter Filter (Schlüssel existieren nicht mehr) wird ignoriert, die Liste wird nie leer.
 - Die Auswahl der Darstellung wird je Ansicht gemerkt (`@AppStorage`: `depotCompositionDisplay`,
   `tangibleCompositionDisplay`, `wealthSecuritiesCompositionDisplay`, `wealthTangiblesCompositionDisplay`).
@@ -141,8 +141,10 @@ Regeln:
   ohne Kreis: Die Anteile der Konten zeigt schon die Zusammensetzung. Eine gespeicherte Einstellung „Kreis“
   zeigt hier die Linie und bleibt für die anderen Ansichten.
 
-- **Alle anzeigen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Alle n anzeigen“ klappt ihn
-  in seine Positionen auf („Weniger anzeigen“ faltet wieder).
+- **Weitere aufklappen**: Bei einer langen Legende faltet die Karte den Rest zu „Weitere (n)“; „Weitere aufklappen“ unter dem
+  letzten Eintrag klappt ihn in seine Positionen auf, „Weitere zusammenfassen“ faltet wieder.
+- **Legende des Kreises**: so breit wie ihre Einträge, damit die Beträge nahe bei den Namen stehen. Unter dem Mauszeiger treten
+  die anderen Einträge zurück.
 - **Teilen** (`CompositionShare.swift`): Ein Knopf neben dem Umschalter gibt die Darstellung als Bild an das
   System-Teilen (`ShareLink`, PNG). Das Bild wird erst gezeichnet, wenn jemand ein Ziel wählt, mit
   derselben Zeichnung (`CompositionDrawing`) wie die Karte, im aktuellen Erscheinungsbild und in der Textgröße der App.
