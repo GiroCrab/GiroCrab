@@ -1983,18 +1983,7 @@ fn store_fetch_inner(
                         || acc.kind == AccountKind::BuildingSavings
                         || (acc.kind == AccountKind::Loan && kind == ConnectorKind::SchwaebischHall)
                     {
-                        let (group, sym, order) = group_for(acc.kind);
-                        let gid = Vault::ensure_group(&tx, group, sym, order)?;
-                        let changed = tx.execute(
-                            // a symbol the user picked (symbol_ms > 0) stays, and so
-                            // does a kind the user picked (kind_ms > 0, #2164)
-                            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3 WHERE id = ?4 AND kind <> ?1 AND kind_ms = 0 AND NOT (?1 = 'savings' AND kind IN ('time_deposit', 'building_savings'))",
-                            params![acc.kind.as_str(), acc.kind.sf_symbol(), gid, id],
-                        )?;
-                        if changed > 0 {
-                            // a history imported while it was another kind counts now (#578)
-                            crate::depot_values::rebuild(&tx, id, None)?;
-                        }
+                        follow_bank_kind(&tx, id, acc.kind)?;
                     }
                     id
                 }
@@ -5626,30 +5615,32 @@ fn adopt_unlinked(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, acc.external_ref, id],
         )?;
-        let (stored, picked): (String, bool) = tx.query_row(
-            "SELECT kind, kind_ms > 0 FROM accounts WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        // like in the update of linked accounts in `store_fetch`: a kind the
-        // user picked stays (#2164)
-        let kept = picked
-            || (acc.kind == AccountKind::Savings
-                && matches!(stored.as_str(), "time_deposit" | "building_savings"));
-        if !kept && stored != acc.kind.as_str() {
-            let (group, sym, order) = group_for(acc.kind);
-            let gid = Vault::ensure_group(tx, group, sym, order)?;
-            tx.execute(
-                // a symbol the user picked (symbol_ms > 0) stays
-                "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END,
-                        group_id = ?3 WHERE id = ?4",
-                params![acc.kind.as_str(), acc.kind.sf_symbol(), gid, id],
-            )?;
-            // a history imported while it was another kind counts now (#578)
-            crate::depot_values::rebuild(tx, id, None)?;
-        }
+        follow_bank_kind(tx, id, acc.kind)?;
     }
     Ok(found)
+}
+
+/// The account takes the kind the bank reports. A kind the user picked stays (`kind_ms` > 0,
+/// #2164), and so does a Festgeld or Bausparvertrag the bank only calls savings (#1002, #1630).
+fn follow_bank_kind(tx: &rusqlite::Connection, id: i64, reported: AccountKind) -> CoreResult<()> {
+    let (stored, picked): (String, bool) = tx.query_row(
+        "SELECT kind, kind_ms > 0 FROM accounts WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let kept = picked
+        || (reported == AccountKind::Savings
+            && matches!(stored.as_str(), "time_deposit" | "building_savings"));
+    if kept || stored == reported.as_str() {
+        return Ok(());
+    }
+    Vault::apply_account_kind(tx, id, reported, Some(0))?;
+    tx.execute(
+        // a symbol the user picked (symbol_ms > 0) stays
+        "UPDATE accounts SET sf_symbol = ?2 WHERE id = ?1 AND symbol_ms = 0",
+        params![id, reported.sf_symbol()],
+    )?;
+    Ok(())
 }
 
 /// The kind a fetched account has after the fetch: the one picked in the app
