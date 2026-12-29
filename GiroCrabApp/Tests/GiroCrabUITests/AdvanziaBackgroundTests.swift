@@ -78,6 +78,29 @@ final class AdvanziaBackgroundTests: XCTestCase {
     override func tearDown() async throws {
         flow?.cancel(); flow = nil; model = nil; fake = nil; pin = nil; clearBankingBlock()
     }
+    /// A booking added by hand after the reload behind an import or the settings had read: its balance stays.
+    func testReloadKeepsTheBalanceOfABookingAddedMeanwhile() async throws {
+        let (model, pin) = (model!, pin!)
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.currency == "EUR" }).id
+        let reloads: [(String, @MainActor () async -> Void)] = [
+            ("import", { await model.advanziaDidImport(pin: pin) }),
+            ("settings", { await model.advanziaSettingsDidSave(pin: pin) })
+        ]
+        for (name, reload) in reloads {
+            model.reloadAccounts()
+            let balance = try XCTUnwrap(model.account(for: cash)?.balanceCents)
+            let task = Task { await reload() }
+            for _ in 0..<2 { // the checkpoint, then the read
+                await Task.yield()
+                usleep(300_000) // off the main thread to the end; nothing is published while it is held
+            }
+            try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
+                bookingDate: DateText.iso(Date()), amountCents: -12_34, counterparty: "Kiosk", purpose: "", categoryId: nil, note: ""))
+            await task.value
+            XCTAssertEqual(model.account(for: cash)?.balanceCents, balance - 12_34, name)
+        }
+    }
+
     private func started() async throws -> AdvanziaWorkflow {
         let job = try XCTUnwrap(flow)
         job.start()

@@ -173,7 +173,7 @@ extension AppModel {
     ///   to another category) or the accounts / period changed (that load brings them),
     /// - category totals, published unless newer ones arrived meanwhile (`categorySumsVersion`) or what they count changed,
     /// - the category chart, published unless newer ones or another view's arrived meanwhile (`categoryChartVersion`),
-    /// - balances and account counters ("ohne Kategorie"), published unless newer ones arrived meanwhile (`accountGroupsVersion`).
+    /// - balances and account counters ("ohne Kategorie"), read again if others arrived meanwhile (`accountGroupsVersion`).
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
         // The refresh of an earlier edit may have read the sums before this one.
@@ -268,7 +268,11 @@ extension AppModel {
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
                 }
-                if self.accountGroupsVersion == groupsVersion { self.applyAccountGroups(r.groups, r.userGroups) }
+                if self.accountGroupsVersion == groupsVersion {
+                    self.applyAccountGroups(r.groups, r.userGroups)
+                } else {
+                    self.reloadAccounts() // whoever loaded them may have read before this edit
+                }
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }
                 self.errorMessage = describe(error)

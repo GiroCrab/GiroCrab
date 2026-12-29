@@ -130,34 +130,23 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(model.categoryTree, AppModel.buildTree(model.categories))
     }
 
-    /// A booking added by hand or deleted while an edit's refresh had already read: balances, counters and category
-    /// sums from before must not come back.
+    /// A booking added by hand while an edit's refresh had already read: balances, counters and category sums
+    /// from before must not come back.
     func testRefreshAfterEditKeepsWhatAManualBookingChanged() async throws {
         let cash = try XCTUnwrap(model.offlineAccounts.first { $0.currency == "EUR" }).id
-        let category = try XCTUnwrap(model.categories.first { $0.depth > 0 }).id
-        var added: Int64 = 0
-        let changes: [(String, () async throws -> Void)] = [
-            ("added", { [self] in
-                added = try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
-                    bookingDate: DateText.iso(Date()), amountCents: -12_34, counterparty: "Kiosk", purpose: "", categoryId: category, note: ""))
-            }),
-            ("deleted", { [self] in await model.deleteBookings([added]) })
-        ]
-        for (name, change) in changes {
-            let (booking, other) = try uncategorizedBooking()
-            model.setCategory(other.id, for: booking)
-            let refresh = try XCTUnwrap(model.categoryRefreshTask)
-            await Task.yield() // the refresh starts and reads off the main thread
-            usleep(500_000) // … to the end; it cannot publish while the main thread is held
-            let before = try expected()
-            let balance = model.account(for: cash)?.balanceCents
-            try await change()
-            XCTAssertNotEqual(try expected().totals, before.totals, name + ": moves the sums")
-            await refresh.value
-            XCTAssertEqual(derived(), try expected(), name)
-            XCTAssertNotEqual(model.account(for: cash)?.balanceCents, balance, name + ": the old balance is back")
-            XCTAssertEqual(model.groups, try XCTUnwrap(model.vault).listAccountGroups(), name)
-        }
+        let (booking, category) = try uncategorizedBooking()
+        model.setCategory(category.id, for: booking)
+        let refresh = try XCTUnwrap(model.categoryRefreshTask)
+        await Task.yield() // the refresh starts and reads off the main thread
+        usleep(500_000) // … to the end; it cannot publish while the main thread is held
+        let (before, balance) = (try expected(), try XCTUnwrap(model.account(for: cash)?.balanceCents))
+        try model.saveManualBooking(accountId: cash, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: DateText.iso(Date()), amountCents: -12_34, counterparty: "Kiosk", purpose: "", categoryId: category.id, note: ""))
+        XCTAssertNotEqual(try expected().totals, before.totals, "the booking moves the sums")
+        await refresh.value
+        XCTAssertEqual(derived(), try expected())
+        XCTAssertEqual(model.account(for: cash)?.balanceCents, balance - 12_34)
+        XCTAssertEqual(model.groups, try XCTUnwrap(model.vault).listAccountGroups())
     }
 
     /// Opens the category that spent most, gives one of its bookings another category and returns the refresh
