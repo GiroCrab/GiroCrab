@@ -2,7 +2,7 @@
 
 Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS & iOS, SwiftUI), `GiroCrabLinux/` (Linux, Rust + Qt 6.6/QML), `GiroCrabWindows/` (Windows, Rust + Slint), `GiroCrabAndroid/` (Android, Kotlin + Jetpack Compose). Project skills live in `.claude/skills/`.
 
-## File map (go here first; if a module is not listed, `grep -n` in `girocrab-core/src/`)
+## File map (go here first; if a module is not listed, `grep -rn` in `girocrab-core/src/`)
 Lists only what a file name does not tell: entry points, responsibilities spread over several files, pitfalls.
 - `girocrab-core/src/vault.rs` – encrypted storage: open/key/migrate/snapshot only
 - `girocrab-core/src/vault/` – `impl Vault` per feature: `accounts.rs`, `bookings.rs` (list_transactions/paging), `categories.rs`, `connections.rs` (bank logins, stored PIN), `rules.rs`, `settings.rs`, `merge.rs`, `print.rs` (print/PDF report from filter + selection, #3066)
