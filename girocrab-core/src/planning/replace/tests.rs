@@ -109,6 +109,10 @@ fn a_booking_named_twice_counts_once() {
     split(&v, 1, &[(-1000, ""), (-2000, "")]);
     let shown = v.category_replacement(vec![1, 2, 1]).unwrap();
     assert_eq!((shown.split_count, shown.targets.len()), (1, 2));
+    // also when a long selection is read in several steps
+    let long: Vec<i64> = [1].into_iter().chain(1000..1600).chain([1]).collect();
+    let again = v.category_replacement(long).unwrap();
+    assert_eq!(again.targets[0], shown.targets[0]);
     // naming it again without a state does not get around the check
     let mut twice = shown.targets.clone();
     twice.push(CategoryTarget {

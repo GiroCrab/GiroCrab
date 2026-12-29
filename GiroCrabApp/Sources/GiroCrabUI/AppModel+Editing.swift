@@ -47,13 +47,15 @@ extension AppModel {
             let zero = Set(bookings.filter { $0.splitCount > 0 && $0.amountCents == 0 }.map(\.id))
             skippedZero = zero.count
             bookings.removeAll { zero.contains($0.id) }
-            if bookings.contains(where: { $0.splitCount > 0 }), let vault {
+            let showsSplit = bookings.contains { $0.splitCount > 0 }
+            // several: the list may not show yet that a sync split one of them, and then none may change (#4049)
+            if showsSplit || bookings.count > 1, let vault {
                 do {
                     let replacement = try vault.categoryReplacement(transactionIds: bookings.map(\.id))
-                    // the split is gone by now, only the list is older: nothing to ask, but still to check
+                    // no split (any more): nothing to ask, but still to check
                     if replacement.splitCount == 0 {
                         if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
-                        setCategory(categoryID, forBookingIDs: bookings.map(\.id), replacing: replacement)
+                        setCategory(categoryID, forBookingIDs: bookings.map(\.id), replacing: replacement, rowsChange: showsSplit)
                         return
                     }
                     splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
@@ -82,7 +84,7 @@ extension AppModel {
     }
 
     private func setCategory(_ categoryID: Int64?, forBookingIDs bookingIDs: [Booking.ID],
-                             replacing replacement: CategoryReplacement? = nil) {
+                             replacing replacement: CategoryReplacement? = nil, rowsChange: Bool = true) {
         guard let vault, !bookingIDs.isEmpty else { return }
         do {
             try rereadingHeld {
@@ -99,7 +101,7 @@ extension AppModel {
             if replacement != nil { reloadLoans() }
             return
         }
-        if replacement == nil {
+        if replacement == nil || !rowsChange {
             showCategory(categoryID, on: Set(bookingIDs))
         } else {
             // the parts are gone: the rows need the real data, and any part loan links went too (#2345)
