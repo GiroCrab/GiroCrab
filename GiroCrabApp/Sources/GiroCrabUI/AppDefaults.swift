@@ -37,6 +37,7 @@ final class InMemoryDefaults: UserDefaults, @unchecked Sendable {
         willChangeValue(forKey: key)
         lock.withLock { values[key] = value }
         didChangeValue(forKey: key)
+        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: self)
     }
 
     override func removeObject(forKey key: String) {

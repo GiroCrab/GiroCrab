@@ -198,6 +198,30 @@ struct CardDisclosureTitle: View {
     }
 }
 
+/// Title row of a card. On iPhone and iPad what does not fit beside the title goes below it:
+/// squeezed, a long title breaks into single letters.
+private struct CardHeader<Beside: View>: View {
+    let title: LocalizedStringKey
+    @Binding var collapsed: Bool
+    @ViewBuilder let beside: Beside
+
+    var body: some View {
+        #if os(iOS)
+        ViewThatFits(in: .horizontal) {
+            HStack { titleButton; beside }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack { titleButton }
+                HStack { beside }
+            }
+        }
+        #else
+        HStack { titleButton; beside }
+        #endif
+    }
+
+    private var titleButton: some View { CardDisclosureTitle(title: title, collapsed: $collapsed) }
+}
+
 // MARK: - Budget bar
 
 enum BudgetTone {
@@ -326,8 +350,7 @@ struct BudgetProgressCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardDisclosureTitle(title: "Monatsbudgets", collapsed: $collapsed)
+            CardHeader(title: "Monatsbudgets", collapsed: $collapsed) {
                 if collapsed {
                     if !items.isEmpty {
                         Text("\(Money.format(totalSpent)) / \(Money.format(totalBudget))")
@@ -755,6 +778,8 @@ struct CashflowCard: View {
     @AppStorage("chartColorPalette") private var paletteRaw = ChartColorPalette.girocrab.rawValue
     @State private var granularity: PeriodGranularity = .month
     @State private var rows: [PeriodCashflow] = []
+    /// Currency of `rows`, set with them: a new selection keeps the old rows until its own are loaded.
+    @State private var currency = "EUR"
     @State private var loadedContext: String?
     @State private var loadedGranularity: PeriodGranularity?
     @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = true
@@ -826,18 +851,18 @@ struct CashflowCard: View {
     }
 
     /// Income, expenses and the balance of one period, at the pointer.
-    private func hoverCard(_ r: PeriodCashflow, income: String, expense: String) -> some View {
+    static func hoverCard(_ r: PeriodCashflow, title: String, income: String, expense: String, currency: String, onBand: Bool) -> some View {
         let net = r.incomeCents - r.expenseCents
         func line(_ title: String, _ cents: Int64, _ color: BandText) -> some View {
             HStack(spacing: 10) {
                 Text(title).foregroundStyle(BandText.secondary)
                 Spacer(minLength: 0)
-                Text(verbatim: Money.format(cents)).sensitive(.amounts).foregroundStyle(color)
+                Text(verbatim: Money.format(cents, currency: currency)).sensitive(.amounts).foregroundStyle(color)
             }
             .appFont(.caption, monospacedDigit: true)
         }
         return VStack(alignment: .leading, spacing: 2) {
-            Text(label(r.key)).appFont(.caption, weight: .semibold)
+            Text(title).appFont(.caption, weight: .semibold)
             line(income, r.incomeCents, .inflow)
             line(expense, r.expenseCents, BandText(spec: Theme.outflowSpec))
             line(String(localized: "Saldo"), net, net >= 0 ? .inflow : BandText(spec: Theme.outflowSpec))
@@ -858,12 +883,11 @@ struct CashflowCard: View {
              Bar(period: label(r.key), kind: expense, euros: Double(r.expenseCents) / 100)]
         }
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardDisclosureTitle(title: "Cashflow", collapsed: $collapsed)
+            CardHeader(title: "Cashflow", collapsed: $collapsed) {
                 if collapsed {
                     if let last = rows.last {
                         let net = last.incomeCents - last.expenseCents
-                        Text("\(label(last.key)): \(Money.format(net))")
+                        Text("\(label(last.key)): \(Money.format(net, currency: currency))")
                             .sensitive(.amounts)
                             .appFont(.subheadline, weight: .semibold, monospacedDigit: true)
                             .foregroundStyle(net >= 0 ? Theme.inflow : Theme.outflow)
@@ -887,11 +911,14 @@ struct CashflowCard: View {
                     Text("Jahr").tag(PeriodGranularity.year)
                 }
                 .pickerStyle(.segmented).labelsHidden().macFrame(width: 220)
+                #if os(iOS)
+                .frame(idealWidth: 170) // readable down to this width: beside the title as long as that is left
+                #endif
                 }
             }
             if !collapsed {
             Chart(bars) { b in
-                BarMark(x: .value("Zeitraum", b.period), y: .value("€", b.euros))
+                BarMark(x: .value("Zeitraum", b.period), y: .value("Betrag", b.euros))
                     .foregroundStyle(by: .value("Art", b.kind))
                     .position(by: .value("Art", b.kind))
                     .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -934,7 +961,10 @@ struct CashflowCard: View {
                 AxisMarks { v in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
                         .foregroundStyle(Theme.border)
-                    AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
+                    // Where the names do not all fit, the newer period keeps its own.
+                    AxisValueLabel(collisionResolution: .greedy(priority: Double(v.index), minimumSpacing: 0)) {
+                        Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize()
+                    }
                 }
             }
             .frame(height: 124)
@@ -945,6 +975,7 @@ struct CashflowCard: View {
                 categoryTitle: String(localized: "Zeitraum"),
                 categories: rows.map { label($0.key) },
                 valueTitle: String(localized: "Betrag"),
+                currency: currency,
                 series: [
                     .init(name: income, values: rows.map { Double($0.incomeCents) / 100 }),
                     .init(name: expense, values: rows.map { Double($0.expenseCents) / 100 }),
@@ -960,7 +991,7 @@ struct CashflowCard: View {
         }
         .hoverCardHost(spot) { period in
             if let row = rows.first(where: { label($0.key) == period }) {
-                hoverCard(row, income: income, expense: expense)
+                Self.hoverCard(row, title: period, income: income, expense: expense, currency: currency, onBand: onBand)
             }
         }
         .capturableSheet(item: $selectedBar) { selection in
@@ -985,14 +1016,16 @@ struct CashflowCard: View {
         .task(id: calculationContext) {
             let context = calculationContext
             let requestedGranularity = granularity
+            let ids = accountIds
             // calculation context like `currentFilter` (#337): overview, group,
             // kind / bank = overall money figure; a directly requested single
             // account is a proof view and keeps its sums
-            if let loaded = await model.cashflow(granularity, count: granularity == .year ? 5 : 6, accountIds: accountIds,
+            if let loaded = await model.cashflow(granularity, count: granularity == .year ? 5 : 6, accountIds: ids,
                                                  respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true) {
                 guard !Task.isCancelled else { return }
                 guard context == calculationContext else { return }
                 rows = loaded
+                currency = model.flowCurrency(forAccounts: ids)
                 loadedContext = context
                 loadedGranularity = requestedGranularity
                 hovered = nil
@@ -1241,7 +1274,7 @@ struct SplitSheet: View {
         let draft = calculateSplitDraft(bookingCents: booking.amountCents, splitOffTexts: parts.dropFirst().map(\.amount))
         VStack(alignment: .leading, spacing: 14) {
             Text("Umsatz aufteilen").appFont(.title3, weight: .bold)
-            let headline = Text("\(booking.merchantName) · \(Money.format(booking.amountCents))")
+            let headline = Text("\(booking.merchantName) · \(Money.format(booking.amountCents, currency: booking.currency))")
                 .foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
             // One line while it fits; at large text sizes the share buttons move under the text (#2581).
             ViewThatFits(in: .horizontal) {
