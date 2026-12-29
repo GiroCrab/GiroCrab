@@ -31,6 +31,18 @@ impl<T: Clone> Stamped<T> {
             self.ms = other.ms;
         }
     }
+
+    /// Joins `other` into `self` using an explicit total, version-stable comparator `cmp`
+    /// (avoids cloning borrowed fields when breaking equal-stamp ties).
+    pub(crate) fn merge_cmp(&mut self, other: &Self, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+        if other.ms > self.ms
+            || (other.ms == self.ms
+                && cmp(&other.value, &self.value) == std::cmp::Ordering::Greater)
+        {
+            self.value.clone_from(&other.value);
+            self.ms = other.ms;
+        }
+    }
 }
 
 impl<T: Clone + Ord> Stamped<T> {
