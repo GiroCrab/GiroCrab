@@ -21,6 +21,8 @@ extension AppModel {
             }
         }
         releaseVaultState()
+        // the file of a vault locked just before may still be written
+        await waitForBackupWork(patience: .zero)
         allAccountsCollapsed = false
         expandedCategories = []
         let logProblem: String?

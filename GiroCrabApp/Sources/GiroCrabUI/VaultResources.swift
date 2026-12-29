@@ -12,7 +12,7 @@ import GiroCrabCore
 /// iCloud Drive are not ours to delete either.
 @MainActor
 struct VaultResources {
-    /// The vault file; its SQLite side files (`-wal`, `-shm`, `-journal`) are derived.
+    /// The vault file; its SQLite side files (`-wal`, `-shm`, `-journal`) and working copy (`.compact`) are derived.
     var vaultURL: URL
     /// Further files and folders (legacy key file, decrypted temp copies, …).
     var extraPaths: [URL] = []
@@ -26,7 +26,7 @@ struct VaultResources {
     var clearKey: () -> Void
 
     var filePaths: [URL] {
-        ["", "-wal", "-shm", "-journal"].map { URL(fileURLWithPath: vaultURL.path + $0) } + extraPaths
+        ["", "-wal", "-shm", "-journal", ".compact"].map { URL(fileURLWithPath: vaultURL.path + $0) } + extraPaths
     }
 
     /// The resources of the app's own (single) vault.

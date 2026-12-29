@@ -2025,8 +2025,16 @@ public final class AppModel {
     /// `unlock()` opens the vault file again so the exclusive lock is released first.
     @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
     @ObservationIgnored private var pendingBackupID = 0
+    /// The vault just locked whose file is being made smaller (`freeUnusedSpace`).
+    @ObservationIgnored weak var freeingVault: Vault?
 
     func trackBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
+        try await startBackupWork(body).value.get()
+    }
+
+    /// `trackBackupWork` without waiting: `unlock()` knows of the work as soon as this returns.
+    @discardableResult
+    func startBackupWork<T: Sendable>(_ body: @escaping @MainActor () async throws -> T) -> Task<Result<T, Error>, Never> {
         let previous = pendingBackupTask
         pendingBackupID &+= 1
         let id = pendingBackupID
@@ -2038,7 +2046,18 @@ public final class AppModel {
             return result
         }
         pendingBackupTask = Task { _ = await job.value }
-        return try await job.value.get()
+        return job
+    }
+
+    /// Waits until backup work has let go of the vault file. Making it smaller may go on for
+    /// `patience`, then it is broken off: the next lock tries again.
+    func waitForBackupWork(patience: Duration) async {
+        let impatient = Task { [weak self] in
+            try await Task.sleep(for: patience)
+            self?.freeingVault?.stopFreeingSpace()
+        }
+        while let work = pendingBackupTask { await work.value }
+        impatient.cancel()
     }
 
     func unlock() {
@@ -2051,7 +2070,7 @@ public final class AppModel {
                 // Wait for any lock-time cloud flush or backup/restore still holding the
                 // previous `Vault` handle before opening the locked file again.
                 await CloudSyncManager.shared.waitForPendingFlush()
-                while let backup = self.pendingBackupTask { await backup.value }
+                await self.waitForBackupWork(patience: .seconds(3))
                 // A new key only while no vault file exists: with a file, a missing
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
@@ -2594,7 +2613,9 @@ public final class AppModel {
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
         let hadSchedule = hasScheduledBankSync
+        let idleVault = activeSession == nil && activeTransfer == nil ? ownVault : nil
         releaseVaultState()
+        if let idleVault { freeUnusedSpace(of: idleVault) }
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
     }

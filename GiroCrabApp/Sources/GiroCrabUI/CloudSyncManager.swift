@@ -836,11 +836,12 @@ public final class CloudSyncManager {
 /// Background time for the last write before iOS suspends the app; ended
 /// when the write is done or when the time runs out, whichever comes first.
 @MainActor
-private final class BackgroundTask {
+final class BackgroundTask {
     private var id = UIBackgroundTaskIdentifier.invalid
 
-    init(name: String) {
+    init(name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            onExpiration()
             self?.end()
         }
     }
