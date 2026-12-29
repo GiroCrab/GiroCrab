@@ -225,7 +225,7 @@ struct RecurringSheet: View {
     /// An amount inside the footer text: masked while the report hides
     /// amounts, so the rest of the sentence stays readable.
     private func amount(_ cents: Int64) -> String {
-        redaction.masking(Money.format(cents, currency: model.recurringMonthCurrency), .amounts)
+        redaction.masking(Money.format(cents, currency: model.recurringMonth?.currency ?? "EUR"), .amounts)
     }
 
     var body: some View {

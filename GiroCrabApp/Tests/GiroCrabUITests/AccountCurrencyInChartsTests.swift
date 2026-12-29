@@ -282,7 +282,7 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 })
         model.markRecurring(booking, .monthly)
         XCTAssertEqual(model.recurring.map(\.currency), ["USD"])
-        XCTAssertEqual(model.recurringMonthCurrency, "USD")
+        XCTAssertEqual(model.recurringMonth?.currency, "USD")
         try await assertDrawn(show(RecurringSheet(), height: 520), money(123_45, "USD"), not: "€")
         model.ignoreRecurring(try XCTUnwrap(model.recurring.first))
         XCTAssertEqual(model.recurringHidden.map(\.currency), ["USD"])
@@ -293,7 +293,29 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         model.interactiveSidebarSelection = .allAccounts
         try await waitUntil { self.model.recurring.contains { $0.currency == "EUR" } }
         XCTAssertEqual(model.recurring.first { $0.accountId == self.usd }?.currency, "USD")
-        XCTAssertEqual(model.recurringMonthCurrency, "EUR")
+        XCTAssertEqual(model.recurringMonth?.currency, "EUR")
+    }
+
+    /// A loan lists the rates paid from other accounts: their currency, not that of the loan or always euros.
+    func testFixedCostsOfADollarLoanFollowItsRates() async throws {
+        let vault = try XCTUnwrap(model.vault), iban = "DE02120300000000202051"
+        let loan = try vault.createOfflineLoan(name: "Darlehen USA", currency: "USD", originalCents: 100_000_00, remainingCents: 90_000_00)
+        try vault.setAccountIban(accountId: loan, iban: iban)
+        model.offlineStore.accountIDs.insert(loan)
+        model.reloadAccounts()
+        let cash = try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id
+        for (account, currency) in [(cash, "EUR"), (usd, "USD")] {
+            let rate = try model.saveManualBooking(accountId: account, bookingId: nil, setup: ManualBookingSetup(
+                bookingDate: DateText.iso(Date()), amountCents: -700_07, counterparty: "Bank", purpose: "Rate \(iban)",
+                categoryId: nil, note: ""))
+            model.sidebarSelection = .account(loan)
+            model.reloadBookings()
+            model.markRecurring(try XCTUnwrap(model.bookings.first { $0.id == rate }), .monthly)
+            XCTAssertEqual(model.recurringMonth?.bookedExpenseCents, 700_07)
+            XCTAssertEqual(model.recurringMonth?.currency, currency)
+            try await assertDrawn(show(RecurringSheet(), height: 520), money(700_07, currency), not: currency == "EUR" ? "$" : "€")
+            try vault.deleteBookings(bookingIds: [rate])
+        }
     }
 
     /// The core counts euros over all accounts and the own currency per account.
@@ -305,7 +327,10 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await waitUntil { self.model.merchantFigures(for: booking) != nil }
         XCTAssertNil(model.merchantFigures(for: booking)?.all, "no euros at this merchant")
         try await assertDrawn(show(MerchantHistoryCard(booking: booking), height: 260), money(123_45, "USD"), not: "€")
-        try await assertDrawn(show(SimpleInspector(booking: booking), height: 700), money(123_45, "USD"), not: "€")
+        let simple = show(SimpleInspector(booking: booking), height: 700)
+        try await assertDrawn(simple, money(123_45, "USD"), not: "€")
+        let amounts = try await text(of: simple, until: money(123_45, "USD")).components(separatedBy: money(123_45, "USD")).count - 1
+        XCTAssertEqual(amounts, 2, "the booking and the history at its merchant")
         // the same merchant in a euro account: both, each with its sign
         try book(-80_08, "Hotel", on: try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id)
         try await waitUntil { self.model.merchantFigures(for: booking)?.all?.count == 1 }

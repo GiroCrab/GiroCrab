@@ -481,7 +481,6 @@ extension AppModel {
                 self.recurring = loaded.recurring.series
                 self.recurringHidden = loaded.recurring.ignored
                 self.recurringMonth = loaded.recurring.month
-                self.recurringMonthCurrency = self.flowCurrency(forAccounts: ids)
                 // A sync or merge (`keepingShown`) may have filled a category of the booking filter,
                 // also outside the period the category list counts, so it always reloads the set; a
                 // search that replaced its load does so too (`scopeCategoriesAwaitRefresh`).

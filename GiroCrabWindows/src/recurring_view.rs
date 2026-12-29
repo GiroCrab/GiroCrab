@@ -546,6 +546,7 @@ mod tests {
                 item("C offen", "2026-11-20", false),
                 item("A offen", "2026-11-10", false),
             ],
+            currency: "EUR".into(),
             open_expense_cents: 1000,
             open_income_cents: 0,
             booked_expense_cents: 500,
