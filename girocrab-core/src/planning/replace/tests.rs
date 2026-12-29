@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::CategoryReplacement;
+use super::{CategoryReplacement, CategoryTarget};
 use crate::error::CoreError;
 use crate::models::TransactionSplitInput;
 use crate::vault::Vault;
@@ -72,6 +72,21 @@ fn the_question_names_notes_and_refunds() {
     let shown = v.category_replacement(vec![1]).unwrap().targets;
     v.replace_splits_with_category(shown, None).unwrap();
     assert!(v.refund_links(1).unwrap().iter().all(|l| l.inactive));
+
+    let loan = v
+        .create_manual_loan(crate::loans::LoanSetup {
+            name: "Autokredit".into(),
+            original_cents: None,
+            anchor_date: "2026-10-01".into(),
+            anchor_balance_cents: 100_000,
+            interest_rate_ppm: None,
+            match_expr: String::new(),
+        })
+        .unwrap();
+    split(&v, 1, &[(-1000, ""), (-2000, "")]);
+    let part = v.list_transaction_splits(1).unwrap()[1].uuid.clone();
+    v.set_split_part_loan(1, part, Some(loan)).unwrap();
+    assert_eq!(of(&[1]), (1, false, false, true));
 }
 
 #[test]
@@ -94,9 +109,39 @@ fn a_booking_named_twice_counts_once() {
     split(&v, 1, &[(-1000, ""), (-2000, "")]);
     let shown = v.category_replacement(vec![1, 2, 1]).unwrap();
     assert_eq!((shown.split_count, shown.targets.len()), (1, 2));
+    // naming it again without a state does not get around the check
+    let mut twice = shown.targets.clone();
+    twice.push(CategoryTarget {
+        transaction_id: 1,
+        split_state: String::new(),
+    });
+    assert!(v.replace_splits_with_category(twice, Some(900)).is_err());
+    assert_eq!(stored(&v, 1), (2, None));
     v.replace_splits_with_category(shown.targets, Some(900))
         .unwrap();
     assert_eq!(stored(&v, 1), (0, Some(900)));
+}
+
+/// The booking of 0 € fails after the others were written.
+#[test]
+fn an_error_half_way_keeps_every_split() {
+    let (v, _dir) = vault();
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents)
+             VALUES (4, 1, 'd', '2026-11-04', 0)",
+            [],
+        )
+        .unwrap();
+    split(&v, 1, &[(-1000, ""), (-2000, "")]);
+    split(&v, 4, &[(-100, ""), (100, "")]);
+    let shown = v.category_replacement(vec![1, 2, 4]).unwrap().targets;
+    assert!(v.replace_splits_with_category(shown, Some(900)).is_err());
+    assert_eq!(
+        [1, 2, 4].map(|id| stored(&v, id)),
+        [(2, None), (0, None), (2, None)]
+    );
 }
 
 /// #4049: a sync changes one of several bookings while the question is open.
