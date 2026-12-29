@@ -76,8 +76,9 @@ private struct RestoreConfirmation: ViewModifier {
     }
 
     private func proceed(_ request: RestoreRequest, _ preview: RestorePreview, changed: Bool) async {
-        // locked meanwhile: the figures of a locked vault stay hidden (the Mac keeps the window open)
-        guard model.isUnlocked else { return onDone(.cancelled) }
+        // locked meanwhile, maybe with the demo shown since: the figures of a locked vault stay hidden
+        // (the Mac keeps the window open)
+        guard model.hasOwnVault else { return onDone(.cancelled) }
         guard preview.needsConfirmation else { return await restore(request, preview) }
         self.changed = changed
         pending = (request, preview)
