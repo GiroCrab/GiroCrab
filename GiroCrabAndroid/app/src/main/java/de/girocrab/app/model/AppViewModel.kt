@@ -3023,7 +3023,7 @@ class AppViewModel(
             userCategory -> state.filter.categoryId
             else -> derived
         }
-        val nextApplied = if (nextCategory != null && nextCategory == derived) derived else null
+        val nextApplied = if (!userCategory && nextCategory != null && nextCategory == derived) derived else null
         _state.update { s ->
             s.copy(
                 search = text,
@@ -3046,7 +3046,7 @@ class AppViewModel(
         _state.update {
             it.copy(
                 filter = filter,
-                searchAppliedCategoryId = if (it.filter.categoryId == filter.categoryId) it.searchAppliedCategoryId else null,
+                searchAppliedCategoryId = null,
                 selectedBookingIds = emptySet(),
             )
         }
@@ -9360,8 +9360,13 @@ class AppViewModel(
             val ids = s.scopedAccountIds
             val f = s.filter
             val intent = SearchQueryParser.analyze(s.search, s.data.categories)
-            val q = intent.keyword.trim()
-            val categoryId = f.categoryId ?: intent.categoryId
+            val keyword = if (intent.categoryId != null && f.categoryId != intent.categoryId) {
+                SearchQueryParser.literalSearchTerm(s.search)
+            } else {
+                intent.keyword
+            }
+            val q = keyword.trim()
+            val categoryId = f.categoryId
             return s.data.bookings.asSequence()
                 .filter { it.accountId in ids }
                 .filter { b ->

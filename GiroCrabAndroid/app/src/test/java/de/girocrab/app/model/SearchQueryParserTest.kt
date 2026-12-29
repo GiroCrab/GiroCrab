@@ -113,4 +113,14 @@ class SearchQueryParserTest {
         assertTrue(SearchQueryParser.matches("Deutsch Bahn", listOf("Deutsche Bahn")))
         assertTrue(SearchQueryParser.matches(SearchQueryParser.literalSearchTerm("Miete"), listOf("Mietzahlung")))
     }
+
+    @Test fun categoriesWithFillerWordsResolveAsFullNames() {
+        val cats = listOf(cat("1", "Kosten für Haus und Garten"), cat("2", "Miete"))
+        assertEquals("1", SearchQueryParser.categoryOnly("Kosten für Haus und Garten", cats)?.id)
+        assertEquals("1", SearchQueryParser.categoryOnly("zeige alle Kosten für Haus und Garten", cats)?.id)
+    }
+
+    @Test fun overlappingTranspositionAndInsertionCountsAsTwoEdits() {
+        assertTrue(SearchQueryParser.matches("amzxaon", listOf("Amazon")))
+    }
 }

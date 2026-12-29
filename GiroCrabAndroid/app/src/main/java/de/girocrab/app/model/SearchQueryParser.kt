@@ -96,8 +96,10 @@ object SearchQueryParser {
     fun categoryOnly(query: String, categories: List<Category>): Category? {
         val words = tokens(query).filter { it.lowercase(Locale.ROOT) !in fillerWords }
         if (words.isEmpty()) return null
-        val phrase = phraseKey(words.joinToString(" "))
-        categories.firstOrNull { phraseKey(it.name) == phrase }?.let { return it }
+        val phrase = phraseFillerless(query)
+        categories.firstOrNull {
+            phraseFillerless(it.name) == phrase || phraseKey(it.name) == phraseKey(query)
+        }?.let { return it }
         if (words.size > 2) return null
         val ids = mutableSetOf<String>()
         for (word in words) {
@@ -269,24 +271,47 @@ object SearchQueryParser {
         }
     }
 
+    /** Unrestricted Damerau-Levenshtein distance, so a transposition may overlap an insertion. */
     private fun damerauLevenshtein(a: String, b: String): Int {
-        val d = Array(a.length + 1) { IntArray(b.length + 1) }
-        for (i in 0..a.length) d[i][0] = i
-        for (j in 0..b.length) d[0][j] = j
-        for (i in 1..a.length) {
-            for (j in 1..b.length) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                    d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
-                }
-            }
+        val maxDistance = a.length + b.length
+        val d = Array(a.length + 2) { IntArray(b.length + 2) }
+        val lastRow = mutableMapOf<Char, Int>()
+        d[0][0] = maxDistance
+        for (i in 0..a.length) {
+            d[i + 1][0] = maxDistance
+            d[i + 1][1] = i
         }
-        return d[a.length][b.length]
+        for (j in 0..b.length) {
+            d[0][j + 1] = maxDistance
+            d[1][j + 1] = j
+        }
+        for (i in 1..a.length) {
+            var lastMatchColumn = 0
+            for (j in 1..b.length) {
+                val i1 = lastRow[b[j - 1]] ?: 0
+                val j1 = lastMatchColumn
+                var cost = 1
+                if (a[i - 1] == b[j - 1]) {
+                    cost = 0
+                    lastMatchColumn = j
+                }
+                d[i + 1][j + 1] = minOf(
+                    d[i][j] + cost,
+                    d[i + 1][j] + 1,
+                    d[i][j + 1] + 1,
+                    d[i1][j1] + (i - i1 - 1) + 1 + (j - j1 - 1),
+                )
+            }
+            lastRow[a[i - 1]] = i
+        }
+        return d[a.length + 1][b.length + 1]
     }
 
     private fun phraseKey(value: String): String =
         fold(value).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    private fun phraseFillerless(value: String): String =
+        tokens(value).filter { it.lowercase(Locale.ROOT) !in fillerWords }.joinToString(" ").let(::phraseKey)
 
     private fun tokens(raw: String): List<String> =
         raw.split(Regex("[\\s,;:]+")).map { it.trim { c -> c.isWhitespace() || c in ".\"!?'„“”‚‘’»«" } }
