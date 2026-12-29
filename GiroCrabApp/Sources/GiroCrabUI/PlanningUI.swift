@@ -1342,8 +1342,8 @@ struct SplitSheet: View {
         guard error != nil else { return dismiss() }
         // refused because of another edit: only loading again helps
         Task {
-            guard let now = await model.splitEditorState(for: booking) else { return }
-            outdated = now.splitState != splitState
+            // not readable: it may be another one, so offer the reload, too
+            outdated = await model.splitEditorState(for: booking)?.splitState != splitState
         }
     }
 
