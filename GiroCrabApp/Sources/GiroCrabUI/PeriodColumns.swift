@@ -62,10 +62,10 @@ struct PeriodColumns: View {
         let showsSums = ColumnChart.hasRoomForSums(height: size.height, sides: sumSides, textScale: textScale)
             && ColumnChart.showsSums(columns.map(\.cents), currency: currency,
                                       room: lanes == 1 ? slot : slot * ColumnChart.widthRatio / CGFloat(lanes), textScale: textScale)
+        let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
         let cents = columns.map(\.cents)
         let amounts = ColumnChart.fewAmounts(from: Double(min(0, cents.min() ?? 0)) / 100, to: Double(max(0, cents.max() ?? 0)) / 100,
-                                             height: size.height, textScale: textScale)
-        let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
+                                             height: size.height, sums: sumSides * sumRoom, textScale: textScale)
         let titles = Dictionary(periods.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         Chart {
             // only for the scale
