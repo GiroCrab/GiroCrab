@@ -70,7 +70,7 @@ pub(crate) fn mandates_tables(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Step 83: the mark of a deleted mandate keeps its last collection, for a copy that comes back,
+/// Step 84: the mark of a deleted mandate keeps its last collection, for a copy that comes back,
 /// and the stamp of the deletion it belongs to.
 pub(crate) fn deletions_keep_the_collection(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "mandate_deletions", "last_collected")? {

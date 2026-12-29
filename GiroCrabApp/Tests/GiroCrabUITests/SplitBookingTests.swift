@@ -280,6 +280,146 @@ final class SplitBookingTests: XCTestCase {
         for b in all { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
     }
 
+    /// #4049: the question names what goes with the parts besides their categories.
+    func testTheQuestionNamesNotesOfTheParts() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try split(XCTUnwrap(splittable(in: model).first), in: model)
+        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId }).id
+        model.setCategory(target, for: [booking])
+        XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [])
+        model.splitCategoryRequest = nil
+
+        let parts = try XCTUnwrap(model.vault).listTransactionSplits(transactionId: booking.id)
+        XCTAssertNil(model.saveSplits(parts.map {
+            TransactionSplitInput(uuid: $0.uuid, categoryId: $0.categoryId, amountCents: $0.amountCents, note: "Geschenk")
+        }, for: booking))
+        model.setCategory(target, for: [booking])
+        XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [String(localized: "Notizen")])
+    }
+
+    /// #4049: a sync split a selected booking, the list does not show it yet: the question comes, and
+    /// until it is answered none of the selected ones has the category.
+    func testASplitTheListDoesNotShowYetIsAskedAbout() throws {
+        for count in [1, 2] { try askAboutAnUnseenSplit(selected: count) }
+    }
+
+    private func askAboutAnUnseenSplit(selected count: Int) throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let candidates = Array(try splittable(in: model).prefix(count))
+        XCTAssertEqual(candidates.count, count)
+        let target = try XCTUnwrap(model.categories.first { c in !candidates.contains { $0.categoryId == c.id } }).id
+        let late = try XCTUnwrap(candidates.last)
+        try vault.setTransactionSplits(transactionId: late.id, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -1, note: ""),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: late.amountCents + 1, note: ""),
+        ])
+        model.setCategory(target, for: candidates)
+        XCTAssertNil(model.errorMessage)
+        let request = try XCTUnwrap(model.splitCategoryRequest)
+        model.reloadBookings()
+        XCTAssertEqual(model.bookings.first { $0.id == candidates[0].id }?.categoryId, candidates[0].categoryId)
+        model.confirmSplitCategory(request)
+        for b in candidates { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
+    }
+
+    /// The list still shows a split that a sync removed: no question about something that is gone.
+    func testASplitThatIsGoneByNowIsNotAskedAbout() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try split(XCTUnwrap(splittable(in: model).first), in: model)
+        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId }).id
+        try XCTUnwrap(model.vault).setTransactionSplits(transactionId: booking.id, splits: [])
+        model.setCategory(target, for: [booking])
+        XCTAssertNil(model.splitCategoryRequest)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.bookings.first { $0.id == booking.id }?.categoryId, target)
+    }
+
+    /// Removing the split in the sheet names a refund link, which the sheet does not show.
+    func testRemovingASplitKnowsTheRefundLinksOfItsParts() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try split(XCTUnwrap(splittable(in: model).first { $0.amountCents < 0 }), in: model)
+        XCTAssertEqual(model.categoryReplacement(for: booking)?.lostLinks, [])
+        let refund = try vault.saveManualBooking(accountId: vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0),
+                                                 bookingId: nil, setup: ManualBookingSetup(bookingDate: "2026-12-01", amountCents: 1,
+                                                     counterparty: "Beispielhandel", purpose: "", categoryId: nil, note: ""))
+        let part = try XCTUnwrap(vault.listTransactionSplits(transactionId: booking.id).first).uuid
+        _ = try vault.linkRefund(refundId: refund, refundPart: "", originalId: booking.id, originalPart: part)
+        XCTAssertEqual(model.categoryReplacement(for: booking)?.lostLinks, [String(localized: "Erstattungszuordnungen")])
+    }
+
+    /// #4049: taking single parts out names what goes with them and is not in the sheet.
+    func testRemovingSinglePartsNamesWhatGoesWithThem() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try XCTUnwrap(splittable(in: model).first)
+        func row(_ cents: Int64, _ uuid: String? = nil) -> TransactionSplitInput {
+            TransactionSplitInput(uuid: uuid, categoryId: nil, amountCents: cents, note: "")
+        }
+        XCTAssertNil(model.saveSplits([row(booking.amountCents + 600), row(-100), row(-200), row(-300)], for: booking))
+        let parts = try vault.listTransactionSplits(transactionId: booking.id)
+        func without(_ removed: Int..., adding: [Int64] = []) -> [TransactionSplitInput] {
+            let gone = removed.map { parts[$0].amountCents }.reduce(0, +) - adding.reduce(0, +)
+            return parts.indices.filter { !removed.contains($0) }.map { row(parts[$0].amountCents + ($0 == 0 ? gone : 0), parts[$0].uuid) }
+                + adding.map { row($0) }
+        }
+        XCTAssertEqual(model.lostWithRemovedParts(without(1, 2, 3), for: booking), [])
+
+        let refund = try vault.saveManualBooking(accountId: vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0),
+                                                 bookingId: nil, setup: ManualBookingSetup(bookingDate: "2026-12-01", amountCents: 1,
+                                                     counterparty: "Beispielhandel", purpose: "", categoryId: nil, note: ""))
+        _ = try vault.linkRefund(refundId: refund, refundPart: "", originalId: booking.id, originalPart: parts[1].uuid)
+        let loan = try vault.createManualLoan(setup: LoanSetup(name: "Autokredit", originalCents: nil, anchorDate: "2026-10-01",
+                                                               anchorBalanceCents: 100_000, interestRatePpm: nil, matchExpr: ""))
+        try vault.setSplitPartLoan(transactionId: booking.id, partUuid: parts[2].uuid, loanAccountId: loan)
+        let tag = try vault.createTag(name: "Testtag", colorHex: "").id
+        try vault.setPartTags(bookingId: booking.id, partUuid: parts[3].uuid, tagIds: [tag])
+        model.reloadBookings()
+
+        let (refunds, loans, tags) = (String(localized: "Erstattungszuordnungen"), String(localized: "Darlehenszuordnungen"), String(localized: "Tags"))
+        XCTAssertEqual(model.lostWithRemovedParts(without(), for: booking), [])
+        XCTAssertEqual(model.lostWithRemovedParts(without(1), for: booking), [refunds])
+        XCTAssertEqual(model.lostWithRemovedParts(without(2), for: booking), [loans])
+        XCTAssertEqual(model.lostWithRemovedParts(without(3), for: booking), [tags])
+        XCTAssertEqual(model.lostWithRemovedParts(without(1, 2, 3), for: booking), [refunds, loans, tags])
+
+        // a new part of the same amount takes over the links: what the answer says is what the core does
+        let same = without(1, adding: [-100])
+        XCTAssertEqual(model.lostWithRemovedParts(same, for: booking), [])
+        XCTAssertNil(model.saveSplits(same, for: booking))
+        XCTAssertTrue(try vault.refundLinks(transactionId: booking.id).contains { !$0.inactive && $0.originalPart == parts[1].uuid })
+        // a tag another part keeps is not lost
+        try vault.setPartTags(bookingId: booking.id, partUuid: parts[0].uuid, tagIds: [tag])
+        XCTAssertEqual(model.lostWithRemovedParts(without(3), for: booking), [])
+        // and a link made after the question is not dropped unasked
+        let state = try vault.splitEditorState(transactionId: booking.id).splitState
+        try vault.setSplitPartLoan(transactionId: booking.id, partUuid: parts[3].uuid, loanAccountId: loan)
+        XCTAssertNotNil(model.saveSplits(without(3), for: booking, basedOn: state))
+    }
+
+    /// #4049: a split changed while the question was open (here past the model, as a sync does it) stays,
+    /// and none of the selected bookings gets the category.
+    func testAnOutdatedAnswerReplacesNoSplit() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let candidates = try splittable(in: model)
+        let booking = try split(candidates[0], in: model)
+        let plain = try XCTUnwrap(model.bookings.first { $0.id == candidates[1].id })
+        let target = try XCTUnwrap(model.categories.first { c in ![booking, plain].contains { $0.categoryId == c.id } }).id
+        model.setCategory(target, for: [plain, booking])
+        let request = try XCTUnwrap(model.splitCategoryRequest)
+        try vault.setTransactionSplits(transactionId: booking.id, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: 1, note: "vom iPhone"),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: booking.amountCents - 1, note: ""),
+        ])
+
+        model.confirmSplitCategory(request)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).map(\.note), ["vom iPhone", ""])
+        XCTAssertEqual(model.bookings.first { $0.id == plain.id }?.categoryId, plain.categoryId)
+    }
+
     /// CodeRabbit #2374: a question still open when another vault takes over (a background sync
     /// adopting the own vault) goes with the old vault; its bookings are never written into the new one.
     func testOpenQuestionsGoWhenTheVaultChanges() throws {
