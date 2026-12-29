@@ -6314,6 +6314,8 @@ async fn a_debit_whose_typed_tan_was_never_sent_is_not_unclear() {
 }
 
 const DEBIT_ACCOUNT: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HISPA:3:1:3+J:DE02120300000000202051:BYLADEM1001:202051::280:12030000'";
+/// The bank has the order itself; `ACCEPT` only says that the message arrived (#4252).
+const ORDER_TAKEN: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'";
 
 /// The jobs of each message, without its envelope.
 fn jobs(seen: &std::sync::Mutex<Vec<Vec<String>>>) -> Vec<String> {
@@ -6353,7 +6355,7 @@ async fn a_collection_learned_of_during_the_account_list_stops_the_order() {
         }
         // the mock bank's thread never ends and must not keep the vault open
         let (into, from) = (std::sync::Arc::downgrade(&a), b.file_path());
-        let (url, seen) = mock_bank_with(vec![ACCEPT, DEBIT_ACCOUNT, ACCEPT], move |x| {
+        let (url, seen) = mock_bank_with(vec![ACCEPT, DEBIT_ACCOUNT, ORDER_TAKEN], move |x| {
             if x.id() == "HKSPA" {
                 let into = into.upgrade().unwrap();
                 into.merge_other_vault(from.clone(), vec![6u8; 32]).unwrap();
@@ -6399,7 +6401,7 @@ async fn a_debit_asks_for_the_accounts_and_sends_the_order_once() {
         DEBIT_ACCOUNT,
         APPROVE,
         PENDING,
-        ACCEPT,
+        ORDER_TAKEN,
     ]);
     let bank = Box::new(FinTsConnector::new("50010517"));
     let s = session_with(&v, "M-1", &day(9), bank, debit_ctx(&url));
