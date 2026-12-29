@@ -362,7 +362,10 @@ private fun LoanEditorDialog(
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var principal by remember { mutableStateOf(initial?.originalCents?.let { plainCents(it) } ?: "") }
     var balance by remember { mutableStateOf(initial?.let { plainCents(it.anchorBalanceCents) } ?: "") }
-    var rate by remember { mutableStateOf(initial?.interestRatePpm?.let { String.format(Locale.GERMANY, "%.2f", it / 10_000.0) } ?: "") }
+    val initialRateText = remember(initial) {
+        initial?.interestRatePpm?.let { String.format(Locale.GERMANY, "%.2f", it / 10_000.0) } ?: ""
+    }
+    var rate by remember { mutableStateOf(initialRateText) }
     var stand by remember { mutableStateOf((initial?.anchorDate ?: LocalDate.now()).toString()) }
 
     val principalC = if (principal.isBlank()) null else parsePortfolioCents(principal)
@@ -408,7 +411,10 @@ private fun LoanEditorDialog(
                             originalCents = principalC,
                             anchorDate = standD!!,
                             anchorBalanceCents = balanceC!!,
-                            interestRatePpm = ratePct!!.let { if (it > 0) Math.round(it * 10_000) else null },
+                            // Unverändert angezeigter Zinssatz behält die gespeicherte Präzision;
+                            // nur eine echte Eingabe wird aus dem zweistelligen Feld berechnet.
+                            interestRatePpm = if (rate.trim() == initialRateText) initial?.interestRatePpm
+                            else ratePct!!.let { if (it > 0) Math.round(it * 10_000) else null },
                         ),
                     )
                 },
