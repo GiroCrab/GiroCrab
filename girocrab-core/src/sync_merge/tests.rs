@@ -3480,6 +3480,44 @@ fn text_and_note_saved_unchanged_are_no_edit() {
     );
 }
 
+/// Saving the parts a booking already has is no edit: the other device's stay.
+#[test]
+fn parts_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-splits-unchanged",
+        |a, b| {
+            a.set_transaction_splits(1, vec![split(None, -200), split(None, -300)])
+                .unwrap();
+            merge(b, a);
+            let stored = |v: &Vault| -> Vec<_> {
+                v.list_transaction_splits(1)
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| crate::models::TransactionSplitInput {
+                        uuid: Some(p.uuid),
+                        category_id: p.category_id,
+                        amount_cents: p.amount_cents,
+                        note: p.note,
+                    })
+                    .collect()
+            };
+            let mut parts = stored(a);
+            (parts[0].amount_cents, parts[1].amount_cents) = (-100, -400);
+            a.set_transaction_splits(1, parts).unwrap();
+            // booking 2 was never split; a form that saves "no parts" changes nothing
+            a.set_transaction_splits(2, vec![split(None, -100), split(None, -200)])
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.set_transaction_splits(1, stored(b)).unwrap();
+            b.set_transaction_splits(2, vec![]).unwrap();
+        },
+        |v| {
+            assert_eq!(splits_of(v, 1), ["-:-100", "-:-400"]);
+            assert_eq!(splits_of(v, 2), ["-:-100", "-:-200"]);
+        },
+    );
+}
+
 #[test]
 fn incoming_splits_must_match_the_kept_bank_booking_amount() {
     let dir = temp_dir("split-amount-sync");

@@ -867,8 +867,41 @@ pub(crate) fn validate_splits(
     })
 }
 
+/// Whether the parts of booking `id` are exactly `lines`: same identities, values and order.
+fn has_parts(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<bool, CoreError> {
+    let stored = conn
+        .prepare_cached(
+            "SELECT uuid, category_id, amount_cents, note FROM transaction_splits
+              WHERE transaction_id = ?1 ORDER BY position",
+        )?
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(stored.len() == lines.len()
+        && stored
+            .iter()
+            .zip(lines)
+            .all(|((uuid, category, amount, note), line)| {
+                line.uuid.as_ref() == Some(uuid)
+                    && line.category_id == *category
+                    && line.amount_cents == *amount
+                    && line.note.trim() == note
+            }))
+}
+
 /// Replaces the splits of booking `id`, retaining the identities of kept parts,
-/// and stamps `splits_ms`. The amounts are the caller's to check.
+/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
+/// caller's to check.
 pub(crate) fn store_splits(
     conn: &rusqlite::Connection,
     id: i64,
@@ -876,6 +909,9 @@ pub(crate) fn store_splits(
 ) -> Result<(), CoreError> {
     for category in lines.iter().filter_map(|l| l.category_id) {
         ensure_live_category(conn, category)?;
+    }
+    if has_parts(conn, id, lines)? {
+        return Ok(());
     }
     // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
     // changes no tag's sum (#2773)
