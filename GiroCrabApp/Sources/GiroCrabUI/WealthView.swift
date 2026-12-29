@@ -267,17 +267,6 @@ struct WealthSlice: Identifiable, Equatable {
     let cents: Int64
     let color: Color
     var personal = false
-
-    /// Charts returns a value on the cumulative positive-value scale, not a sector index.
-    static func id(at value: Double, in slices: [Self]) -> String? {
-        guard value.isFinite, value >= 0 else { return nil }
-        var end = 0.0
-        for slice in slices where slice.cents > 0 {
-            end += Double(slice.cents)
-            if value < end { return slice.id }
-        }
-        return nil
-    }
 }
 
 enum WealthPalette {

@@ -234,6 +234,13 @@ Bei einer dauerhaften Zeilenauswahl wie in Buchungsliste und Seitenleiste bleibe
 ihrem Platz. Prüfe Kontraste auch auf den Flächen innerhalb der Zeile. Auswahl, Tastaturfokus und
 fachliche Merkmale wie „Geprüft“ bleiben unterscheidbar.
 
+### Kreisdiagramme
+
+Jeden Kreis der App zeichnet `PieRing.swift`: ein Ring ohne Verlauf mit schmalen Lücken, im Uhrzeigersinn ab zwölf Uhr. Unter dem Zeiger
+verblassen die übrigen Stücke auf 35 %, eine Karte nennt Name, Betrag und Anteil. Ein Klick auf ein Stück tut dasselbe wie einer auf
+seine Zeile in der Legende. Gibt es dort nichts zu öffnen, zeigt auf iPhone und iPad ein Tipp die Karte. Die Legende gehört zur
+jeweiligen Ansicht. Das Loch ist größer, wenn die Summe darin steht (Zusammensetzung).
+
 ### Flat Sections
 
 `.flatSection()` (`Formatting.swift`): kein Hintergrund, kein Rahmen, `sectionInset` / `sectionPadding` als

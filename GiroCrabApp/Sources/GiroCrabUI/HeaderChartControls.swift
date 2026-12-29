@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
 
 extension BalanceChartStyle {
@@ -213,7 +212,7 @@ struct HeaderPieChart: View {
     let slices: [WealthSlice]
     let emptyText: LocalizedStringKey
     var currency: String = "EUR"
-    /// Click on a legend entry (category slices only).
+    /// Click on a slice or a legend entry (category slices only).
     var onSelect: ((String) -> Void)? = nil
     @Environment(\.textScale) private var textScale
     /// Legend shows the share or the amount; the hover card shows both (#889).
@@ -236,20 +235,9 @@ struct HeaderPieChart: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: 14) {
-                Chart(slices) { p in
-                    SectorMark(angle: .value("Betrag", p.cents), innerRadius: .ratio(0.55), angularInset: 1)
-                        .cornerRadius(2)
-                        .foregroundStyle(p.color)
-                        .opacity(hovered == nil || hovered == p.id ? 1 : 0.35)
-                }
-                .chartLegend(.hidden)
-                #if os(iOS)
-                // as in `CompositionRing`: animating the sectors can trap inside Swift Charts (#4038)
-                .transaction { $0.animation = nil }
-                #endif
-                .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.55, hovered: $hovered, spot: $spot)
-                .aspectRatio(1, contentMode: .fit)
-                .accessibilityHidden(true)
+                PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hovered: $hovered, spot: $spot, tap: onSelect)
+                    .aspectRatio(1, contentMode: .fit)
+                    .accessibilityHidden(true)
                 legend(total: total)
                 Spacer(minLength: 0)
             }

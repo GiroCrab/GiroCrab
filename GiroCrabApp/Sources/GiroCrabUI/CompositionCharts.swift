@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
 
 // The three drawings of a composition (ring, ranked bars, treemap). All of them get the same
@@ -105,23 +104,10 @@ struct CompositionRing: View {
     @State private var hovered: String?
     @State private var spot: HoverCardSpot?
 
-    private var active: String? { hovered ?? selected }
-
     private var ring: some View {
-        Chart(slices) { s in
-            SectorMark(angle: .value("Wert", s.cents), innerRadius: .ratio(0.66), angularInset: 1.5)
-                .cornerRadius(3)
-                .foregroundStyle(s.color)
-                .opacity(active == nil || active == s.id ? 1 : 0.3)
-        }
-        .chartLegend(.hidden)
-        #if os(iOS)
-        // animating the sectors to another Stichtag traps inside Swift Charts (NaN to Int, #4038)
-        .transaction { $0.animation = nil }
-        #endif
-        .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.66, hovered: $hovered, spot: $spot) { id in
-            if let select, let s = slices.first(where: { $0.id == id }) { select(s) }
-        }
+        PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hole: 0.66, // the total stands inside
+                selected: selected, hovered: $hovered, spot: $spot,
+                tap: select.map { select in { id in slices.first { $0.id == id }.map(select) } })
         .frame(width: ringSize, height: ringSize)
         .sensitive()
         .overlay {

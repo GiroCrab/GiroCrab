@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
 
 /// What a pie's legend shows next to the name: the share of the total or the amount (#889).
@@ -23,26 +22,6 @@ enum PieValueMode: String, CaseIterable, Identifiable {
     /// Share of `total` as text, e.g. `12,5 %`; a dash without a positive total.
     static func shareText(_ cents: Int64, of total: Int64) -> String {
         total > 0 ? DepotFormat.percent(Double(cents) / Double(total) * 100, digits: 1) : "–"
-    }
-}
-
-/// Which slice of a pie lies under the pointer (#889). Pure geometry: `value` turns a clockwise angle from
-/// twelve o'clock into the cumulative value Swift Charts uses for its sectors (`ChartProxy.value(atAngle:)`).
-enum PieHit {
-    static func id(at location: CGPoint, in frame: CGRect, innerRatio: CGFloat,
-                   parts: [(id: String, cents: Int64)], value: (Angle) -> Double?) -> String? {
-        let dx = location.x - frame.midX, dy = location.y - frame.midY
-        let distance = hypot(dx, dy), radius = min(frame.width, frame.height) / 2
-        guard radius > 0, distance >= radius * innerRatio, distance <= radius else { return nil }
-        let radians = atan2(dx, -dy)
-        let angle = Angle.radians(radians < 0 ? radians + 2 * .pi : radians)
-        guard let v = value(angle), v.isFinite, v >= 0 else { return nil }
-        var end = 0.0
-        for part in parts where part.cents > 0 {
-            end += Double(part.cents)
-            if v < end { return part.id }
-        }
-        return nil
     }
 }
 
@@ -84,41 +63,6 @@ extension View {
             case .ended:
                 if hovered.wrappedValue == id { hovered.wrappedValue = nil }
                 if spot.wrappedValue?.id == id { spot.wrappedValue = nil }
-            }
-        }
-    }
-
-    /// Reports the slice under the pointer in `hovered` (nil outside the ring; the legend may set it too, to
-    /// highlight), the pointer's place in `spot` (only while it is over a slice) and calls `tap` for a click on a
-    /// slice. Goes on the pie `Chart`; the sectors need the same inner radius as the `SectorMark`s. The card itself
-    /// is drawn by a `hoverCardHost` further up.
-    func pieHover(parts: [(id: String, cents: Int64)], innerRatio: CGFloat, hovered: Binding<String?>,
-                  spot: Binding<HoverCardSpot?>, tap: ((String) -> Void)? = nil) -> some View {
-        chartOverlay { proxy in
-            GeometryReader { geo in
-                let hit: (CGPoint) -> String? = { location in
-                    guard let plot = proxy.plotFrame else { return nil }
-                    return PieHit.id(at: location, in: geo[plot], innerRatio: innerRatio, parts: parts) { angle in
-                        proxy.value(atAngle: angle)
-                    }
-                }
-                Color.clear.contentShape(Rectangle())
-                    // the pointer in the host's coordinates, for the card; the slice is looked up in the chart's own
-                    .onContinuousHover(coordinateSpace: .named(HoverCardSpace.name)) { phase in
-                        switch phase {
-                        case .active(let point):
-                            let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
-                            let id = hit(CGPoint(x: point.x - origin.x, y: point.y - origin.y))
-                            if hovered.wrappedValue != id { hovered.wrappedValue = id }
-                            spot.wrappedValue = id.map { HoverCardSpot(id: $0, point: point) }
-                        case .ended:
-                            if hovered.wrappedValue != nil { hovered.wrappedValue = nil }
-                            if spot.wrappedValue != nil { spot.wrappedValue = nil }
-                        }
-                    }
-                    .onTapGesture { point in
-                        if let tap, let id = hit(point) { tap(id) }
-                    }
             }
         }
     }
