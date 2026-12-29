@@ -127,7 +127,7 @@ An einer echten Karte bestätigt: `CurrentCreditLimit` ist der Rahmen („von Y�
 | – | `external_id` | leer → Inhalts-ID aus `store_fetch`. `InternalID` wird **bei jedem Login neu vergeben** (Live-Test: zweiter Abruf verdoppelte alle Buchungen); `ReferenceNumber`/`TransactionReferenceNumber` sind nicht eindeutig. |
 | `TransactionType` | | `Billed` (abgerechnet, `StatementDate` gesetzt) / `Unbilled` / `Pending` (Vormerkung) |
 | `IsPending` | | `true` nur im Dashboard; in `GetTransactions` tragen Vormerkungen `IsPending: false` |
-| `TransactionType == "Pending"` oder `IsPending` | `external_id` | Vormerkung (#2640): `pending-hold-easybank-<Inhalts-ID>`, in der Liste „Vorgemerkt“, zählt nicht im Saldo. Jeder Abruf liest mindestens 89 Tage, damit `hold_prefix` Vormerkungen entfernt, die nicht mehr gemeldet werden. Liefert auch der 89-Tage-Abruf wegen OTP keine Liste, bleibt die Karte in `holds_incomplete`. Vormerkungen, die ältere Versionen als Buchung gespeichert haben, tragen keinen Marker und bleiben bis zum Löschen stehen. |
+| `TransactionType == "Pending"` oder `IsPending` | `external_id` | Vormerkung (#2640): `pending-hold-easybank-<Inhalts-ID>`, in den Apple-Apps gedämpft mit „Vorgemerkt“ unter dem Betrag, unter Linux gestreift mit Uhr, zählt nicht im Saldo. Jeder Abruf liest mindestens 89 Tage, damit `hold_prefix` Vormerkungen entfernt, die nicht mehr gemeldet werden. Liefert auch der 89-Tage-Abruf wegen OTP keine Liste, bleibt die Karte in `holds_incomplete`. Vormerkungen, die ältere Versionen als Buchung gespeichert haben, tragen keinen Marker und bleiben bis zum Löschen stehen. |
 | `MCCCode`, `CountryCode`, `MerchantData.Name` | | optional für Händlerzuordnung |
 
 ## Offene Punkte

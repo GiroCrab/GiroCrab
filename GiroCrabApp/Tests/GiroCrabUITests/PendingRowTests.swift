@@ -74,8 +74,9 @@ final class PendingRowTests: XCTestCase {
         (merchant.domain, merchant.domainCandidates, merchant.domainSource, merchant.colorHex) = ("", [], "", "#F28C28")
         var person = merchant
         person.isPerson = true
+        // without its symbol: the strongest contrast is then the label's own
         let badges = accountColorPalette().map { hex in
-            ("chip \(hex)", 4.5, AnyView(AccountChip(label: "MMMM", color: .readable(hex: hex))))
+            ("chip \(hex)", 4.5, AnyView(AccountChip(label: "MMMM", color: .readable(hex: hex), symbol: "")))
         }
         let texts: [(String, Double, AnyView)] = badges + [
             ("name", 4.5, AnyView(BookingRowText("MMMM", prominent: true, onSingleClick: nil))),
@@ -187,19 +188,25 @@ final class PendingRowTests: XCTestCase {
         }
     }
 
-    /// Privacy mode: below the veil a hidden text leaves the same pixels, whatever it says.
+    /// Privacy mode: the veil sits over the smudges and brings no hidden text back; "Vorgemerkt" stays.
     func testVeilShowsNothingOfHiddenTexts() throws {
-        func row(_ text: String, hidden: Bool) throws -> Pixels {
-            var booking = try pendingBooking()
-            // the same letters, so the same width
-            (booking.merchant.name, booking.purpose, booking.cleanPurpose) = (text, text + text, text + text)
-            return try draw(BookingRow(booking: booking).environment(\.reportRedaction, hidden ? .personal : [])
-                .environment(\.compactBookingWidth, 900).frame(width: 900), .light)
+        var booking = try pendingBooking()
+        (booking.merchant.name, booking.purpose, booking.cleanPurpose) = ("Laden Nord", "Zweck Sieben", "Zweck Sieben")
+        func row(_ redaction: ReportRedaction) -> some View {
+            BookingRow(booking: booking).environment(\.reportRedaction, redaction)
+                .environment(\.compactBookingWidth, 900).frame(width: 900)
         }
-        XCTAssertNotEqual(try row("HOHO", hidden: false).all, try row("OHOH", hidden: false).all, "control: readable text")
-        let hidden = try row("HOHO", hidden: true)
-        XCTAssertEqual(hidden.all, try row("OHOH", hidden: true).all)
-        XCTAssertGreaterThan(hidden.count(near: Theme.warningSpec, .light), 30, "Vorgemerkt stays")
+        func texts(_ redaction: ReportRedaction) throws -> DrawnContent {
+            try DrawnContent(row(redaction).environment(model).environment(\.surfaceStyle, .neutral)
+                .environment(\.headerStyle, .subdued).environment(\.colorScheme, .light))
+        }
+        let visible = try texts([]), hidden = try texts(.personal)
+        for text in ["Laden Nord", "Zweck Sieben"] {
+            XCTAssertTrue(visible.contains(text), "control: \(visible.text)")
+            XCTAssertFalse(hidden.contains(text), hidden.text)
+        }
+        XCTAssertEqual(hidden.occurrences(of: "Vorgemerkt"), 1, hidden.text)
+        XCTAssertGreaterThan(try draw(row(.personal), .light).count(near: Theme.warningSpec, .light), 30, "Vorgemerkt keeps its colour")
     }
 
     private func inWindow(_ view: some View, _ check: (NSView) throws -> Void) rethrows {
