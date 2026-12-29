@@ -308,6 +308,53 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     Ok(())
 }
 
+/// Brings a deleted account back, created after its deletion, with the bookings deleted together
+/// with it (same stamp). Bookings deleted on their own stay deleted; a live account stays as it is.
+fn revive_account(conn: &Connection, id: i64) -> CoreResult<()> {
+    let deleted: Option<i64> =
+        conn.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?;
+    let Some(deleted) = deleted else {
+        return Ok(());
+    };
+    // unarchived with a stamp, so that the merge carries it to the other devices
+    conn.execute(
+        "UPDATE accounts SET deleted_ms = NULL, created_ms = ?1,
+                archived_ms = CASE WHEN archived_unix IS NULL THEN archived_ms ELSE ?1 END,
+                archived_unix = NULL
+          WHERE id = ?2",
+        params![crate::dates::next_version_stamp(deleted), id],
+    )?;
+    conn.execute(
+        "UPDATE transactions SET deleted_ms = NULL WHERE account_id = ?1 AND deleted_ms = ?2",
+        params![id, deleted],
+    )?;
+    Ok(())
+}
+
+/// Two copies of one account, only one of them deleted: the account is still in use, so the
+/// deleted copy comes back first, with the bookings deleted with it. `keep` counts as created
+/// after that deletion, or a device that still has it would delete the account again.
+fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
+    let one_deleted: bool = conn.query_row(
+        "SELECT (k.deleted_ms IS NULL) != (d.deleted_ms IS NULL) FROM accounts k, accounts d
+          WHERE k.id = ?1 AND d.id = ?2",
+        [keep, dup],
+        |r| r.get(0),
+    )?;
+    if one_deleted {
+        revive_account(conn, keep)?;
+        revive_account(conn, dup)?;
+        conn.execute(
+            "UPDATE accounts SET created_ms = MAX(created_ms, (SELECT created_ms FROM accounts WHERE id = ?2))
+              WHERE id = ?1",
+            [keep, dup],
+        )?;
+    }
+    Ok(())
+}
+
 /// Fold a proven duplicate inside the caller's transaction.
 pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -> CoreResult<()> {
     // move accounts; merge accounts with the same external_ref
@@ -330,6 +377,7 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
             .optional()?;
         match target {
             Some(t) => {
+                keep_live_copy(conn, t, acc_id)?;
                 merge_duplicate_account(conn, t, acc_id)?;
                 // only true duplicates are left; their data now lives on `t`
                 conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
@@ -1940,6 +1988,70 @@ mod tests {
             )
             .unwrap();
         assert_eq!((parts, category), (2, None));
+    }
+
+    /// A login stored twice, its account deleted in one copy and in use in the other: the account
+    /// stays with the bookings of both, on this device and after a sync with one that still has
+    /// the deletion. A booking deleted on its own stays deleted.
+    #[test]
+    fn dedup_keeps_an_account_only_one_copy_of_which_is_deleted() {
+        let key = vec![4u8; 32];
+        for deleted_first in [true, false] {
+            let dir = crate::test_support::TempDir::new("dedup-deleted-copy");
+            let open = |name: &str| {
+                let path = dir.path().join(name).to_string_lossy().to_string();
+                Vault::open(path, key.clone()).unwrap()
+            };
+            let (v, peer) = (open("v.db"), open("peer.db"));
+            let (gone, live) = if deleted_first {
+                (901, 902)
+            } else {
+                (902, 901)
+            };
+            let old = format!(
+                "INSERT INTO account_groups(id, name) VALUES (900, 'G');
+                 INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                 VALUES ({gone}, 'fints:52090000', 'VB', '1234567890', 1);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms)
+                 VALUES ({gone}, {gone}, 900, 'DE1', 'Giro', 1, 100);
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                 VALUES ({gone}, 'x0', '2026-10-30', -50, 40), ({gone}, 'x1', '2026-11-01', -100, 100),
+                        ({gone}, 'x2', '2026-11-02', -200, 100);"
+            );
+            peer.db().unwrap().execute_batch(&old).unwrap();
+            let db = v.db().unwrap();
+            db.execute_batch(&old).unwrap();
+            db.execute_batch(&format!(
+                "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                 VALUES ({live}, 'fints:52090000', 'VB', '1234567890', 1);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms)
+                 VALUES ({live}, {live}, 900, 'DE1', 'Giro', 1);
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                 VALUES ({live}, 'x1', '2026-11-01', -100), ({live}, 'x3', '2026-11-03', -300);"
+            ))
+            .unwrap();
+            drop(db);
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let bookings = |v: &Vault| -> Vec<String> {
+                v.db()
+                    .unwrap()
+                    .prepare(
+                        "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                          WHERE a.deleted_ms IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
+                    )
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            assert_eq!(bookings(&v), ["x1", "x2", "x3"], "{deleted_first}");
+            v.merge_other_vault(peer.file_path(), key.clone()).unwrap();
+            peer.merge_other_vault(v.file_path(), key.clone()).unwrap();
+            for v in [&v, &peer] {
+                assert_eq!(bookings(v), ["x1", "x2", "x3"], "synced, {deleted_first}");
+            }
+        }
     }
 
     /// A duplicate login: a booking present in both accounts keeps its own tags and
