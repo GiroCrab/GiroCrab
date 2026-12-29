@@ -308,50 +308,45 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     Ok(())
 }
 
-/// Brings a deleted account back, created after its deletion, with the bookings deleted together
-/// with it (same stamp). Bookings deleted on their own stay deleted; a live account stays as it is.
-fn revive_account(conn: &Connection, id: i64) -> CoreResult<()> {
-    let deleted: Option<i64> =
+/// Two copies of one account, only one of them deleted: the account is still in use. It stays as
+/// the user sees it in the live copy, and the bookings deleted together with the other one (same
+/// stamp) come back. `keep` counts as created after that deletion, or a device that still has it
+/// would delete the account again.
+fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
+    let deleted = |id: i64| {
         conn.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })?;
-    let Some(deleted) = deleted else {
-        return Ok(());
+            r.get::<_, Option<i64>>(0)
+        })
     };
-    // unarchived with a stamp, so that the merge carries it to the other devices
-    conn.execute(
-        "UPDATE accounts SET deleted_ms = NULL, created_ms = ?1,
-                archived_ms = CASE WHEN archived_unix IS NULL THEN archived_ms ELSE ?1 END,
-                archived_unix = NULL
-          WHERE id = ?2",
-        params![crate::dates::next_version_stamp(deleted), id],
-    )?;
+    let (gone, live, ms) = match (deleted(keep)?, deleted(dup)?) {
+        (Some(ms), None) => (keep, dup, ms),
+        (None, Some(ms)) => (dup, keep, ms),
+        _ => return Ok(()),
+    };
     conn.execute(
         "UPDATE transactions SET deleted_ms = NULL WHERE account_id = ?1 AND deleted_ms = ?2",
-        params![id, deleted],
+        params![gone, ms],
     )?;
-    Ok(())
-}
-
-/// Two copies of one account, only one of them deleted: the account is still in use, so the
-/// deleted copy comes back first, with the bookings deleted with it. `keep` counts as created
-/// after that deletion, or a device that still has it would delete the account again.
-fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
-    let one_deleted: bool = conn.query_row(
-        "SELECT (k.deleted_ms IS NULL) != (d.deleted_ms IS NULL) FROM accounts k, accounts d
-          WHERE k.id = ?1 AND d.id = ?2",
-        [keep, dup],
-        |r| r.get(0),
+    // a booking in both copies: deleted or not as in the live one
+    conn.execute(
+        "UPDATE transactions AS g SET deleted_ms = l.deleted_ms,
+                advanzia_hold_ms = l.advanzia_hold_ms, restored_ms = l.restored_ms
+           FROM transactions l
+          WHERE g.account_id = ?1 AND l.account_id = ?2 AND l.external_id = g.external_id",
+        [gone, live],
     )?;
-    if one_deleted {
-        revive_account(conn, keep)?;
-        revive_account(conn, dup)?;
-        conn.execute(
-            "UPDATE accounts SET created_ms = MAX(created_ms, (SELECT created_ms FROM accounts WHERE id = ?2))
-              WHERE id = ?1",
-            [keep, dup],
-        )?;
-    }
+    // archived or not as in the live copy, stamped above an edit of the other one
+    conn.execute(
+        "UPDATE accounts AS k SET deleted_ms = NULL,
+                created_ms = MAX(k.created_ms, l.created_ms, g.created_ms, ?4),
+                archived_unix = l.archived_unix, archive_unknown = l.archive_unknown,
+                archived_ms = CASE WHEN g.archived_ms > l.archived_ms
+                                     OR (g.archived_ms = l.archived_ms
+                                         AND (g.archived_unix IS NULL) != (l.archived_unix IS NULL))
+                                   THEN next_version_stamp(g.archived_ms) ELSE l.archived_ms END
+           FROM accounts l, accounts g WHERE k.id = ?1 AND l.id = ?2 AND g.id = ?3",
+        params![keep, live, gone, crate::dates::next_version_stamp(ms)],
+    )?;
     Ok(())
 }
 
@@ -1992,7 +1987,8 @@ mod tests {
 
     /// A login stored twice, its account deleted in one copy and in use in the other: the account
     /// stays with the bookings of both, on this device and after a sync with one that still has
-    /// the deletion. A booking deleted on its own stays deleted.
+    /// the deletion. A booking deleted on its own stays deleted; for one in both copies the copy
+    /// in use decides, as for the archive.
     #[test]
     fn dedup_keeps_an_account_only_one_copy_of_which_is_deleted() {
         let key = vec![4u8; 32];
@@ -2008,15 +2004,17 @@ mod tests {
             } else {
                 (902, 901)
             };
+            // archived on a device whose clock runs ahead
+            let ahead = crate::dates::now_ms() + 600_000;
             let old = format!(
                 "INSERT INTO account_groups(id, name) VALUES (900, 'G');
                  INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
                  VALUES ({gone}, 'fints:52090000', 'VB', '1234567890', 1);
-                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms)
-                 VALUES ({gone}, {gone}, 900, 'DE1', 'Giro', 1, 100);
+                 INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms, archived_unix, archived_ms)
+                 VALUES ({gone}, {gone}, 900, 'DE1', 'Giro', 1, 100, 1, {ahead});
                  INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
                  VALUES ({gone}, 'x0', '2026-10-30', -50, 40), ({gone}, 'x1', '2026-11-01', -100, 100),
-                        ({gone}, 'x2', '2026-11-02', -200, 100);"
+                        ({gone}, 'x2', '2026-11-02', -200, 100), ({gone}, 'x4', '2026-11-04', -400, 100);"
             );
             peer.db().unwrap().execute_batch(&old).unwrap();
             let db = v.db().unwrap();
@@ -2026,8 +2024,9 @@ mod tests {
                  VALUES ({live}, 'fints:52090000', 'VB', '1234567890', 1);
                  INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms)
                  VALUES ({live}, {live}, 900, 'DE1', 'Giro', 1);
-                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
-                 VALUES ({live}, 'x1', '2026-11-01', -100), ({live}, 'x3', '2026-11-03', -300);"
+                 INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                 VALUES ({live}, 'x1', '2026-11-01', -100, NULL), ({live}, 'x3', '2026-11-03', -300, NULL),
+                        ({live}, 'x4', '2026-11-04', -400, 40);"
             ))
             .unwrap();
             drop(db);
@@ -2037,7 +2036,7 @@ mod tests {
                     .unwrap()
                     .prepare(
                         "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
-                          WHERE a.deleted_ms IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
+                          WHERE a.deleted_ms IS NULL AND a.archived_unix IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
                     )
                     .unwrap()
                     .query_map([], |r| r.get(0))
