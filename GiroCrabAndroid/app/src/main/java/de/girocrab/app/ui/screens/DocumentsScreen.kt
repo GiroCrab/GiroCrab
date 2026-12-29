@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -264,10 +266,15 @@ fun DocumentsScreen(
             }
         },
     ) { inner ->
-        Column(Modifier.padding(inner).fillMaxSize()) {
-            // Filter bleiben unter der Titelleiste sichtbar und scrollen nicht mit der Liste weg.
+        BoxWithConstraints(Modifier.padding(inner).fillMaxSize()) {
+          val filtersMax = maxHeight * 0.45f
+          Column(Modifier.fillMaxSize()) {
+            // Filter bleiben unter der Titelleiste sichtbar; in kurzen Fenstern sind sie
+            // selbst scrollbar, damit die Liste nie auf null Höhe zusammengedrückt wird.
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().heightIn(max = filtersMax)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -364,6 +371,7 @@ fun DocumentsScreen(
                     )
                 }
             }
+          }
         }
     }
 
