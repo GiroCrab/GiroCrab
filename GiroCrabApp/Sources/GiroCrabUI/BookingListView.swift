@@ -3389,7 +3389,7 @@ struct SplitPartList: View {
             Text(Money.format(part.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
                 .appFont(.callout, monospacedDigit: true)
-                .foregroundStyle(onSelection ? palette.primary : Theme.secondary)
+                .foregroundStyle(RowTint(onSelection ? palette.primary : Theme.secondary))
                 .fixedSize()
                 .frame(maxWidth: isStacked ? .infinity : nil, alignment: .trailing)
         }
@@ -3444,7 +3444,7 @@ struct SplitPartList: View {
             .foregroundStyle(RowText.symbol)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
-            .background(Capsule().fill(onSelection ? palette.tagFill : Theme.secondary.opacity(0.12)))
+            .background(Capsule().fill(RowTint(onSelection ? palette.tagFill : Theme.secondary.opacity(0.12), pending: PendingRow.tile)))
         }
     }
 }
