@@ -4601,6 +4601,12 @@ async fn bookings_already_in_the_balance_are_not_added_to_it_again() {
         ("newest first", "5,00", [newest, earlier], &both_days),
         ("old day empty", "5,00", [newest, empty], &both_days[..1]),
         ("sum is zero", "5,00", [newest, opposite], &both_days),
+        (
+            "newest not closed",
+            "5,00",
+            [not_closed, opposite],
+            &both_days,
+        ),
     ];
     for (case, amount, statements, expected) in cases {
         let balance = format!(

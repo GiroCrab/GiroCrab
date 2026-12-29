@@ -497,7 +497,8 @@ impl FinTsConnector {
         let closing = stmt.closing_balance_cents.map(|cents| Closing {
             cents,
             date: stmt.closing_date,
-            booked_until: newest.filter(|_| total == Some(cents) && !stmt.newest_first),
+            booked_until: newest
+                .filter(|_| total == Some(cents) && mt940::complete_and_oldest_first(&text)),
         });
         Ok((txs, closing))
     }

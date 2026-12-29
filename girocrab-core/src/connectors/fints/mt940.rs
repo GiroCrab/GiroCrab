@@ -14,8 +14,6 @@ pub struct Mt940Statement {
     pub opening_balance_cents: Option<i64>,
     pub closing_balance_cents: Option<i64>,
     pub closing_date: Option<String>,
-    /// A closing balance is older than the one before it: the newest statement comes first.
-    pub newest_first: bool,
     pub currency: String,
     /// A `:61:` booking could not be read and was dropped.
     pub unreadable: bool,
@@ -199,11 +197,26 @@ pub(crate) fn sepa_purpose(text: &str) -> String {
 /// Signed amount of a balance (`C250131EUR1234,56`).
 fn balance_cents(value: &str) -> Option<i64> {
     let amount = decimal(value.get(10..)?, ',').and_then(cents)?;
-    Some(if value.starts_with('D') {
-        -amount
-    } else {
-        amount
-    })
+    match value.starts_with('D') {
+        true => amount.checked_neg(),
+        false => Some(amount),
+    }
+}
+
+/// Whether every statement has an opening and a closing balance and they come oldest first:
+/// the days of these balances can be read and never go back.
+pub(super) fn complete_and_oldest_first(text: &str) -> bool {
+    let mut balances = Vec::new();
+    for (tag, value) in fields(text) {
+        let opening = match tag.as_str() {
+            "60F" | "60M" => true,
+            "62F" | "62M" => false,
+            _ => continue,
+        };
+        balances.push((opening, value.trim().get(1..).and_then(yymmdd)));
+    }
+    let complete = |pair: &[_]| matches!(pair, [(true, Some(_)), (false, Some(_))]);
+    balances.chunks(2).all(complete) && balances.is_sorted_by_key(|(_, day)| *day)
 }
 
 /// Parses MT940 text into transactions for `account_ref`.
@@ -234,9 +247,7 @@ pub fn parse(
                 // C250131EUR1234,56
                 let v = value.trim();
                 if let (Some(date), Some(cur)) = (v.get(1..7), v.get(7..10)) {
-                    let day = yymmdd(date).map(iso);
-                    stmt.newest_first |= day < stmt.closing_date;
-                    stmt.closing_date = day;
+                    stmt.closing_date = yymmdd(date).map(iso);
                     stmt.currency = cur.to_string();
                     if let Some(c) = balance_cents(v) {
                         stmt.closing_balance_cents = Some(c);
@@ -464,11 +475,28 @@ mod tests {
     }
 
     #[test]
+    fn statements_are_complete_and_oldest_first() {
+        let (open, close) = (":60F:C250102EUR1,\n", ":62F:C250102EUR1,\n");
+        let (next_open, next_close) = (":60M:C250103EUR1,\n", ":62M:C250103EUR1,\n");
+        for (expected, balances) in [
+            (true, [open, close, next_open, next_close]),
+            (true, [open, close, open, close]),
+            (false, [next_open, next_close, open, close]),
+            (false, [open, "", open, close]),
+            (false, [open, close, open, ""]),
+            (false, [open, close, open, ":62F:C259999EUR1,\n"]),
+        ] {
+            assert_eq!(complete_and_oldest_first(&balances.concat()), expected);
+        }
+    }
+
+    #[test]
     fn non_ascii_fields_do_not_panic() {
         for t in [
             ":25:1\n:61:12345é\n:62F:C25013€EURabc",
             ":61:250131ééC1,\n:86:x",
             ":62F:Cäää0131EUR1,5",
+            ":60F:D250101EUR-92233720368547758,08",
             ":61:2501310131Cé1,",
         ] {
             let _ = parse(t, "", "EUR");
