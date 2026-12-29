@@ -15,7 +15,7 @@ enum ColumnChart {
     /// Room above the highest column for its amount.
     static let sumRoom: CGFloat = 18
 
-    /// The least height with room for two lines below the columns; less leaves out „bis heute“.
+    /// The least height with room for two lines below the columns and an amount above; less leaves out „bis heute“ and the amounts.
     static func leastHeight(_ textScale: CGFloat) -> CGFloat { 56 + 28 * textScale }
 
     /// A whole column, also a stacked one: its pieces are cut out of it, so the last one is rounded however thin it is.

@@ -245,7 +245,7 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Keine senkrechten Linien.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name,
-  reicht die Höhe nicht, entfällt „bis heute“.
+  reicht die Höhe nicht, entfallen „bis heute“ und die Beträge.
 - **Höhe:** `.columnChartHeight()`, ohne die Legende. Auf iPhone und iPad wächst sie mit der Schriftgröße.
 - **Legende** darüber, ab zwei Farben.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone

@@ -69,6 +69,21 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertTrue(low.contains("Feb"), low.text)
     }
 
+    /// The amounts go before the columns do; amounts on both sides of the base line need more height.
+    @MainActor func testTheAmountsLeaveRoomForTheColumns() throws {
+        let chart = { (height: CGFloat, second: Int64) in
+            PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")],
+                          pieces: [self.piece("a", 7), self.piece("b", second)], currency: "EUR", pointer: ColumnPointer())
+                .frame(width: 300, height: height)
+        }
+        let sum = DistributionChart.whole(700, "EUR") // no amount of the scale
+        let shown = { (height: CGFloat, second: Int64) in try DrawnContent(chart(height, second)).contains(sum) }
+        XCTAssertTrue(try shown(90, 3))
+        XCTAssertFalse(try shown(80, 3))
+        XCTAssertTrue(try shown(105, -3))
+        XCTAssertFalse(try shown(90, -3))
+    }
+
     @MainActor func testASecondTapPutsTheCardAway() {
         let pointer = ColumnPointer(), point = CGPoint(x: 5, y: 5)
         pointer.toggle("a", at: point)
