@@ -538,9 +538,9 @@ impl Vault {
                  sync_origins = CASE WHEN sync_origins = '[]' THEN
                      json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?4))
                      ELSE sync_origins END,
-                 login_ms = CASE WHEN login_name <> ?2 THEN MAX(?5, login_ms + 1)
+                 login_ms = CASE WHEN login_name <> ?2 THEN next_version_stamp(login_ms)
                      ELSE login_ms END WHERE id = ?3",
-            params![name, login, connection_id, baseline, crate::dates::now_ms()],
+            params![name, login, connection_id, baseline],
         )?;
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.

@@ -149,7 +149,7 @@ struct AccountsSectionHeader: View {
             .frame(minHeight: 18)
             .sidebarOptionsMenu(model)
             if model.showsAccountSearch(open: open) {
-                PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
+                PillSearchField(placeholder: "Konten suchen", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")
             }

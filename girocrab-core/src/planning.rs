@@ -988,9 +988,9 @@ pub(crate) fn store_splits(
         ])?;
     }
     conn.prepare_cached(
-        "UPDATE transactions SET splits_ms = MAX(splits_ms + 1, ?2) WHERE id = ?1",
+        "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
     )?
-    .execute(params![id, crate::dates::now_ms()])?;
+    .execute([id])?;
     // links added or dropped by the edit
     let mut tags_changed = 0;
     for uuid in &added {
@@ -1229,10 +1229,11 @@ fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<()
 /// own (its splits carry them, #654), unless the user set it.
 pub(crate) fn clear_split_category(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
     conn.prepare_cached(
-        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL, category_ms = ?2
+        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL,
+                category_ms = next_version_stamp(category_ms)
           WHERE id = ?1 AND category_id IS NOT NULL AND category_source != 'manual'",
     )?
-    .execute(params![id, crate::dates::now_ms()])?;
+    .execute([id])?;
     Ok(())
 }
 

@@ -633,8 +633,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::refunds::merge_folded(conn, &booking_map)?;
     // stamped: a device still holding the rule on the twin's key loses
     conn.execute(
-        "UPDATE rules SET account_id = ?2, updated_ms = max(updated_ms + 1, ?3) WHERE account_id = ?1",
-        params![twin, bank, crate::dates::now_ms()],
+        "UPDATE rules SET account_id = ?2, updated_ms = next_version_stamp(updated_ms) WHERE account_id = ?1",
+        params![twin, bank],
     )?;
     conn.execute(
         "UPDATE OR IGNORE rule_accounts SET account_id = ?2 WHERE account_id = ?1",

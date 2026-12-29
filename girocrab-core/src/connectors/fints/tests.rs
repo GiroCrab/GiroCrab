@@ -84,7 +84,7 @@ pub(super) fn test_ctx() -> ConnectContext {
 
 /// Mock FinTS endpoint: answers the n-th request with `replies[n]` (last one repeats)
 /// and records which segment ids each request contained.
-fn mock_bank(
+pub(super) fn mock_bank(
     replies: Vec<&'static str>,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
     mock_bank_with(replies, |x| x.id().to_string())
@@ -1756,7 +1756,7 @@ fn hiekp_period_comes_from_its_dates() {
     );
 }
 
-fn reply(raw: &[u8]) -> BankReply {
+pub(super) fn reply(raw: &[u8]) -> BankReply {
     let segments = syntax::parse_response(raw).unwrap();
     let mut codes = Vec::new();
     for s in &segments {
@@ -1988,9 +1988,9 @@ fn submit_reply_declines_instant_only_when_order_was_refused() {
     assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
     // Same reply for a regular order -> plain error.
     assert_eq!(classify_submit_reply(&r, false, 3), OrderReply::Rejected);
-    // Accepted, TAN required.
+    // TAN required: not accepted yet (what follows: `order_status_tests`).
     let r = reply(b"HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0030::Auftrag empfangen - TAN erforderlich.'");
-    assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Accepted);
+    assert_ne!(classify_submit_reply(&r, true, 3), OrderReply::Accepted);
     // Wrong PIN -> not executed, no instant decline either.
     let r = reply(b"HIRMG:2:2+9942::PIN falsch.'");
     assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
@@ -2018,7 +2018,9 @@ fn submit_reply_reads_the_order_segment_behind_the_name_check() {
         OrderReply::Unknown(_)
     ));
     // A success code for the name-check segment (3) says nothing about the order.
-    let r = reply(b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::ok.'HIRMS:4:2:4+9210::Abgelehnt.'");
+    let mut r =
+        reply(b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::ok.'HIRMS:4:2:4+9210::Abgelehnt.'");
+    r.sent = [(3, "HKVPP".to_string()), (4, "HKIPZ".to_string())].into();
     assert!(matches!(
         classify_submit_reply(&r, true, 4),
         OrderReply::InstantDeclined(_)
@@ -2116,7 +2118,7 @@ fn reads_instant_formats_and_negotiates_hkipz() {
     );
 }
 
-fn order_for(c: &mut FinTsConnector) {
+pub(super) fn order_for(c: &mut FinTsConnector) {
     c.order = Some(PreparedOrder {
         seg_id: "HKCCS",
         kti: String::new(),
@@ -2805,10 +2807,10 @@ fn the_3091_challenge_is_only_kept_when_the_reply_carries_it() {
     );
     c.keep_challenge_on_3091(&confirm, false).unwrap();
     assert!(c.vop_resume.is_none());
-    // No 3091: unchanged.
+    // Neither: the bank holds the order for its approval, HKVPA goes along with that.
     let plain = reply(b"HIRMG:2:2+3060::Hinweise.'HIRMS:4:2:5+3955::Bitte in der App freigeben.'");
     c.keep_challenge_on_3091(&plain, false).unwrap();
-    assert!(c.vop_resume.is_none());
+    assert!(c.vop_resume.is_some());
     // A new order forgets what the previous one kept.
     c.keep_challenge_on_3091(&with_3091, false).unwrap();
     assert!(c.vop_resume.is_some());

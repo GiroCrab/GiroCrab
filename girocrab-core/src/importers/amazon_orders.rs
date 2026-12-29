@@ -492,7 +492,7 @@ impl Vault {
                     continue;
                 }
                 if old != b.cents {
-                    let stamp = crate::dates::now_ms().max(amount_ms + 1);
+                    let stamp = crate::dates::next_version_stamp(amount_ms);
                     tx.execute(
                         "UPDATE transactions SET amount_cents=?1, amount_ms=?3 WHERE id=?2",
                         rusqlite::params![b.cents, id, stamp],
@@ -506,10 +506,10 @@ impl Vault {
                     // the same transaction, so the empty state survives the
                     // next field merge against a peer's stale allocation
                     tx.execute(
-                        "UPDATE transactions SET splits_ms = MAX(?2, splits_ms + 1)
+                        "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms)
                           WHERE id = ?1
                             AND EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
-                        rusqlite::params![id, stamp],
+                        rusqlite::params![id],
                     )?;
                     let parts: Vec<String> = tx
                         .prepare_cached(

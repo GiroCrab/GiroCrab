@@ -8518,6 +8518,26 @@ fn a_confirmed_archive_is_not_taken_back_by_an_import() {
     assert!(archived_unix(&v, giro).is_some());
 }
 
+/// Archived after a change from a device whose clock is ahead: the stamp then lies well after
+/// the archive time, like that of a wrong archive (#998).
+#[test]
+fn an_archive_chosen_under_a_clock_ahead_stays_and_keeps_its_time() {
+    let v = vault();
+    let giro = taken_over_giro(&v, None);
+    let now = crate::dates::now_ms();
+    let ahead = "UPDATE accounts SET archived_ms = ?1 WHERE id = ?2";
+    v.db()
+        .unwrap()
+        .execute(ahead, [now + 600_000, giro])
+        .unwrap();
+    v.set_account_archived(giro, true).unwrap();
+    let chosen = archive_state(&v, giro);
+    assert!(chosen.0.unwrap() * 1000 < now + 60_000, "the real time");
+    v.set_account_archived(giro, true).unwrap();
+    import_with(&v, &fake_db(), |_| {});
+    assert_eq!(archive_state(&v, giro), chosen);
+}
+
 #[test]
 fn a_noted_account_taken_over_by_iban_takes_its_sources_state() {
     // the repair noted it after a fetch had taken it over: its own source (same IBAN) decides

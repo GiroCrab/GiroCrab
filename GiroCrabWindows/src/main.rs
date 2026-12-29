@@ -4106,7 +4106,48 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
 /// Depot view: "Als CSV exportieren …" (handler and tests in its own module).
 mod depot_export_ui;
 
-/// "Umsätze exportieren" card: format 0 = PDF, 1 = CSV, 2 = CAMT.053; range 0 = month, 1 = year, 2 = all.
+/// Content and file name for the "Umsätze exportieren" card: format 0 = CSV, 1 = CAMT.053.
+fn statement_file(
+    v: &Vault,
+    format: i32,
+    account: Option<i64>,
+    date_from: Option<String>,
+    today: &str,
+    columns: girocrab_core::export::ExportCsvColumns,
+) -> Result<(String, String), String> {
+    match format {
+        0 => {
+            let filter = girocrab_core::BookingFilter {
+                account_ids: account.into_iter().collect(),
+                date_from,
+                ..Default::default()
+            };
+            v.export_booking_csv(girocrab_core::export::BookingCsvRequest {
+                filter,
+                columns,
+                ..Default::default()
+            })
+            .map(|file| (file.text, file.filename))
+            .map_err(|e| e.to_string())
+        }
+        _ => match account {
+            None => Err("CAMT.053: bitte zuerst ein Konto auswählen.".to_string()),
+            Some(account_id) => v
+                .camt053_export(girocrab_core::export::Camt053Request {
+                    account_id,
+                    date_from,
+                    date_to: None,
+                    booking_ids: None,
+                    version: girocrab_core::export::CamtVersion::V08,
+                    created_at: format!("{today}T00:00:00+00:00"),
+                })
+                .map(|xml| (xml, "GiroCrab-Kontoauszug.xml".to_string()))
+                .map_err(|e| e.to_string()),
+        },
+    }
+}
+
+/// "Umsätze exportieren" card: formats as in `statement_file`; range 0 = month, 1 = year, 2 = all.
 fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
     let weak = win.as_weak();
     win.on_export_statements(move |format, range, iban, tags, value_date, bank| {
@@ -4137,44 +4178,15 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
         } else {
             base
         };
-        let result: Result<(String, String), String> = match format {
-            1 => {
-                let filter = girocrab_core::BookingFilter {
-                    account_ids: account.into_iter().collect(),
-                    date_from,
-                    ..Default::default()
-                };
-                v.export_booking_csv(girocrab_core::export::BookingCsvRequest {
-                    filter,
-                    columns: girocrab_core::export::ExportCsvColumns {
-                        category: true,
-                        iban,
-                        tags,
-                        value_date,
-                        bank,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .map(|file| (file.text, file.filename))
-                .map_err(|e| e.to_string())
-            }
-            2 => match account {
-                None => Err("CAMT.053: bitte zuerst ein Konto auswählen.".to_string()),
-                Some(account_id) => v
-                    .camt053_export(girocrab_core::export::Camt053Request {
-                        account_id,
-                        date_from,
-                        date_to: None,
-                        booking_ids: None,
-                        version: girocrab_core::export::CamtVersion::V08,
-                        created_at: format!("{today}T00:00:00+00:00"),
-                    })
-                    .map(|xml| (xml, "GiroCrab-Kontoauszug.xml".to_string()))
-                    .map_err(|e| e.to_string()),
-            },
-            _ => Err("PDF-Export ist unter Windows noch nicht verfügbar; bitte CSV oder CAMT.053 wählen.".to_string()),
+        let columns = girocrab_core::export::ExportCsvColumns {
+            category: true,
+            iban,
+            tags,
+            value_date,
+            bank,
+            ..Default::default()
         };
+        let result = statement_file(&v, format, account, date_from, &today, columns);
         match result {
             Ok((content, name)) => {
                 let path = dir.join(name);
@@ -4396,6 +4408,36 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].outcome, SyncLogOutcome::Error);
         assert_eq!(log[0].message, error);
+    }
+
+    #[test]
+    fn statement_export_preselects_a_working_format() {
+        let win = settings_import_ui::tests::test_window();
+        let db = TempDb::new("statement-export");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        vault.seed_demo_data().unwrap();
+        let export = |format, account| {
+            statement_file(
+                &vault,
+                format,
+                account,
+                None,
+                "2026-01-31",
+                Default::default(),
+            )
+        };
+
+        // The preselected format works without choosing an account first.
+        let (_, name) = export(win.get_export_format(), None).unwrap();
+        assert!(name.ends_with(".csv"), "{name}");
+        // CAMT.053 needs an account; loans and depots have none, so take the first that does.
+        let accounts = account_rows(&vault, false).unwrap().0;
+        let (xml, name) = accounts
+            .iter()
+            .find_map(|a| export(1, Some(a.id as i64)).ok())
+            .unwrap();
+        assert!(name.ends_with(".xml") && xml.contains("camt.053"), "{name}");
+        assert!(export(1, None).is_err());
     }
 
     #[test]
