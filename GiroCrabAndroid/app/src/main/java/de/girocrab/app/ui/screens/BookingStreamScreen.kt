@@ -1,7 +1,9 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -31,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
@@ -38,7 +41,6 @@ import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -47,7 +49,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -71,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -405,6 +407,7 @@ fun BookingStreamScreen(
                     },
                     onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
+                    onSwipeToggle = { onToggleSelection(b.id) },
                 )
             }
         }
@@ -610,7 +613,7 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = GiroColors.SelectionAlpha),
-        contentColor = if (filled) Color.White else MaterialTheme.colorScheme.primary,
+        contentColor = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(14.dp))
@@ -729,28 +732,25 @@ private fun FilterBar(
                 )
             }
             item {
-                FilterChip(
+                CompactFilterChip(
+                    label = "Analysen",
                     selected = analytics,
                     onClick = { onAnalytics(!analytics) },
-                    label = { Text("Analysen", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
                 )
             }
             items(tags, key = { it.id }) { t ->
-                FilterChip(
+                CompactFilterChip(
+                    label = "#${t.name}",
                     selected = tagId == t.id,
                     onClick = { onTag(if (tagId == t.id) null else t.id) },
-                    label = { Text("#${t.name}", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                 )
             }
             item {
-                FilterChip(
+                CompactFilterChip(
+                    label = "Dokumente",
                     selected = docsOnly,
                     onClick = { onDocs(!docsOnly) },
-                    label = { Text("Dokumente", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(16.dp)) },
                 )
             }
@@ -762,18 +762,63 @@ private fun FilterBar(
 private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>, selected: Boolean) {
     var open by remember { mutableStateOf(false) }
     Box {
-        AssistChip(
+        CompactFilterChip(
+            label = label,
+            selected = selected,
             onClick = { open = true },
-            label = { Text(label, Modifier.padding(horizontal = 6.dp), maxLines = 1) },
-            modifier = Modifier.height(30.dp),
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp)) },
-            border = if (selected) androidx.compose.material3.AssistChipDefaults.assistChipBorder(
-                enabled = true, borderColor = MaterialTheme.colorScheme.primary,
-            ) else androidx.compose.material3.AssistChipDefaults.assistChipBorder(enabled = true),
         )
         DropdownMenu(open, { open = false }) {
             options.forEach { (text, action) ->
                 DropdownMenuItem(text = { Text(text) }, onClick = { open = false; action() })
+            }
+        }
+    }
+}
+
+/**
+ * MD3 filter chip look with a flat visual container and the full 48 dp touch target.
+ * The stock FilterChip/AssistChip height story made the category row look tall.
+ */
+@Composable
+private fun CompactFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    val contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier.heightIn(min = 48.dp).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+            border = BorderStroke(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier.height(28.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (selected) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = contentColor)
+                leadingIcon?.invoke()
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = contentColor,
+                )
+                trailingIcon?.invoke()
             }
         }
     }
@@ -902,12 +947,26 @@ private fun BookingRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpen: () -> Unit,
+    onSwipeToggle: () -> Unit = onLongClick,
 ) {
     // iOS: merchant name, else booking text; the purpose line is the cleaned text.
     val titleLine = bookingListTitle(booking)
     val purposeLine = bookingPurposeLine(booking)
     Row(
         Modifier.fillMaxWidth()
+            .pointerInput(selectionActive, booking.id) {
+                if (!selectionActive) return@pointerInput
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { total = 0f },
+                    onHorizontalDrag = { change, drag ->
+                        change.consume()
+                        total += drag
+                    },
+                    onDragEnd = { if (abs(total) >= 56.dp.toPx()) onSwipeToggle() },
+                    onDragCancel = { total = 0f },
+                )
+            }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .background(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
@@ -923,12 +982,21 @@ private fun BookingRow(
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        if (selected) "✓" else if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
+                    if (selected) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = "Ausgewählt",
+                            modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text(
+                            if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                 }
             }
             if (unchecked) Box(Modifier.align(Alignment.TopEnd).size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
