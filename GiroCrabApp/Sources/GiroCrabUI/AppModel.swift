@@ -2068,6 +2068,7 @@ public final class AppModel {
         lockAfterOpening = false
         // Asked before the file exists: a first start or an empty vault (demo) has nothing to lock.
         isOpeningOwnVault = Self.vaultMayHoldRealData
+        onOpeningOwnVault?()
         // Opening (key derivation, migrations) and the emptiness check run off the
         // main thread: the lock screen's crab keeps moving meanwhile.
         let (v, isEmpty): (Vault, Bool)
@@ -2098,6 +2099,8 @@ public final class AppModel {
 
     /// The owner was authenticated and the vault file is being opened; `ownVault` is still nil.
     @ObservationIgnored private(set) var isOpeningOwnVault = false
+    /// Test hook: called right before the file is opened.
+    @ObservationIgnored var onOpeningOwnVault: (() -> Void)?
     /// `lock()` came meanwhile: the vault is not shown once it is open.
     @ObservationIgnored private var lockAfterOpening = false
 

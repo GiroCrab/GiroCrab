@@ -48,11 +48,13 @@ final class MacAutoLockTests: XCTestCase {
 
         model.vaultState = .unlocking // Touch ID is still asking
         XCTAssertFalse(MacAutoLock.armed(model))
-        let opening = Task { try await model.openOwnVault(path: url.path, key: key) }
-        for _ in 0..<50 where !model.isOpeningOwnVault { await Task.yield() }
-        XCTAssertTrue(MacAutoLock.armed(model), "file being opened")
-        model.lock()
-        _ = try await opening.value
+        var armed = false
+        model.onOpeningOwnVault = {
+            armed = MacAutoLock.armed(model)
+            model.lock()
+        }
+        _ = try await model.openOwnVault(path: url.path, key: key)
+        XCTAssertTrue(armed, "file being opened")
         XCTAssertEqual(model.vaultState, .locked)
         XCTAssertFalse(MacAutoLock.armed(model))
     }
