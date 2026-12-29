@@ -51,6 +51,17 @@ final class PieHoverTests: XCTestCase {
         XCTAssertFalse(try drawsColor(top([1, 1])))
     }
 
+    /// A long name wraps and the card grows with it; it used to cut off the share below.
+    @MainActor func testTheCardOfALongNameShowsEverything() throws {
+        let card = { (name: String) in try DrawnContent(PieDetailCard(label: name, cents: 1_459_500, total: 2_287_500).fixedSize()) }
+        let short = try card("World"), long = try card("Emerging Markets World UCITS ETF USD (Acc)")
+        XCTAssertLessThan(long.size.width, 210)
+        XCTAssertGreaterThan(long.size.height, short.size.height + 10)
+        for text in ["(Acc)", Money.format(1_459_500), PieValueMode.shareText(1_459_500, of: 2_287_500)] {
+            XCTAssertTrue(long.contains(text), "\(text): \(long.text)")
+        }
+    }
+
     func testShareTextNeedsAPositiveTotal() {
         XCTAssertEqual(PieValueMode.shareText(1, of: 0), "–")
         XCTAssertEqual(PieValueMode.shareText(250, of: 1000), DepotFormat.percent(25, digits: 1))

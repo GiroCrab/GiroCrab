@@ -98,13 +98,15 @@ struct PieDetailCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).sensitive(personal ? .personal : .labels).appFont(.caption, weight: .semibold).lineLimit(2)
+            WidthLimit(width: 184 * textScale) { Text(label).appFont(.caption, weight: .semibold).lineLimit(3) }
+                .sensitive(personal ? .personal : .labels)
             Text(Money.format(cents, currency: currency)).sensitive(.amounts).appFont(.caption, monospacedDigit: true)
             Text(PieValueMode.shareText(cents, of: total)).sensitive(.amounts)
                 .appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.secondary)
         }
+        // larger text would not fit on an iPhone's screen
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.horizontal, 8).padding(.vertical, 6)
-        .frame(maxWidth: 200 * textScale, alignment: .leading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
         .shadow(color: .black.opacity(0.12), radius: 5, y: 2)

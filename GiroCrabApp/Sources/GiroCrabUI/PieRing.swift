@@ -53,6 +53,10 @@ struct PieRing: View {
                 }
             }
         }
+        // the card stands where the pointer was: not over another size, other data or a pie that comes back
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in report(nil) }
+        .onChange(of: slices) { report(nil) }
+        .onDisappear { report(nil) }
     }
 
     private func report(_ id: String?, at point: CGPoint = .zero) {
