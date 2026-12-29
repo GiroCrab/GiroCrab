@@ -455,9 +455,11 @@ public final class VaultKeyManager: @unchecked Sendable {
         let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             if board.changeCount == count { board.clearContents() }
         }
+        // this clock runs on while the Mac sleeps, like the countdown; `DispatchTime` stands still.
+        // Set here, not in the task: one that starts late (the Mac slept) must not begin a new minute.
+        let expiry = ContinuousClock.now + lifetime
         Task {
-            // this clock runs on while the Mac sleeps, like the countdown; `DispatchTime` stands still
-            try? await Task.sleep(for: lifetime, tolerance: .zero, clock: .continuous)
+            try? await Task.sleep(until: expiry, tolerance: .zero, clock: .continuous)
             NotificationCenter.default.removeObserver(quit)
             if pb.changeCount == count { pb.clearContents() }
         }

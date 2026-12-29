@@ -53,9 +53,10 @@ Text), **Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Dieser
 öffnen; passt er nicht, meldet GiroCrab das und öffnet das Eingabefeld.
 
 Auf dem Mac entfernt GiroCrab den Schlüssel nach 60 Sekunden selbst aus der Zwischenablage, beim Beenden sofort. Was
-inzwischen kopiert wurde, bleibt erhalten. Im Ruhezustand geschieht das erst beim Aufwachen. Stürzt die App ab oder wird
-sie zwangsweise beendet, kann sie nicht aufräumen: Der Schlüssel bleibt dann liegen, bis etwas anderes kopiert wird. Auf
-iPhone und iPad gibt GiroCrab dem System das Ablaufdatum mit, dort muss die App dafür nicht laufen.
+inzwischen kopiert wurde, bleibt erhalten, außer eine andere App kopiert genau in diesem Moment. Im Ruhezustand
+geschieht das erst beim Aufwachen. Stürzt die App ab oder wird sie zwangsweise beendet, kann sie nicht aufräumen: Der
+Schlüssel bleibt dann liegen, bis etwas anderes kopiert wird. Auf iPhone und iPad gibt GiroCrab dem System das
+Ablaufdatum mit, dort muss die App dafür nicht laufen.
 
 **Hinweis zur Sicherung:** Unter Einstellungen › Sicherheit › Sicherung erinnert GiroCrab daran, den Tresor zu sichern, bis
 auf diesem Gerät einmal eine Sicherung mit Konten gespeichert wurde. Den Schlüssel zu kopieren genügt nicht: Die Kopie liegt
