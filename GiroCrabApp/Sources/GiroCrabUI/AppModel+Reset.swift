@@ -34,6 +34,7 @@ extension AppModel {
         }
         vaultKeyChanged()
         #if os(macOS)
+        ViewSets().startSimple()
         prepareViewSets()
         #endif
         demoDismissedLock = false

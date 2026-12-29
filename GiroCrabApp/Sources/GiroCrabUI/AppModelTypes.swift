@@ -258,6 +258,14 @@ struct CategorySumsRequest: Equatable {
     var uncategorized: CategorySumQuery?
 }
 
+/// The loaded sums of a request: `rows` each by its own query, `base` every category by the shown view's query.
+struct CategorySums {
+    var rows: [GiroCrabCore.Category] = []
+    var base: [GiroCrabCore.Category] = []
+    /// The accounts `base` counts.
+    var baseAccounts: [Int64] = []
+}
+
 /// The list filters of one context (#1469): the account views („Alle Konten“, groups, banks, accounts) and the
 /// category views each have their own set; they never take over values from each other.
 struct ListFilterSet: Equatable {
@@ -1213,8 +1221,9 @@ extension Vault {
 
     /// The sums of a request: every row counts by `base` unless `perCategory` names its own query; one core call per
     /// distinct query.
-    func categorySums(_ request: CategorySumsRequest) throws -> [GiroCrabCore.Category] {
-        var rows = try categorySums(from: request.base.from, to: request.base.to, filter: request.base.filter)
+    func categorySums(_ request: CategorySumsRequest) throws -> CategorySums {
+        let base = try categorySums(from: request.base.from, to: request.base.to, filter: request.base.filter)
+        var rows = base
         var cache: [(CategorySumQuery, [GiroCrabCore.Category])] = []
         for index in rows.indices {
             guard let query = request.perCategory[rows[index].id], query != request.base else { continue }
@@ -1223,7 +1232,7 @@ extension Vault {
             }
             if let row = cache.first(where: { $0.0 == query })?.1.first(where: { $0.id == rows[index].id }) { rows[index] = row }
         }
-        return rows
+        return CategorySums(rows: rows, base: base, baseAccounts: request.base.filter.accounts)
     }
 
     /// What the sums of a request leave out: every category by its own query like `categorySums(_:)` (#1049, #1469).

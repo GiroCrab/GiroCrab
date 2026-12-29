@@ -10,7 +10,8 @@ final class LargeTextListTests: XCTestCase {
                                              "UICTContentSizeCategoryAccessibilityXL"])
         func frame(of payee: String) -> CGRect {
             let name = app.buttons[payee].firstMatch
-            for _ in 0..<6 where !name.exists { app.swipeUp(velocity: .slow) }
+            // mit Wartezeit: direkt nach dem Start ist die Liste auf einem langsamen Rechner noch leer
+            for _ in 0..<6 where !name.waitForExistence(timeout: 3) { app.swipeUp(velocity: .slow) }
             XCTAssertTrue(name.exists, "Empfängername „\(payee)“ fehlt")
             return name.frame
         }

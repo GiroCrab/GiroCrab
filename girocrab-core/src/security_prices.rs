@@ -8,7 +8,6 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::dates::now_ms;
 use crate::error::CoreResult;
 use crate::vault::Vault;
 use coins::{Scope, storage_keys};
@@ -88,6 +87,22 @@ const CURRENT: &str = "(SELECT date, price_micros, currency, source, units_date,
          FROM security_prices WHERE key IN (?1, ?2))
      WHERE nth = 1 AND price_micros > 0)";
 
+/// Whether any series still has a price: a removed one leaves a row, and maybe an older one under
+/// the other key.
+pub(crate) fn any_stored(conn: &Connection) -> CoreResult<bool> {
+    let mut keys = conn.prepare("SELECT DISTINCT key FROM security_prices")?;
+    let keys: Vec<String> = keys
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut current = conn.prepare(&format!("SELECT EXISTS (SELECT 1 FROM {CURRENT})"))?;
+    for key in keys {
+        if current.query_row(storage_keys(&lookup_key(&key)), |r| r.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A price to store.
 struct NewPrice<'a> {
     date: &'a str,
@@ -103,14 +118,14 @@ fn put(conn: &Connection, key: &str, p: &NewPrice) -> CoreResult<()> {
     let [first, second] = storage_keys(key);
     conn.prepare_cached(
         "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
-         VALUES (?1, ?3, ?4, ?5, ?6, ?7, MAX(?8, IFNULL((SELECT MAX(imported_ms) + 1 FROM security_prices
-             WHERE key IN (?1, ?2) AND date = ?3 AND source = ?6), 0)))
+         VALUES (?1, ?3, ?4, ?5, ?6, ?7, next_version_stamp(IFNULL((SELECT MAX(imported_ms)
+             FROM security_prices WHERE key IN (?1, ?2) AND date = ?3 AND source = ?6), 0)))
          ON CONFLICT(key, date, source) DO UPDATE SET
              price_micros = excluded.price_micros, currency = excluded.currency,
              units_date = excluded.units_date, imported_ms = excluded.imported_ms",
     )?
     .execute(params![
-        first, second, p.date, p.micros, p.currency, p.source, p.units_date, now_ms()
+        first, second, p.date, p.micros, p.currency, p.source, p.units_date
     ])?;
     Ok(())
 }
@@ -126,13 +141,13 @@ fn remove(
     let [first, second] = storage_keys(key);
     conn.prepare_cached(&format!(
         "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
-         SELECT ?1, date, 0, currency, source, units_date, MAX(?5, imported_ms + 1) FROM {CURRENT}
+         SELECT ?1, date, 0, currency, source, units_date, next_version_stamp(imported_ms) FROM {CURRENT}
          WHERE (?3 IS NULL OR date = ?3) AND (?4 IS NULL OR source = ?4)
          ON CONFLICT(key, date, source) DO UPDATE SET
              price_micros = 0, currency = excluded.currency,
              units_date = excluded.units_date, imported_ms = excluded.imported_ms"
     ))?
-    .execute(params![first, second, date, source, now_ms()])?;
+    .execute(params![first, second, date, source])?;
     Ok(())
 }
 

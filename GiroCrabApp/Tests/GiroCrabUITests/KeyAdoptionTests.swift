@@ -108,6 +108,37 @@ final class KeyAdoptionTests: XCTestCase {
         CloudSyncManager.shared.stopAutoSync()
     }
 
+    func test_locking_during_adoption_stays_locked() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("adopt-lock-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let cloud = CloudSyncManager.shared
+        cloud.setFolderForTesting(folder)
+        defer { cloud.setFolderForTesting(nil); try? FileManager.default.removeItem(at: folder) }
+
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let key = Data(repeating: 7, count: 32) // the vault's own key: nothing to rekey or store
+        let v = try AppModel.openSeededDemoVault(at: folder.appendingPathComponent("own.sqlite"), key: key)
+        model.lock()
+        model.vaultState = .unlocking // like `unlock()`
+        await model.adoptOpenedOwnVault(v, isEmpty: false)
+        XCTAssertEqual(model.vaultState, .open)
+        var lockedMidway = false
+        model.readCurrentKey = {
+            model.lock()
+            lockedMidway = model.vaultState == .locked
+            return key
+        }
+        model.adoptSyncKey(key.base64EncodedString())
+        for _ in 0..<200 where model.keyAdoption == .working { try await Task.sleep(for: .milliseconds(50)) }
+
+        XCTAssertTrue(lockedMidway)
+        XCTAssertEqual(model.keyAdoption, .idle)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertFalse(model.hasOwnVault)
+        cloud.stopAutoSync()
+    }
+
     func test_paste_with_wrong_key_keeps_missing_key_recovery_open() async throws {
         let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
         guard !model.demoActive, !model.hasOwnVault else { throw XCTSkip("needs a locked, non-demo model") }
