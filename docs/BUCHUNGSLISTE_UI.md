@@ -23,7 +23,8 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 Bei einem Monat, Quartal oder Jahr stehen im Zeitraum-Knopf der Filterzeile **‹ ›** vor dem Namen und blättern um einen Zeitraum
 (`Period.stepped`). Beide stehen links, damit sie nicht wandern, wenn der Name kürzer oder länger wird. Beim laufenden
 Zeitraum ist › ausgegraut. Zurück geht es beliebig weit. Einen Zeitraum aus dem Menü merkt sich die
-App relativ zu heute („letzter Monat“), einen älteren mit seinem Datum.
+App relativ zu heute („letzter Monat“), einen älteren mit seinem Datum. Auf iPhone und iPad bleibt die Filterzeile nach einem
+Wechsel des Zeitraums stehen, damit man weiterblättern kann.
 
 | Element | Verhalten |
 | --- | --- |

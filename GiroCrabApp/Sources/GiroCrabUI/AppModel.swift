@@ -362,6 +362,8 @@ public final class AppModel {
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
     var streamTopRequest = 0
+    /// The last request came from a new period: on iPhone and iPad, where the header scrolls along, its filter row stays on screen.
+    @ObservationIgnored var streamTopKeepsFilters = false
     /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
     /// after a jump to the end (`loadRestOfStream`, #2372).
     var streamEndRequest = 0
@@ -415,7 +417,7 @@ public final class AppModel {
     }
     var period: Period = .all {
         didSet {
-            if oldValue != period { requestStreamTop(); dropMultiSelection() }
+            if oldValue != period { requestStreamTop(keepsFilters: true); dropMultiSelection() }
             guard !suspendsPeriodReload else { return }
             persistCategorySet()
             periodDidChange()
