@@ -44,6 +44,7 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -432,8 +433,10 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
     var editing by remember { mutableStateOf<TangibleAsset?>(null) }
     var creating by remember { mutableStateOf(false) }
     val assets = state.data.assets
-    // Nur der Demo-Tresor ändert Sachwerte lokal; ein eigener Tresor hat keinen Schreibpfad im Kern.
-    val editable = state.demoActive
+    val editable = state.vaultState == VaultState.Own || state.demoActive
+    val canEditAsset: (TangibleAsset) -> Boolean = { a ->
+        state.demoActive || (state.vaultState == VaultState.Own && a.priceSource == "manual")
+    }
     ListWithAdd(
         total = "Sachwerte gesamt: ${money(assets.sumOf { it.valueCents }, masked = m)}",
         empty = assets.isEmpty(),
@@ -442,17 +445,17 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
         onAdd = { creating = true },
         showAdd = editable,
     ) {
-        if (!editable) {
+        if (state.vaultState == VaultState.Own) {
             item {
                 Text(
-                    "Sachwerte lassen sich auf Android derzeit nur ansehen. Anlegen und Ändern pflegen Sie im Desktop-Client.",
+                    "Automatisch bepreiste Sachwerte werden im Desktop-Client bearbeitet; manuelle Sachwerte lassen sich hier anlegen und ändern.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         items(assets, key = { it.id }) { a ->
-            Card(Modifier.fillMaxWidth().then(if (editable) Modifier.clickable { editing = a } else Modifier)) {
+            Card(Modifier.fillMaxWidth().then(if (canEditAsset(a)) Modifier.clickable { editing = a } else Modifier)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -517,8 +520,13 @@ private fun AssetEditorDialog(
                 enabled = error == null,
                 onClick = {
                     onSave(
-                        TangibleAsset(
-                            id = initial?.id ?: "a_${System.nanoTime()}",
+                        initial?.copy(
+                            name = name.trim(),
+                            valueCents = valueC!!,
+                            acquiredDate = dateD!!,
+                            note = note.trim(),
+                        ) ?: TangibleAsset(
+                            id = "a_${System.nanoTime()}",
                             name = name.trim(),
                             valueCents = valueC!!,
                             acquiredDate = dateD!!,

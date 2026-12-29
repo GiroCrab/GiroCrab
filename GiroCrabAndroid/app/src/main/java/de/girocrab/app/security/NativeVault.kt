@@ -15,6 +15,7 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
@@ -95,6 +96,8 @@ import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
 import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
+import uniffi.girocrab_core.AssetItemSetup as CoreAssetItemSetup
+import uniffi.girocrab_core.AssetInterpolation as CoreAssetInterpolation
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -340,6 +343,22 @@ interface OwnVault : AutoCloseable {
      */
     fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
         throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
+
+    /** 4.7: tangible asset accounts known to the core. */
+    fun listTangibleAccountIds(): List<Long> =
+        throw UnsupportedOperationException("listTangibleAccountIds läuft hier nicht über den Kern")
+
+    /** 4.7: creates a new tangible asset account and returns its id. */
+    fun createTangibleAccount(name: String): Long =
+        throw UnsupportedOperationException("createTangibleAccount läuft hier nicht über den Kern")
+
+    /** 4.7: creates or updates a manual tangible asset (`Vault::save_asset_item`). */
+    fun saveAssetItem(asset: TangibleAsset): Long =
+        throw UnsupportedOperationException("saveAssetItem läuft hier nicht über den Kern")
+
+    /** 4.7: deletes a tangible asset (`Vault::delete_asset_item`). */
+    fun deleteAssetItem(itemId: Long): Unit =
+        throw UnsupportedOperationException("deleteAssetItem läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -1980,6 +1999,45 @@ class NativeVaultOpener {
                     coverageChanged = it.coverageChanged,
                 )
             }
+        }
+
+        override fun listTangibleAccountIds(): List<Long> {
+            val raw = callWith("listTangibleAccountIds") as? List<*> ?: return emptyList()
+            return raw.mapNotNull { (it as? Number)?.toLong() }
+        }
+
+        override fun createTangibleAccount(name: String): Long =
+            (callWith("createTangibleAccount", name) as? Number)?.toLong()
+                ?: throw IllegalStateException("createTangibleAccount did not return an id")
+
+        override fun saveAssetItem(asset: TangibleAsset): Long {
+            val accountId = asset.accountId.toLongOrNull()
+                ?: throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            val setup = CoreAssetItemSetup(
+                name = asset.name,
+                priceSource = asset.priceSource,
+                weightGrams = asset.weightGrams,
+                purityPermille = asset.purityPermille,
+                interpolation = if (asset.interpolation == "STEP") {
+                    CoreAssetInterpolation.STEP
+                } else {
+                    CoreAssetInterpolation.LINEAR
+                },
+                purchaseDate = asset.acquiredDate.toString(),
+                quantity = asset.quantity,
+                purchasePriceCents = asset.purchasePriceCents,
+                startValueCents = asset.startValueCents,
+                note = asset.note,
+                symbol = asset.symbol,
+            )
+            val itemId = asset.id.toLongOrNull()
+            val result = callWith("saveAssetItem", accountId, itemId, setup) as? Number
+                ?: throw IllegalStateException("saveAssetItem did not return an id")
+            return result.toLong()
+        }
+
+        override fun deleteAssetItem(itemId: Long) {
+            callWith("deleteAssetItem", itemId)
         }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =

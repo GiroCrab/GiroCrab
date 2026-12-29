@@ -902,6 +902,16 @@ data class TangibleAsset(
     val note: String = "",
     /** The account the asset sits in — its balance already contains the value. */
     val accountId: String = "",
+    /** `"manual"` or a metal price symbol; manual items are editable on Android. */
+    val priceSource: String = "manual",
+    val quantity: Double = 1.0,
+    val weightGrams: Double = 0.0,
+    val purityPermille: Double = 1000.0,
+    val interpolation: String = "LINEAR",
+    val purchasePriceCents: Long? = null,
+    val startValueCents: Long? = null,
+    val symbol: String = "",
+    val acquiredDateRaw: String = "",
 )
 
 data class Announcement(

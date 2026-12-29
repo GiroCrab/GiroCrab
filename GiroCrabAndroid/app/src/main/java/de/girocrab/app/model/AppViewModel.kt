@@ -7332,11 +7332,49 @@ class AppViewModel(
 
     fun deleteLoan(accountId: String) = editData { d -> d.copy(loans = d.loans.filterNot { it.accountId == accountId }) }
 
-    fun upsertAsset(asset: TangibleAsset) = editData { d ->
-        d.copy(assets = if (d.assets.any { it.id == asset.id }) d.assets.map { if (it.id == asset.id) asset else it } else d.assets + asset)
+    fun upsertAsset(asset: TangibleAsset) {
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(
+                assets = if (d.assets.any { it.id == asset.id }) {
+                    d.assets.map { if (it.id == asset.id) asset else it }
+                } else {
+                    d.assets + asset
+                },
+            )
+        }
+        writeThrough("Sachwert speichern", local) { v ->
+            var accountId = asset.accountId.toLongOrNull()
+            val itemId = asset.id.toLongOrNull()
+            if (itemId == null) {
+                accountId = accountId
+                    ?: v.listTangibleAccountIds().firstOrNull()
+                    ?: v.createTangibleAccount("Sachwerte")
+            }
+            if (accountId == null) throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            val quantity = asset.quantity.takeIf { it > 0.0 } ?: 1.0
+            val startValue = (asset.valueCents / quantity).toLong()
+            v.saveAssetItem(
+                asset.copy(
+                    id = itemId?.toString() ?: "",
+                    accountId = accountId.toString(),
+                    quantity = quantity,
+                    startValueCents = startValue,
+                ),
+            )
+        }
     }
 
-    fun deleteAsset(id: String) = editData { d -> d.copy(assets = d.assets.filterNot { it.id == id }) }
+    fun deleteAsset(id: String) {
+        val local: (VaultSnapshot) -> VaultSnapshot = { d ->
+            d.copy(assets = d.assets.filterNot { it.id == id })
+        }
+        val itemId = id.toLongOrNull()
+        if (itemId == null) {
+            editData(local)
+            return
+        }
+        writeThrough("Sachwert löschen", local) { v -> v.deleteAssetItem(itemId) }
+    }
 
     // ---- Settings ----
 
