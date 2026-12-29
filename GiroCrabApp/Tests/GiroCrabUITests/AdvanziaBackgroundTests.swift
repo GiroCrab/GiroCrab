@@ -250,6 +250,18 @@ final class AdvanziaBackgroundTests: XCTestCase {
         for _ in 0..<8 { await job.advance() }
         XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
     }
+    /// The field must not vanish for seconds while the user types.
+    func testOneUnreadableTickDoesNotTakeThePasswordFieldAway() async throws {
+        fake.authentication = .credentials
+        let job = try await started()
+        for _ in 0..<9 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials)
+        fake.authentication = .unknown
+        await job.advance()
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
+    }
     func testPasswordPromptStaysUsableAfterAVerySlowPage() async throws {
         fake.authentication = .loading
         let job = try await started()
