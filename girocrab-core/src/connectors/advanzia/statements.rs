@@ -137,8 +137,8 @@ impl Vault {
         profile_id: String,
         target_account_id: Option<i64>,
     ) -> CoreResult<bool> {
-        crate::banking_gate::check_connector("advanzia")?;
         let db = self.db()?;
+        check_block(&db, connection_id)?;
         if !documents_fetch_on(&db, connection_id)? {
             return Ok(false);
         }
@@ -161,8 +161,8 @@ impl Vault {
         listing: String,
         months: u8,
     ) -> CoreResult<Vec<AdvanziaStatement>> {
-        crate::banking_gate::check_connector("advanzia")?;
         let db = self.db()?;
+        check_block(&db, connection_id)?;
         let (account, bank, tagesgeld) = statement_account(
             &db,
             connection_id,
@@ -199,7 +199,7 @@ impl Vault {
         statement: AdvanziaStatement,
         pdf_base64: String,
     ) -> CoreResult<bool> {
-        crate::banking_gate::check_connector("advanzia")?;
+        check_block(&*self.db()?, connection_id)?;
         let pdf = decode_pdf(&pdf_base64)?;
         valid_statement_date(&statement.date)?;
         if statement.key.len() != 64
