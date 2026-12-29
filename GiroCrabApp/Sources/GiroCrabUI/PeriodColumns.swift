@@ -80,6 +80,14 @@ struct PeriodColumns: View {
             GeometryReader { geo in
                 if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0), let one = proxy.position(forY: 1.0) {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
+                    Path { path in
+                        for x in layout.yearStarts {
+                            path.move(to: CGPoint(x: x, y: plot.minY))
+                            path.addLine(to: CGPoint(x: x, y: plot.maxY))
+                        }
+                    }
+                    .stroke(Theme.tertiary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    .allowsHitTesting(false)
                     PlacedColumns(columns: columns.compactMap { layout.place($0) }, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
                         #if os(iOS)
@@ -152,6 +160,13 @@ extension PeriodColumns {
         init(plot: CGRect, zero: CGFloat, unit: CGFloat, periods: [String], lanes: Int) {
             (self.plot, self.zero, self.unit, self.periods, self.lanes) = (plot, zero, unit, periods, lanes)
             places = Dictionary(periods.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+
+        /// Between December and January. Not between years, where every gap is one.
+        var yearStarts: [CGFloat] {
+            zip(periods, periods.dropFirst()).enumerated().compactMap { i, pair in
+                pair.1.count > 4 && pair.0.prefix(4) != pair.1.prefix(4) ? plot.minX + CGFloat(i + 1) * slot : nil
+            }
         }
 
         func period(at point: CGPoint) -> String? {

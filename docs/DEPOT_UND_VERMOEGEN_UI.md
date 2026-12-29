@@ -38,7 +38,8 @@ gleich anfühlen:
    Sparrate · Ø je Monat im Zeitraum (eingezahlt ÷ Monate des Zeitraums) · Kalendermonaten mit mindestens einer
    Ausführung („12 von 12 Monaten“) · ausgesetzten Ausführungen (Monate zwischen zwei Ausführungen eines Plans, je
    Plan gezählt) · aktiven Plänen (`DepotPlanFigures`), die Zeitraum-Chips und die eingezahlten Beträge je Monat,
-   gestapelt je Plan. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
+   gestapelt je Plan (`PeriodColumns`); die Karte am Zeiger, auf iPhone und iPad nach einem Tipp, nennt, was jeder Plan in dem
+   Monat eingezahlt hat. Die Monate folgen dem App-Zeitraum (`DepotPlans.window`: offener Beginn = erste Aktivität,
    höchstens 120 Monate). Ein vergangener Zeitraum wird zu seinem letzten Monat gerechnet: nur was bis dahin lief, zählt
    für Rate und „aktiv“. Die monatliche Sparrate ist die Summe der Ausführungen des letzten Monats (zwei Ausführungen zu
    50 € sind 100 €); ein laufender Monat mit weniger Ausführungen als der Monat davor zählt noch nicht. Läuft ein

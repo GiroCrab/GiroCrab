@@ -48,6 +48,15 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertNil(layout.period(at: CGPoint(x: 210, y: 5)))
     }
 
+    func testTheTurnOfTheYearIsMarkedBetweenMonths() {
+        let starts = { (periods: [String]) in
+            PeriodColumns.Layout(plot: CGRect(x: 10, y: 0, width: 300, height: 150), zero: 100, unit: 1, periods: periods, lanes: 1).yearStarts
+        }
+        XCTAssertEqual(starts(["2025-11", "2025-12", "2026-01"]), [210])
+        XCTAssertEqual(starts(["2025-Q4", "2026-Q1", "2026-Q2"]), [110])
+        XCTAssertEqual(starts(["2024", "2025", "2026"]), [], "between years every gap is one")
+    }
+
     /// A month in which more was sold than bought goes below the base line; the amounts go with the redaction.
     @MainActor func testConsumptionAndInvestmentShowTheirAmounts() throws {
         let dashboard = InvestmentDashboard(months: ["2026-01", "2026-02"], plans: [], totalMonthlyCents: 0, monthly: [

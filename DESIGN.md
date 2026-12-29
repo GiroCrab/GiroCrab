@@ -242,16 +242,18 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Farbe:** einfarbig, kein Verlauf. Eine Farbe je Bedeutung.
 - **Form:** 66 % der Breite eines Zeitraums, unten gerade, am freien Ende 3 pt gerundet. In einer gestapelten Säule ist nur
   das oberste Stück gerundet.
-- **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Keine senkrechten Linien.
+- **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Senkrechte Linien nur
+  am Jahreswechsel, wenn die Zeiträume kürzer als ein Jahr sind.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name.
-- **Legende** darüber, ab zwei Farben.
+- **Legende** darüber, ab zwei Farben. Bei den Sparplänen nennt die Karte am Zeiger die Pläne, die Farben erklärt die Karte
+  „Anteil an der Sparrate“ darunter.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
   und iPad nach einem Tipp.
 
 Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem Zug. Der Mauszeiger ändert nur Hervorhebung und
-Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzt es „Konsum vs. Investition“. Cashflow, Sparpläne, Kategorie-Summen,
-Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
+Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzen es „Konsum vs. Investition“ und die Sparpläne eines Depots. Cashflow,
+Kategorie-Summen, Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
 
 ### Flat Sections
 

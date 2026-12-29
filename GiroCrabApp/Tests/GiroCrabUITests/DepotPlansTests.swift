@@ -111,12 +111,23 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertEqual(last.plans.count, d.plans.count)
     }
 
-    func testTheChartKeepsMonthsWithoutRunsInItsRange() throws {
-        let d = try XCTUnwrap(DepotPlans.monthDomain(["2026-01", "2026-02", "2026-03"]))
-        XCTAssertEqual(DateText.date("2026-01-01"), d.lowerBound)
-        XCTAssertEqual(DateText.date("2026-04-01"), d.upperBound)
-        XCTAssertNil(DepotPlans.monthDomain([]))
+    func testThePeriodsKeyTellsOpenEndsApart() {
         XCTAssertNotEqual(DepotPlans.key(("2026-01-01", nil)), DepotPlans.key((nil, "2026-01-01")))
+    }
+
+    /// Which plan paid how much stands nowhere else in the chart.
+    func testTheCardOfAMonthNamesWhatEachPlanPaid() throws {
+        var d = try plans()
+        let month = try XCTUnwrap(d.months.first), other = try XCTUnwrap(d.months.last)
+        d.plans[0].executions = [PlanExecution(month: month, amountCents: 50_00), PlanExecution(month: other, amountCents: 50_00)]
+        d.plans[1].executions = [PlanExecution(month: month, amountCents: 25_00), PlanExecution(month: other, amountCents: 0)]
+        let both = try XCTUnwrap(DepotPlansChart.hint(d, month: month, currency: "USD"))
+        XCTAssertEqual(both.lines.map(\.value), [50_00, 25_00, 75_00].map { Money.format($0, currency: "USD") })
+        XCTAssertEqual(both.lines.prefix(2).map(\.label), d.plans.map(\.merchant.name))
+        XCTAssertEqual(DepotPlansChart.hint(d, month: other, currency: "USD")?.lines.count, 1, "one plan needs no sum")
+        XCTAssertNil(DepotPlansChart.hint(d, month: "1999-01", currency: "USD"), "nothing paid, no card")
+        let hidden = try DrawnContent(DistributionHintCard(hint: both).environment(\.reportRedaction, .labels))
+        for plan in d.plans { XCTAssertFalse(hidden.contains(plan.merchant.name), hidden.text) }
     }
 
     /// Amounts and shares are hidden for `.amounts`, names only for `.labels`; with none nothing is.
