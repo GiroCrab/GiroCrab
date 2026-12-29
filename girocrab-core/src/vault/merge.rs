@@ -485,6 +485,15 @@ mod merge_tests {
                 b.merge_possible_duplicate(pair.bank.booking_id, pair.imported.booking_id, true)
                     .unwrap();
                 let kept = id_of(&b, "camt:P");
+                // builds from before step 65 stamped every field, also an untouched empty one
+                b.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET category_ms = text_ms, note_ms = text_ms,
+                                checked_ms = text_ms WHERE id = ?1",
+                        [kept],
+                    )
+                    .unwrap();
                 if marks {
                     let category = {
                         let c = b.db().unwrap();
