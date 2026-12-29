@@ -56,7 +56,7 @@ struct PeriodColumns: View {
         let columns = Column.columns(pieces)
         let slot = ColumnChart.slot(periods.count, width: size.width, textScale: textScale)
         let years = ColumnChart.yearStarts(periods.map(\.key), slot: slot, textScale: textScale)
-        let named = years.isEmpty ? ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key) : years
+        let named = years.isEmpty ? ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key) : years.map(\.key)
         let hasRoomBelow = size.height >= ColumnChart.leastHeight(textScale)
         let sumSides: CGFloat = columns.contains { $0.cents < 0 } ? 2 : 1
         let showsSums = ColumnChart.hasRoomForSums(height: size.height, sides: sumSides, textScale: textScale)
@@ -96,7 +96,7 @@ struct PeriodColumns: View {
             GeometryReader { geo in
                 if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0), let one = proxy.position(forY: 1.0) {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
-                    YearLines(years: years.compactMap { key in layout.start(of: key).map { ($0, String(key.prefix(4))) } }, plot: plot, textScale: textScale)
+                    YearLines(years: years.compactMap { year in layout.start(of: year.key).map { ($0, year.isNamed ? String(year.key.prefix(4)) : "") } }, plot: plot, textScale: textScale)
                     PlacedColumns(columns: columns.compactMap { layout.place($0) }, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
                         #if os(iOS)
@@ -231,7 +231,7 @@ private struct YearLines: View {
             Path { path in
                 for year in years {
                     path.move(to: CGPoint(x: year.x, y: plot.minY))
-                    path.addLine(to: CGPoint(x: year.x, y: plot.maxY + 20 * textScale))
+                    path.addLine(to: CGPoint(x: year.x, y: plot.maxY + (year.title.isEmpty ? 0 : 20 * textScale)))
                 }
             }
             .stroke(Theme.tertiary.opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
