@@ -2772,6 +2772,60 @@ fn a_kind_the_user_picked_is_not_overwritten_by_a_fetch() {
     std::fs::remove_file(path).ok();
 }
 
+/// A name the user picked stays, also when it is the one a connector replaces; a name
+/// nobody edited follows the bank.
+#[test]
+fn a_name_the_user_picked_is_not_overwritten_by_a_fetch() {
+    for kind in [ConnectorKind::TradeRepublic, ConnectorKind::EnableBanking] {
+        for picked in [false, true] {
+            let (v, path) = demo_vault();
+            let conn = v
+                .add_bank_connection(kind, String::new(), "Bank".into())
+                .unwrap();
+            let fetch = |name: &str, renamed: bool| {
+                let data = FetchResult {
+                    accounts: vec![RemoteAccount {
+                        external_ref: "N".into(),
+                        name: name.into(),
+                        owner: String::new(),
+                        iban: String::new(),
+                        account_number: String::new(),
+                        currency: "EUR".into(),
+                        kind: AccountKind::Checking,
+                        balance_cents: 0,
+                        balance_date: "2026-11-11".into(),
+                    }],
+                    name_updates: renamed
+                        .then(|| ("N".into(), "Girokonto".into(), name.into()))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                store_fetch(&v, kind, conn, data).unwrap();
+            };
+            let account = || -> (i64, String) {
+                let sql = "SELECT id, name FROM accounts WHERE external_ref = 'N'";
+                let db = v.db().unwrap();
+                db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+            };
+            fetch("Girokonto", false);
+            if picked {
+                v.rename_account(account().0, "Urlaub".into()).unwrap();
+                v.rename_account(account().0, "Girokonto".into()).unwrap();
+            }
+            fetch("Verrechnungskonto", kind == ConnectorKind::EnableBanking);
+            let expected = if picked {
+                "Girokonto"
+            } else {
+                "Verrechnungskonto"
+            };
+            assert_eq!(account().1, expected, "{kind:?}");
+            std::fs::remove_file(path).ok();
+        }
+    }
+}
+
 /// #2164 (PR review): a card balance the bank does not report is kept by the
 /// kind the account keeps: a credit card the user picked keeps its known
 /// balance although the bank calls it a savings account; an unedited account

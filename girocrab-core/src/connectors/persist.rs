@@ -1680,7 +1680,8 @@ fn store_fetch_inner(
                 continue;
             }
             tx.execute(
-                "UPDATE accounts SET name = ?4 WHERE connection_id = ?1 AND external_ref = ?2 AND name = ?3",
+                "UPDATE accounts SET name = ?4
+                  WHERE connection_id = ?1 AND external_ref = ?2 AND name = ?3 AND name_ms = 0",
                 params![connection_id, r, old_name, new_name],
             )?;
         }
@@ -1965,7 +1966,7 @@ fn store_fetch_inner(
                         && acc.name == "Verrechnungskonto"
                     {
                         tx.execute(
-                            "UPDATE accounts SET name = ?1 WHERE id = ?2 AND name = 'Girokonto'",
+                            "UPDATE accounts SET name = ?1 WHERE id = ?2 AND name = 'Girokonto' AND name_ms = 0",
                             params![acc.name, id],
                         )?;
                     }
