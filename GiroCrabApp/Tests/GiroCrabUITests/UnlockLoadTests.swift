@@ -147,11 +147,14 @@ final class UnlockLoadTests: XCTestCase {
     private final class FakeMainMenu: NSMenu {
         var closes = true
         private(set) var cancelCount = 0
+        /// Runs while the unlock starts to wait for the menu, before anything else can go on.
+        var onCancel: (() -> Void)?
 
         func open() { NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: self) }
         func close() { NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: self) }
         override func cancelTracking() {
             cancelCount += 1
+            onCancel?()
             if closes { DispatchQueue.main.async { self.close() } }
         }
     }
@@ -234,11 +237,13 @@ final class UnlockLoadTests: XCTestCase {
         menu.closes = false
         menu.open()
         model.vaultState = .unlocking
+        menu.onCancel = { [weak model] in
+            model?.lock()
+            XCTAssertEqual(model?.vaultState, .locked)
+            model?.vaultState = .unlocking // Touch ID asks again
+        }
         let load = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
         try await waitForCancel(menu)
-        model.lock()
-        XCTAssertEqual(model.vaultState, .locked)
-        model.vaultState = .unlocking // Touch ID asks again
         menu.close()
         await load.value
         model.stopAutoSync()
