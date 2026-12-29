@@ -19,6 +19,9 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use crate::booking_category::{Assignment, Stamp, Stored, write_category};
+use crate::booking_edits::{
+    EditStamp, take_checked_if_untouched, take_note_if_untouched, write_checked,
+};
 use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
@@ -2389,10 +2392,7 @@ pub(crate) fn fold_imported_parts(
     // the parts carry the categories: no category or loan link of its own, also one set by hand (#1662)
     crate::planning::enforce_split_rules_for(db, bank_id)?;
     if !bank_checked && parts.iter().all(|p| p.4) {
-        db.execute(
-            "UPDATE transactions SET checked = 1, checked_ms = next_version_stamp(checked_ms) WHERE id = ?1",
-            [bank_id],
-        )?;
+        write_checked(db, bank_id, true, EditStamp::Edit)?;
     }
     if tagged > 0 {
         crate::tags::stamp_tags(db, bank_id)?;
@@ -2416,20 +2416,8 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
         let ms = source.ms.max(target.ms + 1);
         write_category(db, to, source.assignment, Stamp::Exactly(ms))?;
     }
-    db.execute(
-        "UPDATE transactions SET (note, note_ms) =
-                (SELECT f.note, f.note_ms FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND trim(note) = '' AND note_ms = 0
-            AND trim((SELECT note FROM transactions WHERE id = ?1)) != ''",
-        [from, to],
-    )?;
-    db.execute(
-        "UPDATE transactions SET checked = 1,
-                checked_ms = (SELECT f.checked_ms FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND checked = 0 AND checked_ms = 0
-            AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
-        [from, to],
-    )?;
+    take_note_if_untouched(db, from, to, false)?;
+    take_checked_if_untouched(db, from, to)?;
     crate::refunds::move_booking(db, from, to)?;
     crate::document_links::hand_over(db, from, to)?;
     crate::sync_merge::soft_delete_booking(db, from)

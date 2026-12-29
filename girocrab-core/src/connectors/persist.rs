@@ -8,6 +8,9 @@ use std::sync::Arc;
 use rusqlite::{OptionalExtension, params};
 
 use crate::booking_category::take_manual_category;
+use crate::booking_edits::{
+    EditStamp, take_checked_if_untouched, take_note_if_untouched, write_checked,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::iban::{normalize_iban, validate_iban};
@@ -2590,10 +2593,7 @@ fn store_fetch_inner(
                             }
                             imported += 1;
                             if t.checked {
-                                tx.prepare_cached(
-                                    "UPDATE transactions SET checked = 1 WHERE account_id = ?1 AND external_id = ?2",
-                                )?
-                                .execute(params![acc_id, t.external_id])?;
+                                write_checked(&tx, new_id, true, EditStamp::Keep)?;
                             }
                             if !visa && data.adjust_balances {
                                 tx.prepare_cached(
@@ -5613,23 +5613,9 @@ fn booking_of_hold(
 }
 
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
-    // SET expressions see the old values of the booking
     // a note or check mark the user cleared on the booking stays cleared
-    const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
-    const TAKE_CHECK: &str =
-        "transactions.checked = 0 AND transactions.checked_ms = 0 AND h.checked = 1";
-    tx.execute(
-        &format!(
-            "UPDATE transactions SET
-                note = CASE WHEN {TAKE_NOTE} THEN h.note ELSE transactions.note END,
-                note_ms = CASE WHEN {TAKE_NOTE} THEN h.note_ms ELSE transactions.note_ms END,
-                checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
-                checked_ms = CASE WHEN {TAKE_CHECK} THEN h.checked_ms ELSE transactions.checked_ms END
-               FROM (SELECT note, note_ms, checked, checked_ms FROM transactions WHERE id = ?2) AS h
-              WHERE transactions.id = ?1"
-        ),
-        params![booking, hold],
-    )?;
+    take_note_if_untouched(tx, hold, booking, false)?;
+    take_checked_if_untouched(tx, hold, booking)?;
     take_manual_category(tx, hold, booking)?;
     // an adopted import may be split: no category of its own next to the parts (#1662)
     crate::planning::enforce_split_rules_for(tx, booking)?;

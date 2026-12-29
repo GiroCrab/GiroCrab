@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::booking_category::{Assignment, Stamp, Stored, clear_categories, write_category};
+use crate::booking_edits::{EditStamp, write_checked, write_note};
 use crate::error::CoreResult;
 use crate::tags::merge::{EntryTags, PartStamps, entry_tags, merge_part_tags, write_hidden};
 
@@ -180,19 +181,16 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
         Stored::read(conn, keep)?.assignment
     };
     write_category(conn, keep, category, Stamp::Exactly(kept.category_ms))?;
+    write_note(conn, keep, &kept.note, EditStamp::Exactly(kept.note_ms))?;
+    write_checked(
+        conn,
+        keep,
+        kept.checked,
+        EditStamp::Exactly(kept.checked_ms),
+    )?;
     conn.execute(
-        "UPDATE transactions SET note=?2,note_ms=?3,checked=?4,checked_ms=?5,
-                counterparty=?6,purpose=?7,text_ms=?8 WHERE id=?1",
-        params![
-            keep,
-            kept.note,
-            kept.note_ms,
-            kept.checked,
-            kept.checked_ms,
-            kept.text.0,
-            kept.text.1,
-            kept.text_ms
-        ],
+        "UPDATE transactions SET counterparty=?2,purpose=?3,text_ms=?4 WHERE id=?1",
+        params![keep, kept.text.0, kept.text.1, kept.text_ms],
     )?;
     Ok(())
 }
@@ -1118,18 +1116,20 @@ fn write_booking(
         // what a deletion does besides the stamp (see soft_delete_booking)
         conn.execute("DELETE FROM loan_links WHERE transaction_id = ?1", [id])?;
     }
+    write_note(conn, id, &m.edits.note, EditStamp::Exactly(m.edits.note_ms))?;
+    write_checked(
+        conn,
+        id,
+        m.edits.checked,
+        EditStamp::Exactly(m.edits.checked_ms),
+    )?;
     conn.execute(
-        "UPDATE transactions SET note = ?2, note_ms = ?3, checked = ?4,
-            checked_ms = ?5, counterparty = ?6, purpose = ?7, text_ms = ?8, splits_ms = ?9,
-            deleted_ms = ?10, tags_ms = ?11, date_ms = ?12, advanzia_hold_ms = ?13,
-            restored_ms = ?14
+        "UPDATE transactions SET counterparty = ?2, purpose = ?3, text_ms = ?4, splits_ms = ?5,
+            deleted_ms = ?6, tags_ms = ?7, date_ms = ?8, advanzia_hold_ms = ?9,
+            restored_ms = ?10
          WHERE id = ?1",
         params![
             id,
-            m.edits.note,
-            m.edits.note_ms,
-            m.edits.checked,
-            m.edits.checked_ms,
             m.edits.text.0,
             m.edits.text.1,
             m.edits.text_ms,

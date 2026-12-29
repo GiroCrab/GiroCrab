@@ -17,12 +17,13 @@ class LintSqlOwnersTests(unittest.TestCase):
         src = '''
 fn bad(conn: &Connection) {
     conn.execute("UPDATE transactions SET category_id = ?1 WHERE id = ?2", []);
-    conn.execute("UPDATE main.transactions SET (note, category_ms) = (?1, ?2) WHERE id = ?3", []);
+    conn.execute("UPDATE main.transactions SET (purpose, category_ms) = (?1, ?2) WHERE id = ?3", []);
     conn.execute(r#"UPDATE {schema}.transactions AS t SET rule_id = NULL WHERE t.id = ?1"#, []);
+    conn.execute("UPDATE transactions SET note = ?1, checked = ?2 WHERE id = ?3", []);
 }
 '''
         hits = linter.check_text("girocrab-core/src/other.rs", src, self.rules)
-        self.assertEqual(len(hits), 3)
+        self.assertEqual(len(hits), 4)
         self.assertTrue(all("transactions" in msg for _, msg, _ in hits))
 
     def test_ignores_owner_schema_tests_comments_and_case(self) -> None:
@@ -30,7 +31,7 @@ fn bad(conn: &Connection) {
 // "UPDATE transactions SET category_id = 1 WHERE id = 1"
 /* "UPDATE transactions SET rule_id = NULL" */
 fn ok(conn: &Connection) {
-    conn.execute("UPDATE transactions SET note = CASE WHEN category_id = 1 THEN 'a' ELSE 'b' END WHERE id = 1", []);
+    conn.execute("UPDATE transactions SET purpose = CASE WHEN category_id = 1 THEN 'a' ELSE 'b' END WHERE id = 1", []);
 }
 #[cfg(test)]
 mod tests {
@@ -49,6 +50,8 @@ mod tests {
             "girocrab-core/src/sync_merge/edit_stamp_tests.rs",
         ]:
             self.assertEqual(linter.check_text(exempt, owner_src, self.rules), [])
+        edits_src = 'fn ok() { let _ = "UPDATE transactions SET note = ?1, checked = 1 WHERE id = 1"; }'
+        self.assertEqual(linter.check_text("girocrab-core/src/booking_edits.rs", edits_src, self.rules), [])
 
     def test_catches_upserts_and_column_names_filled_in_by_the_code(self) -> None:
         for sql in [
@@ -82,7 +85,7 @@ mod tests {
             "UPDATE transactions SET ({columns}) = (SELECT {columns} FROM transactions WHERE id = 1)",
             "UPDATE transactions SET {assignments} WHERE id = 1",
         ]:
-            self.assertEqual(hits(sql), 1, sql)
+            self.assertGreater(hits(sql), 0, sql)
         for sql in [
             "UPDATE transactions SET gvc = 'category_id = 1' WHERE id = 1",
             "UPDATE transactions SET gvc = (SELECT gvc FROM transactions WHERE category_id = 2 LIMIT 1)",
