@@ -242,8 +242,9 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Farbe:** einfarbig, kein Verlauf. Eine Farbe je Bedeutung.
 - **Form:** 66 % der Breite eines Zeitraums, unten gerade, am freien Ende 3 pt gerundet. In einer gestapelten Säule ist nur
   das oberste Stück gerundet.
-- **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Bei großer Schrift nennt sie weniger
-  Beträge. Senkrechte Linien nur am Jahreswechsel, wenn die Zeiträume kürzer als ein Jahr sind.
+- **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Reicht die Höhe
+  dafür nicht (große Schrift), nennt sie nur 0 und einen runden Betrag. Senkrechte Linien nur am Jahreswechsel, wenn die
+  Zeiträume kürzer als ein Jahr sind.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
   dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe

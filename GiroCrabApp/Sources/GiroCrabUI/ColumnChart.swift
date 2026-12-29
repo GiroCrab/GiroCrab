@@ -47,9 +47,16 @@ enum ColumnChart {
         }.map(\.element)
     }
 
-    /// Months or quarters over several years whose names do not all fit: where a year begins, instead of every n-th name.
+    /// The first period of a year.
+    struct YearStart: Equatable {
+        let key: String
+        /// Not every year may have room for its number.
+        let isNamed: Bool
+    }
+
+    /// Months or quarters over several years whose names do not all fit: where the years begin, instead of every n-th name.
     /// `keys` begin with the year ("2026-03"). Empty: fewer than two years begin, the names say more.
-    static func yearStarts(_ keys: [String], slot: CGFloat, textScale: CGFloat) -> [String] {
+    static func yearStarts(_ keys: [String], slot: CGFloat, textScale: CGFloat) -> [YearStart] {
         guard slot < nameRoom(textScale) else { return [] }
         let starts = keys.indices.filter { i in
             keys[i].count > 4 && (i > 0 ? keys[i].prefix(4) != keys[i - 1].prefix(4) : keys[i].hasSuffix("-01") || keys[i].hasSuffix("-Q1"))
@@ -57,21 +64,21 @@ enum ColumnChart {
         guard starts.count > 1 else { return [] }
         let room = CGFloat(starts[1] - starts[0]) * slot
         let every = max(1, Int((36 * textScale / max(room, 1)).rounded(.up)))
-        return starts.enumerated().filter { i, _ in (starts.count - 1 - i).isMultiple(of: every) }.map { keys[$0.element] }
+        return starts.enumerated().map { i, start in YearStart(key: keys[start], isNamed: (starts.count - 1 - i).isMultiple(of: every)) }
     }
 
-    /// The amounts at the scale where the usual ones would run into each other (large text, little height): 0 and a round one
-    /// near the end of the longest column. nil: enough room.
+    /// The amounts at the scale where the usual ones (up to five) would run into each other (large text, little height): 0 and a
+    /// round one near the end of the longest column. nil: enough room.
     static func fewAmounts(from least: Double, to most: Double, height: CGFloat, textScale: CGFloat) -> [Double]? {
-        guard (height - 28 * textScale) / (14 * textScale) < 5 else { return nil }
+        guard (height - 28 * textScale) / (14 * textScale) < 4 else { return nil }
         let end = most >= -least ? most : least
-        return end == 0 ? [0] : [0, end < 0 ? -roundBelow(-end) : roundBelow(end)]
+        return abs(end) < 1 ? [0] : [0, end < 0 ? -roundBelow(-end) : roundBelow(end)]
     }
 
-    /// 4.321 → 4.000, 1.730 → 1.500
+    /// 4.321 → 4.000, 1.730 → 1.500, 1,73 → 1 (the scale has no cents)
     private static func roundBelow(_ value: Double) -> Double {
         let unit = pow(10, floor(log10(value))), digits = value / unit
-        return (digits >= 1.5 && digits < 2 ? 1.5 : floor(digits)) * unit
+        return (unit > 1 && digits >= 1.5 && digits < 2 ? 1.5 : floor(digits)) * unit
     }
 
     /// Whether the widest of the amounts fits into `room`. All or none: a few amounts would look like the only ones.
