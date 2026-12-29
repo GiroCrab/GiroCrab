@@ -425,6 +425,16 @@ struct RestoreOutcome {
     notice: String,
 }
 
+/// Result of a confirmed restore that also asked about legacy RAH-10 keys.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ConfirmedRestoreOutcome {
+    /// Whether the vault pages were replaced. `false` means the vault changed
+    /// since the preview shown to the user and must be previewed again.
+    pub replaced: bool,
+    /// Localized re-setup notice when legacy RAH-10 keys were not adopted.
+    pub notice: String,
+}
+
 #[uniffi::export]
 impl Vault {
     /// Writes a consistent copy of this vault to `dest_path` (replacing it),
@@ -485,6 +495,30 @@ impl Vault {
     ) -> CoreResult<bool> {
         self.restore(&backup_path, password, Some(&expected_state), false)
             .map(|r| r.replaced)
+    }
+
+    /// Confirmed restore that combines both protections: `expected_state` must
+    /// still match the vault the user was shown (#4049), otherwise nothing is
+    /// replaced; `confirm_legacy_rah10` is the explicit user decision on legacy
+    /// device-bound RAH-10 keys (GCI-FD-2) and is honored only after that check.
+    /// Returns whether the pages were replaced and the localized re-setup notice.
+    pub fn restore_confirmed_backup_with_legacy_rah10_confirmation(
+        &self,
+        backup_path: String,
+        password: String,
+        expected_state: String,
+        confirm_legacy_rah10: bool,
+    ) -> CoreResult<ConfirmedRestoreOutcome> {
+        self.restore(
+            &backup_path,
+            password,
+            Some(&expected_state),
+            confirm_legacy_rah10,
+        )
+        .map(|r| ConfirmedRestoreOutcome {
+            replaced: r.replaced,
+            notice: r.notice,
+        })
     }
 
     /// Localized text for the confirmation dialog before adopting device-bound
@@ -913,10 +947,10 @@ impl Vault {
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
-        let copied = Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None);
-        // the pages changed without moving the change count, also when the copy broke off
+        // a copy that breaks off is rolled back: nothing changed, nothing for a sync to write
+        Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None)?;
+        // the pages changed without moving the change count
         self.data_replaced();
-        copied?;
         Self::repair(&main);
         Ok(RestoreOutcome {
             replaced: true,

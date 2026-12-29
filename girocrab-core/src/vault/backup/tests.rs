@@ -1699,14 +1699,61 @@ fn a_replacement_that_breaks_off_leaves_the_vault_as_it_was() {
         .unwrap()
         .query_row("PRAGMA max_page_count = 1", [], |_| Ok(()))
         .unwrap();
+    let before = dst.change_count();
+    dst.restore_backup(path(&backup), "falsches-passwort".into())
+        .unwrap_err();
+    assert_eq!(dst.change_count(), before);
     dst.restore_backup(path(&backup), PASSWORD.into())
         .unwrap_err();
     assert_eq!(dst.account_count().unwrap(), 0);
+    // nothing for automatic sync to publish
+    assert_eq!(dst.change_count(), before);
 
     drop(dst);
     let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
     assert_eq!(dst.account_count().unwrap(), 0);
     assert_eq!(dst.list_tags().unwrap()[0].name, "Urlaub");
+}
+
+/// Nothing invalidates the lists kept in memory then: the copy must be rolled back in full,
+/// also the pages it already wrote to the file.
+#[test]
+fn what_is_kept_in_memory_stays_right_after_a_broken_off_replacement() {
+    let (src, _) = filled(1);
+    let big = "INSERT INTO booking_documents(pdf_bytes) VALUES (randomblob(4000000))";
+    src.db().unwrap().execute(big, []).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, dst_path) = filled(2);
+    let read = |dst: &Vault| {
+        let recipients = dst.list_known_recipients(String::new()).unwrap();
+        (account_names(dst), bookings(dst), recipients.len())
+    };
+    {
+        // room for some pages more than the vault has, and hardly any in memory
+        let db = dst.db().unwrap();
+        db.execute_batch("PRAGMA cache_size = 5; UPDATE accounts SET name = 'Eigenes'")
+            .unwrap();
+        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        db.query_row(
+            &format!("PRAGMA max_page_count = {}", pages + 20),
+            [],
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+    let before = read(&dst);
+    let kept = dst.recipients.current().unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!(read(&dst), before);
+    assert!(Arc::ptr_eq(&kept, &dst.recipients.current().unwrap()));
+
+    // and so does the file
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!(read(&dst), before);
 }
 
 #[test]
@@ -2175,4 +2222,77 @@ fn new_backups_contain_no_device_bound_keys() {
             .unwrap()
             .is_empty()
     );
+}
+/// #3907 / #4225: the combined entry point replaces only when the previewed
+/// state still matches, then adopts an unambiguous legacy RAH-10 bundle only
+/// when the user confirmed it.
+#[test]
+fn confirmed_restore_matches_preview_and_adopts_confirmed_legacy_rah10() {
+    let (backup, there, dst, _) = legacy_backup_and_keyless_destination("SYNTHETIC-CONFIRMED-KEY");
+    let state = dst.restore_preview().unwrap().state;
+    let outcome = dst
+        .restore_confirmed_backup_with_legacy_rah10_confirmation(
+            path(&backup),
+            PASSWORD.into(),
+            state,
+            true,
+        )
+        .unwrap();
+    assert!(outcome.replaced);
+    assert!(outcome.notice.is_empty(), "{}", outcome.notice);
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{there}"))
+            .unwrap()
+            .as_deref(),
+        Some("SYNTHETIC-CONFIRMED-KEY")
+    );
+    assert!(bookings(&dst) > 0);
+}
+
+/// The preview check still wins when the vault changed after the user saw it:
+/// the confirmation flag must not bypass it or adopt anything.
+#[test]
+fn confirmed_restore_refuses_changed_state_before_legacy_rah10_adoption() {
+    let (backup, there, dst, _) = legacy_backup_and_keyless_destination("SYNTHETIC-STALE-KEY");
+    let stale = dst.restore_preview().unwrap().state;
+    add_login(&dst, "99999998", "extra");
+    let outcome = dst
+        .restore_confirmed_backup_with_legacy_rah10_confirmation(
+            path(&backup),
+            PASSWORD.into(),
+            stale,
+            true,
+        )
+        .unwrap();
+    assert!(!outcome.replaced);
+    assert!(outcome.notice.is_empty());
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{there}"))
+            .unwrap(),
+        None
+    );
+}
+
+/// A matching state with an explicit rejection of legacy keys still restores
+/// the rest of the backup and returns the re-setup notice.
+#[test]
+fn confirmed_restore_honours_legacy_rah10_rejection_with_notice() {
+    let (backup, there, dst, _) = legacy_backup_and_keyless_destination("SYNTHETIC-REJECTED-KEY");
+    let state = dst.restore_preview().unwrap().state;
+    let outcome = dst
+        .restore_confirmed_backup_with_legacy_rah10_confirmation(
+            path(&backup),
+            PASSWORD.into(),
+            state,
+            false,
+        )
+        .unwrap();
+    assert!(outcome.replaced);
+    assert!(!outcome.notice.is_empty());
+    assert_eq!(
+        dst.get_setting(format!("fints.rah10.private.{there}"))
+            .unwrap(),
+        None
+    );
+    assert!(bookings(&dst) > 0);
 }

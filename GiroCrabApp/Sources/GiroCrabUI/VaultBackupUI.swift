@@ -58,6 +58,8 @@ enum VaultBackupStep: Identifiable {
     var document: VaultBackupDocument?
     var exporting = false
     var importing = false
+    /// Confirmed with a password, handed on when the sheet has closed.
+    var restore: RestoreRequest?
 }
 
 struct VaultBackupSection: View {
@@ -78,7 +80,7 @@ struct VaultBackupSection: View {
 private struct VaultBackupPresenter: ViewModifier {
     @Environment(AppModel.self) private var model
     @State private var flow = VaultBackupFlow()
-    @State private var rah10Request: LegacyRah10RestoreRequest?
+    @State private var restoreRequest: RestoreRequest?
 
     private var backupAllowed: Bool {
         model.hasOwnVault && !AppDefaults.store.bool(forKey: PrivacyMode.enabledKey)
@@ -87,9 +89,9 @@ private struct VaultBackupPresenter: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var flow = flow
         content
-            .legacyRah10Confirmation(request: $rah10Request) { _ in }
             .environment(flow)
-            .capturableSheet(item: $flow.step) { step in
+            // the question what gets replaced comes once the password sheet is gone
+            .capturableSheet(item: $flow.step, onDismiss: { restoreRequest = flow.restore; flow.restore = nil }) { step in
                 switch step {
                 case .backup:
                     BackupPasswordSheet(restoring: false) { password in
@@ -103,10 +105,11 @@ private struct VaultBackupPresenter: ViewModifier {
                     }
                 case .restore(let url):
                     BackupPasswordSheet(restoring: true) { password in
-                        Task { rah10Request = LegacyRah10RestoreRequest(url: url, password: password) }
+                        flow.restore = RestoreRequest(url: url, password: password)
                     }
                 }
             }
+            .restoreConfirmation($restoreRequest) { _ in } // a failure shows as a toast
             .fileExporter(isPresented: $flow.exporting, document: flow.document, contentType: VaultBackup.contentType,
                           defaultFilename: VaultBackup.fileName()) { result in
                 if case .success = result { model.toast = String(localized: "Sicherung gespeichert") }

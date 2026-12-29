@@ -29,6 +29,7 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -115,13 +116,22 @@ public final class AppModel {
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
-    var categories: [GiroCrabCore.Category] = [] {
+    private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
     }
+    /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
+    /// Nil until the shown view has its own.
+    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
+    /// Sets the sidebar's rows and the pie's parts from one load.
+    func publish(_ sums: CategorySums) {
+        categories = sums.rows
+        categoryShares = (sums.base, sumCurrency(forAccounts: sums.baseAccounts))
+    }
+    func dropCategoryShares() { categoryShares = nil }
     /// What `categories` were loaded for: a column without a booking list reloads them only
     /// when it needs other sums (#1413).
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
@@ -177,7 +187,11 @@ public final class AppModel {
     /// it — the booking list count alone does not move, it is a proof view.
     var totalsVersion = 0
     /// Flows of the selected account/group in the selected period; nil = not loaded yet.
-    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? { didSet { refreshOtherCurrencies() } }
+    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? {
+        didSet { selectionFlowVersion &+= 1; refreshOtherCurrencies() }
+    }
+    /// Counts what was published in `selectionFlow`: a load that started before the latest one drops its own figures.
+    @ObservationIgnored private(set) var selectionFlowVersion = 0
     /// „Ohne Kategorie“ badge while list filters narrow the sums; nil = the accounts' own counts (#357).
     /// Any count published here is newer than the one `reloadUncategorizedCount` may still be loading (#2479).
     var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
@@ -201,9 +215,13 @@ public final class AppModel {
     /// Display-only issuer data from the request that produced the current history.
     var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
-    var categoryHistory: [CategoryPeriodSum] = []
+    var categoryHistory: [CategoryPeriodSum] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Currency of `categoryHistory`, set with it: that of the one account the category is narrowed to, else EUR.
+    var categoryHistoryCurrency = "EUR"
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
-    var categoryOtherCurrencies: [CurrencyAmount] = []
+    var categoryOtherCurrencies: [CurrencyAmount] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Counts every write of these two, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categoryChartVersion = 0
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
@@ -318,7 +336,10 @@ public final class AppModel {
     /// and other window-level views read this instead of the selection: assigning an equal
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
-    private(set) var mainColumn: MainColumn = .bookings
+    private(set) var mainColumn: MainColumn = .bookings {
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
+        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+    }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
     private(set) var showsOverview = true
@@ -860,7 +881,9 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
+    var showCollectionSheet = false {
+        didSet { if showCollectionSheet != oldValue { cancelOrderStart() }; if !showCollectionSheet { resumePaymentLink() } }
+    }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
@@ -1171,7 +1194,7 @@ public final class AppModel {
     @ObservationIgnored var accountsLoaded = false
     /// A transfer form is being swapped for the batch form or back: closing the one must not let a
     /// waiting link take the form before the other opens (`switchToBatchTransfer`, `switchToSingleTransfer`).
-    @ObservationIgnored var transferKindSwitching = false
+    var transferKindSwitching = false
     /// Opt-in clipboard check (#663): pasteboard `changeCount` last looked at, so the same
     /// content is offered once. Never the content itself; in memory only.
     var clipboardChangeCountHandled: Int?
@@ -1214,6 +1237,8 @@ public final class AppModel {
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
+    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets = SyncTargets()
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1227,6 +1252,8 @@ public final class AppModel {
     @ObservationIgnored var syncGeneration = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
@@ -2201,6 +2228,14 @@ public final class AppModel {
     }
 
 
+    /// Copying the vault key (`AppModel+KeyCopy`): one copy at a time, and when the copied
+    /// key leaves the clipboard; the buttons count down to it (#909).
+    var isCopyingVaultKey = false
+    var vaultKeyCopiedUntil: Date?
+    /// Tests replace both: no Keychain, no real clipboard.
+    @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
+    @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
+
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
     @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
@@ -2418,9 +2453,10 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
             await MenuBarTracking.closeOpenMenu()
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false
@@ -2632,7 +2668,7 @@ public final class AppModel {
         resetSubscriptionState()
         resetNavigationHistory()
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
         historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]

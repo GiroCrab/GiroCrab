@@ -2476,17 +2476,6 @@
         }
       }
     },
-    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld of %lld bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%@” removes their split and loan assignments."
-          }
-        }
-      }
-    },
     "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9117,6 +9106,17 @@
         }
       }
     },
+    "Bank-Adressen dieses Geräts bleiben erhalten, gespeicherte PINs nur für Bankzugänge, die auch in der Sicherung stehen. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device's bank addresses are kept, stored PINs only for bank connections that are also in the backup. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting."
+          }
+        }
+      }
+    },
     "Bank-Fähigkeiten kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12661,6 +12661,17 @@
       },
       "shouldTranslate" : false
     },
+    "Damit gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is lost as well: %@."
+          }
+        }
+      }
+    },
     "Darlehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12716,6 +12727,17 @@
         }
       }
     },
+    "Darlehen nicht gelöscht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loan not deleted"
+          }
+        }
+      }
+    },
     "Darlehen zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12745,6 +12767,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Loan assignment"
+          }
+        }
+      }
+    },
+    "Darlehenszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loan assignments"
           }
         }
       }
@@ -12811,6 +12844,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The image contains the IBAN, recipient and amount."
+          }
+        }
+      }
+    },
+    "Das Darlehen oder seine Buchungen haben sich seit dem Anlegen geändert, hier oder auf einem anderen Gerät. Wenn Sie es nicht mehr brauchen, archivieren Sie das Konto und löschen Sie es danach." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The loan or its bookings have changed since it was added, here or on another device. If you no longer need it, archive the account and then delete it."
           }
         }
       }
@@ -14179,6 +14223,17 @@
         }
       }
     },
+    "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key could not be copied to the clipboard. Please try again."
+          }
+        }
+      }
+    },
     "Der Schlüssel wird nicht angenommen. Erzeugen Sie einen neuen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15065,17 +15120,6 @@
         }
       }
     },
-    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%@” removes its split and loan assignments."
-          }
-        }
-      }
-    },
     "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15237,6 +15281,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The file names no currency."
+          }
+        }
+      }
+    },
+    "Die Daten in diesem Tresor haben sich gerade geändert. Bitte bestätigen Sie erneut." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The data in this vault has just changed. Please confirm again."
           }
         }
       }
@@ -16226,6 +16281,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show these bookings in the list"
+          }
+        }
+      }
+    },
+    "Diese Daten werden durch den Inhalt der Sicherung ersetzt:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This data will be replaced by the contents of the backup:"
           }
         }
       }
@@ -19334,6 +19400,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net refunds against their original booking"
+          }
+        }
+      }
+    },
+    "Erstattungszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refund assignments"
           }
         }
       }
@@ -24079,17 +24156,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Your Mac now uses %1$@, but GiroCrab is set to %2$@. GiroCrab restarts to switch."
-          }
-        }
-      }
-    },
-    "Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Your vault already contains accounts. They will be replaced by the contents of the backup. This device's bank addresses and stored PINs are kept. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting."
           }
         }
       }
@@ -30986,6 +31052,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Compare with previous year"
+          }
+        }
+      }
+    },
+    "Mit den entfernten Teilen gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lost along with the removed parts: %@."
           }
         }
       }
@@ -41482,6 +41559,28 @@
         }
       }
     },
+    "Teile entfernen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts"
+          }
+        }
+      }
+    },
+    "Teile entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts?"
+          }
+        }
+      }
+    },
     "Teile ergeben nicht den Betrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45065,6 +45164,17 @@
         }
       }
     },
+    "Weitere eigene Daten, z. B. Bankzugänge oder Vorlagen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other data of yours, such as bank connections or templates"
+          }
+        }
+      }
+    },
     "Weitergeleitete Adresse hier einfügen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47834,6 +47944,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "for %lld of %lld positions"
+          }
+        }
+      }
+    },
+    "gerade eben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "just now"
           }
         }
       }

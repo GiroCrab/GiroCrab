@@ -3,6 +3,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GiroCrabCore
 
+/// What the inspector shows of the bookings at one merchant, each sum with its currency.
+struct MerchantFigures {
+    /// Over all accounts, in euros; nil when there is only the account's own history in another currency.
+    let all: MerchantStats?
+    /// Of the booking's account; nil when it says the same as `all` or, in another currency, has no bookings.
+    let account: MerchantStats?
+    let accountCurrency: String
+
+    /// The one figure for a single line: the account's own when it is in another currency.
+    var short: (stats: MerchantStats, currency: String)? {
+        if let account, accountCurrency != "EUR" { return (account, accountCurrency) }
+        return all.map { ($0, "EUR") }
+    }
+}
+
 enum SidebarItem: Hashable {
     case allAccounts
     case group(Int64)
@@ -256,6 +271,14 @@ struct CategorySumsRequest: Equatable {
     var perCategory: [Int64: CategorySumQuery] = [:]
     /// „Ohne Kategorie“ with its own filters; nil = `base`.
     var uncategorized: CategorySumQuery?
+}
+
+/// The loaded sums of a request: `rows` each by its own query, `base` every category by the shown view's query.
+struct CategorySums {
+    var rows: [GiroCrabCore.Category] = []
+    var base: [GiroCrabCore.Category] = []
+    /// The accounts `base` counts.
+    var baseAccounts: [Int64] = []
 }
 
 /// The list filters of one context (#1469): the account views („Alle Konten“, groups, banks, accounts) and the
@@ -1198,8 +1221,21 @@ struct SplitCategoryRequest {
     /// Split bookings of 0 € left out (they exist only through their parts); said after the answer,
     /// never as a second alert next to the question.
     var skippedZero = 0
-    var splitCount: Int { bookings.filter { $0.splitCount > 0 }.count }
-    var hasPartLoanLinks: Bool { bookings.contains { $0.parts.contains { $0.loanAccountId != nil } } }
+    /// What goes with the splits, and how they looked when this was asked: the core replaces
+    /// nothing else (#4049).
+    let replacement: CategoryReplacement
+    var splitCount: Int { Int(replacement.splitCount) }
+
+    /// What the parts carry besides their categories, for the question.
+    var alsoLost: [String] { (replacement.notes ? [String(localized: "Notizen")] : []) + replacement.lostLinks }
+}
+
+extension CategoryReplacement {
+    /// The links of the parts that go with a split.
+    var lostLinks: [String] {
+        (refunds ? [String(localized: "Erstattungszuordnungen")] : [])
+            + (loans ? [String(localized: "Darlehenszuordnungen")] : [])
+    }
 }
 
 extension Vault {
@@ -1213,8 +1249,9 @@ extension Vault {
 
     /// The sums of a request: every row counts by `base` unless `perCategory` names its own query; one core call per
     /// distinct query.
-    func categorySums(_ request: CategorySumsRequest) throws -> [GiroCrabCore.Category] {
-        var rows = try categorySums(from: request.base.from, to: request.base.to, filter: request.base.filter)
+    func categorySums(_ request: CategorySumsRequest) throws -> CategorySums {
+        let base = try categorySums(from: request.base.from, to: request.base.to, filter: request.base.filter)
+        var rows = base
         var cache: [(CategorySumQuery, [GiroCrabCore.Category])] = []
         for index in rows.indices {
             guard let query = request.perCategory[rows[index].id], query != request.base else { continue }
@@ -1223,7 +1260,7 @@ extension Vault {
             }
             if let row = cache.first(where: { $0.0 == query })?.1.first(where: { $0.id == rows[index].id }) { rows[index] = row }
         }
-        return rows
+        return CategorySums(rows: rows, base: base, baseAccounts: request.base.filter.accounts)
     }
 
     /// What the sums of a request leave out: every category by its own query like `categorySums(_:)` (#1049, #1469).
@@ -1260,4 +1297,14 @@ struct BandFigure: Equatable {
     var value: String
     var caption: String
     var extra: String?
+}
+
+/// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
+/// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
+struct SyncTargets {
+    var statementsAccountID: Int64?
+    var statementsCountBefore = 0
+    var postboxConnectionID: Int64?
+    var syncAccountID: Int64?
+    var strictConnectionID: Int64?
 }

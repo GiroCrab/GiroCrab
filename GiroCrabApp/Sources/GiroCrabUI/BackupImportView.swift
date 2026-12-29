@@ -13,13 +13,9 @@ struct BackupImportView: View {
     @State private var fileURL: URL?
     @State private var password = ""
     @State private var picking = false
-    @State private var confirming = false
+    @State private var request: RestoreRequest?
     @State private var restoring = false
-    @State private var rah10Request: LegacyRah10RestoreRequest?
     @State private var error: String?
-
-    /// The vault already holds accounts that the backup would replace.
-    private var replacesAccounts: Bool { model.hasOwnVault && !model.demoActive && !model.allAccounts.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -56,7 +52,9 @@ struct BackupImportView: View {
                             nextTitle: "Wiederherstellen",
                             nextDisabled: fileURL == nil || password.isEmpty || restoring,
                             busy: restoring) {
-                if replacesAccounts { confirming = true } else { restore() }
+                guard let url = fileURL else { return }
+                restoring = true; error = nil
+                request = RestoreRequest(url: url, password: password)
             }
         }
         .interactiveDismissDisabled(restoring)
@@ -68,21 +66,14 @@ struct BackupImportView: View {
         // always start in the home folder, not wherever the last panel of any kind ended (#779)
         .fileDialogDefaultDirectory(FileManager.default.homeDirectoryForCurrentUser)
         #endif
-        .confirmationDialog("Tresor ersetzen?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Ersetzen", role: .destructive) { restore() }
-            Button("Abbrechen", role: .cancel) {}
-        } message: {
-            Text("Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts.")
-        }
-        .legacyRah10Confirmation(request: $rah10Request) { ok in
+        .restoreConfirmation($request) { answer in
             restoring = false
-            if ok { dismiss() } else { error = model.toast; model.toast = nil }
+            switch answer {
+            case .restored: dismiss()
+            case .failed: error = model.toast; model.toast = nil
+            case .cancelled: break
+            }
         }
-    }
 
-    private func restore() {
-        guard let url = fileURL else { return }
-        restoring = true; error = nil
-        rah10Request = LegacyRah10RestoreRequest(url: url, password: password)
     }
 }
