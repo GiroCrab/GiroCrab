@@ -923,6 +923,42 @@ fn a_replacement_that_breaks_off_leaves_the_vault_as_it_was() {
     assert_eq!(dst.list_tags().unwrap()[0].name, "Urlaub");
 }
 
+/// Nothing invalidates the lists kept in memory then: the copy must be rolled back in full,
+/// also the pages it already wrote to the file.
+#[test]
+fn what_is_kept_in_memory_stays_right_after_a_broken_off_replacement() {
+    let (src, _) = filled(1);
+    let big = "INSERT INTO booking_documents(pdf_bytes) VALUES (randomblob(4000000))";
+    src.db().unwrap().execute(big, []).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    let read = || {
+        let recipients = dst.list_known_recipients(String::new()).unwrap();
+        (account_names(&dst), bookings(&dst), recipients.len())
+    };
+    {
+        // room for some pages more than the vault has, and hardly any in memory
+        let db = dst.db().unwrap();
+        db.execute_batch("PRAGMA cache_size = 5; UPDATE accounts SET name = 'Eigenes'")
+            .unwrap();
+        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        db.query_row(
+            &format!("PRAGMA max_page_count = {}", pages + 20),
+            [],
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+    let before = read();
+    let kept = dst.recipients.current().unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!(read(), before);
+    assert!(Arc::ptr_eq(&kept, &dst.recipients.current().unwrap()));
+}
+
 #[test]
 fn a_backup_of_an_older_app_is_migrated_and_counts_as_a_change() {
     let old = temp_path("old");
