@@ -1,0 +1,287 @@
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::Arc;
+
+use super::*;
+use crate::test_support::TempDir;
+
+const PLENTY: u64 = u64::MAX;
+const KEY: [u8; 32] = [7; 32];
+const SIDECARS: [&str; 3] = ["", "-wal", ".compact"];
+
+type Hook = Box<dyn FnMut(&str)>;
+thread_local! {
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+}
+
+/// Runs what the test wants to happen at this point of the work.
+pub(super) fn at_stage(stage: &str) {
+    HOOK.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(stage)));
+}
+
+fn on_stage(hook: impl FnMut(&str) + 'static) {
+    HOOK.set(Some(Box::new(hook)));
+}
+
+fn open(path: &Path) -> Arc<Vault> {
+    Vault::open(path.to_str().unwrap().into(), KEY.to_vec()).unwrap()
+}
+
+/// Demo data and 1 MB receipts, of which `deleted` were deleted again.
+fn vault_with_deleted(dir: &TempDir, deleted: i64) -> (Arc<Vault>, std::path::PathBuf) {
+    let path = dir.join("v.girocrab");
+    open(&path).seed_demo_data().unwrap();
+    let v = open(&path); // again: opening repairs a few demo rows
+    {
+        let db = v.db().unwrap();
+        for i in 0..deleted + 2 {
+            db.execute(
+                "INSERT INTO booking_documents(title, pdf_bytes) VALUES (?1, randomblob(1000000))",
+                [format!("Beleg {i}")],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "DELETE FROM booking_documents WHERE id IN
+             (SELECT id FROM booking_documents WHERE title LIKE 'Beleg %' ORDER BY id LIMIT ?1)",
+            [deleted],
+        )
+        .unwrap();
+    }
+    v.checkpoint().unwrap();
+    (v, path)
+}
+
+fn size(path: &Path) -> u64 {
+    std::fs::metadata(path).unwrap().len()
+}
+
+/// Schema, versions and every row of every table, row ids included.
+fn contents(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        let mut stmt = db.prepare(sql).unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().unwrap() {
+            let row: Vec<rusqlite::types::Value> =
+                (0..columns).map(|i| r.get(i).unwrap()).collect();
+            let mut hash = std::hash::DefaultHasher::new();
+            format!("{row:?}").hash(&mut hash);
+            out.push(hash.finish().to_string());
+        }
+        out
+    };
+    let mut out = rows("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name");
+    out.extend(rows("SELECT * FROM pragma_user_version, pragma_page_size"));
+    let tables: Vec<(String, bool)> = db
+        .prepare("SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name != 'sqlite_schema' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(tables.len() > 30);
+    for (table, without_rowid) in tables {
+        let rowid = if without_rowid { "" } else { "rowid, " };
+        let hashes = rows(&format!("SELECT {rowid}* FROM \"{table}\"")).join(" ");
+        out.push(format!("{table}: {hashes}"));
+    }
+    out
+}
+
+fn assert_intact(v: &Vault, expected: &[String]) {
+    let check: String = v
+        .db()
+        .unwrap()
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+    let now = contents(v);
+    assert_eq!(now.len(), expected.len());
+    for (now, before) in now.iter().zip(expected) {
+        assert!(now == before, "changed: {before:.60}");
+    }
+}
+
+#[test]
+fn the_file_shrinks_and_nothing_else_changes() {
+    let dir = TempDir::new("free-space");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    let (expected, count, before) = (contents(&v), v.change_count(), size(&path));
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap());
+
+    assert!(v.free_unused_space(PLENTY).unwrap());
+
+    assert!(
+        size(&path) + 24_000_000 < before,
+        "{before} → {}",
+        size(&path)
+    );
+    assert_eq!(v.change_count(), count, "no change to sync");
+    assert_intact(&v, &expected);
+    // the same file: rights, attributes and exclusion from backups stay
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap()),
+        file
+    );
+    assert!(
+        !v.free_unused_space(PLENTY).unwrap(),
+        "nothing left to free"
+    );
+    v.set_setting("after".into(), "1".into()).unwrap();
+    let expected = contents(&v);
+    drop(v);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_intact(&open(&path), &expected);
+}
+
+#[test]
+fn little_unused_space_or_a_full_disk_leave_the_file_alone() {
+    let dir = TempDir::new("free-space-skip");
+    on_stage(|stage| panic!("started: {stage}"));
+    let (v, path) = vault_with_deleted(&dir, 18);
+    let before = size(&path);
+    assert!(!v.free_unused_space(PLENTY).unwrap(), "under 20 MB");
+    drop(v);
+
+    let dir = TempDir::new("free-space-full");
+    let (v, big) = vault_with_deleted(&dir, 25);
+    // 25 MB unused, over 2 MB in use: twice that and the reserve are needed
+    assert!(!v.free_unused_space(104_000_000).unwrap(), "disk too full");
+    assert!(size(&big) > before);
+    let memory = Vault::open(":memory:".into(), KEY.to_vec()).unwrap();
+    assert!(!memory.free_unused_space(PLENTY).unwrap());
+}
+
+/// What lies on the disk when the app is killed at any point opens with all data, and the
+/// next opening removes the working copy.
+#[test]
+fn a_crash_at_any_point_loses_nothing() {
+    let dir = TempDir::new("free-space-crash");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    let expected = contents(&v);
+    let crashes = Arc::new(TempDir::new("free-space-crashes"));
+    let (images, source) = (crashes.clone(), path.clone());
+    let mut stages = 0;
+    on_stage(move |stage| {
+        stages += 1;
+        let image = images.join(&format!("{stages}-{stage}"));
+        std::fs::create_dir(&image).unwrap();
+        for suffix in SIDECARS {
+            let from = format!("{}{suffix}", source.display());
+            if Path::new(&from).exists() {
+                std::fs::copy(&from, image.join(format!("v.girocrab{suffix}"))).unwrap();
+            }
+        }
+    });
+    assert!(v.free_unused_space(PLENTY).unwrap());
+    HOOK.set(None);
+
+    let mut seen = std::collections::BTreeSet::new();
+    for image in std::fs::read_dir(crashes.path()).unwrap() {
+        let image = image.unwrap().path();
+        seen.insert(
+            image
+                .to_str()
+                .unwrap()
+                .rsplit('-')
+                .next()
+                .unwrap()
+                .to_owned(),
+        );
+        let staging = image.join("v.girocrab.compact");
+        assert!(staging.exists());
+        assert!(
+            !std::fs::read(&staging)
+                .unwrap()
+                .starts_with(b"SQLite format 3")
+        );
+        let v = open(&image.join("v.girocrab"));
+        assert!(!staging.exists());
+        assert_intact(&v, &expected);
+    }
+    assert!(
+        seen.iter().eq(["copied", "copying", "exported"]),
+        "{seen:?}"
+    );
+}
+
+/// Unlocking again while it runs: it ends early, with the old contents, and the file is free.
+#[test]
+fn stopping_ends_it_and_the_vault_opens_again() {
+    for at in ["exported", "copying", "copied"] {
+        let dir = TempDir::new("free-space-stop");
+        let (v, path) = vault_with_deleted(&dir, 25);
+        let expected = contents(&v);
+        let running = Arc::downgrade(&v);
+        on_stage(move |stage| {
+            if stage == at {
+                running.upgrade().unwrap().stop_freeing_space();
+            }
+        });
+        // „copied“: committed, only the end of the work can be cut short
+        assert_eq!(v.free_unused_space(PLENTY).is_ok(), at == "copied", "{at}");
+        on_stage(|stage| panic!("started again: {stage}"));
+        assert!(at == "copied" || v.free_unused_space(PLENTY).is_err());
+        assert_intact(&v, &expected);
+        drop(v);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{at}");
+        assert_intact(&open(&path), &expected);
+        HOOK.set(None);
+    }
+}
+
+/// Stopped from another thread in the middle of a statement of the export.
+#[test]
+fn stopping_interrupts_the_export() {
+    let dir = TempDir::new("free-space-interrupt");
+    let (v, _path) = vault_with_deleted(&dir, 25);
+    let expected = contents(&v);
+    on_stage(|stage| panic!("export was not interrupted: {stage}"));
+    let other = v.clone();
+    let stopper = std::thread::spawn(move || {
+        let running = || other.space_stopper.running.lock().unwrap().is_some();
+        while !running() {
+            std::thread::yield_now();
+        }
+        // again: the first one may come before the export has begun
+        while running() {
+            other.stop_freeing_space();
+        }
+    });
+    assert!(v.free_unused_space(PLENTY).is_err());
+    stopper.join().unwrap();
+    assert_intact(&v, &expected);
+}
+
+/// The working copy cannot be written, or something else changed the file meanwhile.
+#[test]
+fn a_failure_keeps_the_vault_usable() {
+    let dir = TempDir::new("free-space-fail");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    let expected = contents(&v);
+    let staging = dir.join("v.girocrab.compact");
+    std::fs::create_dir(&staging).unwrap();
+    assert!(v.free_unused_space(PLENTY).is_err());
+    std::fs::remove_dir(&staging).unwrap();
+    assert_intact(&v, &expected);
+
+    on_stage(move |stage| {
+        if stage == "exported" {
+            let other = Connection::open(&path).unwrap();
+            Vault::apply_key(&other, &KEY).unwrap();
+            other
+                .execute("INSERT INTO settings(key, value) VALUES ('other', '1')", [])
+                .unwrap();
+        }
+    });
+    assert!(v.free_unused_space(PLENTY).is_err());
+    assert_eq!(v.get_setting("other".into()).unwrap().as_deref(), Some("1"));
+    HOOK.set(None);
+    v.set_setting("after".into(), "1".into()).unwrap();
+}
