@@ -80,6 +80,19 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.allAccounts.count, Int(accounts))
     }
 
+    func testLockingDuringARestoreStaysLocked() async throws {
+        let (url, _) = try demoBackup()
+        let shown = await model.restorePreview()
+        let preview = try XCTUnwrap(shown)
+        let restore = Task { await model.restoreBackup(from: url, password: password, confirmed: preview) }
+        await Task.yield()
+        model.lock()
+        _ = await restore.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertTrue(model.allAccounts.isEmpty)
+    }
+
     /// A wrong password is no change: the reason shows, the question does not come again.
     func testAWrongPasswordForAVaultWithDataFails() async throws {
         let (url, _) = try demoBackup()
