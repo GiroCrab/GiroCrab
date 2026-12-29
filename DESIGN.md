@@ -265,7 +265,7 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Form:** 66 % der Breite eines Zeitraums, unten gerade, am freien Ende 3 pt gerundet. In einer gestapelten Säule ist nur
   das oberste Stück gerundet.
 - **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Reicht die Höhe
-  dafür nicht (große Schrift), nennt sie nur 0 und einen runden Betrag. Keine senkrechten Linien außer am Jahresanfang.
+  dafür nicht (große Schrift, Beträge an niedrigen Säulen), nennt sie nur 0 und einen runden Betrag. Keine senkrechten Linien außer am Jahresanfang.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
   dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe

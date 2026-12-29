@@ -56,7 +56,7 @@ final class ColumnChartTests: XCTestCase {
     }
 
     func testFewAmountsAreRound() {
-        let few = { (least: Double, most: Double) in ColumnChart.fewAmounts(from: least, to: most, height: 100, textScale: 2) }
+        let few = { (least: Double, most: Double) in ColumnChart.fewAmounts(from: least, to: most, height: 100, sums: 0, textScale: 2) }
         XCTAssertEqual(few(0, 4_321), [0, 4_000])
         XCTAssertEqual(few(0, 1_730), [0, 1_500])
         XCTAssertEqual(few(0, 600), [0, 600])
@@ -64,29 +64,35 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(few(0, 1.73), [0, 1], "no 1,50 that would read as 2 €")
         XCTAssertEqual(few(0, 0.7), [0])
         XCTAssertEqual(few(0, 0), [0])
-        XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 92, textScale: 1), "the iPhone's chart at its standard text")
-        XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 140, textScale: 1.3), "the Mac's largest text has room")
+        XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 92, sums: 0, textScale: 1), "the iPhone's chart at its standard text")
+        for (height, sides) in [(84, 1), (92, 1), (102, 2)] as [(CGFloat, CGFloat)] {
+            XCTAssertNotNil(ColumnChart.fewAmounts(from: 0, to: 600, height: height, sums: sides * ColumnChart.sumRoom, textScale: 1), "\(height)")
+        }
+        XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 140, sums: 0, textScale: 1.3), "the Mac's largest text has room")
     }
 
-    /// The lowest charts: the usual scale at the standard text, fewer amounts at a large one.
+    /// Low charts, with and without amounts at the columns, which take height from the scale.
     @MainActor func testTheAmountsOfTheScaleDoNotOverlap() throws {
-        let sides: [(least: Int64, most: Int64)] = [(0, 5), (0, 47), (0, 99), (0, 310), (0, 500), (0, 999), (0, 4_321), (0, 7_100), (-900, 2_300), (-2_000, 4_000)]
-        for textScale: CGFloat in [1, 1.3, 2, 3.5] {
-            for (least, most) in sides {
-                let height = ColumnChart.leastHeight(textScale), message = "\(textScale): \(least) \(most)"
-                let few = ColumnChart.fewAmounts(from: Double(least), to: Double(most), height: height, textScale: textScale)
-                XCTAssertEqual(few == nil, textScale == 1, message)
-                // not `PeriodColumns`: it learns its height only after the first frame, which may be the one drawn here
-                let drawn = try DrawnContent(Chart {
-                    BarMark(x: .value("", ""), y: .value("", most))
-                    BarMark(x: .value("", ""), y: .value("", least))
+        let ranges: [(least: Int64, most: Int64)] = [(0, 5), (0, 47), (0, 99), (0, 310), (0, 500), (0, 999), (0, 4_321), (0, 7_100), (-900, 2_300), (-2_000, 4_000)]
+        for (textScale, extra) in [(1, 0), (1, 8), (1, 18), (1, 40), (1.3, 0), (1.3, 47.6), (2, 0), (2, 40), (3.5, 0), (3.5, 60)] as [(CGFloat, CGFloat)] {
+            for (least, most) in ranges {
+                let height = ColumnChart.leastHeight(textScale) + extra, sides: CGFloat = least < 0 ? 2 : 1
+                for sumRoom in ColumnChart.hasRoomForSums(height: height, sides: sides, textScale: textScale) ? [0, ColumnChart.sumRoom * textScale] : [0] {
+                    let message = "\(textScale), \(height) pt, \(sumRoom): \(least) \(most)"
+                    let few = ColumnChart.fewAmounts(from: Double(least), to: Double(most), height: height, sums: sides * sumRoom, textScale: textScale)
+                    // not `PeriodColumns`: it learns its height only after the first frame, which may be the one drawn here
+                    let drawn = try DrawnContent(Chart {
+                        BarMark(x: .value("", ""), y: .value("", most))
+                        BarMark(x: .value("", ""), y: .value("", least))
+                    }
+                    .chartYScale(range: .plotDimension(startPadding: (sides - 1) * sumRoom, endPadding: sumRoom))
+                    .chartXAxis { AxisMarks { _ in AxisValueLabel { ColumnLabel(title: " ", isRunning: true).opacity(0) } } }
+                    .chartYAxis { DistributionChart.axis("EUR", values: few, textScale: textScale) }
+                    .environment(\.textScale, textScale).frame(width: 700, height: height).padding(40))
+                    let amounts = drawn.lines.filter { $0.text.contains("€") }.map(\.frame).sorted { $0.minY < $1.minY }
+                    XCTAssertGreaterThan(amounts.count, 1, message)
+                    for (upper, lower) in zip(amounts, amounts.dropFirst()) { XCTAssertLessThanOrEqual(upper.maxY, lower.minY + 1, message) }
                 }
-                .chartXAxis { AxisMarks { _ in AxisValueLabel { ColumnLabel(title: " ", isRunning: true).opacity(0) } } }
-                .chartYAxis { DistributionChart.axis("EUR", values: few, textScale: textScale) }
-                .environment(\.textScale, textScale).frame(width: 700, height: height).padding(40))
-                let amounts = drawn.lines.filter { $0.text.contains("€") }.map(\.frame).sorted { $0.minY < $1.minY }
-                XCTAssertGreaterThan(amounts.count, 1, message)
-                for (upper, lower) in zip(amounts, amounts.dropFirst()) { XCTAssertLessThanOrEqual(upper.maxY, lower.minY + 1, message) }
             }
         }
     }
