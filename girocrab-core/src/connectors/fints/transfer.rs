@@ -131,7 +131,8 @@ fn says_executed(reply: &BankReply, instant: bool) -> bool {
     codes.any(|c| c.1.is_none() && is_executed(&c.0, instant))
 }
 
-/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, or
+/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, said of
+/// the order or its approval (of the whole message it only means that the message arrived, #4252), or
 /// executed ([`is_executed`]). Other 0xxx codes do not speak of the order (0025 name check, 0100
 /// dialog, 0900 TAN) or not of its acceptance. A warning that the order is still open or came to
 /// nothing outweighs the confirmation ([`LEFT_OPEN`], 3945 approval void).
@@ -139,7 +140,7 @@ fn confirms_order(reply: &BankReply, instant: bool) -> bool {
     let confirmed = reply.codes.iter().any(|c| {
         (c.0 == "0010" || is_executed(&c.0, instant))
             && match c.1.map(|n| reply.sent.get(&n).map(String::as_str)) {
-                None => message_is_the_order(reply),
+                None => c.0 != "0010" && message_is_the_order(reply),
                 // a segment GiroCrab did not send, the signature, the name check
                 Some(None | Some("HNSHK" | "HNSHA" | "HKVPP")) => false,
                 // HKVPA has the order executed, but next to the order only the order counts

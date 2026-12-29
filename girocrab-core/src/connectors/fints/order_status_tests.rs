@@ -45,6 +45,11 @@ const ASK_APP: &str = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnun
 
 const ONLY_3060: &str = "HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen.'";
 const NO_CODES: &str = "";
+/// Only the message arrived (#4252).
+const RECEIVED: &str = "HIRMG:2:2+0010::Nachricht entgegengenommen.'";
+/// The order itself, or its approval, was taken.
+const TAKEN: &str =
+    "HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'";
 const EXECUTED: &str =
     "HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'";
 const REFUSED: &str =
@@ -273,6 +278,8 @@ async fn an_order_counts_as_accepted_only_if_the_bank_says_so() {
         &[],
         &[
             (EXECUTED, Accepted),
+            (TAKEN, Accepted),
+            (RECEIVED, Unclear),
             (
                 "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'HIRMS:4:2:4+3076::Keine starke Authentifizierung erforderlich.'",
                 Accepted,
@@ -283,6 +290,11 @@ async fn an_order_counts_as_accepted_only_if_the_bank_says_so() {
             (ONLY_3060, Unclear),
             (NO_CODES, Unclear),
             (INDIFFERENT, Unclear),
+            // no approval needed, but nothing said of the order
+            (
+                "HIRMG:2:2+0010::ok'HIRMS:3:2:4+3076::Keine starke Authentifizierung erforderlich.'",
+                Unclear,
+            ),
             // a TAN is wanted, but nothing says for which order
             (
                 "HIRMG:2:2+0010::ok'HIRMS:3:2:4+0030::Sicherheitsfreigabe erforderlich.'",
@@ -310,6 +322,8 @@ async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
         &[ASK_TAN],
         &[
             (EXECUTED, Accepted),
+            (TAKEN, Accepted),
+            (RECEIVED, Unclear),
             (
                 "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ungueltig.'",
                 Refused,
@@ -343,6 +357,8 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
         &[ASK_APP, pending],
         &[
             (EXECUTED, Accepted),
+            (TAKEN, Accepted),
+            (RECEIVED, Unclear),
             // declined in the app
             (
                 "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'",
@@ -907,7 +923,7 @@ fn an_approval_executed_and_refused_at_once_is_unclear() {
 #[test]
 fn the_answer_to_the_name_check_does_not_confirm_the_order() {
     let executed = "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'";
-    let received = "HIRMG:2:2+0010::Nachricht entgegengenommen.'";
+    let executed_message = "HIRMG:2:2+0020::Auftrag ausgefuehrt.'";
     for (answer, sent, confirmed) in [
         (executed, &["HKCCS", "HKTAN"][..], true),
         (executed, &["HKVPP"], false),
@@ -915,10 +931,15 @@ fn the_answer_to_the_name_check_does_not_confirm_the_order() {
         (executed, &["HKVPA", "HKCCS", "HKTAN"], false),
         // with the approval HKVPA is what has the order executed
         (executed, &["HKVPA", "HKTAN"], true),
-        (received, &["HKCCS", "HKTAN"], true),
-        (received, &["HKTAN"], true),
-        (received, &["HKVPP"], false),
-        (received, &["HKVPP", "HKCCS", "HKTAN"], false),
+        (executed_message, &["HKCCS", "HKTAN"], true),
+        (executed_message, &["HKTAN"], true),
+        (executed_message, &["HKVPP"], false),
+        (executed_message, &["HKVPP", "HKCCS", "HKTAN"], false),
+        // the message arrived, whatever it carried
+        (RECEIVED, &["HKCCS", "HKTAN"], false),
+        (RECEIVED, &["HKTAN"], false),
+        (RECEIVED, &["HKVPP"], false),
+        (RECEIVED, &["HKVPP", "HKCCS", "HKTAN"], false),
     ] {
         let mut bank = reply(answer.as_bytes());
         bank.sent = (3..).zip(sent.iter().map(|id| id.to_string())).collect();
