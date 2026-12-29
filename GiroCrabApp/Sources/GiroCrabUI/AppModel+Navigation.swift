@@ -33,7 +33,7 @@ extension AppModel {
         case .account(let id): account(for: id) != nil
         case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
-        case .picked(let pick): pick.rows.allSatisfy { exists(ViewLocation(item: $0)) }
+        case .categories(let ids): ids.allSatisfy { categoryTree.node($0) != nil }
         case .group(let id): !(groups.first { $0.id == id }?.accounts.isEmpty ?? true)
         case .bank(let key): bankGroup(for: key) != nil
         case .userGroup(let uuid): userGroups.contains { $0.uuid == uuid }
@@ -87,7 +87,7 @@ extension AppModel {
             case .tangible: return true
             case .bookings:
                 switch shownSelection {
-                case .newBookings, .uncategorized, .picked: return false // the balance chart would not be theirs
+                case .newBookings, .uncategorized, .categories: return false // the balance chart would not be theirs
                 default: return (demoActive || !allAccounts.isEmpty) && !isOrderSelection && searchText.isEmpty
                 }
             }

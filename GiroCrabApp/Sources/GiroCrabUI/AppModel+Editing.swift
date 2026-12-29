@@ -264,6 +264,7 @@ extension AppModel {
                     self.loadScopeCategories()
                 }
                 self.applyAccountGroups(r.groups, r.userGroups)
+                self.dropVanishedCategories()
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }
                 self.errorMessage = describe(error)
@@ -632,8 +633,9 @@ extension AppModel {
 
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
+        let gone = Set(categoryTree.node(id)?.branchIDs ?? []).union([id]) // the subcategories go with it
         runCore { try vault.deleteCategory(id: id) }
-        if sidebarSelection?.pick?.categories.contains(id) == true { sidebarSelection = .allAccounts }
+        if !gone.isDisjoint(with: sidebarSelection?.categoryIDs ?? []) { sidebarSelection = .allAccounts }
         reloadAll()
     }
 

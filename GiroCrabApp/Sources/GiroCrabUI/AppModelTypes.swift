@@ -14,8 +14,8 @@ enum SidebarItem: Hashable {
     /// Two or more accounts picked together with ⌘/⇧ click (macOS, #3884); ids sorted.
     case accounts([Int64])
     case category(Int64)
-    /// Several categories, or accounts next to them, picked together with ⌘ click (macOS).
-    case picked(SidebarPick)
+    /// Two or more categories picked together with ⌘/⇧ click (macOS); ids sorted.
+    case categories([Int64])
     case uncategorized
     /// "Belege & Postbox"
     case documents
@@ -31,21 +31,25 @@ enum SidebarItem: Hashable {
     case wealth
 
     /// The sidebar rows this selection highlights.
-    var rows: [SidebarItem] { pick?.rows ?? [self] }
-
-    /// The accounts and categories this selection names; nil for every other row.
-    var pick: SidebarPick? {
+    var rows: [SidebarItem] {
         switch self {
-        case .account(let id): SidebarPick(accounts: [id])
-        case .accounts(let ids): SidebarPick(accounts: ids)
-        case .category(let id): SidebarPick(categories: [id])
-        case .picked(let pick): pick
-        default: nil
+        case .accounts(let ids): ids.map(SidebarItem.account)
+        case .categories(let ids): ids.map(SidebarItem.category)
+        default: [self]
         }
     }
 
-    /// The selection after a click in a list that allows several rows: accounts and
-    /// categories combine, any other row replaces them. `nil` = nothing to change.
+    /// The categories this selection names; empty for every other row.
+    var categoryIDs: [Int64] {
+        switch self {
+        case .category(let id): [id]
+        case .categories(let ids): ids
+        default: []
+        }
+    }
+
+    /// The selection after a click in a list that allows several rows: accounts combine with accounts and categories
+    /// with categories, any other row replaces them. `nil` = nothing to change.
     /// `hidden`: selected rows folded away, which the list drops by itself; `extends`: ⌘ or ⇧ is down.
     static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?,
                           hidden: Set<SidebarItem> = [], extends: Bool = false) -> SidebarItem? {
@@ -55,12 +59,20 @@ enum SidebarItem: Hashable {
         }
         if rows.count <= 1 { return rows.first }
         let added = rows.subtracting(previous?.rows ?? [])
-        // a single click on another row replaces
-        if added.count == 1, let other = added.first, other.pick == nil { return other }
-        var pick = SidebarPick(rows: rows)
-        // a ⇧ range that crosses a header keeps the rows of the kind it started with
-        if added.count > 1 { pick = pick.keeping(kindOf: previous?.pick) }
-        return pick.item ?? added.first
+        let accounts = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
+        let categories = rows.flatMap(\.categoryIDs).sorted()
+        // the clicked row decides what combines, in a ⇧ range that crosses a header the row it started at
+        switch added.count == 1 ? added.first : previous?.rows.first {
+        case .category?: break
+        case .account?: if let one = Self.accounts(picked: accounts) { return one }
+        case let other? where added.count == 1: return other
+        default: if let some = Self.accounts(picked: accounts) { return some }
+        }
+        return categories.count > 1 ? .categories(categories) : categories.first.map(SidebarItem.category) ?? Self.accounts(picked: accounts) ?? added.first
+    }
+
+    private static func accounts(picked ids: [Int64]) -> SidebarItem? {
+        ids.count > 1 ? .accounts(ids) : ids.first.map(SidebarItem.account)
     }
 
     /// Whether this selection is an overall money context (#337): its KPI sums
@@ -70,52 +82,9 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .accounts, .category, .picked, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .categories, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
-    }
-}
-
-/// Rows picked together in the sidebar: bookings in any of the accounts and in any of the
-/// categories; an empty kind narrows nothing. Ids are sorted (docs/BUCHUNGSLISTE_UI.md).
-struct SidebarPick: Hashable {
-    var accounts: [Int64] = []
-    var categories: [Int64] = []
-
-    init(accounts: [Int64] = [], categories: [Int64] = []) {
-        self.accounts = accounts
-        self.categories = categories
-    }
-
-    init(rows: Set<SidebarItem>) {
-        for row in rows {
-            switch row {
-            case .account(let id): accounts.append(id)
-            case .category(let id): categories.append(id)
-            default: break
-            }
-        }
-        accounts.sort(); categories.sort()
-    }
-
-    var rows: [SidebarItem] {
-        accounts.map(SidebarItem.account) + categories.map(SidebarItem.category)
-    }
-
-    /// The selection these rows stand for; nil without any.
-    var item: SidebarItem? {
-        let rows = rows
-        if rows.count <= 1 { return rows.first }
-        return rows.count == accounts.count ? .accounts(accounts) : .picked(self)
-    }
-
-    /// Only the first kind that `start` names, too, or, without one, the first there is.
-    func keeping(kindOf start: SidebarPick?) -> SidebarPick {
-        let kinds = [\SidebarPick.accounts, \.categories].filter { !self[keyPath: $0].isEmpty }
-        guard let kind = kinds.first(where: { start?[keyPath: $0].isEmpty == false }) ?? kinds.first else { return self }
-        var kept = SidebarPick()
-        kept[keyPath: kind] = self[keyPath: kind]
-        return kept
     }
 }
 

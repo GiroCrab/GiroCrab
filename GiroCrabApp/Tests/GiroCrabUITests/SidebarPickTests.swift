@@ -2,7 +2,7 @@ import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// Several categories picked together in the sidebar, also next to accounts (docs/BUCHUNGSLISTE_UI.md).
+/// Several categories picked together in the sidebar (docs/BUCHUNGSLISTE_UI.md).
 @MainActor
 final class SidebarPickTests: XCTestCase {
     private func demo() -> AppModel {
@@ -11,17 +11,18 @@ final class SidebarPickTests: XCTestCase {
         return model
     }
 
-    private func picked(_ categories: [Int64], accounts: [Int64] = []) -> SidebarItem {
-        .picked(SidebarPick(accounts: accounts, categories: categories.sorted()))
-    }
+    private func picked(_ categories: [Int64]) -> SidebarItem { .categories(categories.sorted()) }
 
     // MARK: clicks
 
-    func testCategoriesAndAccountsCombine() {
+    func testCategoriesCombineAndAnyOtherRowReplacesThem() {
         let food = SidebarItem.category(1), fun = SidebarItem.category(2), giro = SidebarItem.account(1)
         XCTAssertEqual(SidebarItem.combining([fun, food], previous: food), picked([1, 2]))
         XCTAssertEqual(SidebarItem.combining([food], previous: picked([1, 2])), food, "⌘ click takes one away again")
-        XCTAssertEqual(SidebarItem.combining([giro, food], previous: giro), picked([1], accounts: [1]))
+        XCTAssertEqual(SidebarItem.combining([giro, food], previous: giro), food)
+        XCTAssertEqual(SidebarItem.combining([food, fun, giro], previous: picked([1, 2])), giro)
+        XCTAssertEqual(SidebarItem.combining([giro, .account(2), food], previous: .accounts([1, 2])), food)
+        XCTAssertEqual(SidebarItem.combining([giro, .account(2)], previous: giro), .accounts([1, 2]))
         XCTAssertEqual(SidebarItem.combining([food, fun, .uncategorized], previous: picked([1, 2])), .uncategorized)
         XCTAssertEqual(SidebarItem.combining([.wealth, food], previous: .wealth), food)
     }
@@ -30,6 +31,7 @@ final class SidebarPickTests: XCTestCase {
         let rows: Set<SidebarItem> = [.account(1), .category(1), .category(2), .uncategorized]
         XCTAssertEqual(SidebarItem.combining(rows, previous: .category(2)), picked([1, 2]))
         XCTAssertEqual(SidebarItem.combining(rows, previous: .account(1)), .account(1))
+        XCTAssertEqual(SidebarItem.combining(rows.union([.account(2)]), previous: .account(1)), .accounts([1, 2]))
     }
 
     /// The list reports a selected row that is folded away as deselected; that is no click.
@@ -42,18 +44,12 @@ final class SidebarPickTests: XCTestCase {
 
         let model = demo()
         let child = try XCTUnwrap(model.categories.first { $0.parentId != nil })
-        let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
         model.expandedCategories = []
-        XCTAssertFalse(model.isShownInSidebar(.category(child.id)))
+        XCTAssertFalse(model.isShownInSidebar(category: child.id))
         model.expandedCategories = [try XCTUnwrap(child.parentId)]
-        XCTAssertTrue(model.isShownInSidebar(.category(child.id)))
+        XCTAssertTrue(model.isShownInSidebar(category: child.id))
         model.categoriesCollapsed = true
-        XCTAssertFalse(model.isShownInSidebar(.category(child.id)))
-        XCTAssertTrue(model.isShownInSidebar(.account(account.id)))
-        model.collapsedUserGroups = Set(model.userGroups.map(\.uuid))
-        model.accountView = .byGroup
-        XCTAssertFalse(model.isShownInSidebar(.account(account.id)))
-        XCTAssertTrue(model.isShownInSidebar(.wealth))
+        XCTAssertFalse(model.isShownInSidebar(category: child.id))
     }
 
     // MARK: bookings and sums
@@ -73,16 +69,25 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertTrue(model.showsSubcategoryFilter)
     }
 
-    func testAnAccountNarrowsTheCategoriesPickedNextToIt() throws {
+    /// Dollars stand beside the euros, never in the same sum (#569).
+    func testOtherCurrenciesStandBesideTheSum() throws {
         let model = demo()
         let ids = model.categories.filter { $0.depth == 0 && $0.totalCents < 0 }.prefix(2).map(\.id)
         model.sidebarSelection = picked(ids)
-        let account = try XCTUnwrap(model.bookings.first?.accountId)
-        let expected = Set(model.bookings.filter { $0.accountId == account }.map(\.id))
-        XCTAssertLessThan(expected.count, model.bookings.count)
-        model.sidebarSelection = picked(ids, accounts: [account])
-        XCTAssertEqual(Set(model.bookings.map(\.id)), expected)
-        XCTAssertFalse(model.showsAccountFilter, "the account is chosen in the sidebar already")
+        let euros = try XCTUnwrap(model.headerBalance?.cents)
+        XCTAssertEqual(model.page?.netOtherCurrencies.count, 0)
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        _ = try vault.saveManualBooking(accountId: usd, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-05", amountCents: -12_00, counterparty: "Shop", purpose: "", categoryId: ids[1], note: ""))
+        model.reloadAll()
+        XCTAssertEqual(model.headerBalance?.cents, euros)
+        XCTAssertEqual(model.page?.netOtherCurrencies.map(\.currency), ["USD"])
+        XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-12_00])
+        let header = try DrawnContent(StreamHeaderCard(part: .band).environment(model).frame(width: 900))
+        XCTAssertTrue(header.contains(Money.format(euros, currency: "EUR")), header.text)
+        let below = try DrawnContent(StreamHeaderCard(part: .diagram).environment(model).frame(width: 900))
+        XCTAssertTrue(below.contains(Money.format(-12_00, currency: "USD")), below.text)
     }
 
     /// The filters are those all categories share, and nothing is saved for a selection of several rows.
@@ -109,6 +114,24 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, .allAccounts)
     }
 
+    /// Its subcategories go with a deleted category, and another device may have deleted one.
+    func testACategoryDeletedWithItsParentOrBySyncEndsTheSelection() throws {
+        let model = demo()
+        let child = try XCTUnwrap(model.categories.first { $0.parentId != nil })
+        let parent = try XCTUnwrap(child.parentId)
+        let others = model.categories.filter { $0.depth == 0 && $0.id != parent }.map(\.id)
+        model.sidebarSelection = picked([child.id, others[0]])
+        model.deleteCategory(others[1])
+        XCTAssertEqual(model.sidebarSelection, picked([child.id, others[0]]), "another category")
+        model.deleteCategory(parent)
+        XCTAssertEqual(model.sidebarSelection, .allAccounts)
+
+        model.sidebarSelection = picked([others[0], others[2]])
+        try XCTUnwrap(model.vault).deleteCategory(id: others[2])
+        model.reloadAll()
+        XCTAssertEqual(model.sidebarSelection, .allAccounts)
+    }
+
     /// The closing balance of a bank statement file covers every booking of the account.
     func testAStatementExportIgnoresThePickedCategories() throws {
         let model = demo()
@@ -121,18 +144,14 @@ final class SidebarPickTests: XCTestCase {
 
     // MARK: title
 
-    /// Privacy mode and bug reports hide the account's name in the title.
-    func testTheTitleNamesTheRowsAndHidesAccounts() throws {
+    func testTheTitleNamesTwoAndTheReportAll() throws {
         let model = demo()
         let tops = model.categories.filter { $0.depth == 0 }.prefix(3)
-        let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived })
         model.sidebarSelection = picked(tops.prefix(2).map(\.id))
         XCTAssertTrue(tops.prefix(2).allSatisfy { model.title.contains($0.name) }, model.title)
-        XCTAssertEqual(model.titlePrivacy, .labels)
         model.sidebarSelection = picked(tops.map(\.id))
         XCTAssertEqual(model.title, String(localized: "\(3) Kategorien"))
-        model.sidebarSelection = picked([tops[0].id], accounts: [account.id])
-        XCTAssertTrue(model.title.contains(account.name))
-        XCTAssertEqual(model.titlePrivacy, .personal)
+        let report = model.exportReport(bookings: [], accountIDs: nil, period: .all, bookingIDs: nil, options: nil)
+        XCTAssertTrue(tops.allSatisfy { top in report.filterNotes.contains { $0.contains(top.name) } }, "\(report.filterNotes)")
     }
 }

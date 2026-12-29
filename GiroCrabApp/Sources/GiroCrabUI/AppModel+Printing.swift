@@ -170,7 +170,6 @@ extension AppModel {
             filter.checked = nil
             filter.tagIds = []
             filter.untaggedOnly = false
-            // the rows picked in the sidebar
             filter.categoryIds = []
         }
         let salary = salaryCycle?.lastDate
@@ -234,6 +233,10 @@ extension AppModel {
         case .all: break
         case .income: notes = [PrintDirection.income.title]
         case .expense: notes = [PrintDirection.expenses.title]
+        }
+        // the title may name only how many
+        if case .categories(let ids) = sidebarSelection {
+            notes.append(String(localized: "\(ids.count) Kategorien: \(categories.filter { ids.contains($0.id) }.map(\.path).joined(separator: ", "))"))
         }
         if let note = tagFilterNote { notes.append(note) }
         return notes

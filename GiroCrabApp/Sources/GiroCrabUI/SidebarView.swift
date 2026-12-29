@@ -1091,7 +1091,7 @@ private struct SidebarSelectionList<Content: View>: View {
             set: { rows in
                 let selected = model.sidebarSelection
                 guard let item = SidebarItem.combining(
-                    rows, previous: selected, hidden: Set((selected?.rows ?? []).filter { !model.isShownInSidebar($0) }),
+                    rows, previous: selected, hidden: Set((selected?.categoryIDs ?? []).filter { !model.isShownInSidebar(category: $0) }.map(SidebarItem.category)),
                     extends: !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) else { return }
                 model.selectFromSidebar(item)
             })) {

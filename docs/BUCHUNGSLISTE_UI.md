@@ -22,12 +22,13 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 
 ### Mehrere Kategorien wählen
 
-Auf dem Mac nimmt ein ⌘-Klick in der Seitenleiste eine Kategorie dazu oder heraus, ⇧-Klick wählt einen Bereich (`SidebarPick`).
-Die Liste zeigt die Buchungen aus allen gewählten Kategorien; Haupt- und Unterkategorie zusammen zählen einmal. Sind zusätzlich
-Konten gewählt, zählen nur Buchungen dieser Konten. Andere Einträge („Alle Konten“, Gruppen, „Ohne Kategorie“ …) ersetzen die Auswahl,
-eingeklappte bleiben gewählt. Der Titel nennt bis zu zwei Namen je Art, sonst die Anzahl. „Summe im Zeitraum“ ist die Summe der
-gelisteten Buchungen einschließlich Umbuchungen, wie bei einer Kategorie. Es gelten die gemeinsamen Filter der Kategorien;
-anheften lassen sie sich nur für eine einzelne. Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
+Auf dem Mac nimmt ein ⌘-Klick in der Seitenleiste eine Kategorie dazu oder heraus, ⇧-Klick wählt einen Bereich (`SidebarItem.combining`).
+Die Liste zeigt die Buchungen aus allen gewählten Kategorien; Haupt- und Unterkategorie zusammen zählen einmal. Andere Einträge
+(Konten, Gruppen, „Ohne Kategorie“ …) ersetzen die Auswahl, eingeklappte Kategorien bleiben gewählt. Wird eine gewählte Kategorie
+gelöscht, zeigt die Liste wieder „Alle Konten“. Der Titel nennt zwei Namen, ab drei die Anzahl; Druck und PDF nennen alle.
+„Summe im Zeitraum“ ist die Summe der gelisteten Buchungen einschließlich Umbuchungen, wie bei einer Kategorie, weitere Währungen
+stehen daneben („Zusätzlich: …“). Es gelten die gemeinsamen Filter der Kategorien; anheften lassen sie sich nur für eine einzelne.
+Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
 
 | Element | Verhalten |
 | --- | --- |
