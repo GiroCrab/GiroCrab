@@ -237,8 +237,8 @@ pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> Co
     Ok(())
 }
 
-/// Stamps the tag sets of the parts `parts` of booking `id` as edited now; its other parts
-/// keep the stamp they had.
+/// Stamps the tag sets of the parts `parts` of booking `id` as edited now, later than the hidden
+/// tags of the part and of the whole booking (#3974); its other parts keep the stamp they had.
 pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreResult<()> {
     conn.execute(
         "UPDATE transaction_splits
@@ -249,8 +249,8 @@ pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreR
     for part in parts {
         conn.execute(
             "UPDATE transaction_splits SET tags_ms = next_version_stamp(MAX(tags_ms,
-                    COALESCE((SELECT h.tags_ms FROM hidden_part_tags h
-                               WHERE h.transaction_id = ?1 AND h.part_uuid = ?2), 0)))
+                    COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                               WHERE h.transaction_id = ?1 AND h.part_uuid IN (?2, '')), 0)))
               WHERE transaction_id = ?1 AND uuid = ?2",
             params![id, part],
         )?;

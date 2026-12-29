@@ -380,7 +380,9 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
                             next_version_stamp(MAX(b.note_ms, transactions.note_ms)),
                             next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)),
                             next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
-                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms)) END
+                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
+                                COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                           WHERE h.transaction_id IN (?1, ?8)), 0))) END
                        FROM transactions b WHERE b.id = ?8)
           WHERE id = ?1",
         params![

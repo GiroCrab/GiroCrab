@@ -168,6 +168,65 @@ fn an_edit_of_a_part_that_came_back_wins_over_a_clock_far_ahead() {
     );
 }
 
+/// A's clock is far ahead when it tags the first part. B, with the right time, knows that edit
+/// only as hidden tags and then tags the whole booking; C shows the part again and edits the
+/// second one last. Both later edits win: a stamp follows the time, the tags it replaces
+/// (#1840) and the hidden ones (#3974).
+#[test]
+fn edits_with_the_right_time_win_over_hidden_tags_from_a_clock_far_ahead() {
+    let ahead = 1i64 << 50;
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[0], "first", ahead);
+            resplit(&v[1], 200, &[]);
+            merge_into(&v[1], &v[0]);
+            assert!(hidden(&v[1]).contains(&format!(r#"hidden first {ahead} ["work"]"#)));
+            v[1].set_booking_tags(BOOKING, vec![TRIP, WORK]).unwrap();
+            resplit(&v[2], 300, &RESIZED);
+            merge_into(&v[2], &v[1]);
+            v[2].set_part_tags(BOOKING, "second".into(), vec![])
+                .unwrap();
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit", "Sync-Urlaub"], vec![]],
+                &[(TRIP, -6000), (WORK, -6000)],
+            )
+        },
+    );
+}
+
+/// Two logins put together: the kept booking takes over the hidden tags of the other one, whose
+/// clock was ahead. An edit of a part comes after those of the whole booking, too.
+#[test]
+fn an_edit_of_a_part_wins_over_hidden_tags_of_the_whole_booking() {
+    three_devices(
+        [""; 3],
+        |v| {
+            v[0].db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO hidden_part_tags VALUES (70001, '', 1 << 50, '[\"trip\"]')",
+                    [],
+                )
+                .unwrap();
+            v[0].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Arbeit"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -3000), (WORK, -7000)],
+            )
+        },
+    );
+}
+
 #[test]
 fn a_tag_deleted_while_the_part_is_hidden_stays_deleted_on_three_devices() {
     three_devices(
