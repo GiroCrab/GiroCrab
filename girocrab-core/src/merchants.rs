@@ -1285,7 +1285,7 @@ impl MerchantRules {
             .map(|c| CustomEntry {
                 key: custom_key(&c.uuid),
                 name: c.name.clone(),
-                needles: c.needles.iter().map(|n| canonicalise_needle(n)).collect(),
+                needles: c.needles.iter().flat_map(|n| needle_variants(n)).collect(),
                 base: entry_by_key(&c.based_on),
             })
             .collect();
@@ -1610,8 +1610,9 @@ struct Texts {
 /// 6525603219). Stored search words stay as entered; only the texts used for
 /// matching are normalised here, see [`canonicalise_needle`].
 fn canonicalise_booking_text(s: &str) -> String {
-    static BOILERPLATE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bzahlung\s*(?:uber|über|ueber)\s*lastschrift\b").unwrap());
+    static BOILERPLATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bzahlung[\s-]*(?:uber|über|ueber)[\s-]*lastschrift\b").unwrap()
+    });
     if !s.contains("zahlung") {
         return s.to_string();
     }
@@ -1630,18 +1631,31 @@ fn canonicalise_booking_text(s: &str) -> String {
 /// here rather than in `clean_needles`, so saving does not expand a search word
 /// past the 60-character limit or change stored data and merge timestamps.
 fn canonicalise_needle(s: &str) -> String {
-    static FULL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bzahlung\s*(?:uber|über|ueber)\s*lastschrift\b").unwrap());
+    static FULL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\bzahlung[\s-]*(?:uber|über|ueber)[\s-]*lastschrift\b").unwrap()
+    });
     static LEAD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\bzahlung\s*(?:uber|über|ueber)\s*$").unwrap());
+        LazyLock::new(|| Regex::new(r"\bzahlung[\s-]*(?:uber|über|ueber)[\s-]*$").unwrap());
     static TAIL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*(?:uber|über|ueber)\s*lastschrift\b").unwrap());
+        LazyLock::new(|| Regex::new(r"^[\s-]*(?:uber|über|ueber)[\s-]*lastschrift\b").unwrap());
     if !s.contains("zahlung") && !s.contains("lastschrift") {
         return s.to_string();
     }
     let s = FULL.replace_all(s, "zahlung ueber lastschrift");
     let s = LEAD.replace_all(&s, "zahlung ueber");
     TAIL.replace_all(&s, "ueber lastschrift").into_owned()
+}
+
+/// Keeps a user's entered needle and adds its canonical boilerplate spelling, so a partial
+/// needle like `zahlung uber` still matches genuine `ZAHLUNG UBER *TRIP` while full boilerplate
+/// matches the canonicalised booking text (CodeRabbit 5080686577).
+fn needle_variants(s: &str) -> Vec<String> {
+    let canonical = canonicalise_needle(s);
+    if canonical == s {
+        vec![s.to_string()]
+    } else {
+        vec![s.to_string(), canonical]
+    }
 }
 
 impl Texts {
@@ -2600,6 +2614,36 @@ mod tests {
                 "needle untouched: {untouched}"
             );
         }
+
+        assert_eq!(
+            needle_variants("zahlung uber"),
+            vec!["zahlung uber".to_string(), "zahlung ueber".to_string()]
+        );
+        assert_eq!(
+            canonicalise_booking_text(&normalise("ZAHLUNG-UBER LASTSCHRIFT")).trim(),
+            "zahlung ueber lastschrift"
+        );
+        assert_eq!(
+            canonicalise_needle("zahlung-uber lastschrift"),
+            "zahlung ueber lastschrift"
+        );
+
+        // A saved partial needle `zahlung uber` still matches genuine Uber text,
+        // while its canonical variant matches a canonicalised SEPA text.
+        let partial = rules(&[("p1", "Mein Einzug", &["zahlung uber"], "")], &[], true);
+        assert_eq!(
+            partial
+                .resolve("PayPal Test S.a.r.l.", "ZAHLUNG UBER *TRIP")
+                .key,
+            "u:p1"
+        );
+        let full_booking = resolve_merchant("".into(), "ZAHLUNG UBER LASTSCHRIFT".into());
+        let partial_canon = rules(&[("p2", "Mein Einzug", &["zahlung uber"], "")], &[], true);
+        assert_eq!(
+            partial_canon.resolve("", "ZAHLUNG UBER LASTSCHRIFT").key,
+            "u:p2"
+        );
+        assert_ne!(full_booking.key, "uber");
 
         // A genuine Uber ride with "ZAHLUNG UBER *TRIP" in the purpose still
         // matches Uber, bundled and custom, including behind PayPal.
