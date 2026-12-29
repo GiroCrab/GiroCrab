@@ -1069,6 +1069,35 @@ enum SplitMath {
     }
 }
 
+/// What `SplitSheet` knows about the stored split (#4049). It is read off the main thread, so the
+/// answer to an earlier save attempt can arrive after a later one or after a reload.
+struct SplitReadState {
+    /// What the stored split looked like when it was read; the core saves only while it still does.
+    private(set) var splitState = ""
+    /// Only loading again helps: the split could not be read, or it is another one by now (e.g. after a sync).
+    private(set) var needsReload = false
+    private var newest = 0
+
+    /// The split was read for the sheet; `nil`: could not be read.
+    mutating func loaded(_ stored: String?) {
+        newest += 1
+        needsReload = stored == nil
+        if let stored { splitState = stored }
+    }
+
+    /// Saving failed; pass the result to `checked` with what is stored now.
+    mutating func saveFailed() -> Int {
+        newest += 1
+        return newest
+    }
+
+    /// `nil`: could not be read, so it may be another one, too.
+    mutating func checked(_ stored: String?, after attempt: Int) {
+        guard attempt == newest else { return }
+        needsReload = stored != splitState
+    }
+}
+
 struct SplitSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -1093,10 +1122,7 @@ struct SplitSheet: View {
     /// The stored split was read (an empty result counts). Until then, and after a failed read,
     /// nothing can be added, picked or saved: a draft must never replace a split it has not seen.
     @State private var loaded = false
-    /// What the stored split looked like when it was read; the core saves only while it still does.
-    @State private var splitState = ""
-    /// Saving was refused because the stored split is another one by now (#4049, e.g. after a sync).
-    @State private var outdated = false
+    @State private var read = SplitReadState()
     /// The stored split is being read; after a failed read another try is possible.
     @State private var loading = false
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
@@ -1119,7 +1145,7 @@ struct SplitSheet: View {
     private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
 
     /// Nothing is saved for a booking that is gone or over a split this sheet has not shown.
-    private var canWrite: Bool { !gone && !outdated }
+    private var canWrite: Bool { !gone && !read.needsReload }
 
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
@@ -1258,11 +1284,13 @@ struct SplitSheet: View {
                 Text(error).appFont(.callout).foregroundStyle(Theme.negative)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if outdated, !gone {
+            if read.needsReload, !gone {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren.")
-                        .appFont(.callout).foregroundStyle(BandText.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if !parts.isEmpty {
+                        Text("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren.")
+                            .appFont(.callout).foregroundStyle(BandText.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Button("Aufteilung neu laden", systemImage: "arrow.clockwise") { Task { await load() } }
                         .disabled(loading)
                 }
@@ -1315,15 +1343,15 @@ struct SplitSheet: View {
         loading = true
         defer { loading = false }
         loaded = false
-        guard let state = await model.splitEditorState(for: booking) else {
+        let state = await model.splitEditorState(for: booking)
+        read.loaded(state?.splitState)
+        guard let state else {
             // never offer a fresh split over one that could not be read
             error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
             return
         }
         let existing = state.parts
         error = nil
-        outdated = false
-        splitState = state.splitState
         hasSplits = !existing.isEmpty
         let opening = SplitMath.opening(bookingCents: booking.amountCents, stored: existing.map(\.amountCents), presetPercent: presetPercent)
         storedPartsDiffer = opening.storedPartsDiffer
@@ -1338,16 +1366,12 @@ struct SplitSheet: View {
     }
 
     private func store(_ inputs: [TransactionSplitInput]) {
-        error = model.saveSplits(inputs, for: booking, basedOn: splitState)
+        error = model.saveSplits(inputs, for: booking, basedOn: read.splitState)
         guard error != nil else { return dismiss() }
-        // refused because of another edit: only loading again helps
-        let refused = splitState
+        let attempt = read.saveFailed()
         Task {
             let now = await model.splitEditorState(for: booking)
-            // reloaded meanwhile: this answer is about the split shown before
-            guard splitState == refused else { return }
-            // not readable: it may be another one, so offer the reload, too
-            outdated = now?.splitState != refused
+            read.checked(now?.splitState, after: attempt)
         }
     }
 
