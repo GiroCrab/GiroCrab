@@ -217,10 +217,11 @@ struct BookingStreamView: View {
             #endif
             // another account, group, period or view: back to the newest day; for a sidebar
             // selection or a period once its data is in (`AppModel.requestStreamTop`)
-            .onChange(of: model.streamTopRequest) { _, _ in
+            .onChange(of: model.streamTopRequest) { old, new in
                 #if os(iOS)
-                // No anchor: only as far as needed, so ‹ › stay under the finger (the first bookings follow the row).
-                if model.streamTopKeepsFilters { return proxy.scrollTo(Self.filtersID) }
+                // No anchor: a row on screen does not move, so ‹ › stay under the finger. One out of sight comes to
+                // the nearer edge; from below that is the bottom one, with the bookings still under it.
+                if new.selections == old.selections { return proxy.scrollTo(Self.filtersID) }
                 #endif
                 proxy.scrollTo(Self.topID, anchor: .top)
             }

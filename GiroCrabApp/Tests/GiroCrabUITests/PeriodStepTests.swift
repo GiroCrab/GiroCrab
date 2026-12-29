@@ -60,15 +60,29 @@ final class PeriodStepTests: XCTestCase {
     /// On iPhone and iPad the filter row with ‹ › stays on screen after a step, a new selection starts at its newest day.
     func testOnlyANewPeriodKeepsTheFilterRow() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
-        let category = try XCTUnwrap(model.categories.first?.id)
-        let before = model.streamTopRequest
-        model.interactivePeriod = Period.menu()[2][1]
-        await model.selectionLoadTask?.value
-        XCTAssertTrue(model.streamTopKeepsFilters)
-        XCTAssertGreaterThan(model.streamTopRequest, before)
-        // a category view brings its own period along
-        model.interactiveSidebarSelection = .category(category)
-        await model.selectionLoadTask?.value
-        XCTAssertFalse(model.streamTopKeepsFilters)
+        let category = try XCTUnwrap(model.categories.first?.id), account = try XCTUnwrap(model.allAccounts.first?.id)
+        let months = (0...5).compactMap { Period.menu()[2][0].stepped(by: -$0) }
+        XCTAssertEqual(months.count, 6)
+        func keepsFilters(_ change: () -> Void) async -> Bool {
+            let before = model.streamTopRequest
+            change()
+            await model.selectionLoadTask?.value
+            XCTAssertGreaterThan(model.streamTopRequest.all, before.all)
+            return model.streamTopRequest.selections == before.selections
+        }
+        var kept = await keepsFilters { model.interactivePeriod = months[1] }
+        XCTAssertTrue(kept)
+        kept = await keepsFilters { model.interactivePeriod = months[2]; model.interactivePeriod = months[3] }
+        XCTAssertTrue(kept, "two quick steps")
+        kept = await keepsFilters { model.interactiveSidebarSelection = .category(category) }
+        XCTAssertFalse(kept, "a category view brings its own period along")
+        kept = await keepsFilters { model.interactiveSidebarSelection = .account(account); model.interactivePeriod = months[4] }
+        XCTAssertFalse(kept, "a new period before the selection has loaded")
+        kept = await keepsFilters { model.interactiveSidebarSelection = .allAccounts; model.period = months[5] }
+        XCTAssertFalse(kept, "a synchronous reload takes over")
+        kept = await keepsFilters { model.sidebarSelection = .account(account); model.period = months[1] }
+        XCTAssertFalse(kept, "both without a background load")
+        kept = await keepsFilters { model.interactivePeriod = months[2] }
+        XCTAssertTrue(kept, "the next step")
     }
 }
