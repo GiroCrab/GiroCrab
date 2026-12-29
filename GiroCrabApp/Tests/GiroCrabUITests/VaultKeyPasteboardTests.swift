@@ -160,7 +160,10 @@ final class VaultKeyPasteboardTests: XCTestCase {
         WatchedPasteboard.reads = 0
         NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
         XCTAssertGreaterThan(WatchedPasteboard.reads, 0, "before that it does")
-        try await earlierTimersHaveRun()
+        // the timer of this copy: it stops watching for the quitting, then looks at the count
+        WatchedPasteboard.reads = 0
+        for _ in 0..<600 where WatchedPasteboard.reads == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertGreaterThan(WatchedPasteboard.reads, 0)
         WatchedPasteboard.reads = 0
         NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
         XCTAssertEqual(WatchedPasteboard.reads, 0)
