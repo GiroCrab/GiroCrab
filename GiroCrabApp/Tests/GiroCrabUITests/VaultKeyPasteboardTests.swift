@@ -140,6 +140,32 @@ final class VaultKeyPasteboardTests: XCTestCase {
         XCTAssertTrue(holdsKey(pb), "the first timer has run out by now")
     }
 
+    /// The clean-up starts only after the time is up (the Mac slept): it must not wait for that long again.
+    func testLateCleanUpDoesNotStartANewWait() async throws {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(500))
+        usleep(550_000) // holds up the main thread, so the clean-up cannot start
+        XCTAssertTrue(holdsKey(pb))
+        try await earlierTimersHaveRun()
+        XCTAssertFalse(holdsKey(pb))
+    }
+
+    /// Once the time is up nothing is left that looks at the pasteboard on quitting.
+    func testQuittingAfterTheTimerLeavesThePasteboardAlone() async throws {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        object_setClass(pb, WatchedPasteboard.self)
+        VaultKeyManager.copyKeyToPasteboard(key, pasteboard: pb, lifetime: .milliseconds(100))
+        WatchedPasteboard.reads = 0
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertGreaterThan(WatchedPasteboard.reads, 0, "before that it does")
+        try await earlierTimersHaveRun()
+        WatchedPasteboard.reads = 0
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(WatchedPasteboard.reads, 0)
+    }
+
     func testQuittingClearsARepeatedCopy() {
         let pb = scratchPasteboard()
         defer { pb.releaseGlobally() }
@@ -181,6 +207,15 @@ final class VaultKeyPasteboardTests: XCTestCase {
 private final class RefusingPasteboard: NSPasteboard {
     override func setData(_ data: Data?, forType type: NSPasteboard.PasteboardType) -> Bool {
         type.rawValue == "org.nspasteboard.ConcealedType" ? false : super.setData(data, forType: type)
+    }
+}
+
+/// Counts how often its change count is read. No stored properties, see above.
+private final class WatchedPasteboard: NSPasteboard {
+    nonisolated(unsafe) static var reads = 0
+    override var changeCount: Int {
+        Self.reads += 1
+        return super.changeCount
     }
 }
 
