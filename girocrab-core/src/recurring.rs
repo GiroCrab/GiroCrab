@@ -115,6 +115,8 @@ pub struct RecurringSeries {
     pub custom_dates: Vec<String>,
     /// Typical amount (median of the latest bookings; negative = expense).
     pub amount_cents: i64,
+    /// Of the amounts, upper case; all bookings of a series share it.
+    pub currency: String,
     pub last_date: String,
     pub last_booking_id: i64,
     pub next_due: String,
@@ -130,6 +132,8 @@ pub struct IgnoredRecurring {
     pub name: String,
     /// Latest amount (negative = expense).
     pub amount_cents: i64,
+    /// Of the amount, upper case.
+    pub currency: String,
     pub last_date: String,
 }
 
@@ -161,6 +165,8 @@ pub struct RecurringMonthOverview {
     pub year: i32,
     pub month: u32,
     pub items: Vec<RecurringMonthItem>,
+    /// Of the three sums, upper case; `items` may also have others (see `sums_currency`).
+    pub currency: String,
     /// Expenses still to come this month (positive cents; negative when the month's refunds
     /// exceed its spending, ADR 0003).
     pub open_expense_cents: i64,
@@ -225,12 +231,22 @@ fn key_for(b: &Booking, merchant_key: &str, per_security: bool) -> String {
         }
         format!("{dir}n:{name}")
     };
-    let cur = b.currency.trim();
-    if cur.is_empty() || cur.eq_ignore_ascii_case("EUR") {
+    let cur = currency_code(b);
+    if cur == "EUR" {
         base
     } else {
         // Non-EUR bookings never merge into a EUR series of the same payee (#569, #2335).
-        format!("{base}@{}", cur.to_ascii_uppercase())
+        format!("{base}@{cur}")
+    }
+}
+
+/// Upper-case currency of a booking; one without counts as euro.
+fn currency_code(b: &Booking) -> String {
+    let cur = b.currency.trim();
+    if cur.is_empty() {
+        "EUR".into()
+    } else {
+        cur.to_ascii_uppercase()
     }
 }
 
@@ -502,6 +518,7 @@ fn make_series(
         interval,
         custom_dates: custom,
         amount_cents: median(recent),
+        currency: currency_code(last),
         last_date: last.booking_date.clone(),
         last_booking_id: last.id,
         next_due: iso(next),
@@ -751,6 +768,7 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
                     last.merchant_name.clone()
                 },
                 amount_cents: last.amount_cents,
+                currency: currency_code(last),
                 last_date: last.booking_date.clone(),
             })
         })
@@ -759,20 +777,38 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
     out
 }
 
+/// The currency of the month's totals: EUR for several accounts, for a single one `own`, its currency.
+/// Without a series in that currency it is one the series have, EUR first: a loan shows the rates
+/// paid from other accounts.
+fn sums_currency(series: &[RecurringSeries], own: Option<&str>) -> String {
+    let own = match own.map(str::trim) {
+        None | Some("") => return "EUR".into(),
+        Some(own) => own.to_ascii_uppercase(),
+    };
+    let found: std::collections::BTreeSet<&str> = series.iter().map(|s| &*s.currency).collect();
+    if found.is_empty() || found.contains(&*own) {
+        own
+    } else if found.contains("EUR") {
+        "EUR".into()
+    } else {
+        found.first().map_or(own, |c| c.to_string())
+    }
+}
+
 /// What of `series` falls into the given month: booked bookings or open due dates.
-/// Totals follow `counts_in_sums(account_count, currency)` (#569, #2335): multi-account
-/// selections sum EUR only, a single account sums its own currency.
+/// The totals hold one currency (#569, #2335), see `sums_currency`; `own` as there.
 fn month_items(
     series: &[RecurringSeries],
     bookings: &[Booking],
     year: i32,
     month: u32,
-    account_count: usize,
+    own: Option<&str>,
 ) -> RecurringMonthOverview {
     let mut ov = RecurringMonthOverview {
         year,
         month,
         items: Vec::new(),
+        currency: sums_currency(series, own),
         open_expense_cents: 0,
         open_income_cents: 0,
         booked_expense_cents: 0,
@@ -782,10 +818,6 @@ fn month_items(
     };
     let end = start.last_of_month();
     let prefix = format!("{year:04}-{month:02}");
-    let currency_of: HashMap<i64, &str> = bookings
-        .iter()
-        .map(|b| (b.id, b.currency.as_str()))
-        .collect();
     // Open due dates take the side of their series' bookings by the core's classification
     // (ADR 0003), not the sign of the amount: a series of refunds is spending.
     let open_side = |s: &RecurringSeries| {
@@ -832,7 +864,7 @@ fn month_items(
                 // Spending by the KPI side of the booking (a refund is spending with a
                 // positive amount), like the tiles
                 if kpi_side(b.flow, b.amount_cents) == KpiSide::Expense
-                    && crate::planning::counts_in_sums(account_count, &b.currency)
+                    && currency_code(b) == ov.currency
                 {
                     ov.booked_expense_cents = ov
                         .booked_expense_cents
@@ -844,9 +876,7 @@ fn month_items(
         let Some(mut due) = parse_iso(&s.last_date) else {
             continue;
         };
-        let series_currency = currency_of.get(&s.last_booking_id).copied().unwrap_or("");
-        let counts = crate::planning::counts_in_sums(account_count, series_currency);
-        let side = if counts { Some(open_side(s)) } else { None };
+        let side = (s.currency == ov.currency).then(|| open_side(s));
         // step forward from the last booking into the month (bounded loop)
         for _ in 0..400 {
             let Some(n) = next_after(due, s.interval, &s.custom_dates) else {
@@ -887,6 +917,17 @@ fn month_items(
 }
 
 impl Vault {
+    /// Currency of the account if `ids` is exactly one, else `None`.
+    fn single_account_currency(&self, ids: &[i64]) -> CoreResult<Option<String>> {
+        let [id] = ids else { return Ok(None) };
+        Ok(self
+            .db()?
+            .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
     fn recurring_input(&self, account_ids: Vec<i64>) -> CoreResult<(Vec<Booking>, Date)> {
         let today = crate::dates::today();
         let filter = BookingFilter {
@@ -915,11 +956,11 @@ impl Vault {
         year: i32,
         month: u32,
     ) -> Result<RecurringMonthOverview, CoreError> {
-        let account_count = account_ids.len();
+        let own = self.single_account_currency(&account_ids)?;
         let (bookings, today) = self.recurring_input(account_ids)?;
         let stored = load_stored(&*self.db()?)?;
         let series = build_series(&bookings, &stored, today);
-        Ok(month_items(&series, &bookings, year, month, account_count))
+        Ok(month_items(&series, &bookings, year, month, own.as_deref()))
     }
 
     /// `list_recurring`, `list_ignored_recurring` and `recurring_month` in one
@@ -930,12 +971,12 @@ impl Vault {
         year: i32,
         month: u32,
     ) -> Result<RecurringSnapshot, CoreError> {
-        let account_count = account_ids.len();
+        let own = self.single_account_currency(&account_ids)?;
         let (bookings, today) = self.recurring_input(account_ids)?;
         let stored = load_stored(&*self.db()?)?;
         let series = build_series(&bookings, &stored, today);
         Ok(RecurringSnapshot {
-            month: month_items(&series, &bookings, year, month, account_count),
+            month: month_items(&series, &bookings, year, month, own.as_deref()),
             ignored: ignored_series(&bookings, &stored),
             series,
         })
@@ -1505,7 +1546,7 @@ mod tests {
         let s = build_series(&b, &HashMap::new(), today());
         assert_eq!(s.len(), 2, "{s:?}");
         assert!(s.iter().all(|x| x.amount_specific && x.occurrences == 4));
-        let ov = month_items(&s, &b, 2026, 11, 0);
+        let ov = month_items(&s, &b, 2026, 11, None);
         assert_eq!(ov.booked_expense_cents, 2_120);
         assert_eq!(ov.items.len(), 2);
         assert!(ov.items.iter().all(|i| i.booked));
@@ -1550,7 +1591,7 @@ mod tests {
                 .all(|x| x.amount_specific && x.base_key == s[0].base_key)
         );
         assert!(s[0].series_key.starts_with(&s[0].base_key) && s[0].series_key.contains('#'));
-        let ov = month_items(&s, &v, 2026, 11, 0);
+        let ov = month_items(&s, &v, 2026, 11, None);
         assert_eq!(ov.booked_expense_cents, 299);
         assert_eq!(ov.open_expense_cents, 1_299);
         let mut stored = HashMap::new();
@@ -1878,7 +1919,7 @@ mod tests {
             v.push(b);
         }
         let s = build_series(&v, &HashMap::new(), today());
-        let ov = month_items(&s, &v, 2026, 11, 0);
+        let ov = month_items(&s, &v, 2026, 11, None);
         assert_eq!(ov.items.len(), 3);
         assert_eq!(ov.booked_expense_cents, 95_000);
         assert_eq!(ov.open_expense_cents, 1_299);
@@ -1886,7 +1927,7 @@ mod tests {
         assert!(ov.items[0].booked);
         assert_eq!(ov.items[1].due_date, "2026-11-20");
         // next month: everything open
-        let dec = month_items(&s, &v, 2026, 12, 0);
+        let dec = month_items(&s, &v, 2026, 12, None);
         assert_eq!(dec.open_expense_cents, 96_299);
         assert!(dec.items.iter().all(|i| !i.booked));
     }
@@ -1908,7 +1949,7 @@ mod tests {
         v[3].flow = FlowKind::Income;
         v[4].flow = FlowKind::Income;
         let s = build_series(&v, &HashMap::new(), today());
-        let m = month_items(&s, &v, 2026, 11, 0);
+        let m = month_items(&s, &v, 2026, 11, None);
         assert_eq!(m.booked_expense_cents, -25_000);
         // the open due date of a refund series lowers the open spending, like a booked one
         assert_eq!(m.open_expense_cents, -40_000);
@@ -1944,18 +1985,47 @@ mod tests {
         let s = build_series(&v, &HashMap::new(), today());
         // EUR and USD of the same payee stay separate series
         assert_eq!(s.len(), 4, "{s:?}");
-        // Multi-account (account_count = 0): only EUR counts in the totals
-        let multi = month_items(&s, &v, 2026, 11, 0);
+        let mut named: Vec<_> = s.iter().map(|s| (&*s.name, &*s.currency)).collect();
+        named.sort_unstable();
+        let want = [
+            ("CloudUSD", "USD"),
+            ("PayrollUSD", "USD"),
+            ("StreamBox", "EUR"),
+            ("StreamBox", "USD"),
+        ];
+        assert_eq!(named, want);
+        // Several accounts: only EUR counts in the totals
+        let multi = month_items(&s, &v, 2026, 11, None);
+        assert_eq!(multi.currency, "EUR");
         assert_eq!(multi.booked_expense_cents, 1_000);
         assert_eq!(multi.open_expense_cents, 0);
         assert_eq!(multi.open_income_cents, 0);
-        // Single account (account_count = 1): USD bookings on that account count
+        // Single account: USD bookings on that account count
+        let mixed = month_items(&s, &v, 2026, 11, Some("USD"));
+        assert_eq!(
+            mixed.booked_expense_cents, 2_500,
+            "euros are not added to dollars"
+        );
+        // A loan in francs: the rates come from accounts in other currencies
+        let loan = month_items(&s, &v, 2026, 11, Some("CHF"));
+        assert_eq!((&*loan.currency, loan.booked_expense_cents), ("EUR", 1_000));
         let usd_only: Vec<Booking> = v.into_iter().filter(|b| b.currency == "USD").collect();
         let usd_series = build_series(&usd_only, &HashMap::new(), today());
-        let single = month_items(&usd_series, &usd_only, 2026, 11, 1);
+        let single = month_items(&usd_series, &usd_only, 2026, 11, Some("USD"));
+        assert_eq!(single.currency, "USD");
         assert_eq!(single.booked_expense_cents, 2_500);
         assert_eq!(single.open_expense_cents, 4_000);
         assert_eq!(single.open_income_cents, 50_000);
+        let loan = month_items(&usd_series, &usd_only, 2026, 11, Some("EUR"));
+        assert_eq!((&*loan.currency, loan.booked_expense_cents), ("USD", 2_500));
+        // only other foreign currencies: the same one whatever the order
+        let mut two = vec![usd_series[0].clone(), usd_series[0].clone()];
+        two[0].currency = "GBP".into();
+        assert_eq!(sums_currency(&two, Some("CHF")), "GBP");
+        two.reverse();
+        assert_eq!(sums_currency(&two, Some("CHF")), "GBP");
+        // nothing recurring: zero in the account's currency
+        assert_eq!(month_items(&[], &[], 2026, 11, Some("usd")).currency, "USD");
     }
 
     #[test]

@@ -104,7 +104,7 @@ impl Vault {
         // an unchanged value writes nothing, but its links are derived anew (a link made under an
         // earlier matching rule goes)
         if !old.as_ref().map_or(expr.is_empty(), |o| o.0 == expr) {
-            let stamp = old.map_or(0, |o| o.1 + 1).max(crate::dates::now_ms());
+            let stamp = crate::dates::next_version_stamp(old.map_or(0, |o| o.1));
             tx.execute(
                 "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)
                  ON CONFLICT(account_id) DO UPDATE SET match_expr = ?2, updated_ms = ?3",
