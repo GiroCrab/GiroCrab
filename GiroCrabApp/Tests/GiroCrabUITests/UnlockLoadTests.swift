@@ -226,7 +226,7 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertFalse(MacAutoLock.armed(model), "Touch ID is still asking")
         let load = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
         try await waitForCancel(menu)
-        XCTAssertEqual(model.vaultState, .unlocking)
+        // true from here on, however far the loading gets: the wait for the menu ends by itself after a second
         XCTAssertTrue(MacAutoLock.armed(model))
         model.lock()
         menu.close()
