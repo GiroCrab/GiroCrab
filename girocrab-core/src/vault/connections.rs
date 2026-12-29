@@ -187,20 +187,22 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         let source_had_splits = crate::planning::is_split(conn, o)?;
         let splits_moved = same_amount && !keep_has_splits;
         let becomes_split = splits_moved && source_had_splits;
+        // the duplicate's tags go to the kept booking too, before its parts do (#2559)
+        crate::tags::join_duplicate(conn, o, k, becomes_split)?;
         if becomes_split {
-            // as if split here: its own tags go to the parts, whose stamps stay as new (#3974)
-            crate::tags::hide_entries(conn, k, &[String::new()])?;
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
+        }
+        if same_amount && !(keep_has_splits && source_had_splits) {
+            // the later stamp too: an older split of another device would win (#3974)
             conn.execute(
                 "UPDATE transactions
-                    SET tags_ms = MAX(tags_ms, (SELECT tags_ms FROM transactions WHERE id = ?2))
+                    SET splits_ms = MAX(splits_ms, (SELECT splits_ms FROM transactions WHERE id = ?2))
                   WHERE id = ?1",
                 params![k, o],
             )?;
-            crate::tags::normalize_part_tags(conn, Some(k))?;
         }
         // the tags of parts either booking had before stay known, the newest per part (#3974);
         // those the whole duplicate had only with its parts: they would replace the tags here.
@@ -239,8 +241,6 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         // Unlike those they are merged between devices: the move is stamped,
         // or another device would bring the old booking back.
         crate::document_links::hand_over(conn, o, k)?;
-        // the duplicate's tags go to the kept booking too, stamped for sync (#2559)
-        crate::tags::hand_over_tags(conn, o, k)?;
         // the kept booking may now hold a category or loan link next to parts (#1662)
         crate::planning::enforce_split_rules_for(conn, k)?;
     }
