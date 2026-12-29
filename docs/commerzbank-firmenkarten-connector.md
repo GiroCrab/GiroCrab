@@ -20,7 +20,8 @@ Sign in through **Add bank → Commerzbank Firmenkartenportal (Business/Corporat
 window opens `https://firmenkartenportal.commerzbank.com/login-business`. User name, password,
 the invisible reCAPTCHA and a second factor happen in the embedded browser. The portal's home
 page loads the booking list of the card it shows; once that request has succeeded the fetch
-starts by itself, once per window. The window closes on success and stays open on an error;
+starts by itself, once per window. Each login keeps its web session in a data store of its own,
+so a window never reads the cards of another login. The window closes on success and stays open on an error;
 **Umsätze abrufen** tries again.
 
 User name and password can be stored in the vault (**Anmeldedaten im Tresor speichern** in the

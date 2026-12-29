@@ -501,7 +501,8 @@ extension AppModel {
     }
 }
 
-/// `PortalWebSheet` in the login's own data store, once that is known (#3001).
+/// `PortalWebSheet` (or the portal's own sheet) in the login's own data store, once that is
+/// known (#3001).
 struct PortalLoginSheet: View {
     @Environment(AppModel.self) private var model
     let connection: BankConnection
@@ -509,7 +510,11 @@ struct PortalLoginSheet: View {
 
     var body: some View {
         if let store {
-            PortalWebSheet(connection: connection, dataStore: store)
+            if connection.connector == .commerzbankCards {
+                CommerzbankCardsWebSheet(connection: connection, dataStore: store)
+            } else {
+                PortalWebSheet(connection: connection, dataStore: store)
+            }
         } else {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1349,8 +1354,11 @@ final class PortalBrowser {
         if (requireLoginForm && !loginUser) return false;
         // Commerzbank cards: the code of the second factor is typed on the same address, one
         // character per password field. Checked here again, the page may have changed meanwhile.
-        if (signInPath && (location.pathname !== signInPath || allPasswords.length !== 1
-            || allPasswords[0].maxLength === 1)) return false;
+        var signInForm = function() {
+          var fields = document.querySelectorAll('input[type=password]');
+          return !signInPath || (location.pathname === signInPath && fields.length === 1 && fields[0].maxLength !== 1);
+        };
+        if (!signInForm()) return false;
         if (password && !pw && !usernameFirst) return false;
         // a username-only page (the password comes on the next one) names its
         // field e-mail — or none of it, and the field is just typed `email`.
@@ -1380,7 +1388,7 @@ final class PortalBrowser {
         if (usernameFirst && pw && !u) return false;
         if (u && !u.value) set(u, user);
         // The username events can replace the password element in a reactive form.
-        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw))) return false;
+        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw) || !signInForm())) return false;
         // a password the user already typed stays; only its emptiness is checked
         if (pw && password && pw.value === '') set(pw, password);
         return pw ? true : (!password && !!u);

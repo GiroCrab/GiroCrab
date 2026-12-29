@@ -375,6 +375,10 @@ impl Vault {
         }
         self.logged_import(connection_id, |run| {
             crate::banking_gate::check_connector("commerzbankcards")?;
+            let _import = self
+                .commerzbank_cards_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let stored = stored_bookings(&*self.db()?, connection_id)?;
             run.store(
                 ConnectorKind::CommerzbankCards,

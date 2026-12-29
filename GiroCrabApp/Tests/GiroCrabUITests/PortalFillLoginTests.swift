@@ -224,7 +224,21 @@ final class PortalFillLoginTests: XCTestCase {
                 let typed = try await browser.webView.evaluateJavaScript(
                     "Array.from(document.querySelectorAll('input')).some(i => i.value !== '')") as? Bool
                 XCTAssertEqual(typed, expected, html)
+                let password = try await browser.webView.evaluateJavaScript(
+                    "Array.from(document.querySelectorAll('input[type=password]')).map(i => i.value).join('')") as? String
+                XCTAssertEqual(password, expected ? "fiktiv-pw" : "", html)
             }
+        }
+    }
+
+    func testSignInPathIsCheckedAgainAfterTheUsernameEvents() async throws {
+        try await withBrowser(html: """
+        <form><input name="username" oninput="document.getElementById('pw').maxLength = 1"><input id="pw" type="password"></form>
+        """, path: "/login-business") { browser in
+            let filled = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", signInPath: "/login-business")
+            XCTAssertFalse(filled)
+            let password = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+            XCTAssertEqual(password, "")
         }
     }
 

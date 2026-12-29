@@ -217,8 +217,7 @@ struct CommerzbankCardsWebSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let connection: BankConnection
-    @State private var browser = PortalBrowser(url: CommerzbankCardsScripts.loginURL,
-        domains: PortalDomains(kind: .commerzbankCards), captureTraffic: false, userScript: CommerzbankCardsScripts.hook)
+    @State private var browser: PortalBrowser
     @State private var uiDelegate = AmazonUIDelegate()
     @State private var ready = false
     @State private var running = false
@@ -230,6 +229,15 @@ struct CommerzbankCardsWebSheet: View {
     /// Stored login was filled in (or none is stored).
     @State private var loginFilled = false
     @State private var missingTries = 0
+
+    /// `dataStore`: the login's own (`PortalLoginSheet`). The fetch starts by itself, so a
+    /// session of another login must never be open here.
+    init(connection: BankConnection, dataStore: WKWebsiteDataStore) {
+        self.connection = connection
+        _browser = State(initialValue: PortalBrowser(url: CommerzbankCardsScripts.loginURL,
+            domains: PortalDomains(kind: .commerzbankCards), captureTraffic: false,
+            userScript: CommerzbankCardsScripts.hook, websiteDataStore: dataStore))
+    }
 
     /// The stored login is only typed on the portal's sign-in page.
     static func isSignInPage(_ url: URL?) -> Bool {
