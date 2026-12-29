@@ -796,6 +796,12 @@ data class WealthHistoryPointRow(
     val netCents: Long,
 )
 
+/** #3927: one foreign-currency total wealth history series. */
+data class CurrencyWealthHistoryRow(
+    val currency: String,
+    val points: List<WealthHistoryPointRow>,
+)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,

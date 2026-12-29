@@ -48,6 +48,7 @@ import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.model.WealthHistoryPointRow
+import de.girocrab.app.model.CurrencyWealthHistoryRow
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -155,6 +156,7 @@ private fun DepotTab(
         item {
             WealthHistoryCard(
                 points = state.wealthHistory,
+                other = state.wealthHistoryOther,
                 loading = state.wealthHistoryLoading,
                 error = state.wealthHistoryError,
                 masked = m,
@@ -185,6 +187,7 @@ private fun DepotTab(
 @Composable
 private fun WealthHistoryCard(
     points: List<WealthHistoryPointRow>,
+    other: List<CurrencyWealthHistoryRow>,
     loading: Boolean,
     error: String?,
     masked: Boolean,
@@ -232,6 +235,17 @@ private fun WealthHistoryCard(
                             pct(if (first != 0L) diff * 100.0 / first else 0.0, masked),
                             color = if (diff >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
                             style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    val otherText = other.mapNotNull { series ->
+                        val cents = series.points.lastOrNull()?.netCents ?: return@mapNotNull null
+                        if (cents == 0L) null else "${money(cents, series.currency, masked = masked)}"
+                    }
+                    if (!masked && otherText.isNotEmpty()) {
+                        Text(
+                            "Zusätzlich: ${otherText.joinToString(" · ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (!masked) {
