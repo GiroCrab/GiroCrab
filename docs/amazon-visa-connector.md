@@ -75,16 +75,19 @@ Vorzeichen: Ein offener Betrag kann dort negativ oder positiv ankommen
 ([#3916](https://github.com/GiroCrab/GiroCrab/issues/3916)). Verbraucht
 minus Vormerkungen ergibt den offenen Betrag oder, negativ, das Guthaben. Dabei
 zählen nur die Vormerkungen der zuletzt geladenen Umsatzliste mit allen ihren
-Seiten, nicht die früherer Seitenaufrufe. Passt beides nicht zum Saldo, etwa weil Vormerkungen fehlen, gilt er
-nur dann als Guthaben (positiv), wenn kein Kreditrahmen verbraucht ist. In allen
-anderen Fällen, auch bei fehlenden Werten, gilt er als offener Betrag und wird
+Seiten, nicht die früherer Seitenaufrufe. Ist nicht eindeutig, ob eine Antwort
+die Liste fortsetzt oder neu beginnt, gilt der Saldo nur dann als Guthaben, wenn
+beide Lesarten dazu führen. Passt weder der offene Betrag noch das Guthaben zum
+Saldo, etwa weil Vormerkungen fehlen, gilt er nur dann als Guthaben (positiv),
+wenn kein Kreditrahmen verbraucht ist. In allen anderen Fällen, auch bei fehlenden Werten, gilt er als offener Betrag und wird
 negativ gespeichert. Weichen Verbraucht und Kreditkartenlimit minus Verfügbar
 voneinander ab, zählt der höhere Wert. Ein echtes Guthaben bei höheren, aber
 nicht vollständig gelieferten Vormerkungen erscheint damit bis zu einem späteren
 Abruf als Schuld. Umgekehrt erscheint eine Schuld als Guthaben, wenn eine höhere
 vorgemerkte Erstattung den Verbrauch auf null oder darunter senkt, das Portal sie
-aber nicht als Vormerkung liefert. Kreditrahmen und verfügbare Beträge werden in den bereits
-vorhandenen Feldern `credit_limit_cents` und `available_credit_cents` gespeichert.
+aber nicht als Vormerkung liefert.
+
+Kreditrahmen und verfügbare Beträge werden in den bereits vorhandenen Feldern `credit_limit_cents` und `available_credit_cents` gespeichert.
 Die bestehende Kartenanzeige kann den von der Bank gemeldeten verfügbaren Betrag anzeigen.
 Historische Abrechnungen (`composeData`), lose Saldenfelder und andere
 Zyklusbeträge gelten nicht als aktuelle Kartenposition. Unter mehreren

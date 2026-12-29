@@ -557,28 +557,73 @@ fn openbank_position(v: &Value) -> Option<(Option<i64>, CardCredit, Option<i64>)
     }
 }
 
-/// Authorizations of the newest transaction list. A capture keeps the lists of
-/// earlier page loads too, and a charge released or posted since is still open
-/// there: fine for the bookings, but no evidence for the current balance.
+/// Rows of one transaction list, over all its pages.
+#[derive(Clone, Default)]
+struct OpenbankList {
+    /// Id and date of the booked rows.
+    posted: Vec<(String, String)>,
+    pending: Vec<Parsed>,
+}
+
+impl OpenbankList {
+    fn add(&mut self, posted: &[Parsed], pending: &[Parsed]) {
+        let ids = posted
+            .iter()
+            .filter_map(|p| Some((p.id.clone()?, p.date.clone())));
+        self.posted.extend(ids);
+        self.pending.extend_from_slice(pending);
+    }
+
+    /// Sum of the open charges (refunds negative), each once.
+    fn held(&self) -> i64 {
+        let mut seen: HashSet<&str> = self.posted.iter().map(|(id, _)| id.as_str()).collect();
+        self.pending
+            .iter()
+            .filter(|p| p.id.as_deref().is_none_or(|id| seen.insert(id)))
+            .fold(0, |sum: i64, p| sum.saturating_sub(p.cents))
+    }
+}
+
+/// The newest transaction list. A capture keeps the lists of earlier page loads
+/// too, and a charge released or posted since is still open there: fine for the
+/// bookings, but no evidence for the current balance.
 #[derive(Default)]
 struct OpenbankHolds {
-    rows: Vec<Parsed>,
+    /// More than one if a page may continue the list or start it again.
+    readings: Vec<OpenbankList>,
     /// The last list page named a next one.
     continues: bool,
 }
 
 impl OpenbankHolds {
-    /// `listed`: the body held bookings, `pending` are its authorizations.
-    fn add(&mut self, body: &Value, listed: bool, pending: &[Parsed]) {
-        // The first page of a list carries this flag, also when it is empty.
-        let first_page = body.get("hasMultipleCards").is_some();
-        if !listed && !first_page {
+    /// `posted` and `pending` are the rows of this body.
+    fn add(&mut self, body: &Value, posted: &[Parsed], pending: &[Parsed]) {
+        // The first page of a list carries this flag, also when it is empty;
+        // later pages may.
+        let flagged = body.get("hasMultipleCards").is_some();
+        if posted.is_empty() && pending.is_empty() && !flagged {
             return;
         }
-        if first_page || !self.continues {
-            self.rows.clear();
+        if !self.continues {
+            self.readings.clear();
         }
-        self.rows.extend_from_slice(pending);
+        // Newest first, a list loaded again repeats its booked rows down to its
+        // oldest date. A page that skips one of them continues the list.
+        let rows = || posted.iter().chain(pending);
+        let oldest = rows().map(|p| p.date.as_str()).min().unwrap_or_default();
+        let skips_booked = self
+            .readings
+            .iter()
+            .flat_map(|l| &l.posted)
+            .any(|(id, date)| date.as_str() > oldest && rows().all(|p| p.id.as_ref() != Some(id)));
+        for list in &mut self.readings {
+            list.add(posted, pending);
+        }
+        if self.readings.is_empty() || (flagged && !skips_booked) {
+            let mut list = OpenbankList::default();
+            list.add(posted, pending);
+            self.readings.push(list);
+        }
         self.continues = body
             .pointer("/metadata/nextCursor")
             .and_then(Value::as_str)
@@ -594,14 +639,15 @@ impl OpenbankHolds {
 /// missing figures included, counts as owed rather than raising net worth.
 /// Unlisted authorizations can mislead both ways: a credit below them counts as
 /// owed, a debt below an unlisted refund counts as a credit.
-fn openbank_signed_balance(balance: i64, used: Option<i64>, pending: &[Parsed]) -> i64 {
+fn openbank_signed_balance(balance: i64, used: Option<i64>, holds: &OpenbankHolds) -> i64 {
     let amount = balance.saturating_abs();
-    let held = pending
-        .iter()
-        .fold(0i64, |sum, p| sum.saturating_sub(p.cents));
-    let in_credit = used.is_some_and(|used| {
+    let credit = |used: i64, held: i64| {
         let booked = used.saturating_sub(held);
         booked == -amount || (used <= 0 && booked != amount)
+    };
+    let in_credit = used.is_some_and(|used| match holds.readings.as_slice() {
+        [] => credit(used, 0),
+        lists => lists.iter().all(|list| credit(used, list.held())),
     });
     if in_credit { amount } else { -amount }
 }
@@ -838,8 +884,7 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
         // Open Bank reloads the card overview while the portal is open: keep
         // the latest usable position, with its own credit metadata.
         if kind == ConnectorKind::AmazonVisa {
-            let listed = (c.posted.len(), c.pending.len()) != (posted, pending);
-            openbank_holds.add(&v, listed, &c.pending[pending..]);
+            openbank_holds.add(&v, &c.posted[posted..], &c.pending[pending..]);
             if let Some((Some(balance), credit, used)) = openbank_position(&v) {
                 c.balance = Some(("currentbalance".into(), balance));
                 c.credit = credit;
@@ -870,17 +915,13 @@ pub(crate) fn parse_capture(bodies: &[String], kind: ConnectorKind) -> Capture {
     let mut seen = std::collections::HashSet::new();
     c.posted
         .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
+    c.pending
+        .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     if kind == ConnectorKind::AmazonVisa
         && let Some((_, balance)) = &mut c.balance
     {
-        let mut seen = seen.clone();
-        openbank_holds
-            .rows
-            .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
-        *balance = openbank_signed_balance(*balance, openbank_used, &openbank_holds.rows);
+        *balance = openbank_signed_balance(*balance, openbank_used, &openbank_holds);
     }
-    c.pending
-        .retain(|t| t.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
     c
 }
 
@@ -5240,6 +5281,60 @@ mod tests {
             let statements =
                 r#"{"elements":[{"statementDate":"2025-03-24","statementStatus":"PAID"}]}"#;
             assert_eq!(balance(&[&page1, statements, &page2, position]), Some(1000));
+        }
+    }
+
+    #[test]
+    fn openbank_list_pages_are_told_from_reloads() {
+        let balance = |bodies: &[&str]| {
+            let bodies: Vec<String> = bodies.iter().map(|b| b.to_string()).collect();
+            parse_json_bodies(&bodies, ConnectorKind::AmazonVisa).1
+        };
+        // (id, day, amount, status); every page carries the card flag.
+        let page = |rows: &[(&str, u32, &str, &str)], next: &str| {
+            let rows: Vec<String> = rows
+                .iter()
+                .map(|(id, day, amount, status)| {
+                    format!(
+                        r#"{{"id":"{id}","date":"2025-04-{day:02}","description":"MUSTER SHOP","amounts":[{{"currency":"EUR","totalAmount":{amount}}}],"transactionStatusCode":"{status}"}}"#
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"elements":[{}],"hasMultipleCards":false,"metadata":{{"nextCursor":{next}}}}}"#,
+                rows.join(",")
+            )
+        };
+        let (open, booked, next) = ("AUTHORIZED", "LIQUIDATED", r#""c1""#);
+        for sent in ["10", "-10"] {
+            // 10 used - 20 pending = -10: a credit.
+            let credit = visa_position(sent, Some("10"), Some("990"));
+            // -10 used + 20 refund pending = 10: a debt.
+            let debt = visa_position(sent, Some("-10"), Some("1010"));
+
+            // Older pages belong to the list although they carry the flag too.
+            let page1 = page(&[("H1", 4, "-15", open), ("T1", 3, "-1", booked)], next);
+            let page2 = page(&[("H2", 2, "-5", open), ("T2", 1, "-1", booked)], "null");
+            assert_eq!(balance(&[&page1, &page2, &credit]), Some(1000));
+            let refund = page(&[("R", 4, "20", open), ("T1", 3, "-1", booked)], next);
+            let older = page(&[("T2", 1, "-1", booked)], "null");
+            assert_eq!(balance(&[&refund, &older, &debt]), Some(-1000));
+            assert_eq!(balance(&[&refund, &page(&[], "null"), &debt]), Some(-1000));
+
+            // A reload shows T1 again, but no longer H1.
+            let stale = page(&[("H1", 4, "-20", open), ("T1", 3, "-1", booked)], next);
+            let reload = page(&[("T1", 3, "-1", booked), ("T2", 1, "-1", booked)], next);
+            assert_eq!(balance(&[&stale, &credit]), Some(1000));
+            assert_eq!(balance(&[&stale, &reload, &credit]), Some(-1000));
+            // Unchanged, it is the same evidence.
+            assert_eq!(balance(&[&stale, &stale, &credit]), Some(1000));
+
+            // The refund was read as booked in an earlier list, now it is pending.
+            for next in ["null", next] {
+                let before = page(&[("R", 4, "20", booked)], next);
+                let now = page(&[("R", 4, "20", open)], "null");
+                assert_eq!(balance(&[&before, &now, &debt]), Some(-1000));
+            }
         }
     }
 
