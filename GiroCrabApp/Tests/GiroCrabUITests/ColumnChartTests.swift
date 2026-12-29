@@ -26,6 +26,19 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(ColumnChart.yearStarts(["2024", "2025", "2026"], slot: 20, textScale: 1), [])
     }
 
+    @MainActor func testTheYearsAreDrawnAtTheirBeginning() throws {
+        let months = (5..<60).map { (i: Int) -> String in String(format: "%d-%02d", 2022 + i / 12, i % 12 + 1) }
+        for textScale: CGFloat in [1, 1.3] {
+            let drawn = try DrawnContent(PeriodColumns(periods: months.map { .init(key: $0, title: "M" + $0) },
+                                                       pieces: [.init(period: "2024-05", name: "", cents: 500_00, color: .red)],
+                                                       currency: "EUR", pointer: ColumnPointer())
+                .environment(\.textScale, textScale).frame(width: 700, height: 150))
+            for year in ["2023", "2024", "2025", "2026"] { XCTAssertTrue(drawn.contains(year), "\(year) \(textScale)") }
+            XCTAssertFalse(drawn.contains("M2"), "years instead of months")
+            XCTAssertLessThan(try drawn.frame(of: "2023").maxX, try drawn.frame(of: "2024").minX)
+        }
+    }
+
     func testFewAmountsAreRound() {
         let few = { (least: Double, most: Double) in ColumnChart.fewAmounts(from: least, to: most, height: 100, textScale: 2) }
         XCTAssertEqual(few(0, 4_321), [0, 4_000])

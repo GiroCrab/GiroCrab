@@ -85,15 +85,9 @@ struct PeriodColumns: View {
                 AxisValueLabel(verticalSpacing: slot < ColumnChart.nameRoom(textScale) ? 7 * textScale : nil) {
                     // iOS 27 draws every name in spite of `values`
                     if let key = value.as(String.self), named.contains(key), let period = titles[key] {
-                        Group {
-                            if years.isEmpty {
-                                ColumnLabel(title: period.title, isRunning: period.isRunning && hasRoomBelow)
-                            } else {
-                                // right of the line the year begins with
-                                ColumnLabel(title: String(key.prefix(4))).frame(width: 0, alignment: .leading).offset(x: 3 - slot / 2)
-                            }
-                        }
-                        .environment(\.textScale, macTextScale) // Charts measures the names without it
+                        // the years only take their height here, `YearLines` draws them beside the lines
+                        ColumnLabel(title: years.isEmpty ? period.title : " ", isRunning: years.isEmpty && period.isRunning && hasRoomBelow)
+                            .environment(\.textScale, macTextScale) // Charts measures the names without it
                     }
                 }
             }
@@ -102,7 +96,7 @@ struct PeriodColumns: View {
             GeometryReader { geo in
                 if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0), let one = proxy.position(forY: 1.0) {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
-                    YearLines(xs: years.compactMap(layout.start(of:)), plot: plot, below: 20 * textScale)
+                    YearLines(years: years.compactMap { key in layout.start(of: key).map { ($0, String(key.prefix(4))) } }, plot: plot, textScale: textScale)
                     PlacedColumns(columns: columns.compactMap { layout.place($0) }, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
                         #if os(iOS)
@@ -228,19 +222,24 @@ extension PeriodColumns {
 
 /// Where the years begin, like in the balance chart.
 private struct YearLines: View {
-    let xs: [CGFloat]
+    let years: [(x: CGFloat, title: String)]
     let plot: CGRect
-    /// How far the lines reach below the columns, beside the years.
-    let below: CGFloat
+    let textScale: CGFloat
 
     var body: some View {
-        Path { path in
-            for x in xs {
-                path.move(to: CGPoint(x: x, y: plot.minY))
-                path.addLine(to: CGPoint(x: x, y: plot.maxY + below))
+        ZStack(alignment: .topLeading) {
+            Path { path in
+                for year in years {
+                    path.move(to: CGPoint(x: year.x, y: plot.minY))
+                    path.addLine(to: CGPoint(x: year.x, y: plot.maxY + 20 * textScale))
+                }
+            }
+            .stroke(Theme.tertiary.opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+            ForEach(years, id: \.x) { year in
+                ColumnLabel(title: year.title).offset(x: year.x + 4, y: plot.maxY + 7 * textScale)
             }
         }
-        .stroke(Theme.tertiary.opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+        .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
 }
