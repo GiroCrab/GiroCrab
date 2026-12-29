@@ -133,9 +133,25 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.allAccounts.count, before)
     }
 
+    /// Locked while the figures are read: they are not shown for whatever vault opens next.
+    func testAPreviewOfALockedVaultIsDropped() async {
+        var started = false
+        let preview = Task {
+            started = true
+            return await model.restorePreview()
+        }
+        while !started { await Task.yield() }
+        model.lock()
+        let shown = await preview.value
+        XCTAssertNil(shown)
+        XCTAssertEqual(model.vaultState, .locked)
+    }
+
     func testOwnBackupOpensOnAnotherDevice() async throws {
-        let (url, _) = try demoBackup()
-        _ = await restore(url, password)
+        let (url, accounts) = try demoBackup()
+        let ok = await restore(url, password)
+        XCTAssertTrue(ok, model.toast ?? "")
+        XCTAssertEqual(model.allAccounts.count, Int(accounts))
         let data = await model.makeBackup(password: password)
         let file = temp("own")
         try XCTUnwrap(data).write(to: file)

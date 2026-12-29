@@ -33,18 +33,18 @@ extension AppModel {
     }
 
     /// What a restore would replace in the own vault, also while the demo is shown.
-    /// Nil (with a toast) without an open own vault.
+    /// Nil (with a toast) without an open own vault, or when it was locked or changed meanwhile.
     func restorePreview() async -> RestorePreview? {
-        guard let v = ownVault else {
-            toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
-            return nil
-        }
         do {
-            return try await trackBackupWork { try await Self.offMain { try v.restorePreview() } }
+            if let v = ownVault {
+                let preview = try await trackBackupWork { try await Self.offMain { try v.restorePreview() } }
+                if ownVault === v { return preview }
+            }
+            toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
         } catch {
             toast = describe(error)
-            return nil
         }
+        return nil
     }
 
     /// Replaces the own vault's contents with the backup at `url` (a picked,
