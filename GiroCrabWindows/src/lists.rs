@@ -467,6 +467,7 @@ mod tests {
             interval,
             custom_dates: vec![],
             amount_cents: cents,
+            currency: "EUR".into(),
             last_date: "2026-10-01".into(),
             last_booking_id: 1,
             next_due: next.into(),
