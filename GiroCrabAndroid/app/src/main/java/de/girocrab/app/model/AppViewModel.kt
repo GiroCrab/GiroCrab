@@ -909,6 +909,7 @@ class AppViewModel(
         private set
     /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
     @Volatile private var merchantLogoGen = 0
+    @Volatile private var assetPriceRefreshGen = 0
     /**
      * 4.8b: Sitzungs-Cache je Domain; begrenzt auf 64 Einträge und 8 MiB rohe Bytes, damit lange
      * Lesesitzungen keinen Speicher füllen (#974, #1004). Der Byte-Stand wird inkrementell geführt
@@ -4056,6 +4057,12 @@ class AppViewModel(
      * 4.7: user-initiated refresh of missing metal/asset prices. Only automatic items contact the
      * API; the core keeps the last known prices on network errors. A change reloads the snapshot.
      */
+    private fun sameAssetPriceHandle(vault: OwnVault, gen: Int): Boolean =
+        gen == assetPriceRefreshGen && ownVault === vault
+
+    private fun sameAssetPriceOwner(vault: OwnVault, gen: Int): Boolean =
+        sameAssetPriceHandle(vault, gen) && _state.value.vaultState == VaultState.Own
+
     fun refreshAssetPrices(force: Boolean = true) {
         val current = _state.value
         if (current.vaultState != VaultState.Own) {
@@ -4064,15 +4071,19 @@ class AppViewModel(
         }
         if (current.assetPriceRefreshing) return
         val vault = ownVault ?: return
-        _state.update { it.copy(assetPriceRefreshing = true) }
-        lastWrite = viewModelScope.launch {
+        val gen = synchronized(recipientLock) {
+            val g = ++assetPriceRefreshGen
+            _state.update { it.copy(assetPriceRefreshing = true) }
+            g
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
             try {
                 val result = vault.refreshAssetPrices(force)
-                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
-                if (result.requested) {
+                if (sameAssetPriceHandle(vault, gen) && result.requested) {
                     val outcome = runWrite("Metallkurse aktualisieren", vault) {}
                     if (outcome == WriteOutcome.Dropped) return@launch
                 }
+                if (!sameAssetPriceOwner(vault, gen)) return@launch
                 val message = when {
                     result.error != null -> "Metallkurse konnten nicht geladen werden: ${result.error}"
                     result.requested -> "Metallkurse aktualisiert"
@@ -4082,11 +4093,24 @@ class AppViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
-                    _state.update { it.copy(notice = errorText("Metallkurse aktualisieren", e)) }
+                if (ownVault === vault) {
+                    val refreshed = runCatching { vault.snapshot() }.getOrNull()
+                    synchronized(recipientLock) {
+                        if (refreshed != null && ownVault === vault) ownSnapshot = refreshed
+                        if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                            _state.update {
+                                it.copy(
+                                    notice = errorText("Metallkurse aktualisieren", e),
+                                    data = refreshed ?: it.data,
+                                )
+                            }
+                        }
+                    }
                 }
             } finally {
-                _state.update { it.copy(assetPriceRefreshing = false) }
+                if (gen == assetPriceRefreshGen) {
+                    _state.update { it.copy(assetPriceRefreshing = false) }
+                }
             }
         }
     }
