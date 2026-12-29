@@ -12,16 +12,6 @@ struct InspectorView: View {
 
     /// Einfach is `SimpleInspector`; „Anpassen“ belongs to Erweitert.
     private var detail: InspectorDetail { InspectorDetail(rawValue: detailValue) ?? .advanced }
-    private var detailBinding: Binding<InspectorDetail> {
-        Binding(get: { detail }, set: { detailValue = $0.rawValue; editingLayout = false })
-    }
-    private var showsBar: Bool {
-        #if os(macOS)
-        showsBookingCards && detail == .advanced
-        #else
-        showsBookingCards
-        #endif
-    }
     private var layout: InspectorLayout { InspectorLayout(storageValue: layoutValue) }
 
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
@@ -34,8 +24,8 @@ struct InspectorView: View {
         // The bar sits above the scroll view instead of in a `safeAreaInset` or as its first row:
         // there it got no clicks, and clicks below it landed a row too low (macOS 27, #448, #492).
         VStack(spacing: 0) {
-            if showsBar {
-                InspectorLayoutBar(editing: $editingLayout, detail: detailBinding, canReset: !layout.isStandard) {
+            if showsBookingCards && detail == .advanced {
+                InspectorLayoutBar(editing: $editingLayout, canReset: !layout.isStandard) {
                     updateLayout { $0 = .standard }
                 }
             }
@@ -171,7 +161,7 @@ struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let booking: Booking
-    /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
+    /// The standard Mac inspector shows `ReceiptControls` below the receipt's minimum height.
     var includesControls = true
 
     /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`

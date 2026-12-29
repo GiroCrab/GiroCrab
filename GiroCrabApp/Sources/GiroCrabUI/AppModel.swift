@@ -892,6 +892,10 @@ public final class AppModel {
     #endif
     /// iOS: Einstellungen as a sheet over the main view (macOS opens its own window, `openSettings`).
     var showSettings = false
+    #if os(iOS)
+    /// That sheet shows „Ansicht anpassen“ (`openViewCustomize`) instead, with these pages open, until it is closed.
+    var settingsCustomizePath: [ViewCustomizeSubpage]?
+    #endif
     /// A sync started in the Einstellungen sheet, run once the sheet is gone (#1831).
     @ObservationIgnored var afterSettingsDismiss: (@MainActor () -> Void)?
     var showCommandPalette = false
@@ -1623,6 +1627,10 @@ public final class AppModel {
             openRuleEditor(draft: rules.first { $0.categoryId == 0 } ?? rules.first)
         case "palette":
             showCommandPalette = true
+        #if os(iOS)
+        case "customize":
+            openViewCustomize()
+        #endif
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true

@@ -46,8 +46,6 @@ enum ViewLayout {
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
-    /// „Tabelle: Jahre und Monate“ of the distributions opened or closed.
-    static let distributionTableKey = "distributions.table"
     /// „Zusammensetzung“ folded or not: depot, Sachwerte account and the tabs of „Vermögen“.
     static let depotCompositionKey = "depotAnalysisExpanded"
     static let tangibleCompositionKey = "tangibleAnalysisExpanded"
@@ -156,7 +154,7 @@ enum ViewLayout {
         Set(raw.split(separator: ",").compactMap { Int64($0) })
     }
 
-    /// Einstellungen › Darstellung › Kategorie in Buchungen anzeigen: off hides the category chip
+    /// „Ansicht anpassen“ › „Kategorie in Buchungen“: off hides the category chip
     /// in every booking row; the booking's details still show the category.
     static let categoryChipsKey = "showCategoryChips"
 
