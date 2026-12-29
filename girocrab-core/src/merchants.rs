@@ -20,7 +20,9 @@
 pub mod custom;
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+
+use regex::Regex;
 
 use crate::models::AccountKind;
 
@@ -1283,11 +1285,7 @@ impl MerchantRules {
             .map(|c| CustomEntry {
                 key: custom_key(&c.uuid),
                 name: c.name.clone(),
-                needles: c
-                    .needles
-                    .iter()
-                    .map(|n| without_sepa_uber_boilerplate(n))
-                    .collect(),
+                needles: c.needles.iter().map(|n| canonicalise_needle(n)).collect(),
                 base: entry_by_key(&c.based_on),
             })
             .collect();
@@ -1604,28 +1602,46 @@ struct Texts {
 
 /// German „Zahlung über Lastschrift“ appears both with the umlaut
 /// (`ZAHLUNG ÜBER LASTSCHRIFT`) and without it in SEPA direct debits
-/// (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`). Canonicalising that
-/// boilerplate to `ueber` before matching keeps the bundled `"uber "` needle
-/// and a user's own `uber` merchant from claiming a payment service's standard
-/// wording (#4053), while a custom search word naming the boilerplate — in full
-/// or as a partial phrase like `zahlung uber` — still matches (#4053, #4058,
-/// CodeRabbit 5068869791). Standalone `uber`/`über` is left untouched. Raw
-/// bookings keep their original text; only the texts used for matching are
-/// normalised here.
-pub(crate) fn without_sepa_uber_boilerplate(s: &str) -> String {
+/// (`ZAHLUNG UBER LASTSCHRIFT`, `ZAHLUNGUBERLASTSCHRIFT`). Canonicalising the
+/// *full* boilerplate to `ueber` before matching keeps the bundled `"uber "`
+/// needle and a user's own `uber` merchant from claiming a payment service's
+/// standard wording (#4053), without rewriting genuine Uber bookings like
+/// `ZAHLUNG UBER *TRIP` or names like `HUBER LASTSCHRIFT` (CodeRabbit
+/// 6525603219). Stored search words stay as entered; only the texts used for
+/// matching are normalised here, see [`canonicalise_needle`].
+fn canonicalise_booking_text(s: &str) -> String {
+    static BOILERPLATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bzahlung\s*(?:uber|über|ueber)\s*lastschrift\b").unwrap());
+    if !s.contains("zahlung") {
+        return s.to_string();
+    }
+    BOILERPLATE
+        .replace_all(s, "zahlung ueber lastschrift")
+        .into_owned()
+}
+
+/// The counterpart of [`canonicalise_booking_text`] for the user's own search
+/// words when the rules are compiled: boilerplate phrases — including partial
+/// ones like `zahlung uber` or `uber lastschrift` — are canonicalised so they
+/// still match the canonical booking text (#4053, #4058, CodeRabbit
+/// 5068869791 / 6525603219). Word boundaries keep standalone `uber` and
+/// surnames like `Huber` untouched, and phrases followed by other words (e.g.
+/// `zahlung uber *trip`) are not rewritten either. Canonicalisation happens
+/// here rather than in `clean_needles`, so saving does not expand a search word
+/// past the 60-character limit or change stored data and merge timestamps.
+fn canonicalise_needle(s: &str) -> String {
+    static FULL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bzahlung\s*(?:uber|über|ueber)\s*lastschrift\b").unwrap());
+    static LEAD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bzahlung\s*(?:uber|über|ueber)\s*$").unwrap());
+    static TAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*(?:uber|über|ueber)\s*lastschrift\b").unwrap());
     if !s.contains("zahlung") && !s.contains("lastschrift") {
         return s.to_string();
     }
-    s.replace("zahlung über", "zahlung ueber")
-        .replace("zahlung uber", "zahlung ueber")
-        .replace("zahlungueber", "zahlung ueber")
-        .replace("zahlungüber", "zahlung ueber")
-        .replace("zahlunguber", "zahlung ueber")
-        .replace("über lastschrift", "ueber lastschrift")
-        .replace("uber lastschrift", "ueber lastschrift")
-        .replace("überlastschrift", "ueber lastschrift")
-        .replace("uberlastschrift", "ueber lastschrift")
-        .replace("ueberlastschrift", "ueber lastschrift")
+    let s = FULL.replace_all(s, "zahlung ueber lastschrift");
+    let s = LEAD.replace_all(&s, "zahlung ueber");
+    TAIL.replace_all(&s, "ueber lastschrift").into_owned()
 }
 
 impl Texts {
@@ -1633,13 +1649,13 @@ impl Texts {
         let counterparty = without_mail_local_parts(counterparty);
         let purpose = without_mail_local_parts(purpose);
         let (cp, pu) = (
-            without_sepa_uber_boilerplate(&normalise(&counterparty)),
-            without_sepa_uber_boilerplate(&normalise(&purpose)),
+            canonicalise_booking_text(&normalise(&counterparty)),
+            canonicalise_booking_text(&normalise(&purpose)),
         );
         let (wcp, wpu) = if own {
             (
-                without_sepa_uber_boilerplate(&normalise_words(&counterparty)),
-                without_sepa_uber_boilerplate(&normalise_words(&purpose)),
+                canonicalise_booking_text(&normalise_words(&counterparty)),
+                canonicalise_booking_text(&normalise_words(&purpose)),
             )
         } else {
             (String::new(), String::new())
@@ -2493,6 +2509,125 @@ mod tests {
                 assert_ne!(uber.resolve(cp, boilerplate).key, "u:u1");
             }
         }
+    }
+
+    #[test]
+    fn sepa_canonicalisation_keeps_genuine_uber_and_huber_lastschrift() {
+        // CodeRabbit 6525603219: word boundaries keep a real Uber payment and
+        // the surname "Huber" intact, while the SEPA boilerplate still resolves
+        // identically in every spelling.
+        for text in [
+            "zahlung uber lastschrift",
+            "zahlung über lastschrift",
+            "zahlung ueber lastschrift",
+            "zahlunguberlastschrift",
+            "zahlungüberlastschrift",
+            "zahlungueberlastschrift",
+        ] {
+            assert_eq!(
+                canonicalise_booking_text(&format!(" {text} ")),
+                " zahlung ueber lastschrift ",
+                "booking: {text}"
+            );
+        }
+        assert_eq!(
+            canonicalise_booking_text(" 12345/.paypal-zahlung uber lastschrift an example "),
+            " 12345/.paypal-zahlung ueber lastschrift an example "
+        );
+        for untouched in [
+            " zahlung uber trip ",
+            "zahlung uber *trip",
+            " huber lastschrift ",
+            " zahlunghuber lastschrift ",
+            " uber ",
+            " über ",
+        ] {
+            assert_eq!(
+                canonicalise_booking_text(untouched),
+                untouched,
+                "booking untouched: {untouched}"
+            );
+        }
+
+        for word in [
+            "zahlung uber",
+            "zahlung über",
+            "zahlungueber",
+            "zahlunguber",
+            "zahlungüber",
+        ] {
+            assert_eq!(canonicalise_needle(word), "zahlung ueber", "needle: {word}");
+        }
+        for word in [
+            "uber lastschrift",
+            "über lastschrift",
+            "ueber lastschrift",
+            "uberlastschrift",
+            "überlastschrift",
+            "ueberlastschrift",
+        ] {
+            assert_eq!(
+                canonicalise_needle(word),
+                "ueber lastschrift",
+                "needle: {word}"
+            );
+        }
+        for word in [
+            "zahlung uber lastschrift",
+            "zahlung über lastschrift",
+            "zahlung ueber lastschrift",
+            "zahlunguberlastschrift",
+            "zahlungüberlastschrift",
+            "zahlungueberlastschrift",
+        ] {
+            assert_eq!(
+                canonicalise_needle(word),
+                "zahlung ueber lastschrift",
+                "needle: {word}"
+            );
+        }
+        for untouched in [
+            "uber",
+            "über",
+            "huber",
+            "huber lastschrift",
+            "zahlung uber *trip",
+            "zahlung ueber *trip",
+        ] {
+            assert_eq!(
+                canonicalise_needle(untouched),
+                untouched,
+                "needle untouched: {untouched}"
+            );
+        }
+
+        // A genuine Uber ride with "ZAHLUNG UBER *TRIP" in the purpose still
+        // matches Uber, bundled and custom, including behind PayPal.
+        let cp = "PayPal Test S.a.r.l.";
+        let purpose = "ZAHLUNG UBER *TRIP";
+        let uber = rules(&[("u1", "Uber", &["uber"], "uber")], &[], true);
+        assert_eq!(
+            resolve_merchant("UBER *TRIP".into(), purpose.into()).key,
+            "uber"
+        );
+        assert_eq!(resolve_merchant(cp.into(), purpose.into()).key, "uber");
+        assert_eq!(uber.resolve("UBER *TRIP", purpose).key, "u:u1");
+        assert_eq!(uber.resolve(cp, purpose).key, "u:u1");
+        let trip_word = rules(
+            &[("u2", "Uber Trip", &["zahlung uber trip"], "")],
+            &[],
+            true,
+        );
+        assert_eq!(trip_word.resolve(cp, purpose).key, "u:u2");
+
+        // "HUBER LASTSCHRIFT" is not SEPA boilerplate: an own "huber
+        // lastschrift" word matches it, a boilerplate word does not.
+        let huber = rules(&[("h1", "Huber", &["huber lastschrift"], "")], &[], true);
+        let boilerplate = rules(&[("p1", "SEPA", &["uber lastschrift"], "")], &[], true);
+        assert_eq!(huber.resolve("HUBER LASTSCHRIFT", "").key, "u:h1");
+        assert_eq!(huber.resolve(cp, "HUBER LASTSCHRIFT").key, "u:h1");
+        assert_ne!(boilerplate.resolve("HUBER LASTSCHRIFT", "").key, "u:p1");
+        assert_ne!(boilerplate.resolve(cp, "HUBER LASTSCHRIFT").key, "u:p1");
     }
 
     #[test]
