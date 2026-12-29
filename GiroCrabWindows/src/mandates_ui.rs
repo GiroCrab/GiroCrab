@@ -40,6 +40,8 @@ thread_local! {
     /// Counts vault locks. Lives outside `Ui` (which `on_lock` resets) and is never reset, so a
     /// worker result that started before a lock is recognised even after a later unlock.
     static LOCK_EPOCH: Cell<u64> = const { Cell::new(0) };
+    /// Workers still running. Outside `Ui` too: a lock does not end them.
+    static PENDING: Cell<usize> = const { Cell::new(0) };
 }
 
 fn lock_epoch() -> u64 {
@@ -109,6 +111,21 @@ fn set_status(win: &MainWindow, text: impl Into<SharedString>) {
     win.global::<MandatesState>().set_status(text.into());
 }
 
+fn begin_work(win: &MainWindow) {
+    PENDING.with(|p| p.set(p.get() + 1));
+    win.global::<MandatesState>().set_busy(true);
+}
+
+/// Only the last worker frees the buttons: a reload that ends first must not offer "Speichern"
+/// while an edit is still running.
+fn end_work(win: &MainWindow) {
+    let left = PENDING.with(|p| {
+        p.set(p.get().saturating_sub(1));
+        p.get()
+    });
+    win.global::<MandatesState>().set_busy(left > 0);
+}
+
 /// Runs `work` on a worker thread; `done` and errors are shown on the UI thread.
 fn spawn<T: Send + 'static>(
     win: &MainWindow,
@@ -116,14 +133,13 @@ fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
-    let gs = win.global::<MandatesState>();
-    gs.set_busy(true);
-    gs.set_status(busy_text.into());
+    begin_work(win);
+    set_status(win, busy_text);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let result = work();
         let _ = weak.upgrade_in_event_loop(move |win| {
-            win.global::<MandatesState>().set_busy(false);
+            end_work(&win);
             match result {
                 Ok(v) => done(&win, v),
                 Err(e) => set_status(&win, e),
@@ -311,6 +327,7 @@ fn clear_selection(win: &MainWindow) {
 // ---- loading -----------------------------------------------------------------------------------
 
 struct Snap {
+    account: i64,
     mandates: Vec<Mandate>,
     creditor: String,
     returns: Vec<MandateBooking>,
@@ -319,13 +336,19 @@ struct Snap {
 fn gather(v: &Vault, account: i64) -> Result<Snap, String> {
     let e = |e: girocrab_core::CoreError| e.to_string();
     Ok(Snap {
+        account,
         mandates: v.list_mandates(Some(account)).map_err(e)?,
         creditor: v.creditor_id(account).map_err(e)?,
         returns: v.open_mandate_returns(Some(account)).map_err(e)?,
     })
 }
 
-fn apply(win: &MainWindow, snap: Snap, status: String) {
+/// Fills the dialog, unless another account was chosen meanwhile: that one loads its own data,
+/// and "Speichern" would move the mandates of this one to it.
+fn apply(win: &MainWindow, snap: Snap) {
+    if account_id(win) != Some(snap.account) {
+        return;
+    }
     with_ui(|u| {
         u.picks = view::picks_of(&snap.mandates);
         u.mandates = snap.mandates;
@@ -344,21 +367,25 @@ fn apply(win: &MainWindow, snap: Snap, status: String) {
     render_picks(win);
     render_returns(win);
     render_files(win);
-    gs.set_status(status.into());
 }
 
-fn load(win: &MainWindow, v: &Arc<Vault>, status: String) {
+const LOADING: &str = "Wird geladen …";
+
+/// Shows loaded data. Only its own text goes: an edit may have ended meanwhile and said something.
+fn show_loaded(win: &MainWindow, snap: Snap) {
+    apply(win, snap);
+    if win.global::<MandatesState>().get_status() == LOADING {
+        set_status(win, SharedString::new());
+    }
+}
+
+fn load(win: &MainWindow, v: &Arc<Vault>) {
     let Some(account) = account_id(win) else {
         set_status(win, "Kein Konto vorhanden.");
         return;
     };
     let v = v.clone();
-    spawn(
-        win,
-        "Wird geladen …",
-        move || gather(&v, account),
-        move |win, snap| apply(win, snap, status),
-    );
+    spawn(win, LOADING, move || gather(&v, account), show_loaded);
 }
 
 /// Runs an edit on a worker thread, then reloads the dialog and what shows mandates behind it.
@@ -375,21 +402,34 @@ fn job(
     spawn(
         win,
         busy,
-        move || {
-            let status = f(&v)?;
-            // The edit is stored: what it has to say must not get lost when the reload fails.
-            let snap = gather(&v, account).map_err(|e| format!("{status} {e}"))?;
-            Ok((snap, status))
-        },
-        move |win, (snap, status)| {
-            // Locked meanwhile: nothing of that vault may come back.
-            if !crate::is_current(&shown) {
-                return;
-            }
-            apply(win, snap, status);
-            crate::views_ui::mandates_changed(win, &shown);
-        },
+        move || Ok(f(&v).map(|status| (status, gather(&v, account)))),
+        move |win, edited| show_edit(win, &shown, edited),
     );
+}
+
+/// Shows how an edit ended: its status with the reloaded dialog, or its error.
+fn show_edit(
+    win: &MainWindow,
+    v: &Arc<Vault>,
+    edited: Result<(String, Result<Snap, String>), String>,
+) {
+    // Locked meanwhile: nothing of that vault may come back, error texts included.
+    if !crate::is_current(v) {
+        return;
+    }
+    let (status, snap) = match edited {
+        Ok(stored) => stored,
+        Err(e) => return set_status(win, e),
+    };
+    match snap {
+        Ok(snap) => {
+            apply(win, snap);
+            set_status(win, status);
+        }
+        // The edit is stored: what it has to say must not get lost.
+        Err(e) => set_status(win, format!("{status} {e}")),
+    }
+    crate::views_ui::mandates_changed(win, v);
 }
 
 fn blocked(win: &MainWindow) -> bool {
@@ -411,8 +451,8 @@ fn mark_collected(
 ) -> Result<String, String> {
     let ids: Vec<i64> = files.iter().flat_map(|f| f.mandate_ids.clone()).collect();
     let n = ids.len();
-    // From the vault, not from the dialog (a sync may have changed them since it was loaded), and
-    // before marking: if this fails, nothing has changed yet.
+    // From the vault, not from the dialog: switching off writes every field. Before marking: if
+    // this fails, nothing has changed yet.
     let mut ended = v.list_mandates(None).map_err(|e| e.to_string())?;
     ended.retain(|m| {
         let is_final = |f: &DebitFile| f.sequence == "FNAL" && f.mandate_ids.contains(&m.id);
@@ -459,12 +499,12 @@ fn wire_open(win: &MainWindow) {
         gs.set_status(SharedString::new());
         gs.set_tab(0);
         gs.set_open(true);
-        gs.set_busy(true);
+        begin_work(&win);
         let weak = win.as_weak();
         std::thread::spawn(move || {
             let accounts = v.list_accounts().map_err(|e| e.to_string());
             let _ = weak.upgrade_in_event_loop(move |win| {
-                win.global::<MandatesState>().set_busy(false);
+                end_work(&win);
                 match accounts {
                     Ok(list) if !list.is_empty() => {
                         let labels = list
@@ -482,7 +522,7 @@ fn wire_open(win: &MainWindow) {
                         gs.set_acc_names(names(labels));
                         gs.set_acc(0);
                         if let Some(v) = vault_now() {
-                            load(&win, &v, String::new());
+                            load(&win, &v);
                         }
                     }
                     Ok(_) => set_status(&win, "Kein Konto vorhanden."),
@@ -495,7 +535,7 @@ fn wire_open(win: &MainWindow) {
     let weak = win.as_weak();
     gs.on_account_changed(move |_| {
         if let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) {
-            load(&win, &v, String::new());
+            load(&win, &v);
         }
     });
 
@@ -980,7 +1020,7 @@ fn wire_returns(win: &MainWindow) {
         if let (Some(win), Some(v)) = (weak.upgrade(), vault_now())
             && !blocked(&win)
         {
-            load(&win, &v, String::new());
+            load(&win, &v);
         }
     });
 }
@@ -1206,6 +1246,58 @@ mod tests {
         let all = v.list_mandates(None).unwrap();
         assert!(all.iter().all(|m| m.active));
         assert_eq!(all.iter().filter(|m| m.last_collected.is_some()).count(), 2);
+    }
+
+    #[test]
+    fn only_the_last_worker_frees_the_buttons() {
+        let win = crate::settings_import_ui::tests::test_window();
+        let busy = || win.global::<MandatesState>().get_busy();
+        begin_work(&win); // an edit
+        begin_work(&win); // another account is chosen and loads
+        end_work(&win);
+        assert!(busy());
+        end_work(&win);
+        assert!(!busy());
+    }
+
+    #[test]
+    fn a_result_is_shown_only_for_the_chosen_account() {
+        let win = crate::settings_import_ui::tests::test_window();
+        let (v, ..) = run_due(-1);
+        let gs = win.global::<MandatesState>();
+        let account = v.list_accounts().unwrap()[0].id;
+        with_ui(|u| u.accounts = vec![account, account + 1]);
+        let shown = || with_ui(|u| u.mandates.len());
+        gs.set_acc(1);
+        set_status(&win, "Achtung");
+        show_loaded(&win, gather(&v, account).unwrap());
+        assert_eq!(shown(), 0);
+        gs.set_acc(0);
+        show_loaded(&win, gather(&v, account).unwrap());
+        assert_eq!(shown(), 4);
+        // loading takes away its own text, not that of an edit
+        assert_eq!(gs.get_status(), "Achtung");
+        set_status(&win, LOADING);
+        show_loaded(&win, gather(&v, account).unwrap());
+        assert_eq!(gs.get_status(), "");
+    }
+
+    #[test]
+    fn an_edit_keeps_its_status_without_a_reload_and_is_silent_after_a_lock() {
+        use std::sync::atomic::Ordering;
+        let win = crate::settings_import_ui::tests::test_window();
+        let (v, ..) = run_due(-1);
+        let status = || win.global::<MandatesState>().get_status();
+        let stored = || Ok(("Gespeichert.".into(), Err("Lesefehler.".into())));
+        show_edit(&win, &v, stored());
+        show_edit(&win, &v, Err("Fehler.".into()));
+        assert_eq!(status(), "");
+        crate::SESSION.store(crate::session_id(&v), Ordering::SeqCst);
+        show_edit(&win, &v, stored());
+        assert_eq!(status(), "Gespeichert. Lesefehler.");
+        show_edit(&win, &v, Err("Fehler.".into()));
+        assert_eq!(status(), "Fehler.");
+        crate::SESSION.store(0, Ordering::SeqCst);
     }
 
     #[test]
