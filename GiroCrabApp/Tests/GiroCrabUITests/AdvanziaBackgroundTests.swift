@@ -113,6 +113,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
         let before = model.groups
         model.setChecked(!booking.checked, for: booking)
         await task.value
+        XCTAssertNil(model.categoryRefreshTask, "the next import would take it for an edit under way")
         let now = try await pin.run { try $0.listAccountGroups() }
         XCTAssertNotEqual(now, before, "the edit moves a counter")
         XCTAssertEqual(model.groups, now)

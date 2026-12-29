@@ -43,6 +43,7 @@ extension AppModel {
             endSelectionLoad()
             let edited = categoryRefreshTask != nil
             categoryRefreshTask?.cancel()
+            categoryRefreshTask = nil // a cancelled one does not clear itself
             if !edited, accountGroupsVersion == groupsVersion {
                 applyAccountGroups(metadata.0, metadata.1)
                 connections = metadata.2
