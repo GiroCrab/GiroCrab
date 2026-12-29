@@ -11,6 +11,44 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(ColumnChart.labelled(Array(1...7), slot: 15, textScale: 1), [4, 7], "the first name would be cut off")
     }
 
+    /// Four and a half years of months: the years, not every n-th month.
+    func testALongTimeNamesItsYears() {
+        let months = (5..<60).map { (i: Int) -> String in
+            let year = 2022 + i / 12, month = i % 12 + 1
+            return String(format: "%d-%02d", year, month)
+        }
+        XCTAssertEqual([months.first, months.last], ["2022-06", "2026-12"])
+        XCTAssertEqual(ColumnChart.yearStarts(months, slot: 14, textScale: 1), ["2023-01", "2024-01", "2025-01", "2026-01"])
+        XCTAssertEqual(ColumnChart.yearStarts(months, slot: 5, textScale: 3), ["2024-01", "2026-01"], "every other year at a large text")
+        XCTAssertEqual(ColumnChart.yearStarts(months, slot: 50, textScale: 1), [], "every month has its name")
+        XCTAssertEqual(ColumnChart.yearStarts(Array(months.suffix(13)), slot: 20, textScale: 1), [], "one year begins: months")
+        XCTAssertEqual(ColumnChart.yearStarts(["2024-Q1", "2024-Q2", "2024-Q3", "2024-Q4", "2025-Q1"], slot: 20, textScale: 1), ["2024-Q1", "2025-Q1"])
+        XCTAssertEqual(ColumnChart.yearStarts(["2024", "2025", "2026"], slot: 20, textScale: 1), [])
+    }
+
+    func testFewAmountsAreRound() {
+        let few = { (least: Double, most: Double) in ColumnChart.fewAmounts(from: least, to: most, height: 100, textScale: 2) }
+        XCTAssertEqual(few(0, 4_321), [0, 4_000])
+        XCTAssertEqual(few(0, 1_730), [0, 1_500])
+        XCTAssertEqual(few(0, 600), [0, 600])
+        XCTAssertEqual(few(-250, 100), [0, -200])
+        XCTAssertEqual(few(0, 0), [0])
+        XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 140, textScale: 1.3), "the Mac's largest text has room")
+    }
+
+    /// At a large text the scale names fewer amounts, so that they do not run into each other.
+    @MainActor func testTheAmountsOfTheScaleDoNotOverlap() throws {
+        for textScale: CGFloat in [1, 1.3, 2, 3.5] {
+            let chart = PeriodColumns(periods: [.init(key: "2026-01", title: "Jan.")],
+                                      pieces: [.init(period: "2026-01", name: "", cents: 4_321_00, color: .red)], currency: "EUR", pointer: ColumnPointer())
+                .environment(\.textScale, textScale).frame(width: 500, height: ColumnChart.leastHeight(textScale))
+            let drawn = try DrawnContent(chart)
+            let amounts = drawn.lines.filter { $0.text.contains("€") }.map(\.frame).sorted { $0.minY < $1.minY }
+            XCTAssertGreaterThan(amounts.count, 1, "\(textScale) \(drawn.lines)")
+            for (upper, lower) in zip(amounts, amounts.dropFirst()) { XCTAssertLessThanOrEqual(upper.maxY, lower.minY + 1, "\(textScale)") }
+        }
+    }
+
     func testAmountsShowOnlyWhenTheWidestFits() {
         XCTAssertTrue(ColumnChart.showsSums([90_00, 4_567_00], currency: "EUR", room: 45, textScale: 1))
         XCTAssertFalse(ColumnChart.showsSums([90_00, 1_234_567_00], currency: "EUR", room: 45, textScale: 1))
@@ -82,10 +120,10 @@ final class ColumnChartTests: XCTestCase {
     @MainActor func testTheAmountsLeaveRoomForTheColumns() throws {
         let chart = { (height: CGFloat, second: Int64) in
             PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")],
-                          pieces: [self.piece("a", 7), self.piece("b", second)], currency: "EUR", pointer: ColumnPointer())
+                          pieces: [self.piece("a", 17), self.piece("b", second)], currency: "EUR", pointer: ColumnPointer())
                 .frame(width: 300, height: height)
         }
-        let sum = DistributionChart.whole(700, "EUR") // no amount of the scale
+        let sum = DistributionChart.whole(1700, "EUR") // no amount of the scale
         let shown = { (height: CGFloat, second: Int64) in try DrawnContent(chart(height, second)).contains(sum) }
         XCTAssertTrue(try shown(90, 3))
         XCTAssertFalse(try shown(80, 3))
@@ -95,10 +133,10 @@ final class ColumnChartTests: XCTestCase {
 
     /// The least height of the iPhone's chart grows with the text, but only for the names.
     @MainActor func testLargeTextLeavesTheAmountsOutBeforeTheColumns() throws {
-        let sum = DistributionChart.whole(700, "EUR")
+        let sum = DistributionChart.whole(1700, "EUR")
         for textScale in [1, 1.35, 2.2, 3.1] {
             let chart = { (height: CGFloat) in
-                PeriodColumns(periods: [.init(key: "a", title: "Jan", isRunning: true)], pieces: [self.piece("a", 7)], currency: "EUR", pointer: ColumnPointer())
+                PeriodColumns(periods: [.init(key: "a", title: "Jan", isRunning: true)], pieces: [self.piece("a", 17)], currency: "EUR", pointer: ColumnPointer())
                     .environment(\.textScale, textScale).frame(width: 360, height: height)
             }
             let least = ColumnChart.leastHeight(textScale)

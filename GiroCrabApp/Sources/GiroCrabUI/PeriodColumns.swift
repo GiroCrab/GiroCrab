@@ -55,12 +55,16 @@ struct PeriodColumns: View {
     var body: some View {
         let columns = Column.columns(pieces)
         let slot = ColumnChart.slot(periods.count, width: size.width, textScale: textScale)
-        let named = ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key)
+        let years = ColumnChart.yearStarts(periods.map(\.key), slot: slot, textScale: textScale)
+        let named = years.isEmpty ? ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key) : years
         let hasRoomBelow = size.height >= ColumnChart.leastHeight(textScale)
         let sumSides: CGFloat = columns.contains { $0.cents < 0 } ? 2 : 1
         let showsSums = ColumnChart.hasRoomForSums(height: size.height, sides: sumSides, textScale: textScale)
             && ColumnChart.showsSums(columns.map(\.cents), currency: currency,
                                       room: lanes == 1 ? slot : slot * ColumnChart.widthRatio / CGFloat(lanes), textScale: textScale)
+        let cents = columns.map(\.cents)
+        let amounts = ColumnChart.fewAmounts(from: Double(min(0, cents.min() ?? 0)) / 100, to: Double(max(0, cents.max() ?? 0)) / 100,
+                                             height: size.height, textScale: textScale)
         let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
         let titles = Dictionary(periods.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         Chart {
@@ -74,14 +78,22 @@ struct PeriodColumns: View {
         .chartXScale(domain: periods.map(\.key))
         .chartYScale(range: .plotDimension(startPadding: (sumSides - 1) * sumRoom, endPadding: sumRoom))
         .chartLegend(.hidden)
-        .chartYAxis { DistributionChart.axis(currency) }
+        .chartYAxis { DistributionChart.axis(currency, values: amounts, textScale: macTextScale) }
         .chartXAxis {
             AxisMarks(values: named) { value in
                 // the newest name can be wider than its period: then it goes below the lowest amount of the scale
                 AxisValueLabel(verticalSpacing: slot < ColumnChart.nameRoom(textScale) ? 7 * textScale : nil) {
                     // iOS 27 draws every name in spite of `values`
                     if let key = value.as(String.self), named.contains(key), let period = titles[key] {
-                        ColumnLabel(title: period.title, isRunning: period.isRunning && hasRoomBelow)
+                        Group {
+                            if years.isEmpty {
+                                ColumnLabel(title: period.title, isRunning: period.isRunning && hasRoomBelow)
+                            } else {
+                                // right of the line the year begins with
+                                ColumnLabel(title: String(key.prefix(4))).frame(width: 0, alignment: .leading).offset(x: 3 - slot / 2)
+                            }
+                        }
+                        .environment(\.textScale, macTextScale) // Charts measures the names without it
                     }
                 }
             }
@@ -90,14 +102,8 @@ struct PeriodColumns: View {
             GeometryReader { geo in
                 if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0), let one = proxy.position(forY: 1.0) {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
-                    Path { path in
-                        for x in layout.yearStarts {
-                            path.move(to: CGPoint(x: x, y: plot.minY))
-                            path.addLine(to: CGPoint(x: x, y: plot.maxY))
-                        }
-                    }
-                    .stroke(Theme.tertiary.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    .allowsHitTesting(false)
+                    YearLines(xs: years.isEmpty ? layout.yearStarts : years.compactMap(layout.start(of:)), plot: plot,
+                              below: years.isEmpty ? 0 : 20 * textScale)
                     PlacedColumns(columns: columns.compactMap { layout.place($0) }, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
                         #if os(iOS)
@@ -205,6 +211,9 @@ extension PeriodColumns {
             return periods.indices.contains(i) ? periods[i] : nil
         }
 
+        /// Where the period begins.
+        func start(of period: String) -> CGFloat? { places[period].map { plot.minX + CGFloat($0) * slot } }
+
         func place(_ column: Column) -> Placed? {
             guard let i = places[column.period] else { return nil }
             let lane = slot * ColumnChart.widthRatio / CGFloat(lanes)
@@ -222,6 +231,25 @@ extension PeriodColumns {
             }
             return Placed(period: column.period, frame: frame(0, sum), cents: sum, pieces: pieces)
         }
+    }
+}
+
+/// Where the years begin, like in the balance chart.
+private struct YearLines: View {
+    let xs: [CGFloat]
+    let plot: CGRect
+    /// How far the lines reach below the columns, beside the years.
+    let below: CGFloat
+
+    var body: some View {
+        Path { path in
+            for x in xs {
+                path.move(to: CGPoint(x: x, y: plot.minY))
+                path.addLine(to: CGPoint(x: x, y: plot.maxY + below))
+            }
+        }
+        .stroke(Theme.tertiary.opacity(0.6), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+        .allowsHitTesting(false)
     }
 }
 

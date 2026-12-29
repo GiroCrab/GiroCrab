@@ -47,6 +47,33 @@ enum ColumnChart {
         }.map(\.element)
     }
 
+    /// Months or quarters over several years whose names do not all fit: where a year begins, instead of every n-th name.
+    /// `keys` begin with the year ("2026-03"). Empty: fewer than two years begin, the names say more.
+    static func yearStarts(_ keys: [String], slot: CGFloat, textScale: CGFloat) -> [String] {
+        guard slot < nameRoom(textScale) else { return [] }
+        let starts = keys.indices.filter { i in
+            keys[i].count > 4 && (i > 0 ? keys[i].prefix(4) != keys[i - 1].prefix(4) : keys[i].hasSuffix("-01") || keys[i].hasSuffix("-Q1"))
+        }
+        guard starts.count > 1 else { return [] }
+        let room = CGFloat(starts[1] - starts[0]) * slot
+        let every = max(1, Int((36 * textScale / max(room, 1)).rounded(.up)))
+        return starts.enumerated().filter { i, _ in (starts.count - 1 - i).isMultiple(of: every) }.map { keys[$0.element] }
+    }
+
+    /// The amounts at the scale where the usual ones would run into each other (large text, little height): 0 and a round one
+    /// near the end of the longest column. nil: enough room.
+    static func fewAmounts(from least: Double, to most: Double, height: CGFloat, textScale: CGFloat) -> [Double]? {
+        guard (height - 28 * textScale) / (14 * textScale) < 5 else { return nil }
+        let end = most >= -least ? most : least
+        return end == 0 ? [0] : [0, end < 0 ? -roundBelow(-end) : roundBelow(end)]
+    }
+
+    /// 4.321 → 4.000, 1.730 → 1.500
+    private static func roundBelow(_ value: Double) -> Double {
+        let unit = pow(10, floor(log10(value))), digits = value / unit
+        return (digits >= 1.5 && digits < 2 ? 1.5 : floor(digits)) * unit
+    }
+
     /// Whether the widest of the amounts fits into `room`. All or none: a few amounts would look like the only ones.
     static func showsSums(_ cents: [Int64], currency: String, room: CGFloat, textScale: CGFloat) -> Bool {
         let widest = cents.map { DistributionChart.whole($0, currency).reduce(CGFloat(0)) { $0 + ($1.isPunctuation || $1.isWhitespace ? 3 : 6.5) } }.max() ?? 0
