@@ -11,9 +11,12 @@ private func shareText(_ cents: Int64, of total: Int64) -> String {
     total > 0 ? DepotFormat.percent(Double(cents) / Double(total) * 100, digits: 1) : "–"
 }
 
-private func detailText(_ s: DepotSlice, total: Int64, currency: String) -> String {
+/// For tooltips and VoiceOver, which `.sensitive()` cannot cover: what is hidden on screen is not in here either.
+func detailText(_ s: DepotSlice, total: Int64, currency: String, redaction: ReportRedaction) -> String {
     let positions = s.count > 1 ? " · " + String(localized: "\(s.count) Positionen") : ""
-    return "\(s.label) · \(Money.format(s.cents, currency: currency)) · \(shareText(s.cents, of: total))\(positions)"
+    let label = redaction.masking(s.label, s.personal ? .personal : .labels)
+    let amounts = redaction.masking("\(Money.format(s.cents, currency: currency)) · \(shareText(s.cents, of: total))", .amounts)
+    return "\(label) · \(amounts)\(positions)"
 }
 
 /// The legend's hover: with a ring's bindings it highlights the slice and shows the card at the pointer, without
@@ -31,6 +34,7 @@ private struct LegendSliceHover: ViewModifier {
 
 /// Name, amount and share per slice; a long name wraps to a second line and is complete in the tooltip.
 struct CompositionLegend: View {
+    @Environment(\.reportRedaction) private var redaction
     @Environment(\.chartColors) private var chartColors
     @Environment(\.textScale) private var textScale
     let slices: [DepotSlice]
@@ -70,7 +74,7 @@ struct CompositionLegend: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .modifier(LegendSliceHover(id: s.id, help: detailText(s, total: total, currency: currency), hovered: hovered, spot: spot))
+                .modifier(LegendSliceHover(id: s.id, help: detailText(s, total: total, currency: currency, redaction: redaction), hovered: hovered, spot: spot))
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                 .accessibilityHint(select == nil ? "" : String(localized: "Positionen dieser Gruppe anzeigen oder Filter aufheben"))
@@ -123,7 +127,7 @@ struct CompositionRing: View {
             if let select, let s = slices.first(where: { $0.id == id }) { select(s) }
         }
         .frame(width: ringSize, height: ringSize)
-        .sensitive()
+        .sensitive(.amounts)
         .overlay {
             if total != totalInBand {
                 VStack(spacing: 0) {
@@ -171,6 +175,7 @@ struct CompositionRing: View {
 /// Ranking: one bar per position or group on a common scale from zero, largest first. The rest
 /// is shown on its own below, not as one huge bar that would flatten the single positions.
 struct CompositionRankBars: View {
+    @Environment(\.reportRedaction) private var redaction
     @Environment(\.textScale) private var textScale
     /// All slices, largest first (not yet folded).
     let slices: [DepotSlice]
@@ -199,7 +204,7 @@ struct CompositionRankBars: View {
                         }
                         .frame(height: 12 * textScale)
                         .opacity(selected == nil || isSelected ? 1 : 0.35)
-                        .sensitive()
+                        .sensitive(.amounts)
                         Text(Money.format(s.cents, currency: currency)).sensitive(.amounts).foregroundStyle(Theme.secondary)
                             .frame(minWidth: 96 * textScale, alignment: .trailing)
                         Text(shareText(s.cents, of: total)).sensitive(.amounts).foregroundStyle(Theme.secondary)
@@ -209,7 +214,7 @@ struct CompositionRankBars: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(detailText(s, total: total, currency: currency))
+                .help(detailText(s, total: total, currency: currency, redaction: redaction))
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             }
@@ -291,7 +296,7 @@ struct CompositionTreemap: View {
         }
         .frame(height: height)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .sensitive()
+        .sensitive(.amounts)
     }
 
     private func detailCard(_ s: DepotSlice) -> some View {
@@ -323,7 +328,7 @@ struct CompositionTreemap: View {
         let both = fullFits && nameFits && r.height > 44 * textScale
         let nameOnly = !both && nameFits
         let shareOnly = !both && !nameOnly && shareFits && r.height > 18 * textScale
-        let summary = detailText(s, total: total, currency: currency)
+        let summary = detailText(s, total: total, currency: currency, redaction: environment.reportRedaction)
         return RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(s.color.opacity(dimmed ? 0.35 : 1))
             .frame(width: max(r.width, 0), height: max(r.height, 0))
