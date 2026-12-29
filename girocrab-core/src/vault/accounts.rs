@@ -33,6 +33,8 @@ impl Vault {
     /// Caller holds the database lock (and transaction): purge and app queueing
     /// both use this, so neither overwrites the other's entry (#3001, #3805).
     pub(crate) fn add_portal_store_removal(db: &Connection, store_id: &str) -> CoreResult<()> {
+        // Classify old mixed entries before appending a new WebKit-only entry.
+        Self::migrate_dab_cleanup_queue_inner(db, true)?;
         let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
         if !removed.lines().any(|l| l == store_id) {
             if !removed.is_empty() {
@@ -41,6 +43,38 @@ impl Vault {
             removed.push_str(store_id);
             Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
         }
+        Ok(())
+    }
+
+    /// Run under the caller's lock and transaction. Empty startup cleanup must not
+    /// write to the vault (a change would schedule iCloud sync, even after a failed restore).
+    /// Before appending a newly typed WebKit entry, finalize migration in that same
+    /// transaction so that a later cleanup cannot mistake the new entry for legacy DAB work.
+    fn migrate_dab_cleanup_queue_inner(
+        db: &Connection,
+        before_new_portal_removal: bool,
+    ) -> CoreResult<()> {
+        if Self::setting_inner(db, DAB_CLEANUP_MIGRATION)?.is_some() {
+            return Ok(());
+        }
+        let legacy = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        if legacy.is_empty() && !before_new_portal_removal {
+            return Ok(());
+        }
+        if !legacy.is_empty() {
+            let pending = Self::setting_inner(db, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+            let mut ids: Vec<_> = pending.lines().collect();
+            for id in legacy.lines() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            let classified = ids.join("\n");
+            if classified != pending {
+                Self::set_setting_inner(db, DAB_KEYCHAINS_REMOVED, &classified)?;
+            }
+        }
+        Self::set_setting_inner(db, DAB_CLEANUP_MIGRATION, "1")?;
         Ok(())
     }
 
@@ -367,18 +401,7 @@ impl Vault {
     pub fn migrate_dab_cleanup_queue(&self) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        if Self::setting_inner(&tx, DAB_CLEANUP_MIGRATION)?.is_none() {
-            let legacy = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-            let pending = Self::setting_inner(&tx, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
-            let mut ids: Vec<_> = pending.lines().collect();
-            for id in legacy.lines() {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            Self::set_setting_inner(&tx, DAB_KEYCHAINS_REMOVED, &ids.join("\n"))?;
-            Self::set_setting_inner(&tx, DAB_CLEANUP_MIGRATION, "1")?;
-        }
+        Self::migrate_dab_cleanup_queue_inner(&tx, false)?;
         tx.commit()?;
         Ok(())
     }
@@ -844,7 +867,7 @@ impl Vault {
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
                     o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents,
-                    CASE WHEN c.connector = 'advanzia' AND a.kind = 'credit_card' THEN
+                    CASE WHEN c.connector IN ('advanzia', 'advanzia:gebuhrenfrei') AND a.kind = 'credit_card' THEN
                         CASE WHEN EXISTS (
                             SELECT 1 FROM settings s
                             WHERE s.key = 'advanzia.credit_observation.' || a.id

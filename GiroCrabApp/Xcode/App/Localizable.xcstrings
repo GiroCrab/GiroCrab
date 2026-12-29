@@ -9642,6 +9642,17 @@
         }
       }
     },
+    "Bank-Adressen dieses Geräts bleiben erhalten, gespeicherte PINs nur für Bankzugänge, die auch in der Sicherung stehen. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device's bank addresses are kept, stored PINs only for bank connections that are also in the backup. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting."
+          }
+        }
+      }
+    },
     "Bank-Fähigkeiten kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16192,6 +16203,17 @@
         }
       }
     },
+    "Die Daten in diesem Tresor haben sich gerade geändert. Bitte bestätigen Sie erneut." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The data in this vault has just changed. Please confirm again."
+          }
+        }
+      }
+    },
     "Die Daten wurden in den Ordner „GiroCrab“ in iCloud Drive verschoben. Bitte wechseln Sie über „Ordner wählen …“ zu diesem Ordner, damit alle Geräte denselben Ordner nutzen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17242,6 +17264,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show these bookings in the list"
+          }
+        }
+      }
+    },
+    "Diese Daten werden durch den Inhalt der Sicherung ersetzt:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This data will be replaced by the contents of the backup:"
           }
         }
       }
@@ -25259,17 +25292,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Your Mac now uses %1$@, but GiroCrab is set to %2$@. GiroCrab restarts to switch."
-          }
-        }
-      }
-    },
-    "Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Your vault already contains accounts. They will be replaced by the contents of the backup. This device's bank addresses and stored PINs are kept. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting."
           }
         }
       }
@@ -47043,6 +47065,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "More periods: month, quarter, year or a custom range"
+          }
+        }
+      }
+    },
+    "Weitere eigene Daten, z. B. Bankzugänge oder Vorlagen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other data of yours, such as bank connections or templates"
           }
         }
       }

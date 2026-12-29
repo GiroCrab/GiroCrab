@@ -8130,6 +8130,66 @@ fn deleting_dab_login_queues_its_keychain_separately() {
 }
 
 #[test]
+fn dab_cleanup_empty_migration_does_not_dirty_vault() {
+    let dir = temp_dir("dab_cleanup_empty");
+    let v = open(&dir, "a.db");
+    let before = v.change_count();
+    v.migrate_dab_cleanup_queue().unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        v.change_count(),
+        before,
+        "empty startup cleanup must not trigger vault sync"
+    );
+    assert_eq!(
+        v.get_setting("web.dab_keychain.cleanup_v1".into()).unwrap(),
+        None
+    );
+
+    // A real WebKit-only deletion is typed at the time it is queued. It must not be copied
+    // to the DAB Keychain queue just because no legacy cleanup had been necessary before.
+    let portal = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    v.queue_portal_store_removal(portal.into()).unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(portal)
+    );
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into()).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn dab_cleanup_classifies_legacy_before_adding_new_webkit_removal() {
+    let dir = temp_dir("dab_cleanup_legacy_first");
+    let v = open(&dir, "a.db");
+    v.migrate_dab_cleanup_queue().unwrap();
+    let legacy = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let portal = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    // Legacy obligations may be present after reopening a previous vault snapshot.
+    v.set_setting("web.portal_store.removed".into(), legacy.into())
+        .unwrap();
+    v.queue_portal_store_removal(portal.into()).unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(legacy)
+    );
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(format!("{legacy}\n{portal}").as_str())
+    );
+}
+
+#[test]
 fn portal_cleanup_acknowledgement_preserves_new_deletions() {
     let dir = temp_dir("portal_cleanup_ack");
     let v = open(&dir, "a.db");
