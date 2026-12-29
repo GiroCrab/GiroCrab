@@ -241,23 +241,23 @@ class DocumentUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("2 ausgewählt").assertExists()
 
-        compose.onNodeWithTag("document-unlink").performClick()
+        compose.onNodeWithTag("document-unlink").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals("Zuordnung aufheben nimmt die Auswahl", listOf(listOf(1L, 2L)), unlinked)
 
-        compose.onNodeWithTag("document-set-account").performClick()
+        compose.onNodeWithTag("document-set-account").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("document-account-7").performClick()
         compose.waitForIdle()
         assertEquals(listOf(listOf(1L, 2L) to 7L), assigned)
 
-        compose.onNodeWithTag("document-set-booking").performClick()
+        compose.onNodeWithTag("document-set-booking").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("document-booking-99").performClick()
         compose.waitForIdle()
         assertEquals(listOf(listOf(1L, 2L) to 99L), linked)
 
-        compose.onNodeWithTag("document-delete").performClick()
+        compose.onNodeWithTag("document-delete").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("2 Belege werden unwiderruflich gelöscht.").assertExists()
         assertEquals("vor der Bestätigung wird nichts gelöscht", 0, deleted.size)
