@@ -530,7 +530,7 @@ extension AppModel {
         }
         pollTask?.cancel()
         let s = activeSession
-        let id = syncingConnectionID, source = syncLogSource(for: syncingConnectionID)
+        let givenUp = syncToGiveUp
         activeSession = nil
         activeChallenge = nil
         clearSyncTargets()
@@ -540,7 +540,7 @@ extension AppModel {
             // end the bank dialog first: the next login may be the same bank.
             // syncingConnectionID stays set until then, so neither a scheduled
             // sync nor a new "Alle abrufen" can start in between.
-            await self.endGivenUpSync(s, connectionID: id, source: source, message: Self.skippedByUser)
+            await self.end(s, givenUp, message: Self.skippedByUser)
             // "Alle abbrechen", a lock or a new sync meanwhile own the state now:
             // never end a session this skip did not start.
             guard self.syncGeneration == generation else { return }
@@ -925,16 +925,13 @@ extension AppModel {
         case .finished(let s):
             // a scheduled sync of another login leaves a pending "<Konto> abrufen" alone
             if account(syncAccountID, of: connection) != nil { syncAccountID = nil }
-            logFinishedSync(s, connectionID: connection.id, source: syncLogSource(for: connection.id))
+            logFinishedSync(s, connection: connection, source: syncLogSource(for: connection.id))
             activeChallenge = nil
             syncingConnectionID = nil
             activeSession = nil
             // Only a sync of the whole login in this vault tells the history's state: one account
             // ("<Konto> abrufen", statements) leaves the history and its documents for later.
-            if syncingAccountID == nil, syncVaultRevision == vaultRevision {
-                historyIncomplete[connection.id] = s.historyIncomplete
-                    ? HistoryProgress(remaining: Int(s.historyRemaining), total: Int(s.historyTotal)) : nil
-            }
+            if syncingAccountID == nil, syncVaultRevision == vaultRevision { rememberHistory(s, of: connection) }
             let statementsFetch = statementsAccountID != nil
             if let accountID = statementsAccountID {
                 statementsAccountID = nil
@@ -986,31 +983,7 @@ extension AppModel {
             }
             let wasQuiet = quietSyncConnectionID == connection.id
             quietSyncConnectionID = nil
-            if wasQuiet {
-                // The bank allowed a quiet fetch again: no back-off any more (#1997).
-                // A finished sync that left an approval-demanded job out (warnings,
-                // #1828) is not that: the next scheduled fetch stays backed off.
-                if s.approvalSkipped {
-                    AutoSync.recordScaBlock(connectionID: connection.id, defaults: AppDefaults.store, now: Date())
-                } else {
-                    AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
-                }
-            } else {
-                // A manual sync went through (any approval the bank wanted, the
-                // user gave): the bank fetches again, so the back-off ends (#1997).
-                AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
-            }
-            // Off the main thread for every sync: the first booking scan after a write rebuilds the
-            // classes of every booking, which held the main thread for seconds after each sync (#2128).
-            reloadAllInBackground()
-            // A regular BHW sync can bring mailbox PDFs too (automatic statements).
-            if connection.connector == .bhw && !statementsFetch {
-                Task { @MainActor in
-                    if await self.placeBhwDocuments().placed > 0 { self.documentsVersion += 1 }
-                }
-            }
-            // its sheet cannot show over the sync window: asked once that is closed
-            if syncRun == nil { checkPendingAccountSelection() }
+            followUpStoredSync(s, of: connection, quiet: wasQuiet, statements: statementsFetch)
             if wasQuiet { resumeAfterScheduledSync() } else { syncNextInQueue() }
         }
     }
@@ -1169,7 +1142,7 @@ extension AppModel {
             return
         }
         let s = activeSession
-        let id = syncingConnectionID, source = syncLogSource(for: syncingConnectionID)
+        let givenUp = syncToGiveUp
         let message = String(localized: "Vom Benutzer abgebrochen")
         quietSyncConnectionID = nil
         activeSession = nil
@@ -1187,7 +1160,7 @@ extension AppModel {
         let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
-            Task { await self.endGivenUpSync(s, connectionID: id, source: source, message: message) }
+            Task { await self.end(s, givenUp, message: message) }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
             if inRun { syncNextInQueue() }
             return
@@ -1195,36 +1168,79 @@ extension AppModel {
         // As in skipCurrentSync: the bank dialog ends first, so an "Erneut versuchen" in the
         // window (queued meanwhile) never meets it still open at the same bank.
         Task {
-            await self.endGivenUpSync(s, connectionID: id, source: source, message: message)
+            await self.end(s, givenUp, message: message)
             guard self.syncGeneration == generation else { return }
             self.syncingConnectionID = nil
             self.syncNextInQueue()
         }
     }
 
+    /// What is needed to log a sync after its state is cleared.
+    private struct GivenUpSync {
+        let connection: BankConnection?
+        let source: SyncLogSource
+        /// Not only one account of the login, and still in the vault it started in.
+        let wholeLogin: Bool
+    }
+
+    private var syncToGiveUp: GivenUpSync {
+        GivenUpSync(connection: connections.first { $0.id == syncingConnectionID }, source: syncLogSource(for: syncingConnectionID),
+                    wholeLogin: syncingAccountID == nil && syncVaultRevision == vaultRevision)
+    }
+
     /// Ends the bank dialog of a sync the user gave up and logs how it ended: a fetch that was just
     /// being stored runs to its end (ADR 0002), so it is a finished one and its data shows (#4114).
-    private func endGivenUpSync(_ session: (any SyncSessionDriving)?, connectionID: Int64?, source: SyncLogSource,
-                                message: String) async {
+    private func end(_ session: (any SyncSessionDriving)?, _ sync: GivenUpSync, message: String) async {
         guard let session else { return }
         let vault = self.vault
         await session.cancel()
         // locked or swapped meanwhile: the log of this vault is out of reach
-        guard let vault, self.vault === vault, let connectionID else { return }
+        guard let vault, self.vault === vault, let connection = sync.connection else { return }
         guard let summary = session.stored() else {
-            logSync(connectionID: connectionID, source: source, outcome: .cancelled, message: message)
+            logSync(connectionID: connection.id, source: sync.source, outcome: .cancelled, message: message)
             return
         }
-        logFinishedSync(summary, connectionID: connectionID, source: source)
+        logFinishedSync(summary, connection: connection, source: sync.source)
+        syncRun?.storedAfterAll(connection.id, imported: Int(summary.transactionsImported),
+                                detail: summary.warnings.isEmpty ? nil : summary.warnings.joined(separator: " / "))
+        if sync.wholeLogin { rememberHistory(summary, of: connection) }
         documentsVersion += 1
+        followUpStoredSync(summary, of: connection, quiet: sync.source == .automatic, statements: sync.source == .statements)
+        if sync.source == .statements, connection.connector == .bhw, await placeBhwDocuments().placed > 0 { documentsVersion += 1 }
+    }
+
+    private func rememberHistory(_ s: SyncSummary, of connection: BankConnection) {
+        historyIncomplete[connection.id] = s.historyIncomplete
+            ? HistoryProgress(remaining: Int(s.historyRemaining), total: Int(s.historyTotal)) : nil
+    }
+
+    /// What every stored sync needs besides its log entry and notice.
+    private func followUpStoredSync(_ s: SyncSummary, of connection: BankConnection, quiet: Bool, statements: Bool) {
+        // The bank allowed a quiet fetch again, or the user gave every approval it wanted in a manual
+        // one: no back-off any more (#1997). A quiet sync that left an approval-demanded job out
+        // (warnings, #1828) is not that: the next scheduled fetch stays backed off.
+        if quiet, s.approvalSkipped {
+            AutoSync.recordScaBlock(connectionID: connection.id, defaults: AppDefaults.store, now: Date())
+        } else {
+            AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
+        }
+        // Off the main thread for every sync: the first booking scan after a write rebuilds the
+        // classes of every booking, which held the main thread for seconds after each sync (#2128).
         reloadAllInBackground()
+        // A regular BHW sync can bring mailbox PDFs too (automatic statements).
+        if connection.connector == .bhw && !statements {
+            Task { @MainActor in
+                if await self.placeBhwDocuments().placed > 0 { self.documentsVersion += 1 }
+            }
+        }
+        // its sheet cannot show over the sync window: asked once that is closed
+        if syncRun == nil { checkPendingAccountSelection() }
     }
 
     /// What the bank would not give is no success (#1627).
-    private func logFinishedSync(_ s: SyncSummary, connectionID: Int64, source: SyncLogSource) {
-        let connector = connections.first { $0.id == connectionID }?.connector
-        logSync(connectionID: connectionID, source: source, outcome: s.warnings.isEmpty ? .ok : .partial,
-                message: connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
+    private func logFinishedSync(_ s: SyncSummary, connection: BankConnection, source: SyncLogSource) {
+        logSync(connectionID: connection.id, source: source, outcome: s.warnings.isEmpty ? .ok : .partial,
+                message: connection.connector == .tradeRepublic ? Self.syncLogMessage(s) : (s.warnings + s.hints).joined(separator: " / "),
                 imported: Int(s.transactionsImported))
     }
 

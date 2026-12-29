@@ -259,7 +259,6 @@ final class AdvanziaWorkflow {
                                 bankAccountId: account, profileId: profile, targetAccountId: target, statement: statement,
                                 pdfBase64: bytes) }
                             if stored { added += 1 }
-                            guard active, !Task.isCancelled else { return }
                         } catch is CancellationError { return }
                         catch let error as AdvanziaBrowserError where ["AUTH", "ACCOUNT", "TIMEOUT"].contains(error.code) {
                             failed += pending.count - index
