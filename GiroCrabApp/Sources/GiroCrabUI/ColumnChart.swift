@@ -1,0 +1,101 @@
+import Charts
+import SwiftUI
+import GiroCrabCore
+
+/// One look for column charts (DESIGN.md › Säulendiagramme), taken from the distributions
+/// (`DistributionChart`): solid colours, scale on the right, legend above, the amount over a column where all fit.
+/// A chart that deviates says why at its use.
+enum ColumnChart {
+    /// Share of its period a column (or a pair of columns) takes.
+    static let widthRatio = 0.66
+    /// Only the free end of a column is rounded, never its base.
+    static let cornerRadius: CGFloat = 3
+    /// The other columns while one is pointed at.
+    static let faded = 0.4
+    /// Room above the highest column for its amount.
+    static let sumRoom: CGFloat = 18
+
+    /// A whole column, also a stacked one: its pieces are cut out of it, so the last one is rounded however thin it is.
+    static func shape(isBelowZero: Bool = false) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: isBelowZero ? 0 : cornerRadius, bottomLeadingRadius: isBelowZero ? cornerRadius : 0,
+                               bottomTrailingRadius: isBelowZero ? cornerRadius : 0, topTrailingRadius: isBelowZero ? 0 : cornerRadius)
+    }
+
+    /// Width of one of `count` periods in a chart of this width.
+    static func slot(_ count: Int, width: CGFloat, textScale: CGFloat) -> CGFloat {
+        DistributionChart.plotWidth(width, textScale: textScale) / CGFloat(max(count, 1))
+    }
+
+    /// Room for the name of a period.
+    static func nameRoom(_ textScale: CGFloat) -> CGFloat { 44 * textScale }
+
+    /// Many periods: only every n-th name, so that they fit side by side. Counted from the newest one, which always has its name;
+    /// none that the left edge would cut off.
+    static func labelled<Period>(_ periods: [Period], slot: CGFloat, textScale: CGFloat) -> [Period] {
+        let room = nameRoom(textScale), last = periods.count - 1
+        let every = max(1, Int((room / max(slot, 1)).rounded(.up)))
+        return periods.enumerated().filter { i, _ in
+            (last - i).isMultiple(of: every) && (every == 1 || i == last || (CGFloat(i) + 0.5) * slot >= room / 2)
+        }.map(\.element)
+    }
+
+    /// Whether the widest of the amounts fits into `room`. All or none: a few amounts would look like the only ones.
+    static func showsSums(_ cents: [Int64], currency: String, room: CGFloat, textScale: CGFloat) -> Bool {
+        let widest = cents.map { DistributionChart.whole($0, currency).reduce(CGFloat(0)) { $0 + ($1.isPunctuation || $1.isWhitespace ? 3 : 6.5) } }.max() ?? 0
+        return room >= (widest + 4) * textScale
+    }
+}
+
+/// The amount over a column.
+struct ColumnSum: View {
+    let cents: Int64
+    let currency: String
+    var isFaded = false
+
+    var body: some View {
+        Text(DistributionChart.whole(cents, currency)).sensitive(.amounts)
+            .appFont(.caption2, weight: .semibold, monospacedDigit: true)
+            .foregroundStyle(isFaded ? Theme.tertiary : Theme.text)
+            .fixedSize()
+    }
+}
+
+/// The period under a column; the running one says that it is not over.
+struct ColumnLabel: View {
+    let title: String
+    var isRunning = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(verbatim: title).foregroundStyle(Theme.secondary)
+            if isRunning { Text("bis heute").foregroundStyle(Theme.tertiary) }
+        }
+        .appFont(.caption2)
+        .fixedSize()
+    }
+}
+
+/// What a colour stands for.
+struct ColumnLegendItem<Name: View>: View {
+    let color: Color
+    @ViewBuilder var name: Name
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
+            name
+        }
+        .appFont(.caption)
+        .lineLimit(1)
+    }
+}
+
+extension View {
+    /// The look of a card at the pointer.
+    func hoverCard() -> some View {
+        padding(.horizontal, 8).padding(.vertical, 6)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
+            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+    }
+}

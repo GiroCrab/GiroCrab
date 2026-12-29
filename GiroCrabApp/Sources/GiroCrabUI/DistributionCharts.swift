@@ -97,10 +97,7 @@ struct DistributionHintCard: View {
 
     var body: some View {
         DistributionHintLines(hint: hint, card: true)
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            .hoverCard()
     }
 }
 

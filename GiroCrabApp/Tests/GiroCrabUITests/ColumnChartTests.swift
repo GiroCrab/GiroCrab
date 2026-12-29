@@ -1,0 +1,80 @@
+import SwiftUI
+import XCTest
+import GiroCrabCore
+@testable import GiroCrabUI
+
+final class ColumnChartTests: XCTestCase {
+    func testTheNewestPeriodAlwaysHasItsName() {
+        XCTAssertEqual(ColumnChart.labelled(Array(1...12), slot: 50, textScale: 1), Array(1...12))
+        XCTAssertEqual(ColumnChart.labelled(Array(1...12), slot: 30, textScale: 1), [2, 4, 6, 8, 10, 12])
+        XCTAssertEqual(ColumnChart.labelled(Array(1...5), slot: 15, textScale: 1), [2, 5])
+        XCTAssertEqual(ColumnChart.labelled(Array(1...7), slot: 15, textScale: 1), [4, 7], "the first name would be cut off")
+    }
+
+    func testAmountsShowOnlyWhenTheWidestFits() {
+        XCTAssertTrue(ColumnChart.showsSums([90_00, 4_567_00], currency: "EUR", room: 45, textScale: 1))
+        XCTAssertFalse(ColumnChart.showsSums([90_00, 1_234_567_00], currency: "EUR", room: 45, textScale: 1))
+        XCTAssertFalse(ColumnChart.showsSums([4_567_00], currency: "EUR", room: 45, textScale: 1.3))
+    }
+
+    // two months of 100 pt each, base line at 100, one point per euro
+    private let layout = PeriodColumns.Layout(plot: CGRect(x: 0, y: 0, width: 200, height: 150), zero: 100, unit: 1, periods: ["a", "b"], lanes: 1)
+
+    private func piece(_ period: String, _ euros: Int64, lane: Int = 0) -> PeriodColumns.Piece {
+        .init(period: period, lane: lane, cents: euros * 100, color: .red)
+    }
+
+    /// The pieces stand on each other in one column, which alone is rounded: however thin the last piece is.
+    func testPiecesOfAPeriodFormOneColumn() throws {
+        let columns = PeriodColumns.Column.columns([piece("b", 60), piece("b", 0), piece("b", 1)]).compactMap(layout.place)
+        let column = try XCTUnwrap(columns.first)
+        XCTAssertEqual(columns.count, 1)
+        XCTAssertEqual(column.cents, 61_00)
+        XCTAssertEqual(column.frame, CGRect(x: 117, y: 39, width: 66, height: 61))
+        XCTAssertEqual(column.pieces.map(\.frame), [CGRect(x: 117, y: 40, width: 66, height: 60), CGRect(x: 117, y: 39, width: 66, height: 1)])
+    }
+
+    func testColumnsSideBySideAndBelowZero() throws {
+        let layout = PeriodColumns.Layout(plot: layout.plot, zero: 100, unit: 1, periods: ["a", "b"], lanes: 2)
+        let columns = PeriodColumns.Column.columns([piece("a", 30, lane: 0), piece("a", -20, lane: 1)]).compactMap(layout.place)
+        XCTAssertEqual(columns.map(\.frame.minY), [70, 100], "a refund larger than the expenses goes down from the base line")
+        XCTAssertLessThan(columns[0].frame.maxX, 50)
+        XCTAssertGreaterThan(columns[1].frame.minX, 50)
+    }
+
+    func testThePeriodUnderThePointer() {
+        XCTAssertEqual(layout.period(at: CGPoint(x: 99, y: 5)), "a")
+        XCTAssertEqual(layout.period(at: CGPoint(x: 101, y: 5)), "b")
+        XCTAssertNil(layout.period(at: CGPoint(x: 210, y: 5)))
+    }
+
+    /// A month in which more was sold than bought goes below the base line; the amounts go with the redaction.
+    @MainActor func testConsumptionAndInvestmentShowTheirAmounts() throws {
+        let dashboard = InvestmentDashboard(months: ["2026-01", "2026-02"], plans: [], totalMonthlyCents: 0, monthly: [
+            MonthFlow(month: "2026-01", consumptionCents: 1_200_00, investmentCents: 300_00, incomeCents: 0),
+            MonthFlow(month: "2026-02", consumptionCents: 800_00, investmentCents: -450_00, incomeCents: 0),
+        ])
+        let chart = InvestmentFlowChart(dashboard: dashboard).environment(\.chartAreaHeight, 200).frame(width: 700)
+        let visible = try DrawnContent(chart), hidden = try DrawnContent(chart.environment(\.reportRedaction, .amounts))
+        for cents: Int64 in [1_200_00, 300_00, 800_00, -450_00] {
+            let amount = DistributionChart.whole(cents, "EUR")
+            XCTAssertTrue(visible.contains(amount), "\(amount) in \(visible.text)")
+            XCTAssertFalse(hidden.contains(amount), hidden.text)
+        }
+        XCTAssertTrue(hidden.contains(DateText.monthLabel("2026-02")), hidden.text)
+        XCTAssertTrue(hidden.contains(String(localized: "Konsum")), hidden.text)
+    }
+
+    /// Moving on within the same period must not redraw the highlight.
+    @MainActor func testThePointerReportsAPeriodOnce() {
+        let pointer = ColumnPointer()
+        pointer.move(to: "a", at: CGPoint(x: 1, y: 1))
+        nonisolated(unsafe) var redraws = 0
+        withObservationTracking { _ = pointer.period } onChange: { redraws += 1 }
+        pointer.move(to: "a", at: CGPoint(x: 2, y: 1))
+        XCTAssertEqual(redraws, 0)
+        XCTAssertEqual(pointer.point, CGPoint(x: 2, y: 1))
+        pointer.move(to: "b", at: CGPoint(x: 3, y: 1))
+        XCTAssertEqual(redraws, 1)
+    }
+}

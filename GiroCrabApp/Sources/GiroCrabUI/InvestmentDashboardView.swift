@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import GiroCrabCore
 
 /// "Sparpläne & Investitionen": savings-plan execution grid and consumption
@@ -124,58 +123,53 @@ struct PlanGrid: View {
 struct InvestmentFlowChart: View {
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     let dashboard: InvestmentDashboard
-
-    private struct Bar: Identifiable {
-        let id = UUID()
-        let month: String
-        let kind: String
-        let euros: Double
-    }
+    @State private var pointer = ColumnPointer()
 
     var body: some View {
-        let consumption = String(localized: "Konsum")
-        let invested = String(localized: "Investiert")
-        let bars = dashboard.monthly.flatMap { m in
-            [Bar(month: DateText.monthLabel(m.month), kind: consumption, euros: Double(m.consumptionCents) / 100),
-             Bar(month: DateText.monthLabel(m.month), kind: invested, euros: Double(m.investmentCents) / 100)]
-        }
+        let consumption = String(localized: "Konsum"), invested = String(localized: "Investiert")
+        let currency = "EUR" // the dashboard sums EUR only
+        let running = String(DateText.iso(Date()).prefix(7))
         VStack(alignment: .leading, spacing: 8) {
             Text("Konsum vs. Investition").appFont(.subheadline, weight: .semibold)
-            Chart(bars) { b in
-                BarMark(x: .value("Monat", b.month), y: .value("€", b.euros))
-                    .foregroundStyle(by: .value("Art", b.kind))
-                    .position(by: .value("Art", b.kind))
-            }
-            .chartForegroundStyleScale([consumption: Theme.tertiary, invested: Theme.invest])
-            .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine().foregroundStyle(Theme.border)
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(d, format: .number.precision(.fractionLength(0))).appFont(.caption2).fixedSize().sensitive(.amounts) }
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    ColumnLegendItem(color: Theme.tertiary) { Text(consumption) }
+                    ColumnLegendItem(color: Theme.invest) { Text(invested) }
                 }
-            }
-            .chartXAxis {
-                AxisMarks { v in
-                    AxisGridLine().foregroundStyle(Theme.border)
-                    AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
-                }
+                .foregroundStyle(Theme.secondary)
+                .accessibilityHidden(true)   // the chart descriptor names both series
+                PeriodColumns(
+                    periods: dashboard.monthly.map { .init(key: $0.month, title: DateText.monthLabel($0.month), isRunning: $0.month == running) },
+                    pieces: dashboard.monthly.flatMap { m -> [PeriodColumns.Piece] in
+                        [.init(period: m.month, lane: 0, cents: m.consumptionCents, color: Theme.tertiary),
+                         .init(period: m.month, lane: 1, cents: m.investmentCents, color: Theme.invest)]
+                    },
+                    lanes: 2, currency: currency, pointer: pointer
+                )
+                .accessibilityLabel("Konsum vs. Investition")
+                .accessibilityChartDescriptor(BarChartDescriptor(
+                    title: String(localized: "Konsum vs. Investition"),
+                    summary: String(localized: "Monatliche Ausgaben für Konsum und Investitionen"),
+                    categoryTitle: String(localized: "Monat"),
+                    categories: dashboard.monthly.map { DateText.monthLabel($0.month) },
+                    valueTitle: String(localized: "Betrag"),
+                    currency: currency,
+                    series: [
+                        .init(name: consumption, values: dashboard.monthly.map { Double($0.consumptionCents) / 100 }),
+                        .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),
+                    ]
+                ))
             }
             .frame(height: chartAreaHeight)
             .chartArea()
-            .accessibilityLabel("Konsum vs. Investition")
-            .accessibilityChartDescriptor(BarChartDescriptor(
-                title: String(localized: "Konsum vs. Investition"),
-                summary: String(localized: "Monatliche Ausgaben für Konsum und Investitionen"),
-                categoryTitle: String(localized: "Monat"),
-                categories: dashboard.monthly.map { DateText.monthLabel($0.month) },
-                valueTitle: String(localized: "Betrag"),
-                currency: "EUR", // the dashboard sums EUR only
-                series: [
-                    .init(name: consumption, values: dashboard.monthly.map { Double($0.consumptionCents) / 100 }),
-                    .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),
-                ]
-            ))
+        }
+        .columnCard(pointer) { month in
+            if let m = dashboard.monthly.first(where: { $0.month == month }) {
+                DistributionHintCard(hint: .init(title: DateText.monthYear(month), lines: [
+                    .init(label: consumption, value: Money.format(m.consumptionCents, currency: currency), color: Theme.tertiary),
+                    .init(label: invested, value: Money.format(m.investmentCents, currency: currency), color: Theme.invest),
+                ]))
+            }
         }
         .card()
     }
