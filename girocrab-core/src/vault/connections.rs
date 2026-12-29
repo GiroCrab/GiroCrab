@@ -255,16 +255,9 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
-    conn.execute(
-        "UPDATE OR IGNORE loan_match_rules SET account_id = ?1 WHERE account_id = ?2",
-        params![keep, dup],
-    )?;
-    if crate::schema::has_table(conn, "main", "loan_extra_repayments")? {
-        conn.execute(
-            "UPDATE OR IGNORE loan_extra_repayments SET account_id = ?1 WHERE account_id = ?2",
-            params![keep, dup],
-        )?;
-    }
+    // the newer search expression and extra repayments win, whichever account held them
+    crate::loans::match_rule::pass_on(conn, dup, keep)?;
+    crate::loans::rate_history::pass_on(conn, dup, keep)?;
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -1480,6 +1473,12 @@ mod tests {
                 [ids[1]],
             )
             .unwrap();
+            // an older entry on the kept account: the retired one's newer edit wins
+            db.execute(
+                "INSERT INTO loan_extra_repayments(account_id, entries, updated_ms) VALUES (?1, '2026-02-28=5000', 1)",
+                [ids[0]],
+            )
+            .unwrap();
             (ids[0], ids[1])
         };
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
@@ -1510,6 +1509,12 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(extras, vec![keep_acc]);
+        let entries: String = db
+            .query_row("SELECT entries FROM loan_extra_repayments", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(entries, "2026-01-31=100000");
     }
 
     #[test]
