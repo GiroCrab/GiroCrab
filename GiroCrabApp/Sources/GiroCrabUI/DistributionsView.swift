@@ -14,6 +14,8 @@ final class DistributionsState {
     var retries = 0
     /// `YYYY-MM` picked in a chart, the table or a tile; its payments are listed below. Nil: no list.
     var pickedMonth: String?
+    /// The month (1…12) whose card shows all its payments („… weitere“).
+    var openMonth: Int?
     var settings = DistributionSettings()
 }
 
@@ -78,8 +80,8 @@ struct DistributionsView: View {
         year.map { compares ? [$0 - 1, $0] : [$0] } ?? data.years
     }
 
-    /// Width of the month tiles.
-    @State private var tilesWidth: CGFloat = 0
+    @AppStorage(ViewLayout.distributionsBySecurityKey) private var bySecurity = false
+
     /// Width of the payments table: the context menu covers the gaps between its cells too.
     @State private var paymentsWidth: CGFloat = 0
 
@@ -384,6 +386,15 @@ struct DistributionsView: View {
         .bandCardSurface()
     }
 
+    private var splitSwitch: some View {
+        Toggle(isOn: $bySecurity) { Text("Nach Wertpapier aufteilen").appFont(.callout) }
+            .toggleStyle(.switch)
+            #if os(macOS)
+            .controlSize(.small)
+            #endif
+            .help("Stapelt die Balken der Monate nach Wertpapier")
+    }
+
     private var compareSwitch: some View {
         let possible = data.canCompare(year)
         return Toggle(isOn: Binding(get: { compares }, set: { state.settings.compares = $0 })) {
@@ -449,11 +460,23 @@ struct DistributionsView: View {
     /// The first card: the figures of the period and its chart, a bar per year or the months of the chosen one.
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(year == nil ? "Ausschüttungen je Jahr" : "Ausschüttungen je Monat").appFont(.headline)
+            if year == nil {
+                Text("Ausschüttungen je Jahr").appFont(.headline)
+            } else {
+                let title = Text("Ausschüttungen je Monat").appFont(.headline)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        title.fixedSize()
+                        Spacer(minLength: 0)
+                        splitSwitch.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) { title; splitSwitch }
+                }
+            }
             summaryHeader
             Divider()
             if let year {
-                DistributionYearMonthsChart(data: data, year: year, today: today, compares: compares, wide: wide,
+                DistributionYearMonthsChart(data: data, year: year, today: today, compares: compares, split: bySecurity, wide: wide,
                                             picked: pickedMonth) { pick($0) }
                 (data.years.count == 1 ? Text("Netto in \(currencyName).")
                     : Text("Netto in \(currencyName). Mehrere Jahre nebeneinander: oben „Alle Jahre“ wählen."))
@@ -546,16 +569,34 @@ struct DistributionsView: View {
         return DistributionPayment.month(month, in: transactions).filter { shownIds.contains($0.id) }
     }
 
+    /// Everything a month card has no room for: a popover, on the iPhone a sheet.
+    private func allPayments(of month: String) -> some View {
+        let payments = foundPayments(of: month)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(DateText.monthYear(month)).appFont(.headline)
+                Text(Self.payments(payments.count)).appFont(.caption).foregroundStyle(Theme.secondary)
+                Spacer()
+                if Self.isPhone { Button("Fertig") { state.openMonth = nil } }
+            }
+            ScrollView {
+                VStack(spacing: 8) { ForEach(payments) { narrowPayment($0) } }
+            }
+        }
+        .padding(14)
+        #if os(macOS)
+        .frame(width: 430 * textScale, height: min(480, 60 + 72 * CGFloat(payments.count)) * textScale)
+        #else
+        .frame(idealWidth: 430, idealHeight: min(560, 60 + 84 * CGFloat(payments.count)))
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        #endif
+    }
+
     /// Net per currency, euro first: amounts of different currencies are never added up.
     static func netByCurrency(_ payments: [SecurityTransaction]) -> [(currency: String, cents: Int64)] {
         var sums: [String: Int64] = [:]
         for t in payments { sums[t.currency, default: 0] += t.netCents }
         return sums.sorted { a, b in a.key == "EUR" || (b.key != "EUR" && a.key < b.key) }.map { ($0.key, $0.value) }
-    }
-
-    /// A sum of another currency carries "+": it comes on top and is never added up with the figures.
-    private func monthSum(_ cents: Int64, currency other: String) -> String {
-        (other == currency ? "" : "+ ") + Money.format(cents, currency: other)
     }
 
     /// The payment's depot, where the page shows several.
@@ -647,6 +688,7 @@ struct DistributionsView: View {
 
     /// A jump away from here: „Zurück“ finds the page as it was.
     private func leave(_ jump: () -> Void) {
+        state.openMonth = nil
         model.navigationHistory.leavingPick = DistributionPick(year: yearPick, month: pickedMonth, settings: state.settings)
         jump()
         model.navigationHistory.leavingPick = nil
@@ -724,36 +766,22 @@ struct DistributionsView: View {
         return out
     }
 
-    /// The most columns of 6, 4, 3, 2 and 1 whose tiles stay at least 190 points wide (logo, name and amount
-    /// readable): a divisor of twelve, so every row is full. A `Grid`, so the tiles of a row keep one height.
-    private var tileColumns: Int {
-        // the accessibility sizes of iOS would cut every name short in two columns
-        if typeSize.isAccessibilitySize { return 1 }
-        let minimum = 190 * textScale, spacing: CGFloat = 8
-        return [6, 4, 3, 2].first { CGFloat($0) * minimum + CGFloat($0 - 1) * spacing <= tilesWidth } ?? 1
-    }
-
-    /// January to December of one year: per month its net sum and its payments with logo, name and net.
-    /// Months without a payment, also those still to come, stay empty; a tile with payments lists them above.
+    /// The payments of the chosen year as a card per month; a click lists them below.
     private func monthTilesCard(_ y: Int) -> some View {
-        let months = DistributionPayment.byMonth(year: y, in: found)
-        let classes = self.classes
-        let cols = tileColumns
-        let rows = (0..<(12 / cols)).map { r in Array((r * cols + 1)...(r * cols + cols)) }
+        let paid = found
+        // the year before under the same search as the cards, else its months would be those of every security
+        let before = compares ? DistributionPayment.byMonth(year: y - 1, in: paid).mapValues { Self.netByCurrency($0).first { $0.currency == currency }?.cents } : nil
         return VStack(alignment: .leading, spacing: 8) {
             Text("Jahreskalender").appFont(.headline)
             (data.otherCurrencies(y).isEmpty ? Text(Self.tilesHint)
                 : Text(Self.tilesHint) + Text(verbatim: " ") + Text("Beträge mit + sind andere Währungen, getrennt geführt."))
                 .appFont(.caption).foregroundStyle(Theme.secondary)
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                ForEach(rows, id: \.self) { row in
-                    GridRow {
-                        ForEach(row, id: \.self) { m in monthTile(y, m, payments: months[m] ?? [], classes: classes) }
-                    }
-                }
-            }
+            DistributionMonthCards(year: y, payments: DistributionPayment.byMonth(year: y, in: paid),
+                                   before: before.map { months in { months[$0] ?? nil } },
+                                   currency: currency, depotNames: depotNames, classes: classes, phone: Self.isPhone,
+                                   picked: pickedMonth, open: Bindable(state).openMonth,
+                                   pick: { pick($0, onTile: true) }, all: { allPayments(of: $0) })
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tilesWidth = $0 }
         .card()
     }
 
@@ -771,61 +799,10 @@ struct DistributionsView: View {
 
     private static var tilesHint: LocalizedStringKey {
         #if os(macOS)
-        "Netto je Zahlung. Ein Klick auf einen Monat zeigt seine Zahlungen."
+        "Netto je Wertpapier. Ein Klick auf einen Monat zeigt jede Zahlung einzeln."
         #else
-        "Netto je Zahlung. Tippen auf einen Monat zeigt seine Zahlungen."
+        "Netto je Wertpapier. Tippen auf einen Monat zeigt jede Zahlung einzeln."
         #endif
-    }
-
-    private func monthTile(_ y: Int, _ m: Int, payments: [SecurityTransaction], classes: [String: AssetClassification]) -> some View {
-        let key = DistributionData.monthKey(y, m)
-        let paid = !payments.isEmpty
-        let picked: Bool = paid && key == pickedMonth
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        // one column on narrow widths: a month without payments is only a low line, without a frame
-        let quiet: Bool = !paid && !wide
-        return Button { pick(key, onTile: true) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                let name = Text(Self.monthSymbols[m - 1])
-                    .appFont(.subheadline, weight: .semibold).foregroundStyle(paid ? Theme.text : Theme.tertiary)
-                let sums = ForEach(Self.netByCurrency(payments), id: \.currency) { c in
-                    Text(monthSum(c.cents, currency: c.currency)).sensitive(.amounts)
-                        .appFont(.subheadline, weight: .semibold, monospacedDigit: true).fixedSize()
-                        .foregroundStyle(c.currency == currency ? Theme.text : Theme.secondary)
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        name.fixedSize()
-                        Spacer(minLength: 4)
-                        sums
-                        if !paid { Text(verbatim: "–").appFont(.subheadline).foregroundStyle(Theme.tertiary) }
-                    }
-                    VStack(alignment: .leading, spacing: 2) { name; sums }
-                }
-                ForEach(payments, id: \.id) { t in
-                    HStack(spacing: 6) {
-                        PaymentLogoIcon(isin: t.isin, wkn: t.wkn, name: t.name, classification: classes[DistributionPayment.key(t)])
-                        Text(DistributionPayment.title(t)).sensitive(.securityNames).lineLimit(1)
-                        Spacer(minLength: 4)
-                        // the only payment: its amount is the month's sum above
-                        if payments.count > 1 {
-                            Text(Money.format(t.netCents, currency: t.currency)).sensitive(.amounts)
-                                .monospacedDigit().fixedSize()
-                        }
-                    }
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, quiet ? 3 : 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            // filled months on a tinted tile, empty ones only faintly outlined
-            .background(picked ? Theme.accent.opacity(0.1) : paid ? Theme.neutralTile : Color.clear, in: shape)
-            .overlay(shape.strokeBorder(picked ? Theme.accent : Theme.border.opacity(paid ? 1 : quiet ? 0 : 0.2), lineWidth: picked ? 2 : 1))
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .disabled(!paid)
-        .accessibilityAddTraits(picked ? .isSelected : [])
     }
 
     // MARK: securities

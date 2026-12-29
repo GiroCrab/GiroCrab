@@ -115,13 +115,22 @@ public final class AppModel {
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
-    var categories: [GiroCrabCore.Category] = [] {
+    private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
     }
+    /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
+    /// Nil until the shown view has its own.
+    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
+    /// Sets the sidebar's rows and the pie's parts from one load.
+    func publish(_ sums: CategorySums) {
+        categories = sums.rows
+        categoryShares = (sums.base, sumCurrency(forAccounts: sums.baseAccounts))
+    }
+    func dropCategoryShares() { categoryShares = nil }
     /// What `categories` were loaded for: a column without a booking list reloads them only
     /// when it needs other sums (#1413).
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
@@ -177,7 +186,11 @@ public final class AppModel {
     /// it — the booking list count alone does not move, it is a proof view.
     var totalsVersion = 0
     /// Flows of the selected account/group in the selected period; nil = not loaded yet.
-    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? { didSet { refreshOtherCurrencies() } }
+    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? {
+        didSet { selectionFlowVersion &+= 1; refreshOtherCurrencies() }
+    }
+    /// Counts what was published in `selectionFlow`: a load that started before the latest one drops its own figures.
+    @ObservationIgnored private(set) var selectionFlowVersion = 0
     /// „Ohne Kategorie“ badge while list filters narrow the sums; nil = the accounts' own counts (#357).
     /// Any count published here is newer than the one `reloadUncategorizedCount` may still be loading (#2479).
     var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
@@ -201,9 +214,13 @@ public final class AppModel {
     /// Display-only issuer data from the request that produced the current history.
     var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
-    var categoryHistory: [CategoryPeriodSum] = []
+    var categoryHistory: [CategoryPeriodSum] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Currency of `categoryHistory`, set with it: that of the one account the category is narrowed to, else EUR.
+    var categoryHistoryCurrency = "EUR"
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
-    var categoryOtherCurrencies: [CurrencyAmount] = []
+    var categoryOtherCurrencies: [CurrencyAmount] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Counts every write of these two, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categoryChartVersion = 0
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
@@ -2162,7 +2179,7 @@ public final class AppModel {
         keyAdoption = .working
         Task {
             do {
-                let current = try await VaultKeyManager.shared.unlock()
+                let current = try await readCurrentKey()
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2189,6 +2206,8 @@ public final class AppModel {
                     }
                 }
                 await cloud.sync(vault: v)
+                // Locked (or swapped) during the awaits: a released vault is never shown again.
+                guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
                 self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
@@ -2199,8 +2218,17 @@ public final class AppModel {
     }
 
 
+    /// Copying the vault key (`AppModel+KeyCopy`): one copy at a time, and when the copied
+    /// key leaves the clipboard; the buttons count down to it (#909).
+    var isCopyingVaultKey = false
+    var vaultKeyCopiedUntil: Date?
+    /// Tests replace both: no Keychain, no real clipboard.
+    @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
+    @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
+
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
+    @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
     @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
 
     /// True when the last unlock failed because the keychain entry for an existing vault is missing.
@@ -2629,7 +2657,7 @@ public final class AppModel {
         resetSubscriptionState()
         resetNavigationHistory()
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
         historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]

@@ -1515,22 +1515,30 @@ pub(crate) fn write_manual_category(
     transaction_id: i64,
     category_id: Option<i64>,
 ) -> Result<(), CoreError> {
-    let n = conn.execute(
-        // never behind the stamp a split or another device's clock left (#1662)
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
-            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-            category_ms = MAX(category_ms + 1, ?3),
-            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
-                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
-                THEN MAX(category_ms + 1, ?3) ELSE advanzia_category_clear_ms END
-          WHERE id = ?2",
-        params![category_id, transaction_id, crate::dates::now_ms()],
-    )?;
-    if n == 0 {
+    use rusqlite::OptionalExtension;
+    let stored: Option<i64> = conn
+        .query_row(
+            "SELECT category_ms FROM transactions WHERE id = ?1",
+            [transaction_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(stored) = stored else {
         return Err(CoreError::NotFound {
             what: trf("Buchung {0}", &[&transaction_id]),
         });
-    }
+    };
+    conn.execute(
+        // one stamp for both: the Advanzia matching compares them
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
+            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
+            category_ms = ?3,
+            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
+                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
+                THEN ?3 ELSE advanzia_category_clear_ms END
+          WHERE id = ?2",
+        params![category_id, transaction_id, crate::dates::next_version_stamp(stored)],
+    )?;
     Ok(())
 }
 
@@ -2824,12 +2832,11 @@ impl Vault {
         purpose: String,
     ) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE transactions SET counterparty = ?1, purpose = ?2, text_ms = ?4 WHERE id = ?3",
+            "UPDATE transactions SET counterparty = ?1, purpose = ?2, text_ms = next_version_stamp(text_ms) WHERE id = ?3",
             params![
                 counterparty.trim(),
                 purpose.trim(),
-                transaction_id,
-                crate::dates::now_ms()
+                transaction_id
             ],
         )?;
         if n == 0 {

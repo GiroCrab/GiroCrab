@@ -24,14 +24,14 @@ pub(crate) const REPORTED_CARD_ZERO: &str = "EXISTS (
        AND a.balance_derived = 0 AND a.card_balance_derived = 0
        AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency))";
 
-pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
+pub(crate) fn record(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
-         SELECT id, ?2, balance_date, balance_cents, currency FROM accounts WHERE id = ?1
-         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = max(fetched_ms + 1, excluded.fetched_ms),
+         SELECT id, next_version_stamp(0), balance_date, balance_cents, currency FROM accounts WHERE id = ?1
+         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = next_version_stamp(fetched_ms),
              balance_date = excluded.balance_date, balance_cents = excluded.balance_cents,
              currency = excluded.currency",
-        params![id, ms],
+        [id],
     )?;
     Ok(())
 }

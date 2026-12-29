@@ -55,6 +55,8 @@ enum ViewLayout {
     static let tangibleCompositionKey = "tangibleAnalysisExpanded"
     static let wealthSecuritiesCompositionKey = "wealthSecuritiesCompositionExpanded"
     static let wealthTangiblesCompositionKey = "wealthTangiblesCompositionExpanded"
+    /// „Nach Wertpapier aufteilen“ over the months of a year in the distributions; off by default.
+    static let distributionsBySecurityKey = "distributionsBySecurity"
     static func wealthCompositionKey(_ scope: WealthScope) -> String { "wealth.\(scope)CompositionExpanded" }
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"

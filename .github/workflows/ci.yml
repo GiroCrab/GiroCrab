@@ -322,6 +322,8 @@ jobs:
         run: bash -O failglob -c 'node --test GiroCrabLinux/scripts/test-*.mjs'
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
+      - name: Edits stamp what they replace with next_version_stamp, never the plain time (#1840)
+        run: scripts/lint-sync-stamps.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
         run: scripts/lint-ffi-exports.sh
       - name: Every schema step is described in schema.rs and docs/ARCHITECTURE.md

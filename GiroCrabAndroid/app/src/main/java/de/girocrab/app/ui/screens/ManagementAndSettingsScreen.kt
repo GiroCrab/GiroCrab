@@ -1765,8 +1765,16 @@ fun SettingsScreen(
                 )
                 val shown = if (showAllMerchants) merchantBuiltin else merchantBuiltin.take(100)
                 shown.forEach { m ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            m.name.ifBlank { m.key },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
                         Switch(
                             checked = m.enabled,
                             enabled = merchantEnabled && !state.demoActive && !state.saving,
