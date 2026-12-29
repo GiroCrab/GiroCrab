@@ -338,6 +338,43 @@ fn deleting_the_paying_account_refreshes_the_loan() {
     drop(v);
 }
 
+/// However payments are deleted, they no longer count towards the loan.
+#[test]
+fn deleting_payments_in_the_booking_list_or_with_their_bank_refreshes_the_loan() {
+    type Delete = fn(&Vault, i64, i64);
+    let ways: [Delete; 3] = [
+        |v, _, rate| assert_eq!(v.delete_bookings(vec![rate]).unwrap(), 1),
+        |v, giro, rate| {
+            // a booking of the bank: the bank may bring it back
+            let sql = "INSERT INTO bank_connections(id, connector, display_name, login_name)
+                       VALUES (77, 'fints:1', 'B', 'x')";
+            v.db().unwrap().execute(sql, []).unwrap();
+            let sql = "UPDATE accounts SET connection_id = 77 WHERE id = ?1";
+            v.db().unwrap().execute(sql, [giro]).unwrap();
+            assert_eq!(v.delete_bookings(vec![rate]).unwrap(), 1);
+        },
+        |v, giro, _| {
+            let sql = "INSERT INTO bank_connections(id, connector, display_name, login_name)
+                       VALUES (77, 'fints:1', 'B', 'x')";
+            v.db().unwrap().execute(sql, []).unwrap();
+            let sql = "UPDATE accounts SET connection_id = 77 WHERE id = ?1";
+            v.db().unwrap().execute(sql, [giro]).unwrap();
+            v.delete_bank_connection(77).unwrap();
+        },
+    ];
+    for (i, delete) in ways.iter().enumerate() {
+        let (v, _d) = temp_vault();
+        let (giro, rates, _) = seed(&v);
+        let id = v
+            .create_manual_loan(setup("2026-07-31", 8_400_00, None, ""))
+            .unwrap();
+        v.set_booking_loan(rates[0], Some(id)).unwrap();
+        assert_eq!(balance(&v, id).0, -8_100_00);
+        delete(&v, giro, rates[0]);
+        assert_eq!(balance(&v, id).0, -8_400_00, "way {i}");
+    }
+}
+
 #[test]
 fn merge_takes_over_manual_loans_and_hand_made_links() {
     let (a, dir_a) = temp_vault();

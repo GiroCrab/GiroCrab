@@ -1707,6 +1707,8 @@ impl Vault {
             }
             deleted += 1;
         }
+        // a deleted payment no longer counts towards its loan
+        crate::loans::refresh_all(&tx)?;
         for account in accounts {
             crate::opening_balance::refresh(&tx, account)?;
         }
