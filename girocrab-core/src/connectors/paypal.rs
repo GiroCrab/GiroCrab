@@ -342,15 +342,22 @@ impl BankConnector for PayPalConnector {
                     let gross =
                         json_number_to_cents(&info["transaction_amount"]["value"]).unwrap_or(0);
                     let fee_currency = info["fee_amount"]["currency_code"].as_str().unwrap_or(&cur);
+                    let stated_fee =
+                        json_number_to_cents(&info["fee_amount"]["value"]).unwrap_or(0);
                     let fee = if fee_currency.eq_ignore_ascii_case(&cur) {
-                        json_number_to_cents(&info["fee_amount"]["value"]).unwrap_or(0)
+                        stated_fee
                     } else {
                         0
                     };
-                    let purpose = match (fee, purpose.is_empty()) {
+                    // The purpose names the fee also where it is not part of the amount, in
+                    // its own currency: otherwise the deduction shows nowhere.
+                    let purpose = match (stated_fee, purpose.is_empty()) {
                         (0, _) => purpose,
                         (_, empty) => {
-                            let f = crate::money::format_cents(fee, cur.clone());
+                            let f = crate::money::format_cents(
+                                stated_fee,
+                                fee_currency.to_ascii_uppercase(),
+                            );
                             let sep = if empty { "" } else { " · " };
                             format!("{purpose}{sep}{} {f}", tr("Gebühr"))
                         }
@@ -625,7 +632,10 @@ mod rest_tests {
             t[0].purpose
         );
         assert!(t[0].purpose.contains("0,35"), "{}", t[0].purpose);
-        assert_eq!(t[1].purpose, "");
+        // it is named in its own currency, so that the deduction stays visible
+        assert!(t[1].purpose.starts_with("Gebühr"), "{}", t[1].purpose);
+        assert!(t[1].purpose.contains("0,50"), "{}", t[1].purpose);
+        assert!(!t[1].purpose.contains('€'), "{}", t[1].purpose);
     }
 
     #[tokio::test]
