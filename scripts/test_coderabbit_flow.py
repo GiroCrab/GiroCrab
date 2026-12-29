@@ -85,6 +85,16 @@ class FlowTests(unittest.TestCase):
         self.assertIn("Finding a", api.comments[0])
         self.assertIn("Finding b", api.comments[0])
 
+    def test_only_the_review_bot_confirms_a_resolution(self):
+        for login in ("coderabbit-fan", "notcoderabbitai", "coderabbitai-bot"):
+            api = Api([thread("b", False)])
+            code, out = self.run_main(api, EVENT_NAME="issue_comment", COMMENT_AUTHOR=login,
+                                      COMMENT_BODY="Comments resolved")
+            self.assertEqual(code, 0)
+            self.assertNotIn("Synced CodeRabbit resolution", out, login)
+        self.assertTrue(coderabbit_flow.is_coderabbit("coderabbitai"))
+        self.assertTrue(coderabbit_flow.is_coderabbit("CodeRabbitAI[bot]"))
+
     def test_read_only_token_warns_about_the_status_comment(self):
         code, out = self.run_main(Api([thread("a", False)], comment_status=403))
         self.assertEqual(code, 0)

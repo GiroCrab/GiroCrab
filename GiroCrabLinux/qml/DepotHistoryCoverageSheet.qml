@@ -276,7 +276,7 @@ Sheet {
                 ColumnLayout {
                     visible: sec.depot.held_without_history.length > 0
                     Layout.fillWidth: true; spacing: 4
-                    Text { text: qsTr("Im Bestand ohne Verlauf (%1)").arg(sec.depot.held_without_history.length); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
+                    Text { text: qsTr("Im Bestand ohne Wertverlauf (%1)").arg(sec.depot.held_without_history.length); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
                     Repeater {
                         model: sec.depot.held_without_history
                         Text { required property var modelData; text: modelData.name || modelData.isin; font.pixelSize: Theme.caption; color: Theme.text
@@ -286,7 +286,7 @@ Sheet {
                 ColumnLayout {
                     visible: sec.ended.length > 0
                     Layout.fillWidth: true; spacing: 8
-                    Text { text: qsTr("Verlauf ohne Bestand (%1)").arg(sec.ended.length); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
+                    Text { text: qsTr("Wertverlauf ohne Bestand (%1)").arg(sec.ended.length); font.pixelSize: Theme.caption; font.weight: Font.DemiBold; color: Theme.secondary }
                     Repeater {
                         model: sec.ended
                         TimelineRow { required property var modelData; Layout.fillWidth: true

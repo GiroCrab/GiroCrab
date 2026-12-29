@@ -105,6 +105,7 @@ extension AppModel {
     func selectFromSidebar(_ selection: SidebarItem?) {
         let previous = sidebarSelection
         interactiveSidebarSelection = selection
+        // only from one single account to another: picking several just to see their total marks nothing
         if autoReviewDelay == .onAccountSwitch, previous != selection,
            case .account(let id)? = previous, case .account? = selection {
             markAllChecked(accountIDs: [id], quietWhenEmpty: true)
@@ -136,7 +137,7 @@ extension AppModel {
     /// `sidebarSelection`, so a click re-runs only the rows whose state changes.
     func sidebarRowSelection(for item: SidebarItem) -> SidebarRowSelection {
         if let flag = sidebarRowSelections[item] { return flag }
-        let flag = SidebarRowSelection(isSelected: untrackedSidebarSelection == item)
+        let flag = SidebarRowSelection(isSelected: untrackedSidebarSelection?.rows.contains(item) ?? false)
         sidebarRowSelections[item] = flag
         return flag
     }
@@ -191,6 +192,7 @@ extension AppModel {
     ///   `dropMultiSelection` (kept for a status/search change, which narrows the same view).
     /// Never both at once: the completion turns the first into the second when a reload started.
     func selectAllBookings() {
+        pendingDayJump = nil // the newer wish wins, also across a reload
         // the previous list may still show while the new one loads: never select its rows,
         // select the new one's as soon as it is published
         if isReloadingList {
@@ -260,6 +262,7 @@ extension AppModel {
         let pending = keepingPendingSelectAll && (isSelectingAllBookings || selectAllAfterReload)
         isSelectingAllBookings = false
         selectAllAfterReload = false
+        pendingDayJump = nil
         if isMultiSelection {
             selectedBookingIDs = selectedBookingID.map { [$0] } ?? []
         }
@@ -362,6 +365,7 @@ extension AppModel {
         historyCreditSnapshot = nil
         categoryHistory = []
         categoryOtherCurrencies = []
+        dropCategoryShares()
     }
 
     /// Everything a selection change needs, loaded off the main thread and
@@ -483,17 +487,18 @@ extension AppModel {
                 // The set depends on the scope only, not on period or accounts: a plain selection
                 // change (other amounts, same categories) skips the full scan; only a changed set of
                 // categories reloads it. Edits reload it themselves.
-                let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
-                self.categories = loaded.categories
+                let categoriesChanged = self.categories.map(\.id) != loaded.categories.rows.map(\.id)
+                self.publish(loaded.categories)
                 // archived accounts hidden or shown meanwhile: `reloadUncategorizedCount` counts by the new query (#2431)
                 if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
                     self.uncategorizedFilteredCount = loaded.uncategorized
                 }
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
-                self.categoryTree = Self.buildTree(loaded.categories)
+                self.categoryTree = Self.buildTree(loaded.categories.rows)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
                 self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
                 self.categoryHistory = loaded.categoryHistory
+                self.categoryHistoryCurrency = self.sumCurrency(forAccounts: categoryChart?.accounts ?? [])
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
                 // Same selection, changed data (sync, merge): the selected booking's
@@ -513,8 +518,9 @@ extension AppModel {
     func failSelectionLoad(_ error: Error, cycleLoaded: Bool = false) {
         selectionLoadTask = nil
         endSelectionLoad()
-        // no new list: a ⌘A waiting for it ends with the error (#1696)
+        // no new list: a ⌘A or a jump waiting for it ends with the error (#1696)
         selectAllAfterReload = false
+        pendingDayJump = nil
         if shownSelection != sidebarSelection || shownPeriod != requestedPeriod {
             showSelectionWithoutData()
         } else if !cycleLoaded {
@@ -620,6 +626,7 @@ extension AppModel {
 
     func scheduleSearch() {
         searchTask?.cancel()
+        pendingDayJump = nil // another list is coming
         let query = searchText
         searchTask = Task { [weak self] in
             // a newer search cancels this one first: not cancelled = still the current task
@@ -785,6 +792,7 @@ extension AppModel {
         case .group(let gid): return groups.first(where: { $0.id == gid })?.accounts.map(\.id) ?? []
         case .bank(let key): return bankGroup(for: key)?.accounts.map(\.id) ?? []
         case .userGroup(let uuid): return userGroupAccountIDs(uuid)
+        case .accounts(let ids): return ids.filter { account(for: $0) != nil }
         default: return []
         }
     }
@@ -914,20 +922,22 @@ extension AppModel {
     }
 
     /// Ende: the oldest booking of the whole list, not only of the pages loaded so far (#2372).
-    /// With bookings still missing, the list scrolls to its end at once (the footer there shows
-    /// the progress), the rest loads like for ⌘A, and only then the oldest booking is selected,
-    /// unless another selection came in the meantime. Selecting the last loaded row first could
+    /// With bookings still missing, the rest loads like for ⌘A, and only then the oldest booking is
+    /// selected, unless another selection came in the meantime. The list stays put until then: from the
+    /// footer at its end, SwiftUI lands far above the last row and measures some 1,500 rows on the
+    /// way down (8 s instead of 1 s with 30,000 bookings). Selecting the last loaded row first could
     /// check it automatically (automatic review); that edit reloads the list and drops the page,
     /// so Ende stopped there again.
     func moveSelectionToEnd() {
         // a new list on its way drops the page anyway
         guard hasMoreBookings, !isReloadingList else { moveSelection(Int.max); return }
+        guard !pendingEndMove else { return } // pressed again: the rest is loading already
+        pendingDayJump = nil // the newer wish wins, also across a reload
         // the selection is about to move on: the row it leaves is not checked meanwhile
         autoReviewTask?.cancel()
         autoReviewTask = nil
         // any selection change before the rest is in clears it (`selectedBookingID`)
         pendingEndMove = true
-        streamEndRequest &+= 1
         let started = appendBookings(limit: UInt32(remainingBookingCount)) { [weak self] _ in
             guard let self, self.pendingEndMove else { return }
             self.pendingEndMove = false

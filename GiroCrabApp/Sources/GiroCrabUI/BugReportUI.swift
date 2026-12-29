@@ -45,10 +45,12 @@ struct BugReportView: View {
 
     private var captureKey: CaptureKey { CaptureKey(redaction: redaction, run: captureRun, started: started) }
 
-    /// Reload when the log option changes, or the vault opens, locks or is
-    /// swapped (demo ↔ own). A new screenshot leaves the diagnostics alone.
+    /// Reload when the log option changes, or the vault opens, locks, is swapped
+    /// (demo ↔ own) or restored from a backup. A new screenshot leaves the diagnostics alone.
     private var diagnosticsKey: DiagnosticsKey {
-        DiagnosticsKey(includeLog: options.includeLog, unlocked: model.isUnlocked, demo: model.isDemo, started: started)
+        DiagnosticsKey(includeLog: options.includeLog, includeAppLog: options.includesAppLog(vaultOpen: model.isUnlocked),
+                       unlocked: model.isUnlocked, demo: model.isDemo,
+                       vaultRevision: model.vaultRevision, started: started)
     }
 
     private var canUndo: Bool {
@@ -95,13 +97,20 @@ struct BugReportView: View {
 
             Section {
                 Toggle("Abruf-Protokoll anhängen", isOn: $options.includeLog)
+                Toggle("App-Protokoll anhängen",
+                       isOn: model.isUnlocked ? $options.includeAppLog : $options.includeAppLogWithoutVault)
+                if !model.isUnlocked {
+                    Text("Welche Namen und Konten geschwärzt werden müssen, steht in deinem Tresor. Solange er nicht geöffnet ist, lässt sich das App-Protokoll nur allgemein bereinigen und wird nur auf Wunsch angehängt.")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let prepared {
                     Text(verbatim: prepared.text)
                         .appFont(.caption, design: .monospaced)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if prepared.logUnavailable {
-                        Label("Das Abruf-Protokoll wird nicht angehängt: Es konnte nicht vollständig geladen und bereinigt werden.",
+                        Label("Die Protokolle werden nicht angehängt: Sie konnten nicht vollständig geladen und bereinigt werden.",
                               systemImage: "exclamationmark.triangle")
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
@@ -320,35 +329,45 @@ struct BugReportView: View {
     }
 
     /// Log entries and payee names load together, or the log is left out:
-    /// without the names a log line could carry a payee into the issue.
+    /// without the names a log line could carry a payee into the issue. The app
+    /// log is held to the same while a vault is open (ADR 0007).
     private func prepareDiagnostics() async {
         guard started else { return }
         prepared = nil
         var entries: [SyncLogEntry] = []
         var counterparties: [String] = []
         var logUnavailable = false
-        if options.includeLog {
+        let (vaultOpen, demo, revision) = (model.isUnlocked, model.isDemo, model.vaultRevision)
+        let includeLog = options.includeLog
+        var includeAppLog = options.includesAppLog(vaultOpen: vaultOpen)
+        if includeLog || (includeAppLog && vaultOpen) {
             let filter = SyncLogFilter(connectionId: nil, onlyErrors: false, search: nil, limit: BugReport.logEntries)
             let limit = BugReport.maxCounterpartyTerms
-            if let (log, names) = try? await model.vaultOffMain({ v in (try v.listSyncLog(filter: filter), try v.counterpartyNames(limit: limit)) }) {
+            if let (log, names) = try? await model.vaultOffMain({ v in (try includeLog ? v.listSyncLog(filter: filter) : [], try v.counterpartyNames(limit: limit)) }) {
                 entries = log
                 counterparties = names
             } else {
                 logUnavailable = model.isUnlocked
+                if vaultOpen || logUnavailable { includeAppLog = false }
             }
         }
-        guard !Task.isCancelled else { return }
+        var appLog: [AppLogEntry] = []
+        if includeAppLog { appLog = await Task.detached { BugReport.appLogEntries(demo: demo) }.value }
+        // locked, swapped or restored meanwhile: its names are gone, and the changed key starts this again
+        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo, model.vaultRevision == revision else { return }
         let catalog = bankCatalog()
-        let info = BugReport.info(model: model, log: entries, catalog: catalog)
+        let info = BugReport.info(model: model, log: entries, appLog: appLog, catalog: catalog)
         let terms = BugReport.knownTerms(model: model, counterparties: counterparties, catalog: catalog)
-        let lines = info.logLines
+        let (lines, appLines) = (info.logLines, info.appLogLines)
         // thousands of terms: compiling and matching them can take well over a frame
-        let (log, text) = await Task.detached(priority: .userInitiated) {
+        let (log, cleanAppLog, text) = await Task.detached(priority: .userInitiated) {
             let log = BugReport.sanitizedLog(lines, knownTerms: terms)
-            return (log, BugReport.render(info, log: log))
+            let appLog = BugReport.sanitizedLog(appLines, knownTerms: terms)
+            return (log, appLog, BugReport.render(info, log: log, appLog: appLog))
         }.value
-        guard !Task.isCancelled else { return }
-        prepared = PreparedDiagnostics(info: info, log: log, text: text, logUnavailable: logUnavailable)
+        // the same again: a lock cancels this task only with the next view update
+        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo, model.vaultRevision == revision else { return }
+        prepared = PreparedDiagnostics(info: info, log: log, appLog: cleanAppLog, text: text, logUnavailable: logUnavailable)
     }
 
     private func finalPNG() -> Data? {
@@ -365,7 +384,8 @@ struct BugReportView: View {
         guard canSend, let prepared else { return }
         let png = finalPNG()
         if let png { BugReport.copyToPasteboard(png) }
-        let url = BugReport.issueURL(info: prepared.info, sanitizedLog: prepared.log, withScreenshot: png != nil)
+        let url = BugReport.issueURL(info: prepared.info, sanitizedLog: prepared.log, sanitizedAppLog: prepared.appLog,
+                                     withScreenshot: png != nil)
         openURL(url)
         // Done: the picture is on the clipboard and the issue body says how to
         // paste it, so the report closes like any finished task.
@@ -401,8 +421,10 @@ private struct CaptureKey: Hashable {
 
 private struct DiagnosticsKey: Hashable {
     var includeLog: Bool
+    var includeAppLog: Bool
     var unlocked: Bool
     var demo: Bool
+    var vaultRevision: Int
     var started: Bool
 }
 
@@ -410,9 +432,10 @@ private struct PreparedDiagnostics {
     var info: BugReport.Info
     /// Already sanitized.
     var log: [String]
+    var appLog: [String]
     /// The diagnostics block as shown (and shared on iOS); built once.
     var text: String
-    /// The log was asked for but could not be loaded with its payee names.
+    /// A log was asked for but could not be loaded with the vault's payee names.
     var logUnavailable: Bool
 }
 

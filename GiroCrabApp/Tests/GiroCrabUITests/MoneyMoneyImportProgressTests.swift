@@ -1,3 +1,4 @@
+#if os(macOS)
 import GiroCrabCore
 import XCTest
 
@@ -18,3 +19,4 @@ final class MoneyMoneyImportProgressTests: XCTestCase {
         XCTAssertEqual(state.value.documentsDone, 3)
     }
 }
+#endif

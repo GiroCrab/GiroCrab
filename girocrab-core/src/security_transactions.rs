@@ -15,6 +15,11 @@ use crate::error::CoreResult;
 use crate::models::{SecurityDirection, SecurityTransaction};
 use crate::schema::has_table;
 
+/// End of the booking text of a distribution whose bank names only what was paid out: gross
+/// amount and withheld tax are unknown, `value_cents` is the net amount. It is part of the
+/// stored text, so it reads as such everywhere and travels with the row to other devices.
+pub(crate) const NET_ONLY_SUFFIX: &str = " (netto)";
+
 /// Schema step 73 (#3575): Trade Republic stored a Vorabpauschale as a dividend worth the charge
 /// plus the same charge again as its tax (the detail screen's "Steuer"). It becomes the tax line
 /// a fresh import writes: worth the charge, without units, price, fees or taxes. A charge of 0
@@ -29,6 +34,7 @@ pub(crate) fn repair_trade_republic_vorabpauschale(conn: &Connection) -> CoreRes
                                     WHERE t.id = security_transactions.cash_transaction_id
                                       AND t.deleted_ms IS NULL AND t.amount_cents <= 0),
                                    value_cents - taxes_cents)";
+    // stamp: a schema step stays as it was released
     conn.execute(
         &format!(
             "UPDATE security_transactions
@@ -67,7 +73,7 @@ pub(crate) fn upsert(
                 taxes_cents = excluded.taxes_cents,
                 accrued_interest_cents = excluded.accrued_interest_cents,
                 fx_rate = excluded.fx_rate, booking_text = excluded.booking_text,
-                changed_ms = excluded.changed_ms
+                changed_ms = next_version_stamp(security_transactions.changed_ms)
          WHERE security_transactions.booking_date IS NOT excluded.booking_date
             OR security_transactions.settlement_date IS NOT excluded.settlement_date
             OR security_transactions.isin IS NOT excluded.isin
@@ -79,6 +85,7 @@ pub(crate) fn upsert(
             OR security_transactions.taxes_cents IS NOT excluded.taxes_cents
             OR security_transactions.accrued_interest_cents IS NOT excluded.accrued_interest_cents
             OR security_transactions.name IS NOT excluded.name
+            OR security_transactions.booking_text IS NOT excluded.booking_text
             OR security_transactions.deleted_ms IS NOT NULL",
     )?
     .execute(params![
@@ -114,6 +121,16 @@ pub(crate) fn upsert(
     Ok(())
 }
 
+/// Removes a transaction the bank no longer counts (soft delete, so the merge carries it).
+pub(crate) fn withdraw(conn: &Connection, account_id: i64, external_id: &str) -> CoreResult<()> {
+    conn.prepare_cached(
+        "UPDATE security_transactions SET deleted_ms = ?3, changed_ms = next_version_stamp(changed_ms)
+         WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
+    )?
+    .execute(params![account_id, external_id, now_ms()])?;
+    Ok(())
+}
+
 pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<SecurityTransaction>> {
     let mut q = conn.prepare(
         "SELECT id, account_id, external_id, booking_date, settlement_date, isin, wkn, name,
@@ -125,6 +142,7 @@ pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<Securit
          ORDER BY booking_date DESC, id DESC",
     )?;
     let rows = q.query_map([account_id], |r| {
+        let booking_text: String = r.get(17)?;
         Ok(SecurityTransaction {
             id: r.get(0)?,
             account_id: r.get(1)?,
@@ -143,7 +161,8 @@ pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<Securit
             taxes_cents: r.get(14)?,
             accrued_interest_cents: r.get(15)?,
             fx_rate: r.get(16)?,
-            booking_text: r.get(17)?,
+            net_only: booking_text.ends_with(NET_ONLY_SUFFIX),
+            booking_text,
             cash_transaction_id: r.get(18)?,
         })
     })?;

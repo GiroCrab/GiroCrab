@@ -93,7 +93,7 @@ AbstractButton {
                 spacing: 4
                 SFIcon { symbol: "tag"; size: 12 }
                 Text { text: choice.side.tags.join(", "); Layout.maximumWidth: choice.availableWidth - 160; elide: Text.ElideRight
-                       font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive { labels: true } }
+                       font.pixelSize: Theme.caption; color: Theme.secondary; Sensitive { tagName: true } }
                 Mark { carried: choice.marks.tagsCarried }
                 Item { Layout.fillWidth: true }
             }

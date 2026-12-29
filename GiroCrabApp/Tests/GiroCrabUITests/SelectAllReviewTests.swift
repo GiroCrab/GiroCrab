@@ -1,7 +1,6 @@
 import XCTest
 @testable import GiroCrabUI
 
-// test: serial-defaults
 /// Review follow-ups of #1696: a custom period with new bounds ends a multiple selection,
 /// unchanged bounds keep it; locking drops a ⌘A that waits for the next list.
 @MainActor

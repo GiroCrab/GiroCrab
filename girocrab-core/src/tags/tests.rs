@@ -828,6 +828,42 @@ fn rule_tags_follow_rename_merge_and_delete() {
     assert!(v.list_rules().unwrap().is_empty());
 }
 
+/// #4049: "remove unused" deletes only what is unused at that moment, however old the list
+/// it was given is: not a tag of a booking or of a rule, a paused one included.
+#[test]
+fn deleting_unused_tags_keeps_those_in_use() {
+    let dir = TempDir::new("tags-unused");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 2);
+    let new = |name: &str| v.create_tag(name.into(), String::new()).unwrap().id;
+    let (free, used, active, paused) = (new("frei"), new("Buchung"), new("Regel"), new("Pause"));
+    let (gone, trashed, unlisted) = (new("weg"), new("gelöscht"), new("ungenannt"));
+    v.set_booking_tags(ids[0], vec![used]).unwrap();
+    v.set_booking_tags(ids[1], vec![trashed]).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+            [ids[1]],
+        )
+        .unwrap();
+    v.save_rule(rule("aktiv", "Nirgends", 0, vec![active]))
+        .unwrap();
+    let mut off = rule("pausiert", "Nirgends", 0, vec![paused]);
+    off.enabled = false;
+    v.save_rule(off).unwrap();
+    v.delete_tag(gone).unwrap();
+
+    let kept = v
+        .delete_unused_tags(vec![free, used, active, paused, gone, trashed])
+        .unwrap();
+    assert_eq!(kept, [used, active, paused]);
+    let left: Vec<i64> = v.list_tags().unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(left, [used, active, paused, unlisted]);
+    assert_eq!(names(&v, "T1"), ["Buchung"]);
+    assert_eq!(v.list_rules().unwrap().len(), 2, "no rule lost its tag");
+}
+
 /// #580: rules with tags and without a category reach the other device.
 #[test]
 fn rule_tags_merge_to_the_other_vault() {

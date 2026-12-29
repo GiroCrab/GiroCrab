@@ -25,13 +25,16 @@ final class BookingListScrollTests: XCTestCase {
         window.alphaValue = 0 // nothing flashes up on the developer's screen
     }
 
-    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious,
-                            textSize: AppTextSize = .standard) async throws {
+    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious, roomy: Bool = false,
+                            textSize: AppTextSize = .standard, layoutHeight: CGFloat? = nil) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
+            .frame(height: layoutHeight)
             .appTextSize(textSize)
             .environment(model)
+            .modifier(ChartHeightFromWindow()) // as in RootView: a low window keeps the filters on one line
             .environment(\.bookingDensity, density)
+            .environment(\.roomyBookingRows, roomy)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
                 else { self?.visibleIDs.remove(id) }
@@ -134,9 +137,124 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
     }
 
+    /// With „Mehr Abstand zwischen den Zeilen“, past the last re-aim of `SelectionScroller`. The layout is as tall as
+    /// four rows need, whatever the screen allows the window (CI: too low).
+    func testCompactArrowKeysLeaveTheListInPlaceWithRoomyRows() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        for size in [AppTextSize.standard, .larger] {
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact, roomy: true, textSize: size, layoutHeight: 1000)
+            try await show(.allAccounts)
+            let ids = model.visibleBookings.map(\.id)
+            model.moveSelection(-.max)
+            try await scrollSettles()
+            let start = try offset()
+            for index in [1, 2, 3, 2] {
+                model.moveSelection(index - (ids.firstIndex(of: try XCTUnwrap(model.selectedBookingID)) ?? 0))
+                try await Task.sleep(for: .milliseconds(700))
+                XCTAssertEqual(model.selectedBookingID, ids[index])
+                XCTAssertEqual(try offset(), start, accuracy: 1, "\(size), row \(index)")
+            }
+            model.moveSelectionToEnd()
+            try await wait(for: "last row") { // the rest of the list loads first
+                guard !self.model.hasMoreBookings, let last = self.model.visibleBookings.last?.id else { return false }
+                return self.model.selectedBookingID == last && self.visibleIDs.contains(last)
+            }
+            model.moveSelection(-.max)
+            try await wait(for: "first row") { self.visibleIDs.contains(ids[0]) }
+        }
+    }
+
+    /// In a window opened again the expanded row was taken for hidden, and every key press swung the list.
+    func testCompactArrowKeysDoNotSwingAListOpenedAgain() async throws {
+        for (height, roomy) in [(520, true), (674, true), (674, false)] as [(CGFloat, Bool)] {
+            window.setContentSize(NSSize(width: 1024, height: height))
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact, roomy: roomy, layoutHeight: 850) // four rows fit
+            try await show(.allAccounts)
+            model.moveSelection(-.max)
+            for step in [0, 1, 1, 1, -1] {
+                if step != 0 { model.moveSelection(step) }
+                var path = [try offset()]
+                for _ in 0..<70 { // longer than all tries together
+                    try await Task.sleep(for: .milliseconds(10))
+                    let now = try offset()
+                    if now != path.last { path.append(now) }
+                }
+                XCTAssertEqual(path, [0], "height \(height), roomy \(roomy), step \(step)")
+            }
+        }
+    }
+
+    /// „Einfach“: the inspector shows the details, so the selected row stays on one line.
+    func testSimpleViewArrowKeysLeaveTheListInPlace() async throws {
+        defer { (ViewOption.all.map(\.key) + [ViewSets.activeKey, ViewSets.setsKey]).forEach(AppDefaults.store.removeObject) }
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        try await openStream(density: .compact, roomy: true, layoutHeight: 850)
+        model.switchView(to: .simple)
+        try await show(.allAccounts)
+        model.moveSelection(-.max)
+        try await scrollSettles()
+        for step in [1, 1, 1, -1] {
+            let start = try offset()
+            model.moveSelection(step)
+            var path = [start]
+            for _ in 0..<70 { // longer than all tries together
+                try await Task.sleep(for: .milliseconds(10))
+                let now = try offset()
+                if now != path.last { path.append(now) }
+            }
+            XCTAssertEqual(path, [start], "step \(step)")
+        }
+        model.moveSelectionToEnd()
+        try await wait(for: "last row") { // the rest of the list loads first
+            guard !self.model.hasMoreBookings, let last = self.model.visibleBookings.last?.id else { return false }
+            return self.model.selectedBookingID == last && self.visibleIDs.contains(last)
+        }
+    }
+
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
+        // as tall as on a common Mac, whatever the screen allows the window (CI: 674 pt)
+        try await checkCompactSelectionAfterResize(layoutHeight: 800)
+    }
+
+    /// In a low list all tries once aimed at the same wrong place (#4026).
+    func testCompactSelectionReturnsAfterResizeInALowWindow() async throws {
+        for height in [674, 760] as [CGFloat] {
+            visibleIDs = [] // both demo vaults use the same booking ids
+            try await checkCompactSelectionAfterResize(layoutHeight: height)
+        }
+    }
+
+    /// Aiming again must not swing a list whose selected row is already in view (#4026).
+    func testCompactFarJumpsDoNotSwingTheList() async throws {
         window.setContentSize(NSSize(width: 1240, height: 850))
-        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
+        try await openStream(density: .compact, layoutHeight: 674)
+        try await show(.newBookings)
+        for (name, move) in [("End", { self.model.moveSelectionToEnd() }), ("Home", { self.model.moveSelection(-.max) }),
+                             ("Page Down", { self.model.moveSelection(10) })] as [(String, () -> Void)] {
+            move()
+            var path = [try offset()]
+            for _ in 0..<100 { // longer than all tries together
+                try await Task.sleep(for: .milliseconds(8))
+                let now = try offset()
+                if now != path.last { path.append(now) }
+            }
+            XCTAssertEqual(path.count, Set(path).count, "\(name) returns to an earlier position: \(path)")
+            XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)), name)
+        }
+    }
+
+    func testCompactSelectionReturnsAfterResizeInWindowHeight() async throws {
+        try await checkCompactSelectionAfterResize(layoutHeight: nil)
+    }
+
+    private func checkCompactSelectionAfterResize(layoutHeight: CGFloat?) async throws {
+        window.setContentSize(NSSize(width: 1240, height: 850))
+        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger,
+                             layoutHeight: layoutHeight)
         let picked = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(0)
         try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
@@ -151,7 +269,7 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
-        XCTAssertTrue(visibleIDs.contains(picked))
+        XCTAssertTrue(visibleIDs.contains(picked), "layout height \(layoutHeight ?? 0), content \(window.contentView?.frame.height ?? 0)")
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {
@@ -260,6 +378,153 @@ final class BookingListScrollTests: XCTestCase {
         try await scrollSettles()
         XCTAssertGreaterThan(try offset(), 0)
         XCTAssertEqual(held, try offset(), accuracy: 120) // about two rows
+    }
+
+    /// A click on a day in the balance chart: the list goes there at once instead of building every
+    /// row on the way, the day ends at the top edge, and the pointer over the chart moves nothing.
+    func testChartJumpPutsTheDayAtTheTopAndHoverLeavesItThere() async throws {
+        for (density, roomy) in BookingDensity.allCases.map({ ($0, false) }) + [(.compact, true)] {
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: density, roomy: roomy)
+            try await show(.allAccounts)
+            let groups = model.dayGroups
+            let target = groups[groups.count / 2]
+            var positions: Set<CGFloat> = []
+            model.jumpToDay(try XCTUnwrap(DateText.date(target.date)))
+            for _ in 0..<60 {
+                try await Task.sleep(for: .milliseconds(10))
+                positions.insert(try offset())
+            }
+            XCTAssertLessThanOrEqual(positions.count, 5, "\(density): the list scrolls through the rows")
+            try await scrollSettles()
+            let first = try XCTUnwrap(target.bookings.first?.id)
+            XCTAssertEqual(model.selectedBookingID, first)
+            XCTAssertEqual(model.visibleBookings.first { visibleIDs.contains($0.id) }?.id, first, "\(density)")
+            let resting = try offset()
+            for day in [groups[groups.count / 2 - 1], target, groups[1], groups[groups.count - 1]] {
+                model.chartHoverDay = day.date
+                try await scrollSettles()
+                XCTAssertEqual(try offset(), resting, "\(density): hover over \(day.date) moves the list")
+            }
+            model.chartHoverDay = nil
+        }
+    }
+
+    /// The list aims at the clicked day a second time; a scroll in between is not pulled back. Moved
+    /// and announced as AppKit does it: `scrollPhase` notices a real wheel here only now and then.
+    /// Several tries, because the first aim can still be settling.
+    func testScrollingRightAfterAChartJumpIsNotPulledBack() async throws {
+        try await openStream(density: .standard)
+        try await show(.allAccounts)
+        let day = try XCTUnwrap(DateText.date(model.dayGroups[model.dayGroups.count / 2].date))
+        model.jumpToDay(day) // builds the rows there: the jumps below land at once
+        try await wait(for: "first jump") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        try await scrollSettles()
+        let list = try list(), top = try offset()
+        var kept = 0
+        for _ in 1...5 {
+            list.contentView.scroll(to: NSPoint(x: 0, y: top - 300))
+            try await scrollSettles()
+            model.jumpToDay(day)
+            try await Task.sleep(for: .milliseconds(50))
+            list.contentView.scroll(to: NSPoint(x: 0, y: top + 300))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: list)
+            try await scrollSettles()
+            if try offset() > top + 200 { kept += 1 }
+        }
+        XCTAssertGreaterThanOrEqual(kept, 2)
+    }
+
+    /// The user scrolls while the clicked day still loads: the list stays where they are. Without
+    /// scrolling the same click jumps, also in a scrolled list that loads again meanwhile.
+    func testScrollingCancelsAPendingChartJump() async throws {
+        try await openStream(density: .standard)
+        for (scrolls, reloads) in [(false, false), (false, true), (true, false)] {
+            model.sidebarSelection = .wealth
+            try await Task.sleep(for: .milliseconds(300))
+            try await show(.allAccounts)
+            model.appendPageSize = 7
+            model.listLimit = 60
+            model.reloadBookings()
+            try list().contentView.scroll(to: NSPoint(x: 0, y: 300))
+            try await scrollSettles()
+            var filter = model.currentFilter
+            filter.limit = 0
+            let all = try XCTUnwrap(model.vault).listTransactions(filter: filter).transactions
+            model.scrollToDay = nil
+            model.jumpToDay(try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate)))
+            XCTAssertTrue(model.isLoadingMoreBookings, "the day is not loaded yet")
+            if scrolls {
+                let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0))
+                try list().scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            }
+            if reloads { model.startSelectionLoad(keepingShown: true) }
+            try await wait(for: "bookings") { !self.model.isReloadingList && !self.model.isLoadingMoreBookings }
+            try await scrollSettles()
+            if scrolls {
+                XCTAssertNil(model.scrollToDay)
+                XCTAssertLessThan(try offset(), 800)
+            } else {
+                XCTAssertNotNil(model.scrollToDay)
+                XCTAssertGreaterThan(try offset(), 2000)
+            }
+        }
+    }
+
+    /// The repeated aims after a key end when the user scrolls: the list stays where the user takes it.
+    /// Several tries, because on a busy machine an aim can land between the events of one scroll.
+    func test_scrolling_right_after_a_key_is_not_pulled_back() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        var kept = 0
+        for _ in 1...4 {
+            let start = try offset()
+            for _ in 0..<12 { model.moveSelection(1) }
+            try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > start }
+            let revealed = try offset()
+            for phase in [NSEvent.Phase.began, .changed, .changed, .ended] {
+                try list().scrollWheel(with: wheel(by: phase == .ended ? 0 : -150, phase: phase))
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            let scrolled = try offset()
+            try await Task.sleep(for: .milliseconds(700))
+            if scrolled > revealed + 300, abs(try offset() - scrolled) <= 1 { kept += 1 }
+        }
+        XCTAssertGreaterThanOrEqual(kept, 2)
+    }
+
+    /// Only scrolling the list itself ends them: a scroll in the sidebar meanwhile leaves the selected row aimed at.
+    func test_scrolling_the_sidebar_leaves_the_repeated_aims_running() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        let sidebar = try XCTUnwrap(sidebarList())
+        for _ in 0..<12 { model.moveSelection(1) }
+        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 500 }
+        try await Task.sleep(for: .milliseconds(80)) // the first aim has landed, the next follows 150 ms after the key
+        let revealed = try offset()
+        // what AppKit posts while the user scrolls the sidebar
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: sidebar)
+        try list().contentView.scroll(to: .zero) // as if the first aim had stopped short
+        try await Task.sleep(for: .milliseconds(700))
+        // back down; the first aim may have been read before it came to rest, the last one goes on from there
+        XCTAssertGreaterThan(try offset(), revealed - 120) // about two rows
+    }
+
+    private func sidebarList() -> NSScrollView? {
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll.documentView is NSTableView ? scroll : nil }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return window.contentView.flatMap(find)
+    }
+
+    private func wheel(by pixels: Int32, phase: NSEvent.Phase) throws -> NSEvent {
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                          wheel1: pixels, wheel2: 0, wheel3: 0))
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase == .began ? 1 : phase == .changed ? 2 : 4))
+        return try XCTUnwrap(NSEvent(cgEvent: event))
     }
 }
 #endif

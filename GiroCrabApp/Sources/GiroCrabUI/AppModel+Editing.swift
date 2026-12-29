@@ -142,6 +142,23 @@ extension AppModel {
         if heldTouched { heldBookings = held }
     }
 
+    func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {
+        guard vaultRevision == revision, let pin = pinVault() else { return false }
+        do {
+            try await pin.run { try $0.confirmAdvanziaDelayedHold(postingId: postingID, holdId: holdID) }
+            guard isCurrent(pin) else { return false }
+            refreshHeldBookings()
+            refreshAfterEdit()
+            refreshSelectedBookingHistory()
+            if showRuleEditor { reloadRules() } else { rulesStale = true }
+            reloadDashboard()
+            return true
+        } catch {
+            if isCurrent(pin) { errorMessage = describe(error) }
+            return false
+        }
+    }
+
     /// The synchronous reloads a category change needs (fallback when the write
     /// or the background refresh failed).
     private func reloadAfterCategoryChange() {
@@ -152,18 +169,24 @@ extension AppModel {
     /// Everything a category change (or another edit of a booking: checked, text, note) affects, loaded off the main thread:
     /// - the list page, published unless another list load started meanwhile
     ///   (`listGeneration`; that load already reads the new category),
-    /// - KPIs and category totals, published if the accounts / period are unchanged,
+    /// - KPIs, published unless another load brought newer ones meanwhile (`selectionFlowVersion`: a switch
+    ///   to another category) or the accounts / period changed (that load brings them),
+    /// - category totals, published if what they count is unchanged,
+    /// - the category chart, published unless newer ones or another view's arrived meanwhile (`categoryChartVersion`),
     /// - the account counters ("ohne Kategorie"), published always.
     /// Quick successive assignments only publish the last result.
     private func refreshAfterEdit() {
+        // The refresh of an earlier edit may have read the sums before this one.
+        categoryRefreshTask?.cancel()
         // A selection still loading publishes everything itself.
         if selectionLoadTask != nil { settlePendingSelectionLoad(); reloadAccounts(); return }
-        categoryRefreshTask?.cancel()
         // An older list load in flight would publish rows without the new category.
         scopeLoadTask?.cancel()
         dropPendingPage()
         guard let vault else { return }
         let generation = listGeneration
+        let flowVersion = selectionFlowVersion
+        let (chart, chartVersion) = (categoryHistoryRequest, categoryChartVersion)
         let filter = listFilter
         let held = heldReadRequest
         let (from, to) = periodRange
@@ -194,7 +217,13 @@ extension AppModel {
                         uncategorized: Int(try vault.countTransactions(filter: uncategorizedQuery)),
                         pill: try Self.countUncategorizedPill(vault, pillQuery),
                         groups: try vault.listAccountGroups(),
-                        userGroups: try vault.listUserGroups()
+                        userGroups: try vault.listUserGroups(),
+                        history: try chart.map {
+                            try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
+                        } ?? [],
+                        otherCurrencies: try chart.map {
+                            try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
+                        } ?? []
                     )
                 }
                 guard !Task.isCancelled, let self, self.vault === vault else { return }
@@ -209,21 +238,28 @@ extension AppModel {
                     // same calculation context as the captured filter, not only
                     // the same accounts: the totals switch changes the KPIs
                     // without changing the account list (#337)
-                    if self.currentFilter.accountIds == filter.accountIds,
+                    if self.selectionFlowVersion == flowVersion,
+                       self.currentFilter.accountIds == filter.accountIds,
                        self.currentFilter.respectInTotal == filter.respectInTotal {
                         self.selectionFlow = (r.flow.consumptionCents, r.flow.investedCents, r.flow.incomeCents)
                     }
                 }
+                // a view opened meanwhile has published its own chart or emptied the old one: the version tells
+                // (with nothing to empty it stays the same; then this chart is stored, but only category views show one)
+                if chart != nil, self.categoryChartVersion == chartVersion {
+                    self.categoryHistory = r.history
+                    self.categoryOtherCurrencies = r.otherCurrencies
+                }
                 // the sums follow their own request: a changed one (the switch, a pin) loads them again by itself (#1469)
                 if nowFrom == from, nowTo == to, nowSums == sums {
-                    self.categories = r.categories
+                    self.publish(r.categories)
                     let currentCountFilter = self.uncategorizedCountFilter(nowSums)
                     if currentCountFilter.accountIds == uncategorizedQuery.accountIds,
                        currentCountFilter.excludeArchivedAccounts == uncategorizedQuery.excludeArchivedAccounts {
                         self.uncategorizedFilteredCount = r.uncategorized
                     }
                     if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = r.pill }
-                    self.categoryTree = Self.buildTree(r.categories)
+                    self.categoryTree = Self.buildTree(r.categories.rows)
                     // the edit may have put a booking of the filter into another category
                     self.loadScopeCategories()
                 }
@@ -240,11 +276,13 @@ extension AppModel {
         let page: BookingPage
         let held: HeldRead
         let flow: SelectionFlow
-        let categories: [GiroCrabCore.Category]
+        let categories: CategorySums
         let uncategorized: Int?
         let pill: (filter: BookingFilter, count: Int)?
         let groups: [AccountGroup]
         let userGroups: [UserGroup]
+        let history: [CategoryPeriodSum]
+        let otherCurrencies: [CurrencyAmount]
     }
 
     /// The list filters by checked state: a changed booking leaves it.
@@ -363,6 +401,8 @@ extension AppModel {
         let actionName = checked ? String(localized: "Als geprüft markieren") : String(localized: "Als neu markieren")
         // With "Neu" / "Geprüft" active the bookings leave the list: keep the selected one in the inspector.
         if leavesListWhenChecked, let b = selectedBooking, changed.contains(b.id) { keepSticky(b) }
+        // a refresh of the change before, still loading, would bring back the old marks
+        dropPendingPage()
         patchLoadedRows(Set(changed)) { $0.checked = checked }
         let previous = checkedWriteTask
         checkedWriteTask = Task { [weak self] in

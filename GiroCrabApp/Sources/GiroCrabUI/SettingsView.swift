@@ -66,7 +66,6 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
-    @AppStorage(InspectorDetail.defaultsKey) private var inspectorDetail: InspectorDetail = .advanced
 
     var body: some View {
         @Bindable var model = model
@@ -88,11 +87,6 @@ struct GeneralSettings: View {
                 SettingsInfoRow("Als geprüft markieren", help: Text(model.autoReviewDelay.helpText)) {
                     Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
-                    }
-                }
-                SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
-                    Picker("Detailgrad", selection: $inspectorDetail) {
-                        ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
                     }
                 }
                 if NaturalSearch.isAvailable {
@@ -137,11 +131,6 @@ struct GeneralSettings: View {
 
 struct AppearanceSettings: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
@@ -150,9 +139,6 @@ struct AppearanceSettings: View {
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
     @AppStorage(HeaderBandEmphasis.defaultsKey) private var headerStyle: HeaderBandEmphasis = .defaultValue
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
-    @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
-    @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -168,7 +154,24 @@ struct AppearanceSettings: View {
 
     var body: some View {
         Form {
+            #if os(iOS)
             Section {
+                NavigationLink { ViewCustomizePage() } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ansicht anpassen")
+                        Text("Diagramm, Auswertungen, Budgets, Kontokopf, Buchungsliste, Buchungsdetails und Seitenleiste")
+                            .appFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("settings.customize")
+            }
+            #endif
+            Section {
+                #if os(macOS)
+                SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt.")) {
+                    CustomizeViewButton(model: model)
+                }
+                #endif
                 Picker("Erscheinungsbild", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
@@ -185,41 +188,8 @@ struct AppearanceSettings: View {
                     }
                 }
                 #endif
+                negativeAmounts
             } header: { Text("Erscheinungsbild").appSectionHeader() }
-            Section {
-                SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
-                    Picker("Buchungsdichte", selection: $bookingDensity) {
-                        ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
-                SettingsInfoRow("Kategorie in Buchungen anzeigen", help: Text("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.")) {
-                    Toggle("Kategorie in Buchungen anzeigen", isOn: $showCategoryChips)
-                        .appFont(.body)
-                }
-                SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
-                    Picker("Seitenleiste", selection: $sidebarDensity) {
-                        ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
-                SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
-                    Picker("Negative Beträge", selection: $negativeAmountStyle) {
-                        ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                }
-            } header: { Text("Buchungen").appSectionHeader() }
-            Section {
-                SettingsInfoRow("Auswertungen in der Übersicht anzeigen", help: Text("Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter.")) {
-                    Toggle("Auswertungen in der Übersicht anzeigen", isOn: $showStatistics)
-                }
-                Toggle("Budgets anzeigen", isOn: $showBudgets)
-                SettingsInfoRow("Saldo in der Buchungsliste anzeigen", help: Text("Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen.")) {
-                    Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
-                }
-                Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
-                    Toggle("Amazon Visa: Verbraucht statt Kontostand anzeigen", isOn: $showVisaUsedCredit)
-                }
-            } header: { Text("Übersicht").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()
             Section {
@@ -232,6 +202,14 @@ struct AppearanceSettings: View {
             } header: { Text("Privatmodus").appSectionHeader() }
         }
         .formStyle(.grouped)
+    }
+
+    private var negativeAmounts: some View {
+        SettingsInfoRow("Negative Beträge", help: Text("Negative Beträge können neutral, rot oder kontrastreich dargestellt werden. Das Minuszeichen bleibt sichtbar.")) {
+            Picker("Negative Beträge", selection: $negativeAmountStyle) {
+                ForEach(NegativeAmountStyle.allCases) { Text($0.title).tag($0) }
+            }
+        }
     }
 }
 
@@ -451,7 +429,7 @@ struct BankConnectionsSettings: View {
                             monogramTile
                         }
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(c.displayName).fontWeight(.medium).sensitive()
+                            Text(c.displayName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                             Text(protocolName(c.connector) + (c.loginName.isEmpty ? "" : " · \(redaction.masking(c.loginName))"))
                                 .appFont(.caption).foregroundStyle(.secondary)
                             #if os(iOS)
@@ -677,6 +655,11 @@ struct SecuritySettings: View {
     @State private var confirmReset = false
     @Binding var showKeySheet: Bool
 
+    /// What stays on the device. Names the one exception for PINs, off by default.
+    static var privacyNote: String {
+        String(localized: "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht. PINs ebenso, außer Sie schalten beim Zugang „PIN im Tresor speichern“ ein: Dann liegt die PIN verschlüsselt im Tresor.")
+    }
+
     var body: some View {
         Form {
             Section {
@@ -711,7 +694,7 @@ struct SecuritySettings: View {
             SyncFolderSection(showKeySheet: $showKeySheet)
             BankingPolicySection()
             Section {
-                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
+                Text(Self.privacyNote)
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
@@ -735,6 +718,8 @@ struct SecuritySettings: View {
         }
         .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
+        // the choice is stored with the key and known only after the first unlock
+        .onChange(of: model.isUnlocked) { requireBiometrics = VaultKeyManager.shared.requireBiometrics }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
@@ -909,9 +894,6 @@ struct SyncFolderSection: View {
     @State private var officialFolderPicked = false
     @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
     @Binding var showKeySheet: Bool
-    /// When the copied key leaves the clipboard; the button counts down to it (#909).
-    @State private var keyCopiedUntil: Date?
-    @State private var confirmKeyCopy = false
     /// Shown in the section: a toast would land in the main window, behind Settings on macOS.
     @State private var keyCopyError: String?
 
@@ -965,6 +947,9 @@ struct SyncFolderSection: View {
                         .appFont(.callout).foregroundStyle(Theme.warning)
                 }
                 if sync.location == .folder {
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
                     HStack {
                         Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                         #if os(macOS)
@@ -979,9 +964,12 @@ struct SyncFolderSection: View {
                 } else {
                     // The app's own container is invisible in iCloud Drive: a device
                     // without one (e.g. a Mac) syncs via the folder "GiroCrab" instead (#484).
-                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     Text("Nutzt ein anderes Gerät (etwa die Mac-App) den Ordner „GiroCrab“ in iCloud Drive, wählen Sie diesen Ordner, damit beide denselben Tresor sehen.")
                         .appFont(.caption).foregroundStyle(.secondary)
+                    #if os(iOS)
+                    FolderPickHint()
+                    #endif
+                    Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                 }
                 Button(sync.isSyncing ? LocalizedStringKey("Synchronisiere …") : LocalizedStringKey("Jetzt synchronisieren"), systemImage: "arrow.triangle.2.circlepath") {
                     model.syncNow()
@@ -1018,52 +1006,24 @@ struct SyncFolderSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 keychainTradeOff
-                HStack {
-                    Button {
-                        confirmKeyCopy = true
-                    } label: {
-                        // ticks every second while the key is on the clipboard, then offers copying again
-                        TimelineView(.periodic(from: .now, by: 1)) { tick in
-                            Label(KeyCopyCountdown.title(secondsLeft: KeyCopyCountdown.secondsLeft(until: keyCopiedUntil, now: tick.date)),
-                                  systemImage: "key")
-                                .monospacedDigit()
-                        }
-                    }
-                    .disabled(!model.isUnlocked)
-                    .confirmationDialog("Tresor-Schlüssel kopieren?", isPresented: $confirmKeyCopy, titleVisibility: .visible) {
-                        Button("Schlüssel kopieren") {
-                            Task {
-                                // keychain failures show in the section; a cancelled unlock stays silent
-                                keyCopyError = nil
-                                do {
-                                    VaultKeyManager.copyKeyToPasteboard(try await VaultKeyManager.shared.exportKeyBase64())
-                                    keyCopiedUntil = Date().addingTimeInterval(VaultKeyManager.keyClipboardLifetime)
-                                } catch VaultKeyManager.KeyError.cancelled {
-                                } catch {
-                                    keyCopyError = describe(error)
-                                }
-                            }
-                        }
-                        Button("Abbrechen", role: .cancel) {}
-                    } message: {
-                        Text("Der Schlüssel entschlüsselt Ihren gesamten Tresor. Er liegt 60 Sekunden in der Zwischenablage, nicht als Text. Über die geteilte Zwischenablage (Handoff, gleicher Apple Account) übernehmen Sie ihn auf dem anderen Gerät mit „Schlüssel einfügen …“ › „Aus Zwischenablage einfügen“; danach wird er dort aus der Zwischenablage gelöscht.")
-                    }
+            }
+            // also without the sync: the reminder to back up the key must not need it (#3032)
+            HStack {
+                VaultKeyCopyButton(error: $keyCopyError)
+                if sync.isEnabled {
                     Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
                         .disabled(!model.isUnlocked && !model.isMissingKeyRecoveryAllowed)
                 }
-                #if os(iOS)
-                // Two plain buttons in one Form row: iOS fires both on every tap, so
-                // "Tresor-Schlüssel kopieren" opened the paste sheet too (#909).
-                .buttonStyle(.borderless)
-                #endif
-                if let keyCopyError {
-                    Label(keyCopyError, systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption).foregroundStyle(Theme.negative)
-                }
-                if sync.keyMismatch {
-                    Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption).foregroundStyle(Theme.warning)
-                }
+            }
+            #if os(iOS)
+            // Two plain buttons in one Form row: iOS fires both on every tap, so
+            // "Tresor-Schlüssel kopieren" opened the paste sheet too (#909).
+            .buttonStyle(.borderless)
+            #endif
+            VaultKeyCopyErrorLabel(error: keyCopyError)
+            if sync.isEnabled, sync.keyMismatch {
+                Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.caption).foregroundStyle(Theme.warning)
             }
             Text("Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
                 .appFont(.caption).foregroundStyle(.secondary)
@@ -1139,6 +1099,18 @@ struct SyncFolderSection: View {
     #endif
 }
 
+#if os(iOS)
+/// How to pick the sync folder: the picker takes folders only and greys out the vault files
+/// in it, which looks as if nothing could be chosen (#3957).
+private struct FolderPickHint: View {
+    var body: some View {
+        Text("In der Ordnerauswahl: Öffnen Sie den Ordner (meist „\(AppVariant.folderName)“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal.")
+            .appFont(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+#endif
+
 /// Fallback when the iCloud snapshot uses another key: paste the vault key
 /// copied from the first device ("Tresor-Schlüssel kopieren").
 struct KeyPasteSheet: View {
@@ -1181,6 +1153,9 @@ struct KeyPasteSheet: View {
                 }
             }
             if model.keyAdoption.offersFolderPick {
+                #if os(iOS)
+                FolderPickHint()
+                #endif
                 Button("Ordner wählen …", systemImage: "folder.badge.gearshape") { picking = true }
                     .disabled(!valid)
             }

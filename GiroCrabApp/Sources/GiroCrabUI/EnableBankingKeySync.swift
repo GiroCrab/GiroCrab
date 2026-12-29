@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 import Security
@@ -116,16 +117,31 @@ enum EnableBankingKeySync {
         case upload(EnableBankingApp)
     }
 
-    /// What to do when a vault opens. A different application in the store
-    /// wins: it is the one saved last on any device.
-    static func reconcile(vault: EnableBankingApp?, store: EnableBankingApp?) -> Action {
+    /// Vault setting with the `fingerprint` of the application this device last
+    /// shared or took over: tells a key saved here from one saved elsewhere.
+    static let syncedSetting = "enablebanking.shared_fingerprint"
+
+    /// Names an application (ID + key) without holding the key.
+    static func fingerprint(_ app: EnableBankingApp) -> String {
+        let text = app.applicationID.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+            + app.pem.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// What to do when a vault opens. A different application in the store wins: it
+    /// is the one saved last on any device. Unless the store still holds what this
+    /// device shared last (`synced`): then the change was made here, while the
+    /// sharing was off or the keychain out of reach, and goes to the store.
+    static func reconcile(vault: EnableBankingApp?, store: EnableBankingApp?, synced: String? = nil) -> Action {
         let v = vault.flatMap { $0.isComplete ? $0 : nil }
         let s = store.flatMap { $0.isComplete ? $0 : nil }
         switch (v, s) {
         case (nil, nil): return .none
         case (nil, let s?): return .adopt(s)
         case (let v?, nil): return .upload(v)
-        case (let v?, let s?): return v.sameAs(s) ? .none : .adopt(s)
+        case (let v?, let s?):
+            if v.sameAs(s) { return .none }
+            return synced == fingerprint(s) ? .upload(v) : .adopt(s)
         }
     }
 }

@@ -44,11 +44,15 @@ enum ToastText {
 
 extension AppModel {
     /// Shows `text` as toast. `names` are every account, merchant or file name inside it;
-    /// while personal data is hidden only they are masked (#1998).
-    func showToast(_ text: String, hiding names: [String] = []) {
+    /// while personal data is hidden only they are masked (#1998). `notice`: something was
+    /// left unchanged, so the toast carries no checkmark.
+    func showToast(_ text: String, hiding names: [String] = [], notice: Bool = false) {
         toast = text
         toastHiding = names
+        toastIsNotice = notice
     }
+
+    var toastSymbol: String { toastIsNotice ? "info.circle.fill" : "checkmark.circle.fill" }
 }
 
 private struct ToastOverlay: ViewModifier {
@@ -66,7 +70,7 @@ private struct ToastOverlay: ViewModifier {
         content
             .overlay(alignment: .bottom) {
                 if isHost, let toast = model.toast {
-                    Label(ToastText.shown(toast, hiding: model.toastHiding, redaction: redaction), systemImage: "checkmark.circle.fill")
+                    Label(ToastText.shown(toast, hiding: model.toastHiding, redaction: redaction), systemImage: model.toastSymbol)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.regularMaterial, in: Capsule())
                         .shadow(color: .black.opacity(0.08), radius: 8, y: 2)

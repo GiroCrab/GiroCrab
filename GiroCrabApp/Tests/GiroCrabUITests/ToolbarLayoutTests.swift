@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 #if os(macOS)
 import AppKit
@@ -29,8 +28,8 @@ final class ToolbarLayoutTests: XCTestCase {
         window.setContentSize(NSSize(width: 720, height: 600))
         XCTAssertEqual(accessory.view.frame.width, originalWidth - 180, accuracy: 1)
 
-        host.update(content: AnyView(EmptyView()), showsToolbar: false, height: 38, geometry: MacToolbarGeometry())
-        XCTAssertEqual(accessory.view.frame.width, 40)
+        host.update(content: AnyView(EmptyView()), showsToolbar: false, controlsWidth: 320, height: 38, geometry: MacToolbarGeometry())
+        XCTAssertEqual(accessory.view.frame.width, 320, "room for the switch of the view")
         host.removeFromSuperview()
         XCTAssertTrue(window.titlebarAccessoryViewControllers.isEmpty)
     }
@@ -39,7 +38,7 @@ final class ToolbarLayoutTests: XCTestCase {
     func testStandardHasTwoFlexibleSpacesAroundTheFilters() {
         let layout = ToolbarLayout.load(from: defaults)
         XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind), [
-            "navigation", "header", "flexible", "scope", "direction", "flexible",
+            "navigation", "header", "flexible", "scope", "viewTabs", "direction", "flexible",
             "transfer", "newBooking", "sync", "inspector", "privacy", "search",
         ])
     }
@@ -53,7 +52,7 @@ final class ToolbarLayoutTests: XCTestCase {
         let json = #"{"showsScope":true,"showsDirection":false,"leading":["sync","teleport","sync"],"trailing":["export","sync"],"toolbarShown":false}"#
         let layout = try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8))
         XCTAssertEqual(layout.entries.filter(\.shown).map(\.kind),
-                       ["navigation", "header", "scope", "sync", "flexible", "export", "search"])
+                       ["navigation", "header", "scope", "viewTabs", "sync", "flexible", "export", "search"])
         XCTAssertFalse(layout.toolbarShown)
     }
 
@@ -81,7 +80,7 @@ final class ToolbarLayoutTests: XCTestCase {
         defaults.set(["TB Is Shown": false], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
         let layout = ToolbarLayout.load(from: defaults)
-        XCTAssertTrue(layout.hasStandardArrangement)
+        XCTAssertEqual(layout.entries, ToolbarLayout.standard.entries)
         XCTAssertFalse(layout.toolbarShown)
     }
 
@@ -90,16 +89,29 @@ final class ToolbarLayoutTests: XCTestCase {
         let second = ToolbarLayout.Entry(.fixed)
         let flexible = ToolbarLayout.Entry(.flexible)
         var layout = ToolbarLayout.standard
-        layout.entries.removeAll { $0.item == .search || $0.item == .scope }
-        layout.entries.insert(contentsOf: [.init(.search), first, .init(.scope, shown: false), second, flexible], at: 0)
+        layout.entries.removeAll { [.search, .scope, .viewTabs].contains($0.item) }
+        layout.entries.insert(contentsOf: [.init(.search), first, .init(.scope, shown: false), .init(.viewTabs), second, flexible], at: 0)
         layout.save(to: defaults)
 
         var loaded = ToolbarLayout.load(from: defaults)
         XCTAssertEqual(loaded, layout)
         XCTAssertNotEqual(first.id, second.id)
         loaded.entries.removeAll { $0.id == first.id }
-        XCTAssertEqual(loaded.entries.prefix(4).map(\.kind), ["search", "scope", "fixed", "flexible"])
-        XCTAssertEqual(loaded.entries[2].id, second.id)
+        XCTAssertEqual(loaded.entries.prefix(4).map(\.kind), ["search", "scope", "viewTabs", "fixed"])
+        XCTAssertEqual(loaded.entries[3].id, second.id)
+    }
+
+    /// Saved before the split: the switches of depots, „Vermögen“ and „Belege“ stay where and as they were.
+    func testSplitScopeEntryKeepsPlaceAndVisibility() throws {
+        for shown in [true, false] {
+            let json = """
+            {"entries":[{"kind":"sync","id":"sync","shown":true},{"kind":"scope","id":"scope","shown":\(shown)},
+            {"kind":"search","id":"search","shown":true}],"toolbarShown":true}
+            """
+            let layout = try JSONDecoder().decode(ToolbarLayout.self, from: Data(json.utf8))
+            XCTAssertEqual(layout.entries.prefix(4).map(\.kind), ["sync", "scope", "viewTabs", "search"])
+            XCTAssertEqual(layout.entries[2].shown, shown)
+        }
     }
 
     func testUnreadableLayoutFallsBackToDefault() {
@@ -107,18 +119,21 @@ final class ToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(ToolbarLayout.load(from: defaults), .standard)
     }
 
+    #if os(macOS)
     @MainActor
-    func testResetPersistsButKeepsToolbarVisibility() {
+    func testResetPersistsAndShowsTheToolbar() {
         let store = ToolbarLayoutStore(defaults: defaults)
         store.layout.toolbarShown = false
         store.layout.entries.swapAt(0, 1)
-        XCTAssertFalse(ToolbarLayoutStore(defaults: defaults).layout.hasStandardArrangement)
+        XCTAssertNotEqual(ToolbarLayoutStore(defaults: defaults).layout.entries, ToolbarLayout.standard.entries)
 
-        store.arrange(.standard)
+        ViewOption.restore(.toolbar, to: .advanced, in: defaults)
+        store.reload()
         let reopened = ToolbarLayoutStore(defaults: defaults).layout
-        XCTAssertTrue(reopened.hasStandardArrangement)
-        XCTAssertFalse(reopened.toolbarShown)
+        XCTAssertEqual(reopened.entries, ToolbarLayout.standard.entries)
+        XCTAssertTrue(reopened.toolbarShown)
     }
+    #endif
 
     func testFiltersStayCenteredAsBothSpacesGrow() {
         let widths: [CGFloat] = [100, 0, 260, 0, 300]

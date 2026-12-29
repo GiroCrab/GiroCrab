@@ -764,6 +764,37 @@ fn cash_words_are_no_tickers_and_an_unchanged_quantity_may_stay() {
 }
 
 #[test]
+fn price_refreshes_on_two_days_are_two_prices_of_the_series() {
+    let (v, _p) = temp_vault();
+    let acc = v.create_crypto_account("Wallet".into()).unwrap();
+    v.save_crypto_position(acc, None, "BTC".into(), 0.5, None)
+        .unwrap();
+    let refresh = |eur, ms| prices::store_prices(&v.db().unwrap(), &[("BTC".into(), eur, ms)]);
+    assert_eq!(refresh(80_000.0, 1_000).unwrap(), 1);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE depot_observations SET value_date = '2026-01-05'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(refresh(90_000.0, 2_000).unwrap(), 1);
+    let series: Vec<_> = v
+        .security_price_series("name:btc".into())
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.date, p.price_micros, p.currency))
+        .collect();
+    assert_eq!(
+        series,
+        [
+            ("2026-01-05".into(), 80_000_000_000, "EUR".into()),
+            (today_iso(), 90_000_000_000, "EUR".into()),
+        ]
+    );
+}
+
+#[test]
 fn a_merged_price_updates_the_balance_but_records_no_observation() {
     let (a, pa) = temp_vault();
     let acc = a.create_crypto_account("Wallet".into()).unwrap();

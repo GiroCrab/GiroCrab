@@ -8,29 +8,52 @@ import GiroCrabCore
 struct DistributionData: Equatable {
     /// Every payment of the shown depots.
     var all: [DistributionCurrency] = []
-    /// The chosen year (or everything).
-    var period: [DistributionCurrency] = []
+    /// The payments of every year that has some; all at once, so choosing a year needs no other load.
+    var byYear: [Int: [DistributionCurrency]] = [:]
     /// The last twelve months up to today.
     var lastYear: [DistributionCurrency] = []
-    /// The chosen year and the year before over the same span (`DistributionGrowth.spans`); empty with every year.
+    /// The running year up to today and the year before up to the same day (`DistributionGrowth.spans`).
     var spanNow: [DistributionCurrency] = []
     var spanBefore: [DistributionCurrency] = []
+    /// The year of the page's day (today or the Stichtag); nil until loaded.
+    var running: Int?
 
     var isEmpty: Bool { all.isEmpty }
+    /// A payment booked in `from...to` whose gross amount and taxes are unknown; `currency` nil: in any.
+    static func hasNetOnly(_ transactions: [SecurityTransaction], from: String, to: String, currency: String? = nil) -> Bool {
+        transactions.contains {
+            $0.direction == .dividend && $0.netOnly && $0.bookingDate >= from && $0.bookingDate <= to
+                && (currency == nil || $0.currency == currency)
+        }
+    }
+
     /// The currency of charts, grid and figures: euro if anything was ever paid in euro (the core lists it first).
     var currency: String { all.first?.currency ?? "EUR" }
     private func primary(_ c: [DistributionCurrency]) -> DistributionCurrency? { c.first { $0.currency == currency } }
     var primaryAll: DistributionCurrency? { primary(all) }
-    var primaryPeriod: DistributionCurrency? { primary(period) }
+    /// The payments of a year, or (nil) of every year.
+    func period(_ year: Int?) -> [DistributionCurrency] { year.map { byYear[$0] ?? [] } ?? all }
+    func primaryPeriod(_ year: Int?) -> DistributionCurrency? { primary(period(year)) }
     var primaryLastYear: DistributionCurrency? { primary(lastYear) }
-    /// Net of the chosen year against the year before over the same span; nil without a payment before.
-    var growth: (now: Int64, before: Int64, percent: Double)? {
+    /// Net of `year` against the year before, the running year up to the same day; nil without a payment before.
+    func growth(_ year: Int, today: Date) -> (now: Int64, before: Int64, percent: Double)? {
+        guard year == Self.year(of: today) else { return DistributionGrowth.make(now: net(year: year), before: net(year: year - 1)) }
         let net = { (c: [DistributionCurrency]) in primary(c)?.amounts.netCents ?? 0 }
         return DistributionGrowth.make(now: net(spanNow), before: net(spanBefore))
     }
+    /// The year the page shows for a pick: every year (nil), that year if it is on the page, else the newest one. The
+    /// page starts with the running year; that of another depot or a later Stichtag may be missing here.
+    func shownYear(_ pick: Int?) -> Int? {
+        if years.count == 1 { return years[0] }
+        return pick.flatMap { years.contains($0) ? $0 : years.last }
+    }
+    /// The page can put the year before next to `year`: it has payments too. With every year: there are several.
+    func canCompare(_ year: Int?) -> Bool {
+        year.map { years.contains($0 - 1) } ?? (years.count > 1)
+    }
     /// Net of the period per other currency, for the "Zusätzlich" line.
-    var otherCurrencies: [(currency: String, netCents: Int64)] {
-        period.filter { $0.currency != currency }.map { ($0.currency, $0.amounts.netCents) }
+    func otherCurrencies(_ year: Int?) -> [(currency: String, netCents: Int64)] {
+        period(year).filter { $0.currency != currency }.map { ($0.currency, $0.amounts.netCents) }
     }
     /// Net per year of every other currency, oldest year first.
     var otherCurrencyYears: [(currency: String, years: [(year: String, netCents: Int64)])] {
@@ -40,9 +63,12 @@ struct DistributionData: Equatable {
         }
     }
 
-    /// Years with a payment in any currency, oldest first.
+    /// The years on the page, oldest first: those with a payment in any currency, and the running one also before its
+    /// first payment while the year before had some.
     var years: [Int] {
-        Array(Set(all.flatMap(\.months).compactMap { Int($0.month.prefix(4)) })).sorted()
+        var paid = Set(all.flatMap(\.months).compactMap { Int($0.month.prefix(4)) })
+        if let running, paid.contains(running - 1) { paid.insert(running) }
+        return paid.sorted()
     }
 
     /// Booking dates are Gregorian whatever calendar the system shows.
@@ -80,10 +106,10 @@ struct DistributionData: Equatable {
         Dictionary((primaryAll?.months ?? []).map { ($0.month, $0.amounts.netCents) }, uniquingKeysWith: +)
     }
 
-    /// Net of a calendar year in `currency`, of its first `months` months.
-    func net(year: Int, months: Int = 12) -> Int64 {
+    /// Net of a calendar year in `currency`.
+    func net(year: Int) -> Int64 {
         let byMonth = netByMonth
-        return (1...max(months, 1)).reduce(0) { $0 + (byMonth[Self.monthKey(year, $1)] ?? 0) }
+        return (1...12).reduce(0) { $0 + (byMonth[Self.monthKey(year, $1)] ?? 0) }
     }
 
     /// `YYYY-MM`
@@ -126,42 +152,20 @@ enum DistributionRange {
     }
 }
 
-/// One year of the main chart, its parts stacked by security.
-struct DistributionBar: Identifiable, Equatable {
-    struct Part: Identifiable, Equatable {
-        /// Security key, or `DistributionBar.restKey`.
-        let id: String
-        let cents: Int64
-    }
-    /// `YYYY`
-    let id: String
-    let parts: [Part]
-    var totalCents: Int64 { parts.reduce(0) { $0 + $1.cents } }
+/// One year of the chart over every year.
+struct DistributionYearBar: Identifiable, Equatable {
+    let year: Int
+    let cents: Int64
+    /// Net of the year before over the same span and the change against it; nil without a payment then.
+    var before: Int64?
+    var change: Double?
+    var id: String { String(year) }
 
-    static let restKey = "\u{1}rest"
-    /// Named series in the chart; the rest is folded.
-    static let namedSeries = 5
-
-    /// One bar per calendar year of `DistributionYears.span`, net in the page's currency and stacked by security, with the keys that get their own colour (largest net over these years first).
-    static func years(_ data: DistributionData, currentYear: Int, chosen: Int? = nil) -> (bars: [DistributionBar], named: [String]) {
-        let ids = DistributionYears.span(data, currentYear: currentYear, chosen: chosen).map(String.init)
-        let shown = Set(ids)
-        let cells = (data.primaryAll?.cells ?? []).filter { shown.contains(String($0.month.prefix(4))) }
-        var byKey: [String: Int64] = [:]
-        for c in cells { byKey[c.securityKey, default: 0] += c.amounts.netCents }
-        let named = byKey.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
-            .prefix(namedSeries).map(\.key)
-        let namedSet = Set(named)
-        var sums: [String: [String: Int64]] = [:]
-        for c in cells {
-            let key = namedSet.contains(c.securityKey) ? c.securityKey : restKey
-            sums[String(c.month.prefix(4)), default: [:]][key, default: 0] += c.amounts.netCents
+    static func make(_ data: DistributionData, today: Date) -> [DistributionYearBar] {
+        DistributionYears.span(data, currentYear: DistributionData.year(of: today)).map { y in
+            let growth = data.growth(y, today: today)
+            return DistributionYearBar(year: y, cents: data.net(year: y), before: growth?.before, change: growth?.percent)
         }
-        let order = named + [restKey]
-        let bars = ids.map { id in
-            DistributionBar(id: id, parts: order.compactMap { k in sums[id]?[k].map { Part(id: k, cents: $0) } })
-        }
-        return (bars, named)
     }
 }
 
@@ -179,49 +183,193 @@ struct DistributionMonthBar: Identifiable, Equatable {
             (1...12).map { m in DistributionMonthBar(year: y, month: m, cents: byMonth[DistributionData.monthKey(y, m)] ?? 0) }
         }
     }
+
+    /// The month (`YYYY-MM`) a click on `month` (1…12) means: that of `preferred` if it paid then, else of the
+    /// newest shown year that did; nil when none did.
+    static func payingMonth(_ month: Int, years: [Int], preferred: Int?, in data: DistributionData) -> String? {
+        let paid = Set((data.primaryAll?.months ?? []).map(\.month))
+        return ([preferred].compactMap { $0 } + years.sorted(by: >)).map { DistributionData.monthKey($0, month) }.first(where: paid.contains)
+    }
 }
 
-/// The years of the charts and the colour of each in the months chart.
-enum DistributionYears {
-    /// The most years the charts and the table show.
-    static let maxShown = 5
+/// One month of the chosen year's chart, as one bar or stacked by security, with the sum of the same month a year before.
+struct DistributionYearMonth: Identifiable, Equatable {
+    struct Part: Identifiable, Equatable {
+        /// Security key, or `DistributionYearMonth.restKey` / `wholeKey`.
+        let id: String
+        let cents: Int64
+    }
+    /// 1…12
+    let month: Int
+    let parts: [Part]
+    let before: Int64
+    var cents: Int64 { parts.reduce(0) { $0 + $1.cents } }
+    var id: Int { month }
 
-    /// Five years at most, from the year of the first payment on: up to the running year, or up to the last
-    /// payment when that is so long ago that only empty years would show. A chosen year with payments before
-    /// them moves the window back to it. Empty without payments.
-    static func span(_ data: DistributionData, currentYear: Int, chosen: Int? = nil) -> [Int] {
-        guard let first = data.years.first, let last = data.years.last else { return [] }
-        var end = currentYear - last < maxShown ? max(last, currentYear) : last
-        var start = max(first, end - maxShown + 1)
-        if let chosen, chosen < start, data.years.contains(chosen) {
-            start = chosen
-            end = min(end, chosen + maxShown - 1)
+    static let restKey = "\u{1}rest"
+    /// The only part of a month that is not split.
+    static let wholeKey = "\u{1}whole"
+    /// Securities with a colour of their own; the others are folded.
+    static let namedCount = 5
+
+    /// The securities with a colour of their own: the largest over every payment, whatever year is shown, so each
+    /// keeps its colour from year to year.
+    static func named(_ data: DistributionData) -> [String] {
+        var sums: [String: Int64] = [:]
+        for cell in data.primaryAll?.cells ?? [] { sums[cell.securityKey, default: 0] += cell.amounts.netCents }
+        return sums.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(namedCount).map(\.key)
+    }
+
+    /// `split`: by security, else one part per month with payments.
+    static func make(_ data: DistributionData, year: Int, split: Bool) -> [DistributionYearMonth] {
+        guard split else {
+            let net = data.netByMonth
+            return (1...12).map { m in
+                DistributionYearMonth(month: m, parts: net[DistributionData.monthKey(year, m)].map { [Part(id: wholeKey, cents: $0)] } ?? [],
+                                       before: net[DistributionData.monthKey(year - 1, m)] ?? 0)
+            }
         }
-        return Array(start...end)
+        let order = named(data), known = Set(order), byMonth = data.netByMonth
+        var sums: [String: [String: Int64]] = [:]
+        for cell in data.primaryAll?.cells ?? [] where cell.month.hasPrefix("\(year)-") {
+            sums[cell.month, default: [:]][known.contains(cell.securityKey) ? cell.securityKey : restKey, default: 0] += cell.amounts.netCents
+        }
+        return (1...12).map { m in
+            let own = sums[DistributionData.monthKey(year, m)] ?? [:]
+            return DistributionYearMonth(month: m, parts: (order + [restKey]).compactMap { k in own[k].map { Part(id: k, cents: $0) } },
+                                          before: byMonth[DistributionData.monthKey(year - 1, m)] ?? 0)
+        }
+    }
+}
+
+/// The payments of one security in one month and one currency: one line of a month card.
+struct DistributionMonthLine: Identifiable, Equatable {
+    let currency: String
+    let key: String
+    /// Oldest first.
+    let payments: [SecurityTransaction]
+    /// Every payment with its sign: nothing is paired or left out.
+    var cents: Int64 { payments.reduce(0) { $0 + $1.netCents } }
+    var name: String { payments.last.map { $0.name.isEmpty ? key : $0.name } ?? key }
+    var id: String { currency + "|" + key }
+
+    /// Euro first, within a currency the largest first. Also over several depots: a security is one line.
+    static func make(_ payments: [SecurityTransaction]) -> [DistributionMonthLine] {
+        Dictionary(grouping: payments) { $0.currency + "|" + DistributionPayment.key($0) }.values.map { list in
+            DistributionMonthLine(currency: list[0].currency, key: DistributionPayment.key(list[0]),
+                                  payments: list.sorted { ($0.bookingDate, $0.id) < ($1.bookingDate, $1.id) })
+        }
+        .sorted { a, b in
+            if a.currency != b.currency { return a.currency == "EUR" || (b.currency != "EUR" && a.currency < b.currency) }
+            return a.cents != b.cents ? a.cents > b.cents : a.key < b.key
+        }
     }
 
-    /// Shown in the months chart until the user picks others: the newest three.
-    static func defaultShown(_ span: [Int]) -> Set<Int> { Set(span.suffix(3)) }
+    /// The lines a card has room for, and how many are left for "… weitere": that takes the place of one line, so a
+    /// full card is as high as one with `most` lines.
+    static func capped(_ lines: [DistributionMonthLine], most: Int) -> (shown: [DistributionMonthLine], more: Int) {
+        lines.count <= most ? (lines, 0) : (Array(lines.prefix(most - 1)), lines.count - most + 1)
+    }
+}
 
-    /// The years drawn in the months chart: the picked ones that `span` holds, else the default ones,
-    /// and a chosen year always.
-    static func shown(pick: Set<Int>?, span: [Int], chosen: Int?) -> Set<Int> {
-        var shown = (pick ?? defaultShown(span)).intersection(span)
-        if shown.isEmpty { shown = defaultShown(span) }
-        if let chosen, span.contains(chosen) { shown.insert(chosen) }
-        return shown
+extension SecurityTransaction {
+    /// What a distribution paid out.
+    var netCents: Int64 { valueCents - taxesCents - feesCents }
+}
+
+/// The years of the charts and the colour of each where months of several years stand side by side.
+enum DistributionYears {
+    /// The most years offered side by side, in the period and above the chart that compares months.
+    static let maxOffered = 5
+    /// More bars per month could no longer be told apart by colour.
+    static let maxCompared = 4
+
+    /// Every year from the first payment on, years without one included: up to the running year, or up to the
+    /// last payment when that is so long ago that only empty years would follow. Empty without payments.
+    static func span(_ data: DistributionData, currentYear: Int) -> [Int] {
+        guard let first = data.years.first, let last = data.years.last else { return [] }
+        return Array(first...(currentYear - last < maxOffered ? max(last, currentYear) : last))
     }
 
-    /// Cool hues of the app palette, newest year first; a year keeps its colour while others are switched on or off.
-    static func color(_ year: Int, newest: Int) -> Color {
-        hues[max(0, newest - year) % hues.count]
+    /// The compared years by colour (nil: a free one), the newest three first.
+    static func startSlots(_ years: [Int]) -> [Int?] {
+        let newest = years.suffix(3).reversed().map(Int?.some)
+        return newest + Array(repeating: nil, count: maxCompared - newest.count)
     }
+
+    /// The user's `slots` without the years that have no payments (any more); without any left the first ones.
+    static func slots(_ slots: [Int?]?, years: [Int]) -> [Int?] {
+        let kept = (slots ?? []).map { y in y.flatMap { years.contains($0) ? $0 : nil } }
+        return kept.contains { $0 != nil } ? kept : startSlots(years)
+    }
+
+    /// Switches a year on or off; the others keep their colour. The last one stays, and a fifth finds no place.
+    static func toggling(_ year: Int, in slots: [Int?]) -> [Int?] {
+        var out = slots
+        if let i = slots.firstIndex(of: year) {
+            if slots.compactMap({ $0 }).count > 1 { out[i] = nil }
+        } else if let free = slots.firstIndex(of: nil) {
+            out[free] = year
+        }
+        return out
+    }
+
+    /// The years with a switch of their own, the newest and those switched on, and the rest (newest first) for a menu.
+    static func offered(_ years: [Int], slots: [Int?]) -> (near: [Int], more: [Int]) {
+        let newest = Set(years.suffix(maxOffered)).union(slots.compactMap { $0 })
+        return (years.filter(newest.contains), years.filter { !newest.contains($0) }.reversed())
+    }
+
+    static func color(slot: Int) -> Color { hues[slot % hues.count] }
 
     private static let hues: [Color] = [
-        Color(light: "#2F6FDB", dark: "#6EA0F5"), Color(light: "#0E8FA8", dark: "#5CC6DB"),
-        Color(light: "#1F7A5C", dark: "#5EC79F"), Color(light: "#7C9A2D", dark: "#A9C95C"),
-        Color(light: "#5B6B7C", dark: "#9AA8B6"), Color(light: "#B0568F", dark: "#DB8FC0"),
+        Color(light: "#2F6FDB", dark: "#5B8FF0"), Color(light: "#7C9A2D", dark: "#A9C95C"),
+        Color(light: "#B0568F", dark: "#E58AC4"), Color(light: "#7A5C2E", dark: "#B07A3C"),
     ]
+}
+
+/// One line of the table year × month: a year, or (`year` nil) the sum of all of them.
+struct DistributionMonthRow: Identifiable, Equatable {
+    let year: Int?
+    let cents: Int64
+    /// Net divided by the months begun; nil when none has.
+    let average: Int64?
+    /// January to December; nil: nothing booked.
+    let months: [Int64?]
+    /// Net per other currency: a column of its own, never part of the sums.
+    let others: [String: Int64]
+    /// Net per other currency of each month: one paid only in those can be picked too.
+    var monthOthers: [[String: Int64]] = Array(repeating: [:], count: 12)
+    var id: Int { year ?? 0 }
+
+    /// A line per year, the oldest first unless `ascending` is off; `total` adds their sum below. Two compared years are not added up: the sum would say nothing.
+    static func make(_ data: DistributionData, years: [Int], total: Bool, ascending: Bool = true, today: Date) -> [DistributionMonthRow] {
+        let byMonth = data.netByMonth
+        var foreign: [String: [String: Int64]] = [:]
+        for c in data.all where c.currency != data.currency {
+            for m in c.months { foreign[m.month, default: [:]][c.currency, default: 0] += m.amounts.netCents }
+        }
+        let average = { (cents: Int64, year: Int?) -> Int64? in
+            let begun = DistributionData.monthsCovered(year: year, firstYear: data.years.first, today: today)
+            return begun > 0 ? cents / Int64(begun) : nil
+        }
+        var rows = years.sorted(by: ascending ? { $0 < $1 } : { $0 > $1 }).map { y in
+            let net = data.net(year: y)
+            let others = Dictionary(data.otherCurrencies(y).map { ($0.currency, $0.netCents) }, uniquingKeysWith: +)
+            return DistributionMonthRow(year: y, cents: net, average: average(net, y),
+                                        months: (1...12).map { byMonth[DistributionData.monthKey(y, $0)] }, others: others,
+                                        monthOthers: (1...12).map { foreign[DistributionData.monthKey(y, $0)] ?? [:] })
+        }
+        if total, rows.count > 1 {
+            let net = rows.reduce(0) { $0 + $1.cents }
+            let months = (0..<12).map { m in
+                rows.compactMap { $0.months[m] }.reduce(nil as Int64?) { ($0 ?? 0) + $1 }
+            }
+            let others = rows.reduce(into: [String: Int64]()) { sum, row in sum.merge(row.others, uniquingKeysWith: +) }
+            rows.append(DistributionMonthRow(year: nil, cents: net, average: average(net, nil), months: months, others: others))
+        }
+        return rows
+    }
 }
 
 /// Change against the year before.
@@ -296,11 +444,12 @@ struct DistributionPayment: Identifiable, Equatable {
     let perShareCents: Int64?
     /// Change of the amount per share against the payment of the same security a year earlier.
     let changePercent: Double?
-    var netCents: Int64 { transaction.valueCents - transaction.taxesCents - transaction.feesCents }
+    var netCents: Int64 { transaction.netCents }
 
     static func key(_ t: SecurityTransaction) -> String { DistributionData.securityKey(isin: t.isin, wkn: t.wkn, name: t.name) }
     /// The name shown for the payment: its security's name, else its key.
-    var title: String { transaction.name.isEmpty ? Self.key(transaction) : transaction.name }
+    var title: String { Self.title(transaction) }
+    static func title(_ t: SecurityTransaction) -> String { t.name.isEmpty ? key(t) : t.name }
 
     static func perShare(_ t: SecurityTransaction) -> Int64? {
         // gross by quantity first: a stored price may stem from the net amount and would not compare
@@ -308,21 +457,19 @@ struct DistributionPayment: Identifiable, Equatable {
         return t.priceCents > 0 ? t.priceCents : nil
     }
 
-    /// The payments of `year` by month (1…12), every currency, largest net first; months without one are missing.
+    /// The payments of `year` by month (1…12), every currency; months without one are missing.
     static func byMonth(year: Int, in transactions: [SecurityTransaction]) -> [Int: [SecurityTransaction]] {
-        let prefix = "\(year)-"
-        let paid = transactions.filter { $0.direction == .dividend && $0.bookingDate.hasPrefix(prefix) }
-        let net = { (t: SecurityTransaction) in t.valueCents - t.taxesCents - t.feesCents }
-        return Dictionary(grouping: paid) { Int($0.bookingDate.dropFirst(5).prefix(2)) ?? 0 }
-            .mapValues { $0.sorted { net($0) != net($1) ? net($0) > net($1) : $0.name < $1.name } }
+        Dictionary(grouping: transactions.filter { $0.direction == .dividend && $0.bookingDate.hasPrefix("\(year)-") }) {
+            Int($0.bookingDate.dropFirst(5).prefix(2)) ?? 0
+        }
     }
 
-    /// Payments of `month` (`YYYY-MM`) among `transactions`, largest net first.
+    /// Payments of `month` (`YYYY-MM`) among `transactions`, those of a security together (`DistributionMonthLine`), by day.
     static func month(_ month: String, in transactions: [SecurityTransaction]) -> [DistributionPayment] {
         let paid = transactions.filter { $0.direction == .dividend && !$0.bookingDate.isEmpty }
         // one event per security, currency and day: the bookings of one depot add up (regular and special
-        // payment), several depots paid the same per share
-        let events = Dictionary(grouping: paid) { "\(key($0))|\($0.currency)" }.mapValues { list in
+        // payment), several depots paid the same per share; an amount known only net compares with net ones
+        let events = Dictionary(grouping: paid) { "\(key($0))|\($0.currency)|\($0.netOnly)" }.mapValues { list in
             Dictionary(grouping: list, by: \.bookingDate).compactMapValues { day -> Int64? in
                 Dictionary(grouping: day, by: \.accountId).values
                     .compactMap { depot in
@@ -332,8 +479,8 @@ struct DistributionPayment: Identifiable, Equatable {
                     .max()
             }
         }
-        return paid.filter { $0.bookingDate.hasPrefix(month + "-") }.map { t in
-            let days = events["\(key(t))|\(t.currency)"] ?? [:]
+        return DistributionMonthLine.make(paid.filter { $0.bookingDate.hasPrefix(month + "-") }).flatMap(\.payments).map { t in
+            let days = events["\(key(t))|\(t.currency)|\(t.netOnly)"] ?? [:]
             let change: Double? = {
                 guard let now = days[t.bookingDate], let date = DateText.date(t.bookingDate),
                       let target = DistributionData.calendar.date(byAdding: .year, value: -1, to: date) else { return nil }
@@ -350,13 +497,12 @@ struct DistributionPayment: Identifiable, Equatable {
             }()
             return DistributionPayment(id: t.id, transaction: t, perShareCents: perShare(t), changePercent: change)
         }
-        .sorted { $0.netCents != $1.netCents ? $0.netCents > $1.netCents : $0.transaction.name < $1.transaction.name }
     }
 }
 
 extension DistributionRhythm {
-    /// The rhythm in brackets behind a number of payments; nil: a single payment has none.
-    private var adverb: String? {
+    /// The rhythm as a word; nil: a single payment has none.
+    var adverb: String? {
         switch self {
         case .monthly: String(localized: "monatlich")
         case .quarterly: String(localized: "quartalsweise")

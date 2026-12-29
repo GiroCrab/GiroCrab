@@ -445,7 +445,6 @@ impl Vault {
                         "Bitte passen Sie die Aufteilung zusammen mit dem Buchungsbetrag an.",
                     )));
                 }
-                let ms = now_ms();
                 let old: (Option<i64>, String, String) = tx.query_row(
                     "SELECT category_id, note, counterparty || char(31) || purpose FROM transactions WHERE id = ?1",
                     [id],
@@ -458,23 +457,23 @@ impl Vault {
                 if old.2 != format!("{counterparty}\u{1f}{purpose}") {
                     tx.execute(
                         // never below the stored stamp, also with a clock behind a peer's
-                        "UPDATE transactions SET counterparty = ?1, purpose = ?2, text_ms = MAX(text_ms + 1, ?4) WHERE id = ?3",
-                        params![counterparty, purpose, id, ms],
+                        "UPDATE transactions SET counterparty = ?1, purpose = ?2, text_ms = next_version_stamp(text_ms) WHERE id = ?3",
+                        params![counterparty, purpose, id],
                     )?;
                 }
                 if old.1 != note {
                     tx.execute(
-                        "UPDATE transactions SET note = ?1, note_ms = ?3 WHERE id = ?2",
-                        params![note, id, ms],
+                        "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
+                        params![note, id],
                     )?;
                 }
                 if old.0 != setup.category_id {
                     tx.execute(
                         // never below the stored stamp: a split's sweep may have stamped a peer's clock (#1662)
-                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = MAX(category_ms + 1, ?3),
+                        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_ms = next_version_stamp(category_ms),
                                 category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END
                           WHERE id = ?2",
-                        params![setup.category_id, id, ms],
+                        params![setup.category_id, id],
                     )?;
                 }
                 id
@@ -496,11 +495,11 @@ impl Vault {
         // amount and parts sync as one unit (`splits_ms`), the date on its own (`date_ms`)
         if amount_changed {
             tx.execute(
-                "UPDATE transactions SET splits_ms=MAX(splits_ms+1,?2) WHERE id=?1",
-                params![id, now_ms()],
+                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
+                [id],
             )?;
-            // rules can match amounts: a rule-assigned category is evaluated again by `finish`,
-            // as on a receiving device (sync merge); manual categories and splits stay
+            // rules can match amounts: a rule-assigned category is evaluated again by `finish`
+            // (the sync merge takes the result along); manual categories and splits stay
             tx.execute(
                 "UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none'
                   WHERE id = ?1 AND category_source = 'rule'
@@ -510,8 +509,8 @@ impl Vault {
         }
         if date_changed {
             tx.execute(
-                "UPDATE transactions SET date_ms=MAX(date_ms+1,?2) WHERE id=?1",
-                params![id, now_ms()],
+                "UPDATE transactions SET date_ms = next_version_stamp(date_ms) WHERE id = ?1",
+                [id],
             )?;
         }
         finish(&tx, account_id)?;
