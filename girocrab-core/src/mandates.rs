@@ -70,10 +70,14 @@ pub(crate) fn mandates_tables(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Step 83: the mark of a deleted mandate keeps its last collection, for a copy that comes back.
+/// Step 83: the mark of a deleted mandate keeps its last collection, for a copy that comes back,
+/// and the stamp of the deletion it belongs to.
 pub(crate) fn deletions_keep_the_collection(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "mandate_deletions", "last_collected")? {
-        conn.execute_batch("ALTER TABLE mandate_deletions ADD COLUMN last_collected TEXT;")?;
+        conn.execute_batch(
+            "ALTER TABLE mandate_deletions ADD COLUMN last_collected TEXT;
+             ALTER TABLE mandate_deletions ADD COLUMN collected_ms INTEGER;",
+        )?;
     }
     Ok(())
 }
@@ -344,7 +348,7 @@ impl Vault {
         db.execute("DELETE FROM mandates WHERE id = ?1", [id])?;
         if let Some((account_id, reference, updated, last)) = key {
             let stamp = next_version_stamp(updated);
-            merge::mark_deleted(&db, account_id, &reference, stamp, last.as_deref())?;
+            merge::mark_deleted(&db, account_id, &reference, stamp, last.map(|d| (d, stamp)))?;
         }
         Ok(())
     }
@@ -461,7 +465,7 @@ pub(crate) fn store_mandate(
                 && (acc != input.account_id || old_ref != reference)
             {
                 let stamp = next_version_stamp(updated);
-                merge::mark_deleted(db, acc, &old_ref, stamp, last.as_deref())?;
+                merge::mark_deleted(db, acc, &old_ref, stamp, last.map(|d| (d, stamp)))?;
             }
             merge::unmark_deleted(db, input.account_id, &reference)?;
             id

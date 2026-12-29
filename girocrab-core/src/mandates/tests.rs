@@ -863,6 +863,66 @@ fn a_mandate_entered_again_or_renamed_to_a_deleted_reference_is_unused() {
     }
 }
 
+fn enter_again(v: &Vault, reference: &str) {
+    let mut again = input(first_account(v), reference);
+    again.one_off = true;
+    v.save_mandate(None, again).unwrap();
+}
+
+/// `a` still remembers the collection of the first mandate when the second one is deleted.
+#[test]
+fn a_collection_is_not_handed_to_the_next_mandate_with_the_reference() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    let id = used_one_off(&a, &b);
+    a.delete_mandate(id).unwrap();
+    merge(&b, &a);
+    enter_again(&b, "M-1");
+    merge(&c, &b);
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    merge(&a, &b);
+    tick();
+    edit_note(&c, "M-1");
+    merge(&a, &c);
+    assert_eq!(by_ref(&a, "M-1").unwrap().note, "neu");
+    assert_eq!(collected(&a, "M-1"), None);
+}
+
+/// `a` still has the first mandate when it learns of the second one.
+#[test]
+fn a_mandate_entered_again_stays_unused_where_the_first_one_was_never_deleted() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    let id = used_one_off(&b, &a);
+    b.delete_mandate(id).unwrap();
+    merge(&c, &b);
+    enter_again(&b, "M-1");
+    merge(&a, &b);
+    merge(&a, &c);
+    assert_eq!(collected(&a, "M-1"), None);
+}
+
+/// `b` entered it again, but a later edit of the first mandate on `c` wins: it is the first one.
+#[test]
+fn an_edit_of_the_used_mandate_that_wins_over_one_entered_again_stays_used() {
+    let (a, _da) = vault();
+    let (b, _db) = vault();
+    let (c, _dc) = vault();
+    let id = used_one_off(&a, &b);
+    merge(&c, &b);
+    a.delete_mandate(id).unwrap();
+    b.delete_mandate(by_ref(&b, "M-1").unwrap().id).unwrap();
+    enter_again(&b, "M-1");
+    tick();
+    edit_note(&c, "M-1");
+    merge(&b, &c);
+    merge(&a, &b);
+    assert_eq!(by_ref(&a, "M-1").unwrap().note, "neu");
+    assert_eq!(collected(&a, "M-1").as_deref(), Some("2026-10-01"));
+}
+
 #[test]
 fn renaming_the_reference_does_not_leave_the_old_one_behind() {
     let (a, _da) = vault();

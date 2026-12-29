@@ -160,8 +160,8 @@
 //!   older build would read one as a keyword rule, so it must not open or merge them.
 //! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
 //!   booking's `transactions.tags_ms`.
-//! - 83: `mandate_deletions.last_collected`: a deleted mandate that a merge brings back is still
-//!   known as collected.
+//! - 83: `mandate_deletions.last_collected` and `collected_ms` (the deletion it belongs to): a
+//!   deleted mandate that a merge brings back is still known as collected.
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
