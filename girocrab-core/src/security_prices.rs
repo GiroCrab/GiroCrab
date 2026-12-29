@@ -88,6 +88,22 @@ const CURRENT: &str = "(SELECT date, price_micros, currency, source, units_date,
          FROM security_prices WHERE key IN (?1, ?2))
      WHERE nth = 1 AND price_micros > 0)";
 
+/// Whether any series still has a price: a removed one leaves a row, and maybe an older one under
+/// the other key.
+pub(crate) fn any_stored(conn: &Connection) -> CoreResult<bool> {
+    let mut keys = conn.prepare("SELECT DISTINCT key FROM security_prices")?;
+    let keys: Vec<String> = keys
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut current = conn.prepare(&format!("SELECT EXISTS (SELECT 1 FROM {CURRENT})"))?;
+    for key in keys {
+        if current.query_row(storage_keys(&lookup_key(&key)), |r| r.get(0))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A price to store.
 struct NewPrice<'a> {
     date: &'a str,

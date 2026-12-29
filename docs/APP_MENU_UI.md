@@ -6,7 +6,9 @@ Das ⋯-Menü „Mehr“ enthält die Einträge der App und steht in jeder Navig
 
 | Eintrag | Aktion |
 |---|---|
+| Ausgeblendete Seite öffnen | nur in der Seitenleiste und nur, wenn dort die Zeile einer Seite fehlt: Untermenü mit diesen Seiten |
 | Privatmodus | Schalter, wie unter macOS |
+| Ansicht anpassen … | öffnet die Seite [Ansicht anpassen](ANSICHTEN_UI.md#iphone-und-ipad) als Blatt |
 | Einstellungen | öffnet die Einstellungen als Blatt |
 | Tresor sperren | nur mit eigenem Tresor |
 | Zurück zum eigenen Tresor, Eigenes Konto anlegen, Demo-Daten-Vorschau starten | Wechsel zwischen Demo und eigenem Tresor, je nach Zustand |
