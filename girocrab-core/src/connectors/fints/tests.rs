@@ -4492,30 +4492,20 @@ async fn bookings_already_in_the_balance_are_not_added_to_it_again() {
     let empty =
         ":20:0\r\n:25:1/1\r\n:28C:0/7\r\n:60F:C250102EUR5,00\r\n:62F:C250102EUR5,00\r\n-\r\n";
     let not_closed = newest.split(":62F:").next().unwrap();
+    // the opposite of `newest`: both together add up to nothing
+    let opposite = ":20:0\r\n:25:1/1\r\n:28C:0/7\r\n:60F:C250102EUR33,00\r\n\
+        :61:2501020102D28,00N051NONREF\r\n:86:051?00Lastschrift?20SVWZ+Alt?32Test\r\n\
+        :62F:C250102EUR5,00\r\n-\r\n";
     let both_days = [("2025-01-03", 33_00), ("2025-01-02", 5_00)];
     let cases = [
         ("in the balance", "33,00", [earlier, newest], &both_days[..]),
         // the bank's balance really is older: the later bookings are still added
-        ("not in it", "5,00", [earlier, newest], &both_days),
-        // here the last closing balance is an old one and proves nothing about the newest day
-        (
-            "not in it, newest first",
-            "5,00",
-            [newest, earlier],
-            &both_days,
-        ),
-        (
-            "not in it, old day empty",
-            "5,00",
-            [newest, empty],
-            &both_days[..1],
-        ),
-        (
-            "not in it, no closing",
-            "5,00",
-            [earlier, not_closed],
-            &both_days,
-        ),
+        ("older balance", "5,00", [earlier, newest], &both_days),
+        ("without closing", "5,00", [earlier, not_closed], &both_days),
+        // the last closing balance is an old one and proves nothing about the newest day
+        ("newest first", "5,00", [newest, earlier], &both_days),
+        ("old day empty", "5,00", [newest, empty], &both_days[..1]),
+        ("sum is zero", "5,00", [newest, opposite], &both_days),
     ];
     for (case, amount, statements, expected) in cases {
         let balance = format!(

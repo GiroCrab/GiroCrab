@@ -488,7 +488,7 @@ impl FinTsConnector {
         }
         self.unreadable_statements |= stmt.unreadable;
         // The first opening balance and all bookings add up to the last closing balance: it
-        // contains them all. Not so with the newest statement first or a missing balance.
+        // contains them all. With the newest statement first that would only be a coincidence.
         let total = stmt.opening_balance_cents.and_then(|opening| {
             txs.iter()
                 .try_fold(opening, |sum, t| sum.checked_add(t.amount_cents))
@@ -497,7 +497,7 @@ impl FinTsConnector {
         let closing = stmt.closing_balance_cents.map(|cents| Closing {
             cents,
             date: stmt.closing_date,
-            booked_until: newest.filter(|_| total == Some(cents)),
+            booked_until: newest.filter(|_| total == Some(cents) && !stmt.newest_first),
         });
         Ok((txs, closing))
     }

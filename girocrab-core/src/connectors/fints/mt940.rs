@@ -14,6 +14,8 @@ pub struct Mt940Statement {
     pub opening_balance_cents: Option<i64>,
     pub closing_balance_cents: Option<i64>,
     pub closing_date: Option<String>,
+    /// A closing balance is older than the one before it: the newest statement comes first.
+    pub newest_first: bool,
     pub currency: String,
     /// A `:61:` booking could not be read and was dropped.
     pub unreadable: bool,
@@ -232,7 +234,9 @@ pub fn parse(
                 // C250131EUR1234,56
                 let v = value.trim();
                 if let (Some(date), Some(cur)) = (v.get(1..7), v.get(7..10)) {
-                    stmt.closing_date = yymmdd(date).map(iso);
+                    let day = yymmdd(date).map(iso);
+                    stmt.newest_first |= day < stmt.closing_date;
+                    stmt.closing_date = day;
                     stmt.currency = cur.to_string();
                     if let Some(c) = balance_cents(v) {
                         stmt.closing_balance_cents = Some(c);

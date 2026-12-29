@@ -99,7 +99,8 @@ Anything not marked as confirmed is unverified.
 6. **The date of the balance (HISAL) can lag behind its amount** (#3770; concluded from a user's
    report, not seen in a reply): the amount already contains today's bookings. GiroCrab moves the
    date forward to the newest booking listed if the amount equals the last closing balance
-   (`:62F:`) and the first opening balance plus all bookings adds up to it. Not for depots.
+   (`:62F:`), the first opening balance plus all bookings adds up to it, and the statements
+   come oldest first. Not for depots.
 
 ---
 
