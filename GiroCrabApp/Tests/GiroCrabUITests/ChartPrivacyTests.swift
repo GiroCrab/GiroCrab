@@ -26,13 +26,22 @@ final class ChartPrivacyTests: XCTestCase {
         defaults = nil
     }
 
-    private func show(_ view: some View, _ redaction: ReportRedaction) -> NSView {
+    /// Privacy mode as in the app: switched on over a view that is already there.
+    @Observable final class Privacy { var redaction: ReportRedaction = [] }
+
+    private struct Switched<Content: View>: View {
+        let privacy: Privacy
+        let content: Content
+        var body: some View { content.environment(\.reportRedaction, privacy.redaction) }
+    }
+
+    private func show(_ view: some View, _ privacy: Privacy) -> NSView {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 320),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
-        let host = NSHostingView(rootView: view.frame(width: 700, height: 320)
-            .environment(model).environment(\.reportRedaction, redaction).defaultAppStorage(defaults))
+        let host = NSHostingView(rootView: Switched(privacy: privacy, content: view.frame(width: 700, height: 320))
+            .environment(model).defaultAppStorage(defaults))
         window.contentView = host
         windows.append(window)
         window.orderFront(nil)
@@ -55,6 +64,10 @@ final class ChartPrivacyTests: XCTestCase {
         let hidden = BalanceChartDescriptor(points: points, hidesAmounts: true).makeChartDescriptor()
         XCTAssertEqual(hidden.series.first?.dataPoints.count, 0)
         XCTAssertEqual((hidden.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1, "the scale gives nothing away either")
+        // switched on while the graph is open
+        BalanceChartDescriptor(points: points, hidesAmounts: true).updateChartDescriptor(shown)
+        XCTAssertEqual(shown.series.first?.dataPoints.count, 0)
+        XCTAssertEqual((shown.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1)
     }
 
     func testTheBarsOfACategoryAreHidden() async throws {
@@ -65,17 +78,24 @@ final class ChartPrivacyTests: XCTestCase {
 
     /// The bars of the cashflow, open: only the title row keeps its colours.
     func testTheBarsOfTheCashflowAreHidden() async throws {
-        let shown = show(CashflowCard(), [])
-        let hidden = show(CashflowCard(), .amounts)
-        var visibleInk = false
-        for _ in 0..<30 where !visibleInk {
-            try await Task.sleep(for: .milliseconds(150))
-            visibleInk = try drawsColor(in: chartPart(shown))
+        let privacy = Privacy()
+        let card = show(CashflowCard(), privacy)
+        func barsShown(until wanted: Bool) async throws -> Bool {
+            for _ in 0..<30 {
+                try await Task.sleep(for: .milliseconds(150))
+                if try drawsColor(in: chartPart(card)) == wanted { return wanted }
+            }
+            return !wanted
         }
-        XCTAssertTrue(visibleInk, "control: the bars are drawn")
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertFalse(try drawsColor(in: chartPart(hidden)))
-        XCTAssertTrue(try drawsColor(in: image(hidden), .opaqueInk), "control, the card with its title row is there")
+        let before = try await barsShown(until: true)
+        XCTAssertTrue(before, "control: the bars are loaded and drawn")
+        privacy.redaction = .amounts
+        let hidden = try await barsShown(until: false)
+        XCTAssertFalse(hidden)
+        XCTAssertTrue(try drawsColor(in: image(card), .opaqueInk), "control, the card with its title row is there")
+        privacy.redaction = []
+        let after = try await barsShown(until: true)
+        XCTAssertTrue(after, "control: the same bars come back")
     }
 
     /// The middle of the card: below the title row, above the legend.

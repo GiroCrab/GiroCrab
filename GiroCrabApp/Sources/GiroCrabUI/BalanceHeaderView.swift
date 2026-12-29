@@ -2263,6 +2263,15 @@ struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
         )
         return AXChartDescriptor(title: String(localized: "Saldoverlauf"), summary: nil, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
     }
+
+    /// SwiftUI makes the descriptor once per view: without this an open graph keeps the old balances when privacy
+    /// mode is switched on (or another account is selected).
+    func updateChartDescriptor(_ descriptor: AXChartDescriptor) {
+        let new = makeChartDescriptor()
+        descriptor.xAxis = new.xAxis
+        descriptor.yAxis = new.yAxis
+        descriptor.series = new.series
+    }
 }
 
 /// Value series of a securities depot (#465): the daily walk-back carries today's value
