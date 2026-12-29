@@ -424,6 +424,13 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("deleteDocument läuft hier nicht über den Kern")
 
     /**
+     * Exportiert gespeicherte Dokumente in einen Ordner (`Vault::export_documents`); eine leere
+     * [docIds]-Liste exportiert alle. Liefert die Zahl der geschriebenen Dateien.
+     */
+    fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long =
+        throw UnsupportedOperationException("exportDocuments läuft hier nicht über den Kern")
+
+    /**
      * Ordnet eine Datei automatisch einer Buchung zu, wahlweise nur innerhalb eines Kontos
      * (`Vault::auto_match_document_for_account`). Liefert die kernbeschriebene Zusammenfassung
      * oder `null`, wenn kein Umsatz passt — die Datei bleibt dann in „Belege & Postbox“.
@@ -2088,6 +2095,12 @@ class NativeVaultOpener {
 
         override fun deleteDocument(docId: Long) {
             callWith("deleteDocument", docId)
+        }
+
+        override fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long {
+            val raw = callWith("exportDocuments", destDir, docIds, subfolder)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("exportDocuments did not return a count")
         }
 
         override fun autoMatchDocumentForAccount(
