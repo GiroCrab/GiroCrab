@@ -488,10 +488,11 @@ fn known_entries(conn: &Connection, id: i64) -> CoreResult<[merge::EntryTags; 2]
 /// `takes_parts` its parts are about to move to `to`, which has none: each keeps its own tags and
 /// gets those of `to` (#3974). Otherwise every entry of `to` gets all tags of `from` (#2773).
 ///
-/// An entry that differs from what one of the two bookings had is stamped later than both of them,
-/// remembered tags included: an old copy of either would win the next merge. The stamp follows
-/// the stored ones, not the clock: every device that joins the two gets the same, and an edit made
-/// since stays newer. A booking that said the same with a later stamp already needs no new one.
+/// An entry that differs from what either booking knew about it, or about the whole booking, is
+/// stamped later than that, remembered tags included: an old copy would win the next merge. The
+/// other entries keep their stamp, and with it edits of them on other devices. The stamp follows
+/// the stored ones, not the clock: devices that join the same state get the same one, and an edit
+/// made since stays newer.
 pub(crate) fn join_duplicate(
     conn: &Connection,
     from: i64,
@@ -504,9 +505,6 @@ pub(crate) fn join_duplicate(
         |r| r.get(0),
     )?;
     let sides = [known_entries(conn, to)?, known_entries(conn, from)?];
-    let newest = |known: &[merge::EntryTags; 2]| known.iter().flatten().map(|(_, s)| s.0).max();
-    let known_ms = sides.iter().filter_map(newest).fold(booking_ms, i64::max);
-    let later = known_ms.saturating_add(1);
     let mut joined = merge::EntryTags::new();
     for entry in sides[usize::from(takes_parts)][0].keys() {
         // what each side says about the entry: its own state, or that of all it shows
@@ -516,10 +514,10 @@ pub(crate) fn join_duplicate(
         });
         let ms = said.iter().flatten().map(|s| s.0).max().unwrap_or(0);
         let tags: BTreeSet<String> = said.iter().flatten().flat_map(|s| s.1.clone()).collect();
-        let loses = sides.iter().zip(&said).any(|(known, said)| {
-            (said.iter().any(|s| s.1 != tags) && newest(known) >= Some(ms))
-                || (known[1].get(entry)).is_some_and(|s| s.0 >= ms && s.1 != tags)
-        });
+        let remembered = (sides.iter()).flat_map(|[_, h]| [h.get(entry), h.get("")]);
+        let known = said.iter().flatten().copied().chain(remembered.flatten());
+        let loses = known.clone().any(|s| s.0 >= ms && s.1 != tags);
+        let later = known.map(|s| s.0).fold(ms, i64::max).saturating_add(1);
         joined.insert(entry.clone(), (if loses { later } else { ms }, tags));
     }
     if takes_parts {

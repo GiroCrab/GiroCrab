@@ -139,18 +139,20 @@ fn shown(v: &Vault) -> Vec<String> {
     booking.concat()
 }
 
-/// Every stamp a merge compares for tags and parts.
-fn stamps(v: &Vault) -> Vec<(String, i64, i64, String)> {
+/// Every stamp a merge compares for tags and parts, and the remembered tags.
+fn stamps(v: &Vault) -> Vec<(String, i64, i64, String, String)> {
     v.db()
         .unwrap()
         .prepare(
             "SELECT t.external_id, t.tags_ms, t.splits_ms,
                     (SELECT json_group_array(json_array(uuid, tags_ms)) FROM
-                        (SELECT * FROM transaction_splits WHERE transaction_id = t.id ORDER BY uuid))
+                        (SELECT * FROM transaction_splits WHERE transaction_id = t.id ORDER BY uuid)),
+                    (SELECT json_group_array(json_array(part_uuid, tags_ms, tag_uuids)) FROM
+                        (SELECT * FROM hidden_part_tags WHERE transaction_id = t.id ORDER BY part_uuid))
                FROM transactions t WHERE t.deleted_ms IS NULL ORDER BY t.external_id",
         )
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -380,47 +382,108 @@ fn remembered_tags_of_a_part_that_moves_do_not_come_back() {
     assert_eq!([shown(&a), shown(&b)], [["Behalten"]; 2]);
 }
 
-/// The parts, or the tags on them, are not lost to an older or an undone split elsewhere: the
-/// booking takes the later stamp of the two along.
-#[test]
-fn the_stamp_of_the_split_comes_along() {
-    let whole = |splits_ms| Side {
+/// Merges like [`joined_and_merged`]; both devices then show the parts `expected`.
+fn check_parts(sides: [Side; 2], peer: Side, expected: &str) {
+    for v in joined_and_merged("logins-split-stamp", sides, peer) {
+        let id = v
+            .list_transactions(BookingFilter::default())
+            .unwrap()
+            .transactions[0]
+            .id;
+        let parts: Vec<_> = v
+            .list_transaction_splits(id)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.uuid)
+            .collect();
+        assert_eq!(parts, [expected], "{sides:?} {peer:?}");
+    }
+}
+
+fn whole(splits_ms: i64) -> Side {
+    Side {
         splits_ms,
         ..Side::default()
-    };
-    let split = |part, splits_ms| Side {
+    }
+}
+
+fn split(part: &'static str, splits_ms: i64) -> Side {
+    Side {
         part: Some(part),
         splits_ms,
         ..Side::default()
+    }
+}
+
+/// Parts that move bring their stamp: neither an older split of the duplicate nor the state of
+/// the kept booking without parts replaces them.
+#[test]
+fn the_stamp_of_the_split_comes_along_with_the_parts() {
+    check_parts([whole(0), split("b", 200)], split("z", 150), "0-b");
+    check_parts([whole(300), split("b", 200)], whole(300), "0-b");
+}
+
+/// No parts move: that the split of the duplicate was undone later says nothing about the kept
+/// booking, whose newer split on another device stays.
+#[test]
+fn an_undone_split_of_the_duplicate_does_not_replace_a_newer_split() {
+    check_parts([split("b", 100), whole(400)], split("z", 300), "0-z");
+    check_parts([whole(0), whole(400)], split("z", 300), "0-z");
+}
+
+/// An edit of one part does not make the other part newer: its edit on another device stays,
+/// whether that one has only the duplicate or put the logins together too.
+#[test]
+fn an_edit_of_one_part_leaves_the_edit_of_the_other_one() {
+    let kept = Side {
+        tag: Some(KEPT),
+        tags_ms: 50,
+        ..Side::default()
     };
-    for (sides, peer) in [
-        // an older split of the duplicate
-        ([whole(0), split("b", 200)], split("z", 150)),
-        // undone on the kept booking, but not on the duplicate, and the other way round
-        ([whole(300), split("b", 200)], whole(300)),
-        ([split("b", 100), whole(400)], whole(400)),
-        // undone on the duplicate: its older split stays away
-        ([whole(0), whole(400)], split("z", 150)),
-    ] {
-        let expected: Vec<String> = sides
-            .iter()
-            .filter_map(|s| s.part)
-            .map(|p| format!("0-{p}"))
-            .collect();
-        for v in joined_and_merged("logins-split-stamp", sides, peer) {
-            let id = v
-                .list_transactions(BookingFilter::default())
-                .unwrap()
-                .transactions[0]
-                .id;
-            let parts: Vec<_> = v
-                .list_transaction_splits(id)
-                .unwrap()
-                .into_iter()
-                .map(|p| p.uuid)
-                .collect();
-            assert_eq!(parts, expected, "{sides:?} {peer:?}");
+    let duplicate = Side {
+        tag: Some(DUPLICATE),
+        second: Some(SECOND_DUPLICATE),
+        tags_ms: 100,
+        ..split("b", 100)
+    };
+    let edit = |v: &Vault, id: i64, part: &str, ms: i64| {
+        v.set_part_tags(id, part.into(), vec![REMOVED]).unwrap();
+        let db = v.db().unwrap();
+        db.execute(
+            "UPDATE transaction_splits SET tags_ms = ?2 WHERE uuid = ?1",
+            (part, ms),
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1",
+            [id, ms],
+        )
+        .unwrap();
+    };
+    for joins in [false, true] {
+        let dir = TempDir::new("logins-other-part");
+        let a = logins(&dir.join("a.db"), &[kept, duplicate]);
+        edit(&a, 902, "0-b", 400);
+        a.deduplicate_bank_connections().unwrap();
+        let sides = [kept, duplicate];
+        let b = logins(&dir.join("b.db"), if joins { &sides } else { &sides[1..] });
+        edit(&b, if joins { 902 } else { 901 }, "0-b2", 300);
+        b.deduplicate_bank_connections().unwrap();
+        a.merge_other_vault(b.file_path(), KEY.to_vec()).unwrap();
+        b.merge_other_vault(a.file_path(), KEY.to_vec()).unwrap();
+        let second = if joins {
+            vec!["Behalten", "Entfernt"]
+        } else {
+            vec!["Entfernt"]
+        };
+        for v in [&a, &b] {
+            assert_eq!(
+                all_shown(v),
+                [[vec!["Behalten", "Entfernt"], second.clone()]],
+                "{joins}"
+            );
         }
+        assert_eq!(stamps(&a), stamps(&b));
     }
 }
 

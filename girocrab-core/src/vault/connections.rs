@@ -194,9 +194,7 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
-        }
-        if same_amount && !(keep_has_splits && source_had_splits) {
-            // the later stamp too: an older split of another device would win (#3974)
+            // with their stamp: an older split of another device would win (#3974)
             conn.execute(
                 "UPDATE transactions
                     SET splits_ms = MAX(splits_ms, (SELECT splits_ms FROM transactions WHERE id = ?2))
