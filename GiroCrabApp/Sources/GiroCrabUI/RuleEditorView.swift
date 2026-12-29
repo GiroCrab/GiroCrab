@@ -539,7 +539,7 @@ struct RuleForm: View {
                                 if b.categorySource == .manual && rule.categoryId != 0 {
                                     Image(systemName: "hand.raised.fill").foregroundStyle(.secondary).help("Manuell kategorisiert")
                                 }
-                                Text(Money.format(b.amountCents)).monospacedDigit().foregroundStyle(Money.ink(b.amountCents))
+                                Text(Money.format(b.amountCents, currency: b.currency)).monospacedDigit().foregroundStyle(Money.ink(b.amountCents))
                                     .sensitive(.amounts)
                             }
                             .appFont(.callout)

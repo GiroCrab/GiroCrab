@@ -247,6 +247,27 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertFalse(model.vault === v)
     }
 
+    /// Locked and unlocked again while the menu closes: the first unlock must not go on.
+    func testANewUnlockWhileTheMenuClosesDoesNotOpenTheEarlierVault() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        model.lock()
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        let first = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
+        try await waitForCancel(menu)
+        model.lock()
+        XCTAssertEqual(model.vaultState, .locked)
+        model.vaultState = .unlocking // like `unlock()`, which still waits for the key
+        menu.close()
+        await first.value
+        model.stopAutoSync()
+        XCTAssertEqual(model.vaultState, .unlocking)
+        XCTAssertFalse(model.isUnlocked)
+    }
+
     func testLockWhileTheMenuClosesKeepsTheLockScreen() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let v = try makeVault()

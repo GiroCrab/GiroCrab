@@ -11,6 +11,8 @@ Usage: scripts/update-notice-versions.py [--check] [ROOT]   (default: the reposi
   --check  changes nothing and fails if a row names a version that is not in the lock file (CI)
 """
 
+from __future__ import annotations
+
 import functools
 import json
 import re

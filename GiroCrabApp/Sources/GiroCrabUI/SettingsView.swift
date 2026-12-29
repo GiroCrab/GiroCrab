@@ -894,9 +894,6 @@ struct SyncFolderSection: View {
     @State private var officialFolderPicked = false
     @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
     @Binding var showKeySheet: Bool
-    /// When the copied key leaves the clipboard; the button counts down to it (#909).
-    @State private var keyCopiedUntil: Date?
-    @State private var confirmKeyCopy = false
     /// Shown in the section: a toast would land in the main window, behind Settings on macOS.
     @State private var keyCopyError: String?
 
@@ -1009,52 +1006,24 @@ struct SyncFolderSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 keychainTradeOff
-                HStack {
-                    Button {
-                        confirmKeyCopy = true
-                    } label: {
-                        // ticks every second while the key is on the clipboard, then offers copying again
-                        TimelineView(.periodic(from: .now, by: 1)) { tick in
-                            Label(KeyCopyCountdown.title(secondsLeft: KeyCopyCountdown.secondsLeft(until: keyCopiedUntil, now: tick.date)),
-                                  systemImage: "key")
-                                .monospacedDigit()
-                        }
-                    }
-                    .disabled(!model.isUnlocked)
-                    .confirmationDialog("Tresor-Schlüssel kopieren?", isPresented: $confirmKeyCopy, titleVisibility: .visible) {
-                        Button("Schlüssel kopieren") {
-                            Task {
-                                // keychain failures show in the section; a cancelled unlock stays silent
-                                keyCopyError = nil
-                                do {
-                                    VaultKeyManager.copyKeyToPasteboard(try await VaultKeyManager.shared.exportKeyBase64())
-                                    keyCopiedUntil = Date().addingTimeInterval(VaultKeyManager.keyClipboardLifetime)
-                                } catch VaultKeyManager.KeyError.cancelled {
-                                } catch {
-                                    keyCopyError = describe(error)
-                                }
-                            }
-                        }
-                        Button("Abbrechen", role: .cancel) {}
-                    } message: {
-                        Text("Der Schlüssel entschlüsselt Ihren gesamten Tresor. Er liegt 60 Sekunden in der Zwischenablage, nicht als Text. Über die geteilte Zwischenablage (Handoff, gleicher Apple Account) übernehmen Sie ihn auf dem anderen Gerät mit „Schlüssel einfügen …“ › „Aus Zwischenablage einfügen“; danach wird er dort aus der Zwischenablage gelöscht.")
-                    }
+            }
+            // also without the sync: the reminder to back up the key must not need it (#3032)
+            HStack {
+                VaultKeyCopyButton(error: $keyCopyError)
+                if sync.isEnabled {
                     Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
                         .disabled(!model.isUnlocked && !model.isMissingKeyRecoveryAllowed)
                 }
-                #if os(iOS)
-                // Two plain buttons in one Form row: iOS fires both on every tap, so
-                // "Tresor-Schlüssel kopieren" opened the paste sheet too (#909).
-                .buttonStyle(.borderless)
-                #endif
-                if let keyCopyError {
-                    Label(keyCopyError, systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption).foregroundStyle(Theme.negative)
-                }
-                if sync.keyMismatch {
-                    Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption).foregroundStyle(Theme.warning)
-                }
+            }
+            #if os(iOS)
+            // Two plain buttons in one Form row: iOS fires both on every tap, so
+            // "Tresor-Schlüssel kopieren" opened the paste sheet too (#909).
+            .buttonStyle(.borderless)
+            #endif
+            VaultKeyCopyErrorLabel(error: keyCopyError)
+            if sync.isEnabled, sync.keyMismatch {
+                Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.caption).foregroundStyle(Theme.warning)
             }
             Text("Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
                 .appFont(.caption).foregroundStyle(.secondary)

@@ -94,6 +94,7 @@ final class BookingExportTests: XCTestCase {
         return try XCTUnwrap(xml)
     }
 
+    #if os(macOS) // xmllint gibt es nur dort
     private func validate(_ xml: String, schema: String) throws {
         let xmllint = "/usr/bin/xmllint"
         guard FileManager.default.isExecutableFile(atPath: xmllint) else { throw XCTSkip("xmllint fehlt") }
@@ -127,6 +128,7 @@ final class BookingExportTests: XCTestCase {
             try validate(xml, schema: schema)
         }
     }
+    #endif
 
     func testCamtEndDateCapsFuturePeriodsAtToday() {
         XCTAssertEqual(BookingExportBuilder.camtEndDate("2026-11-30", today: "2026-11-15"), "2026-11-15")
