@@ -66,6 +66,34 @@ final class PeriodStepTests: XCTestCase {
         XCTAssertEqual(step(PeriodSetting(.month(2025, 12)), 1), PeriodSetting(.month(2026, 1)))
     }
 
+    /// Also when a range on the way is a whole calendar month: 30 Dec 2026, „90 Tage“ on 29 Jun 2026, „12 Monate“ on 28 Feb 2028.
+    func testEveryWayBackLeadsToTheRollingPeriodAgain() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let noon = { (y: Int, m: Int, d: Int) in calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 12))! }
+        let days = [noon(2026, 12, 30), noon(2026, 6, 29), noon(2028, 2, 28), noon(2026, 8, 29)]
+            + (0..<120).map { calendar.date(byAdding: .day, value: $0 * 7, to: self.now)! }
+        for day in days {
+            for period in Period.rolling {
+                var setting = PeriodSetting(period)
+                for _ in 0..<4 { setting = try XCTUnwrap(setting.stepped(by: -1, now: day)) }
+                for _ in 0..<4 { setting = try XCTUnwrap(setting.stepped(by: 1, now: day)) }
+                XCTAssertEqual(setting, PeriodSetting(period), DateText.iso(day))
+            }
+        }
+        XCTAssertEqual(PeriodSetting(.days(30)).stepped(by: -1, now: days[0]), custom("2026-11-01", "2026-11-30"))
+    }
+
+    func testEveryRollingChipIsKnown() {
+        for case let period in ChartPeriodChips.chips(now: now).map(\.period) where period != .all && period != .year(2026) {
+            XCTAssertTrue(Period.rolling.contains(period), period.title)
+        }
+    }
+
+    func testARangeInTheFutureLeadsBack() {
+        XCTAssertEqual(step(custom("2026-05-01", "2026-05-31"), -1), custom("2026-04-01", "2026-04-30"))
+        XCTAssertNil(step(custom("2026-05-01", "2026-05-31"), 1))
+    }
+
     func testAStepFromARollingPeriodMovesTheList() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = .days(30)
