@@ -2018,6 +2018,12 @@ mod tests {
         assert_eq!(single.open_income_cents, 50_000);
         let loan = month_items(&usd_series, &usd_only, 2026, 11, Some("EUR"));
         assert_eq!((&*loan.currency, loan.booked_expense_cents), ("USD", 2_500));
+        // only other foreign currencies: the same one whatever the order
+        let mut two = vec![usd_series[0].clone(), usd_series[0].clone()];
+        two[0].currency = "GBP".into();
+        assert_eq!(sums_currency(&two, Some("CHF")), "GBP");
+        two.reverse();
+        assert_eq!(sums_currency(&two, Some("CHF")), "GBP");
         // nothing recurring: zero in the account's currency
         assert_eq!(month_items(&[], &[], 2026, 11, Some("usd")).currency, "USD");
     }
