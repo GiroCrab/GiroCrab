@@ -21,7 +21,7 @@ function block(source, marker) {
 /// `function <signature> {…}` of `source`, defined in `ctx`.
 const define = (ctx, source, signature) => vm.runInContext(`function ${signature} {${block(source, `function ${signature} {`)}}`, ctx);
 /// The expression of `readonly property var <name>: …` (one line).
-const expression = (source, name) => source.match(new RegExp(`readonly property var ${name}: (.*)`))[1];
+const expression = (source, name) => source.split(`readonly property var ${name}: `)[1].split("\n")[0];
 const plain = v => JSON.parse(JSON.stringify(v));
 const portals = ["AirPlus", "AxaShareplan", "BerghausCie", "Edenred", "Raisin", "Sharinbox"];
 
