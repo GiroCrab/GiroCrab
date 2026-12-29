@@ -34,8 +34,11 @@ impl Vault {
     /// What goes when these bookings get a category of their own.
     pub fn category_replacement(
         &self,
-        transaction_ids: Vec<i64>,
+        mut transaction_ids: Vec<i64>,
     ) -> CoreResult<CategoryReplacement> {
+        // before the states are read: a repeat would count the parts of its booking twice
+        let mut seen = std::collections::HashSet::new();
+        transaction_ids.retain(|id| seen.insert(*id));
         let db = self.db()?;
         let mut states = split_state::load(&db, &transaction_ids)?;
         let mut parts = db.prepare_cached(
@@ -55,11 +58,7 @@ impl Vault {
             refunds: false,
             loans: false,
         };
-        let mut seen = std::collections::HashSet::new();
         for transaction_id in transaction_ids {
-            if !seen.insert(transaction_id) {
-                continue;
-            }
             let split_state = states.remove(&transaction_id).unwrap_or_default();
             if !split_state.is_empty() {
                 let (notes, refunds, loans): (bool, bool, bool) =

@@ -297,6 +297,28 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [String(localized: "Notizen")])
     }
 
+    /// #4049: a sync split one of several selected bookings, the list does not show it yet: the question
+    /// comes, and until it is answered none of them has the category.
+    func testASplitTheListDoesNotShowYetIsAskedAbout() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let candidates = Array(try splittable(in: model).prefix(2))
+        XCTAssertEqual(candidates.count, 2)
+        let target = try XCTUnwrap(model.categories.first { c in !candidates.contains { $0.categoryId == c.id } }).id
+        let late = candidates[1]
+        try vault.setTransactionSplits(transactionId: late.id, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -1, note: ""),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: late.amountCents + 1, note: ""),
+        ])
+        model.setCategory(target, for: candidates)
+        XCTAssertNil(model.errorMessage)
+        let request = try XCTUnwrap(model.splitCategoryRequest)
+        model.reloadBookings()
+        XCTAssertEqual(model.bookings.first { $0.id == candidates[0].id }?.categoryId, candidates[0].categoryId)
+        model.confirmSplitCategory(request)
+        for b in candidates { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, target) }
+    }
+
     /// The list still shows a split that a sync removed: no question about something that is gone.
     func testASplitThatIsGoneByNowIsNotAskedAbout() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
