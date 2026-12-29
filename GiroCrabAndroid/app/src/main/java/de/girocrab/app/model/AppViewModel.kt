@@ -9371,12 +9371,14 @@ class AppViewModel(
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
                 .filter { f.to == null || !it.bookingDate.isAfter(f.to) }
                 .filter { b ->
-                    q.isEmpty() || listOf(
-                        b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
-                        b.merchantName, b.bookingText, b.paymentMethod, b.counterpartyIban,
-                        b.merchantDomain,
+                    SearchQueryParser.matches(
+                        q,
+                        listOf(
+                            b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
+                            b.merchantName, b.bookingText, b.paymentMethod, b.counterpartyIban,
+                            b.merchantDomain,
+                        ),
                     )
-                        .any { it.contains(q, ignoreCase = true) }
                 }
                 .map { b ->
                     // Der Kernwert der gefilterten Abfrage ersetzt den Snapshot-Wert, solange ein

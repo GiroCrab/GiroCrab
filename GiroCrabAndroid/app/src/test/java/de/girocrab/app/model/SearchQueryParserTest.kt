@@ -81,4 +81,22 @@ class SearchQueryParserTest {
         assertEquals("rewe berlin", literal.keyword)
         assertNull(literal.categoryId)
     }
+
+    @Test fun fuzzyMatchingToleratesTyposAndTranspositions() {
+        val fields = listOf("Amazon Marketplace", "REWE Markt Berlin", "Sparkasse Berlin")
+        assertTrue(SearchQueryParser.matches("amzon", fields))
+        assertTrue(SearchQueryParser.matches("amzaon", listOf("Amazon")))
+        assertTrue(SearchQueryParser.matches("sparkasa", fields))
+        assertTrue(SearchQueryParser.matches("rewe berlin", fields))
+        assertTrue(SearchQueryParser.matches("amazon", fields))
+    }
+
+    @Test fun fuzzyMatchingNeedsAllWordsAndLeavesNumbersExact() {
+        val fields = listOf("REWE Markt Berlin", "Amazon", "IBAN DE89370400440532013000")
+        assertFalse(SearchQueryParser.matches("rewe miete", fields))
+        assertFalse(SearchQueryParser.matches("rzw", listOf("REWE")))
+        assertFalse(SearchQueryParser.matches("1235", fields))
+        assertTrue(SearchQueryParser.matches("DE89370400440532013000", fields))
+        assertTrue(SearchQueryParser.matches("amazon", listOf("Amazon")))
+    }
 }

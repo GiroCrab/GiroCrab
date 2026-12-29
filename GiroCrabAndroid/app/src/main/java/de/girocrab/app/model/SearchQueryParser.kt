@@ -243,6 +243,44 @@ object SearchQueryParser {
         return null
     }
 
+
+    /**
+     * Each whitespace-separated query word must occur in the searchable text. Words of at
+     * least four letters also match field words within one or two Damerau-Levenshtein edits
+     * (tolerating typos and swapped letters); numbers and IBANs stay exact.
+     */
+    fun matches(query: String, fields: List<String>): Boolean {
+        val queryWords = tokens(query).map { fold(it) }.filter { it.isNotEmpty() }
+        if (queryWords.isEmpty()) return true
+        val text = fold(fields.joinToString(" "))
+        val words = text.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        return queryWords.all { token ->
+            if (text.contains(token)) return@all true
+            if (token.length < 4 || token.any { it.isDigit() }) return@all false
+            val allowed = if (token.length <= 5) 1 else 2
+            words.any { word ->
+                kotlin.math.abs(word.length - token.length) <= allowed &&
+                    damerauLevenshtein(token, word) <= allowed
+            }
+        }
+    }
+
+    private fun damerauLevenshtein(a: String, b: String): Int {
+        val d = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) d[i][0] = i
+        for (j in 0..b.length) d[0][j] = j
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                    d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
+                }
+            }
+        }
+        return d[a.length][b.length]
+    }
+
     private fun tokens(raw: String): List<String> =
         raw.split(Regex("[\\s,;:]+")).map { it.trim { c -> c.isWhitespace() || c in ".\"!?'„“”‚‘’»«" } }
             .filter { it.isNotEmpty() }
