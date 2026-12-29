@@ -15,6 +15,7 @@ extension AppModel {
             recurring = snapshot.series
             recurringHidden = snapshot.ignored
             recurringMonth = snapshot.month
+            recurringMonthCurrency = flowCurrency(forAccounts: ids)
         }
         loadSubscriptionData()
     }

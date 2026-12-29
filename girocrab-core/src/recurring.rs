@@ -115,6 +115,8 @@ pub struct RecurringSeries {
     pub custom_dates: Vec<String>,
     /// Typical amount (median of the latest bookings; negative = expense).
     pub amount_cents: i64,
+    /// Of the amounts, upper case; all bookings of a series share it.
+    pub currency: String,
     pub last_date: String,
     pub last_booking_id: i64,
     pub next_due: String,
@@ -130,6 +132,8 @@ pub struct IgnoredRecurring {
     pub name: String,
     /// Latest amount (negative = expense).
     pub amount_cents: i64,
+    /// Of the amount, upper case.
+    pub currency: String,
     pub last_date: String,
 }
 
@@ -225,12 +229,22 @@ fn key_for(b: &Booking, merchant_key: &str, per_security: bool) -> String {
         }
         format!("{dir}n:{name}")
     };
-    let cur = b.currency.trim();
-    if cur.is_empty() || cur.eq_ignore_ascii_case("EUR") {
+    let cur = currency_code(b);
+    if cur == "EUR" {
         base
     } else {
         // Non-EUR bookings never merge into a EUR series of the same payee (#569, #2335).
-        format!("{base}@{}", cur.to_ascii_uppercase())
+        format!("{base}@{cur}")
+    }
+}
+
+/// Upper-case currency of a booking; one without counts as euro.
+fn currency_code(b: &Booking) -> String {
+    let cur = b.currency.trim();
+    if cur.is_empty() {
+        "EUR".into()
+    } else {
+        cur.to_ascii_uppercase()
     }
 }
 
@@ -502,6 +516,7 @@ fn make_series(
         interval,
         custom_dates: custom,
         amount_cents: median(recent),
+        currency: currency_code(last),
         last_date: last.booking_date.clone(),
         last_booking_id: last.id,
         next_due: iso(next),
@@ -751,6 +766,7 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
                     last.merchant_name.clone()
                 },
                 amount_cents: last.amount_cents,
+                currency: currency_code(last),
                 last_date: last.booking_date.clone(),
             })
         })
@@ -1944,6 +1960,15 @@ mod tests {
         let s = build_series(&v, &HashMap::new(), today());
         // EUR and USD of the same payee stay separate series
         assert_eq!(s.len(), 4, "{s:?}");
+        let mut named: Vec<_> = s.iter().map(|s| (&*s.name, &*s.currency)).collect();
+        named.sort_unstable();
+        let want = [
+            ("CloudUSD", "USD"),
+            ("PayrollUSD", "USD"),
+            ("StreamBox", "EUR"),
+            ("StreamBox", "USD"),
+        ];
+        assert_eq!(named, want);
         // Multi-account (account_count = 0): only EUR counts in the totals
         let multi = month_items(&s, &v, 2026, 11, 0);
         assert_eq!(multi.booked_expense_cents, 1_000);

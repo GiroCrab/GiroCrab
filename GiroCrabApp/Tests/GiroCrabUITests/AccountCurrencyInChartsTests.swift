@@ -275,6 +275,46 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(show(RecurringCard(booking: booking), height: 200), money(123_45, "USD"), not: "€")
     }
 
+    /// Rows and footer; hidden series stay in the sheet, too.
+    func testRecurringSheetShowsTheCurrencyOfEachSeries() async throws {
+        model.sidebarSelection = .account(usd)
+        model.reloadBookings()
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 })
+        model.markRecurring(booking, .monthly)
+        XCTAssertEqual(model.recurring.map(\.currency), ["USD"])
+        XCTAssertEqual(model.recurringMonthCurrency, "USD")
+        try await assertDrawn(show(RecurringSheet(), height: 520), money(123_45, "USD"), not: "€")
+        model.ignoreRecurring(try XCTUnwrap(model.recurring.first))
+        XCTAssertEqual(model.recurringHidden.map(\.currency), ["USD"])
+        try await assertDrawn(show(RecurringSheet(), height: 520), money(123_45, "USD"), not: "€")
+        model.resetRecurring(key: try XCTUnwrap(model.recurringHidden.first).seriesKey)
+        // all accounts: the dollar series keeps its sign, the sums are euros
+        model.markRecurring(booking, .monthly)
+        model.interactiveSidebarSelection = .allAccounts
+        try await waitUntil { self.model.recurring.contains { $0.currency == "EUR" } }
+        XCTAssertEqual(model.recurring.first { $0.accountId == self.usd }?.currency, "USD")
+        XCTAssertEqual(model.recurringMonthCurrency, "EUR")
+    }
+
+    /// The core counts euros over all accounts and the own currency per account.
+    func testMerchantHistoryShowsTheAccountCurrency() async throws {
+        model.sidebarSelection = .account(usd)
+        model.reloadBookings()
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents == -123_45 })
+        model.selectedBookingID = booking.id
+        try await waitUntil { self.model.merchantFigures(for: booking) != nil }
+        XCTAssertNil(model.merchantFigures(for: booking)?.all, "no euros at this merchant")
+        try await assertDrawn(show(MerchantHistoryCard(booking: booking), height: 260), money(123_45, "USD"), not: "€")
+        try await assertDrawn(show(SimpleInspector(booking: booking), height: 700), money(123_45, "USD"), not: "€")
+        // the same merchant in a euro account: both, each with its sign
+        try book(-80_08, "Hotel", on: try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id)
+        try await waitUntil { self.model.merchantFigures(for: booking)?.all?.count == 1 }
+        let card = show(MerchantHistoryCard(booking: booking), height: 400)
+        let drawn = try await text(of: card, until: money(80_08, "EUR"))
+        XCTAssertTrue(drawn.contains(money(80_08, "EUR")), drawn)
+        XCTAssertTrue(drawn.contains(money(123_45, "USD")), drawn)
+    }
+
     func testSplitSheetShowsTheBookingCurrency() async throws {
         model.sidebarSelection = .account(usd)
         model.reloadBookings()

@@ -482,6 +482,8 @@ public final class AppModel {
     var recurringByKey: [String: [RecurringSeries]] = [:]
     /// Recurring bookings of the current month: booked vs. still due.
     var recurringMonth: RecurringMonthOverview?
+    /// Currency of the sums in `recurringMonth`, set with it: that of the one selected account, else EUR.
+    var recurringMonthCurrency = "EUR"
     var showRecurringSheet = false
     /// Subscriptions (GitHub #1787): the marked series with their contract fields, and the manual entries.
     var subscriptionData = SubscriptionData()
