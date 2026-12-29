@@ -413,10 +413,10 @@ impl Vault {
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
-        let copied = Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None);
-        // the pages changed without moving the change count, also when the copy broke off
+        // a copy that breaks off is rolled back: nothing changed, nothing for a sync to write
+        Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None)?;
+        // the pages changed without moving the change count
         self.data_replaced();
-        copied?;
         Self::repair(&main);
         Ok(())
     }

@@ -907,9 +907,15 @@ fn a_replacement_that_breaks_off_leaves_the_vault_as_it_was() {
         .unwrap()
         .query_row("PRAGMA max_page_count = 1", [], |_| Ok(()))
         .unwrap();
+    let before = dst.change_count();
+    dst.restore_backup(path(&backup), "falsches-passwort".into())
+        .unwrap_err();
+    assert_eq!(dst.change_count(), before);
     dst.restore_backup(path(&backup), PASSWORD.into())
         .unwrap_err();
     assert_eq!(dst.account_count().unwrap(), 0);
+    // nothing for automatic sync to publish
+    assert_eq!(dst.change_count(), before);
 
     drop(dst);
     let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
