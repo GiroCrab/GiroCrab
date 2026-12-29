@@ -514,6 +514,9 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
     ]
     .into_iter()
     .filter(|(kind, ..)| *kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE)
+    // The Windows app has no API-key setup yet: its sync flow would refuse every Stripe
+    // connection before reaching the core, so the directory does not offer it there.
+    .filter(|(kind, ..)| *kind != ConnectorKind::Stripe || !cfg!(target_os = "windows"))
     .collect()
 }
 
@@ -1838,6 +1841,17 @@ mod tests {
         }];
         let r = search("rumänien transilvania", live, 10);
         assert_eq!(psd2_ids(&r), vec!["psd2:RO:Banca Transilvania"]);
+    }
+
+    #[test]
+    fn stripe_is_offered_where_the_app_can_set_it_up() {
+        let results = search("stripe", vec![], 10);
+        assert_eq!(
+            results
+                .iter()
+                .any(|r| r.connector == Some(ConnectorKind::Stripe)),
+            !cfg!(target_os = "windows")
+        );
     }
 
     #[test]
