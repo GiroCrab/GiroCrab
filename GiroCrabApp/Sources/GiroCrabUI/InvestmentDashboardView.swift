@@ -176,6 +176,8 @@ struct InvestmentFlowChart: View {
                     .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),
                 ]
             ))
+            // the height of the columns gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
         }
         .card()
     }
