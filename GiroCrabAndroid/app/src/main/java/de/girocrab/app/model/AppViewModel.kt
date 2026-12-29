@@ -389,6 +389,8 @@ data class AppUiState(
     val depotSecurityTransactions: List<SecurityTransactionRow> = emptyList(),
     val depotValuePositions: List<ValuePositionRow> = emptyList(),
     val depotSavingsPlans: List<SavingsPlanRow> = emptyList(),
+    /** 4.7: lookback in months for the depot savings-plan recognition. */
+    val depotSavingsMonths: Int = 12,
     val depotDetailsLoading: Boolean = false,
     val depotDetailsError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
@@ -3989,6 +3991,13 @@ class AppViewModel(
         if (changed && days != null) loadDepotHistory()
     }
 
+    /** 4.7: changes the savings-plan lookback and reloads the selected depot detail. */
+    fun setDepotSavingsMonths(months: Int) {
+        val bounded = months.coerceIn(1, 60)
+        _state.update { it.copy(depotSavingsMonths = bounded) }
+        setDepotDetailsAccount(_state.value.depotDetailsAccountId)
+    }
+
     /** 4.7: loads activities, value positions and savings plans of one selected depot. */
     fun setDepotDetailsAccount(accountId: String?) {
         val gen = synchronized(recipientLock) {
@@ -4027,7 +4036,7 @@ class AppViewModel(
             val outcome = runCatching {
                 val txs = vault.listSecurityTransactions(id)
                 val positions = vault.depotValuePositions(id)
-                val plans = vault.depotSavingsPlans(id, 12, 0)
+                val plans = vault.depotSavingsPlans(id, _state.value.depotSavingsMonths, 0)
                 Triple(txs, positions, plans)
             }
             synchronized(recipientLock) {

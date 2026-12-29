@@ -88,6 +88,7 @@ fun PortfolioAndAssetsScreen(
     onDepotHistoryDays: (Int?) -> Unit = {},
     /** 4.7: selected single depot whose detail lists should be loaded; null = none. */
     onDepotDetailsAccount: (String?) -> Unit = {},
+    onDepotSavingsMonths: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -99,7 +100,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope, onDepotHistoryDays, onDepotDetailsAccount)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays, onDepotDetailsAccount, onDepotSavingsMonths)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -114,6 +115,7 @@ private fun DepotTab(
     onScope: (String?) -> Unit = {},
     onDepotHistoryDays: (Int?) -> Unit = {},
     onDepotDetailsAccount: (String?) -> Unit = {},
+    onDepotSavingsMonths: (Int) -> Unit = {},
 ) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
@@ -225,7 +227,26 @@ private fun DepotTab(
                     }
                 }
             }
-            item { Text("Sparpläne (12 Monate)", style = MaterialTheme.typography.titleMedium) }
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Sparpläne (${state.depotSavingsMonths} Monate)", style = MaterialTheme.typography.titleMedium)
+                    TextButton(
+                        onClick = {
+                            val next = when (state.depotSavingsMonths) {
+                                3 -> 12
+                                12 -> 36
+                                36 -> 60
+                                else -> 3
+                            }
+                            onDepotSavingsMonths(next)
+                        },
+                    ) { Text("Zeitraum") }
+                }
+            }
             if (state.depotSavingsPlans.isEmpty()) {
                 item {
                     Text("Keine Sparpläne erkannt.", color = MaterialTheme.colorScheme.onSurfaceVariant)
