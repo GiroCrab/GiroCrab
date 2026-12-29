@@ -56,23 +56,8 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
         return out as? Data
     }
 
-    /// Update first, add only when there is none: a failed write never leaves the
-    /// item deleted (on every device, it is synchronizable).
     private func save(_ data: Data, _ account: String) throws {
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            // as the vault key shared the same way (`VaultKeyManager.store`)
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
-        ]
-        var status = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            let q = query(account).merging(attributes) { $1 }
-            status = SecItemAdd(q as CFDictionary, nil)
-        }
-        enableBankingKeyLog.info("keychain save (login): status \(status, privacy: .public)")
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
+        try KeychainEnableBankingKeyStore.write(data, query(account))
     }
 
     private static func appAccount(_ id: String) -> String {
@@ -232,33 +217,39 @@ enum EnableBankingLoginSync {
         }
     }
 
-    /// How long an application no login refers to stays in the store. Devices write
-    /// the application before the login that uses it, and the keychain delivers the
-    /// two in any order: an entry is only unused once it is old.
+    /// How long an application no login refers to stays in the store, counted from when
+    /// this device first saw it unused and from when it was last written. Devices write the
+    /// application before the login that uses it, and the keychain delivers the two in any order.
     static let unusedAppGrace: TimeInterval = 30 * 24 * 60 * 60
 
-    /// The stored applications that can go: none of the store's logins and none of
-    /// this device's (`here`, with the default application) uses them, and they were
-    /// last written longer ago than `unusedAppGrace`.
-    static func unusedApps(stored: [String: Date], storeLogins: [String: String], here: Set<String>, now: Date) -> [String] {
+    /// The stored applications (ID → last written) that none of the store's logins and none
+    /// of this device's (`here`, with the default application) uses.
+    static func unusedApps(stored: [String: Date], storeLogins: [String: String], here: Set<String>) -> [String: Date] {
         let used = Set(storeLogins.values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
             .union(here.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-        return stored.filter { id, written in
-            !used.contains(id.trimmingCharacters(in: .whitespacesAndNewlines)) && now.timeIntervalSince(written) >= unusedAppGrace
-        }.keys.sorted()
+        return stored.filter { id, _ in !used.contains(id.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
-    /// Deletes the unused applications. What goes here goes on every device, so the store
-    /// is read again right before each one: another device may have written it meanwhile.
-    static func removeUnusedApps(from store: any EnableBankingLoginStore, gate: EnableBankingUploadGate, here: Set<String>, now: Date) {
-        func unused() -> [String] {
-            guard let stored = store.loadAppEntries(), !stored.isEmpty, let logins = store.loadLogins() else { return [] }
-            return unusedApps(stored: stored, storeLogins: logins, here: here, now: now)
+    /// Deletes the applications unused for `unusedAppGrace`. What goes here goes on every device, so
+    /// the store is read again right before each one: another device may have written it meanwhile.
+    /// `since`: when each was first seen unused; returned for the next time (used again = starts over).
+    static func removeUnusedApps(from store: any EnableBankingLoginStore, gate: EnableBankingUploadGate, here: Set<String>,
+                                 since: [String: Date], now: Date) -> [String: Date] {
+        func unused() -> [String: Date] {
+            guard let stored = store.loadAppEntries(), !stored.isEmpty, let logins = store.loadLogins() else { return [:] }
+            return unusedApps(stored: stored, storeLogins: logins, here: here)
         }
-        for id in unused() {
-            let open = try? gate.run { if unused().contains(id) { try store.deleteApp(id: id) } }
-            guard open == true else { return }
+        func isOld(_ date: Date?) -> Bool { date.map { now.timeIntervalSince($0) >= unusedAppGrace } ?? false }
+        var left = unused().reduce(into: [:]) { $0[$1.key] = since[$1.key] ?? now }
+        for id in left.keys.sorted() where isOld(left[id]) {
+            var deleted = false
+            let open = try? gate.run {
+                if isOld(unused()[id]) { try store.deleteApp(id: id); deleted = true }
+            }
+            if deleted { left[id] = nil }
+            guard open == true else { break }
         }
+        return left
     }
 
     static func shortID(_ id: String) -> String {

@@ -89,18 +89,14 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         XCTAssertEqual(writes, 1)
     }
 
-    /// An application leaves the store only when no login uses it, here or in the
-    /// store, and it has not been written for a while (another device may still be
-    /// about to share the login that uses it).
-    func testUnusedApplicationsLeaveTheStoreAfterTheGrace() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let old = now.addingTimeInterval(-Sync.unusedAppGrace)
-        let recent = now.addingTimeInterval(-Sync.unusedAppGrace + 1)
-        let stored = ["app-old": old, "app-recent": recent, "app-in-store": old, "app-here": old, "app-default": old]
+    /// An application counts as unused only when no login uses it, here or in the store.
+    func testApplicationsOfAnyLoginAreInUse() {
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        let stored = ["app-free": day, "app-in-store": day, "app-here": day, "app-default": day]
         let unused = Sync.unusedApps(stored: stored, storeLogins: ["login-1": " app-in-store\n", "login-2": ""],
-                                     here: ["app-here", "", "app-default "], now: now)
-        XCTAssertEqual(unused, ["app-old"])
-        XCTAssertEqual(Sync.unusedApps(stored: [:], storeLogins: [:], here: [], now: now), [])
+                                     here: ["app-here", "", "app-default "])
+        XCTAssertEqual(unused, ["app-free": day])
+        XCTAssertEqual(Sync.unusedApps(stored: [:], storeLogins: [:], here: []), [:])
     }
 
     /// Another device takes an old application into use while this one tidies up: the
@@ -123,8 +119,9 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         }
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let store = Shared()
-        store.apps = ["app-a": now.addingTimeInterval(-Sync.unusedAppGrace), "app-b": now.addingTimeInterval(-Sync.unusedAppGrace)]
-        Sync.removeUnusedApps(from: store, gate: EnableBankingUploadGate(), here: [], now: now)
+        let old = now.addingTimeInterval(-Sync.unusedAppGrace)
+        store.apps = ["app-a": old, "app-b": old]
+        _ = Sync.removeUnusedApps(from: store, gate: EnableBankingUploadGate(), here: [], since: store.apps, now: now)
         XCTAssertEqual(store.apps.keys.sorted(), ["app-a"])
     }
 
@@ -150,12 +147,14 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         }
         let store = Shared()
         model.enableBankingLoginStore = store
-        model.enableBankingLoginTask = Task {
+        let upload = Task {
             try? await Task.sleep(for: .milliseconds(200))
             try? store.saveLogin(syncKey: "login-1", applicationID: "app-a")
         }
-        model.forgetEnableBankingLogin(syncKey: "login-1")
+        model.enableBankingLoginTask = upload
+        model.forgetEnableBankingLogin(syncKey: "login-1", applicationID: "app-a")
         await model.enableBankingLoginTask?.value
+        await upload.value
         XCTAssertEqual(store.logins, [:])
     }
 
