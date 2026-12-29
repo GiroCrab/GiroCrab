@@ -2068,15 +2068,21 @@ public final class AppModel {
         lockAfterOpening = false
         // Asked before the file exists: a first start or an empty vault (demo) has nothing to lock.
         isOpeningOwnVault = Self.vaultMayHoldRealData
-        defer { isOpeningOwnVault = false }
         // Opening (key derivation, migrations) and the emptiness check run off the
         // main thread: the lock screen's crab keeps moving meanwhile.
-        let (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
-            let v = try Vault.open(path: path, key: key)
-            _ = try v.seedStarterCategories()
-            let connections = (try? v.listBankConnections()) ?? []
-            return (v, try v.accountCount() == 0 && connections.isEmpty)
+        let (v, isEmpty): (Vault, Bool)
+        do {
+            (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+                let v = try Vault.open(path: path, key: key)
+                _ = try v.seedStarterCategories()
+                let connections = (try? v.listBankConnections()) ?? []
+                return (v, try v.accountCount() == 0 && connections.isEmpty)
+            }
+        } catch {
+            isOpeningOwnVault = false
+            throw error
         }
+        // only here, not when this returns: by then the flag can belong to the next unlock
         isOpeningOwnVault = false
         StartupClock.mark("own vault opened (background)")
         if lockAfterOpening {

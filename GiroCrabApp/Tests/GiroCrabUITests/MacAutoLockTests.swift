@@ -50,7 +50,9 @@ final class MacAutoLockTests: XCTestCase {
         let opening = Task { try await model.openOwnVault(path: url.path, key: key) }
         for _ in 0..<50 where !model.isOpeningOwnVault { await Task.yield() }
         XCTAssertTrue(MacAutoLock.armed(model), "file being opened")
-        for _ in 0..<1000 where !model.holdsRealData { try await Task.sleep(for: .milliseconds(5)) }
+        // yielding, not sleeping: this goes on at the first wait after the vault is there, before its lists are
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !model.holdsRealData, .now < deadline { await Task.yield() }
         XCTAssertEqual(model.vaultState, .unlocking)
         XCTAssertTrue(MacAutoLock.armed(model), "lists loading")
         model.lock()
