@@ -94,10 +94,10 @@ final class ColumnChartTests: XCTestCase {
             }
             let least = ColumnChart.leastHeight(textScale)
             XCTAssertFalse(try DrawnContent(chart(least - 1)).contains(sum), "\(textScale)")
+            if textScale > 1 { XCTAssertFalse(try DrawnContent(chart(least)).contains(sum), "\(textScale)") }
             XCTAssertTrue(try drawsColor(chart(least)), "\(textScale)")
             XCTAssertTrue(try DrawnContent(chart(least + 20 * textScale)).contains(sum), "\(textScale)")
         }
-        XCTAssertFalse(ColumnChart.hasRoomForSums(height: ColumnChart.leastHeight(2.2), sides: 1, textScale: 2.2))
     }
 
     @MainActor func testVoiceOverReadsEveryPeriod() {
