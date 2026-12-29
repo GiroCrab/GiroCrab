@@ -8,14 +8,7 @@ enum InspectorDetail: String, CaseIterable, Identifiable {
     static let defaultsKey = "inspectorDetail"
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .simple: String(localized: "Einfach")
-        case .advanced: String(localized: "Erweitert")
-        }
-    }
-
-    /// The setting as a switch: on = Erweitert. The Mac calls it „Ausführliche Infospalte“.
+    /// The setting as a switch: on = Erweitert. The Mac calls it „Ausführliche Infospalte“, iPhone and iPad „Ausführliche Buchungsdetails“.
     static func isAdvanced(_ detail: Binding<InspectorDetail>) -> Binding<Bool> {
         Binding(get: { detail.wrappedValue == .advanced }, set: { detail.wrappedValue = $0 ? .advanced : .simple })
     }

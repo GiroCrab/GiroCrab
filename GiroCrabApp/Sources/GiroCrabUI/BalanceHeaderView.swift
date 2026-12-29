@@ -338,11 +338,16 @@ struct StreamHeaderCard: View {
         } else if chartStyle == .pie {
             Group {
                 if case .category(let id) = model.shownSelection {
-                    HeaderPieChart(
-                        slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categories), limit: HeaderPieSlices.limit),
-                        emptyText: "Keine Buchungen im Zeitraum"
-                    ) { slice in
-                        if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
+                    if let shares = model.categoryShares {
+                        HeaderPieChart(
+                            slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: shares.rows), limit: HeaderPieSlices.limit),
+                            emptyText: "Keine Buchungen im Zeitraum",
+                            currency: shares.currency
+                        ) { slice in
+                            if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
+                        }
+                    } else {
+                        Color.clear
                     }
                 } else {
                     AccountExpensePie()
@@ -351,7 +356,7 @@ struct StreamHeaderCard: View {
             .contextMenu { ChartStyleInlinePicker() }
             .frame(height: headerChartHeight)
         } else if case .category = model.shownSelection {
-            CategorySumChart(sums: model.categoryHistory, style: chartStyle)
+            CategorySumChart(sums: model.categoryHistory, currency: model.categoryHistoryCurrency, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
             BalanceChart(points: model.displayHistory(showUsedCredit: usedCreditIDs), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
@@ -479,7 +484,7 @@ struct StreamHeaderCard: View {
         let missing = model.selectionFiguresMissing
         Button { model.showRecurringSheet = true } label: {
             KPI(title: "Fixkosten offen", subtitle: missing ? "Diesen Monat" : "Diesen Monat · \(open) offen",
-                value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.balanceCurrency), tint: Theme.outflow,
+                value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.recurringMonth?.currency ?? "EUR"), tint: Theme.outflow,
                 disclosure: true, keepsAmountsVisible: keepsAmountsVisible)
         }
         .buttonStyle(.plain)

@@ -140,7 +140,10 @@ pub(super) fn next_stamp(conn: &Connection) -> CoreResult<i64> {
         [],
         |r| Ok(r.get::<_, Option<i64>>(0)?.unwrap_or(0)),
     )?;
-    Ok(crate::dates::now_ms().max(last.checked_add(1).ok_or_else(invalid)?))
+    if last == i64::MAX {
+        return Err(invalid());
+    }
+    Ok(crate::dates::next_version_stamp(last))
 }
 
 /// Plain full-row LWW. No resolver, allocation, timestamps or booking-state cleanup.

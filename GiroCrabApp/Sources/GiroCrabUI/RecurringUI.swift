@@ -138,8 +138,8 @@ struct RecurringCard: View {
                     .appFont(.callout)
                     .foregroundStyle(Theme.text)
                 Text(s.source == .manual
-                     ? "Manuell markiert · ca. \(Money.format(s.amountCents))"
-                     : "Automatisch erkannt aus \(s.occurrences) Buchungen · ca. \(Money.format(s.amountCents))")
+                     ? "Manuell markiert · ca. \(Money.format(s.amountCents, currency: booking.currency))"
+                     : "Automatisch erkannt aus \(s.occurrences) Buchungen · ca. \(Money.format(s.amountCents, currency: booking.currency))")
                     .sensitive(.amounts)
                     .appFont(.caption)
                     .foregroundStyle(Theme.secondary)
@@ -225,7 +225,7 @@ struct RecurringSheet: View {
     /// An amount inside the footer text: masked while the report hides
     /// amounts, so the rest of the sentence stays readable.
     private func amount(_ cents: Int64) -> String {
-        redaction.masking(Money.format(cents), .amounts)
+        redaction.masking(Money.format(cents, currency: model.recurringMonth?.currency ?? "EUR"), .amounts)
     }
 
     var body: some View {
@@ -302,7 +302,7 @@ struct RecurringSheet: View {
                     .foregroundStyle(Theme.secondary)
             }
             Spacer()
-            Text(Money.format(item.amountCents))
+            Text(Money.format(item.amountCents, currency: item.series.currency))
                 .sensitive(.amounts)
                 .monospacedDigit()
                 .foregroundStyle(item.amountCents < 0 ? Theme.outflow : Theme.inflow)
@@ -333,7 +333,7 @@ struct RecurringSheet: View {
                     .foregroundStyle(Theme.secondary)
             }
             Spacer()
-            Text(Money.format(s.amountCents))
+            Text(Money.format(s.amountCents, currency: s.currency))
                 .sensitive(.amounts)
                 .monospacedDigit()
                 .foregroundStyle(s.amountCents < 0 ? Theme.outflow : Theme.inflow)
@@ -388,7 +388,7 @@ struct RecurringSheet: View {
                     .foregroundStyle(Theme.tertiary)
             }
             Spacer()
-            Text(Money.format(h.amountCents))
+            Text(Money.format(h.amountCents, currency: h.currency))
                 .sensitive(.amounts)
                 .monospacedDigit()
                 .foregroundStyle(Theme.secondary)

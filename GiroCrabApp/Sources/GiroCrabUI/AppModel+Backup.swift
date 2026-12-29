@@ -3,7 +3,7 @@ import GiroCrabCore
 
 /// Einstellungen › Sicherheit › „Tresor sichern …“ / „Tresor wiederherstellen …“:
 /// a copy of the own vault encrypted with a password of the user's choice
-/// (core `write_backup` / `restore_backup`). It opens on any device, also
+/// (core `write_backup` / `restore_confirmed_backup`). It opens on any device, also
 /// without this device's keychain.
 extension AppModel {
     /// The backup's bytes for the file exporter; nil (with a toast) when it failed.
@@ -24,38 +24,65 @@ extension AppModel {
         }
     }
 
+    enum RestoreOutcome: Equatable {
+        case restored
+        /// Nothing was replaced; the toast says why.
+        case failed
+        /// Nothing was replaced: the vault holds other data than was confirmed. Ask again with this.
+        case changed(RestorePreview)
+    }
+
+    /// What a restore would replace in the own vault, also while the demo is shown.
+    /// Nil (with a toast) without an open own vault, or when it was locked or changed meanwhile.
+    func restorePreview() async -> RestorePreview? {
+        do {
+            if let v = ownVault {
+                let preview = try await trackBackupWork { try await Self.offMain { try v.restorePreview() } }
+                if ownVault === v { return preview }
+            }
+            toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
+        } catch {
+            toast = describe(error)
+        }
+        return nil
+    }
+
     /// Replaces the own vault's contents with the backup at `url` (a picked,
-    /// possibly security-scoped file) and shows it. False (with a toast) when
-    /// the password is wrong or the file is no backup; then nothing changed.
-    func restoreBackup(from url: URL, password: String) async -> Bool {
+    /// possibly security-scoped file) and shows it. `confirmed`: what the user was shown;
+    /// the core replaces nothing else (#4049).
+    func restoreBackup(from url: URL, password: String, confirmed: RestorePreview) async -> RestoreOutcome {
         guard let v = ownVault else {
             toast = String(localized: "Bitte zuerst Ihren eigenen Tresor öffnen, dann die Sicherung wiederherstellen.")
-            return false
+            return .failed
         }
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
-        let logProblem: String?
+        let replaced: Bool, logProblem: String?
         do {
-            logProblem = try await trackBackupWork {
-                try await Self.offMain { () throws -> String? in
+            (replaced, logProblem) = try await trackBackupWork {
+                try await Self.offMain { () throws -> (Bool, String?) in
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    try AppLog.recordingRestoreFailure {
+                    let replaced = try AppLog.recordingRestoreFailure { () throws -> Bool in
                         try FileManager.default.copyItem(at: url, to: copy)
-                        try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
-                            try v.restoreBackup(backupPath: copy.path, password: password)
+                        return try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
+                            try v.restoreConfirmedBackup(backupPath: copy.path, password: password,
+                                                         expectedState: confirmed.state)
                         }
                     }
-                    return AppLog.clearShared()
+                    return (replaced, replaced ? AppLog.clearShared() : nil)
                 }
             }
         } catch {
             toast = describe(error)
-            return false
+            return .failed
         }
+        guard replaced else { return await restorePreview().map { .changed($0) } ?? .failed }
         // Discard any changes made while the restore was in progress.
         AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
         AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
+        // locked meanwhile: the next unlock shows the restored state
+        guard ownVault === v else { return .restored }
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other
@@ -68,6 +95,6 @@ extension AppModel {
                 self?.showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")))
             }
         }
-        return true
+        return .restored
     }
 }

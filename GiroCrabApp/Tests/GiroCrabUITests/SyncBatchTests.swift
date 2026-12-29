@@ -469,10 +469,12 @@ final class SyncBatchTests: XCTestCase {
         var quirion = logins[0]
         quirion.connector = .quirion
         model.webLoginConnection = quirion
+        model.syncAccountID = 1   // an account of this vault
         let other = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.useVault(try XCTUnwrap(other.vault), demo: true)
         XCTAssertNil(model.webLoginConnection)
         XCTAssertNil(model.syncRun)
+        XCTAssertNil(model.syncAccountID, "the next fetch would ask for an account of the other vault")
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertNil(model.activeChallenge, "the next login was started in the other vault")
         XCTAssertNil(model.syncingConnectionID)
