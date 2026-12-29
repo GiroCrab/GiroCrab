@@ -43,6 +43,11 @@ body:
         - label: Ich stimme der öffentlichen Nennung meines GitHub-Namens mit der Patenschaft sowie gezielten Testanfragen und gelegentlichen Aktivitätsbestätigungen auf GitHub zu. / I agree to public listing of my GitHub login with this role, targeted test requests and occasional activity confirmations on GitHub.
           required: true
   - type: textarea
+    id: capabilities
+    attributes:
+      label: Bank-Fähigkeiten / Bank capabilities (optional)
+      description: "Bericht aus GiroCrab (macOS, iOS, Linux): Einstellungen → Banken → Bankzugang anklicken → „Bank-Fähigkeiten kopieren“, dann hier einfügen. Er nennt Bank und BLZ. Dieses Issue ist öffentlich: bitte vor dem Absenden durchlesen. / Report from GiroCrab (macOS, iOS, Linux): Settings → Banks → select the connection → “Copy bank capabilities”, then paste it here. It names your bank and its bank code. This issue is public: please read the text before submitting."
+  - type: textarea
     id: notes
     attributes:
       label: Hinweise / Notes (optional)

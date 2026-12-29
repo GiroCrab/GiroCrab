@@ -102,7 +102,7 @@ final class DistributionRedactionTests: XCTestCase {
         }
     }
 
-    /// One year and every year, wide and narrow, compared and split or neither: every kind of
+    /// One year and every year, wide and narrow, by security and one by one, compared and split: every kind of
     /// figure is drawn somewhere and never left with amounts hidden, nor is a name with labels hidden.
     func testNoFigureAndNoNameIsLeftInAnyLayoutOfThePage() async throws {
         let model = demo()
@@ -112,9 +112,9 @@ final class DistributionRedactionTests: XCTestCase {
         fill(state, depot: depot.id)
 
         let names = ["Musterfonds", "Beispielwerk"]
-        // the payments of the month picked; the other year is drawn as its sum
-        let figures = state.transactions.filter { $0.bookingDate.hasPrefix("2026-05") }
-            .flatMap { [Money.format($0.valueCents, currency: $0.currency), Money.format($0.netCents, currency: $0.currency)] }
+        // gross only of the month picked, the others are listed net
+        let figures = state.transactions.map { Money.format($0.netCents, currency: $0.currency) }
+            + state.transactions.filter { $0.bookingDate.hasPrefix("2026-05") }.map { Money.format($0.valueCents, currency: $0.currency) }
             + [Money.format(2_109), Money.format(387), 37.5.formatted(), Money.symbol("EUR"), Money.symbol("USD"), "%"]
         let heading = String(localized: "Monatsübersicht") // never hidden: the page is drawn at all
         var seen = Set<String>()
@@ -123,7 +123,8 @@ final class DistributionRedactionTests: XCTestCase {
                 for more in [false, true] {
                     state.pickedMonth = "2026-05"
                     state.settings.compares = more
-                    let layout = "\(year ?? 0) wide: \(wide) compared and split: \(more)"
+                    state.settings.single = more
+                    let layout = "\(year ?? 0) wide: \(wide) compared, split, one by one: \(more)"
                     let view = page(model, depot, state, year: year, wide: wide, split: more)
                     let visible = try DrawnContent(view)
                     seen.formUnion((figures + names).filter(visible.contains))
@@ -139,8 +140,8 @@ final class DistributionRedactionTests: XCTestCase {
         XCTAssertEqual(Set(figures + names).subtracting(seen), [], "never drawn, so not tested")
     }
 
-    /// „Nach Wertpapier aufteilen“ is off until chosen.
-    func testThePageStartsWithoutTheSplit() async throws {
+    /// „Einzeln“ and „Nach Wertpapier aufteilen“ show something else only once chosen.
+    func testThePageStartsWithoutTheSplitAndTheSinglePayments() async throws {
         let model = demo()
         let depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage })
         let state = DistributionsState()
@@ -149,6 +150,10 @@ final class DistributionRedactionTests: XCTestCase {
         func names(split: Bool) throws -> Int { try DrawnContent(page(model, depot, state, year: 2026, wide: true, split: split)).occurrences(of: "Beispielwerk") }
         let start = try names(split: false)
         XCTAssertEqual(try names(split: true), start + 1, "the legend names each security")
+        let rhythm = String(localized: "Anteil")
+        XCTAssertTrue(try DrawnContent(page(model, depot, state, year: 2026, wide: true)).contains(rhythm))
+        state.settings.single = true
+        XCTAssertFalse(try DrawnContent(page(model, depot, state, year: 2026, wide: true)).contains(rhythm))
     }
 
     /// The depot's search narrows a month card and the year before on it alike.

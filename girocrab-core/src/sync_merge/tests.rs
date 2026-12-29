@@ -5752,6 +5752,49 @@ fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_a_kind_change() {
     );
 }
 
+/// As above, but the bank changed the kind: the folded twin follows here too.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_the_bank_changed_its_kind() {
+    let dir = temp_dir("twin-kind-bank");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1, iban = ''");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let data = crate::connectors::FetchResult {
+        accounts: vec![crate::connectors::RemoteAccount {
+            external_ref: "API1".into(),
+            name: "Girokonto".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: "102211000".into(),
+            currency: "EUR".into(),
+            kind: crate::models::AccountKind::Savings,
+            balance_cents: 0,
+            balance_date: "2026-01-02".into(),
+        }],
+        ..Default::default()
+    };
+    crate::connectors::store_fetch(&a, ConnectorKind::Comdirect, ca, data).unwrap();
+    let of_bank = |column: &str| {
+        text(
+            &a,
+            &format!("SELECT {column} FROM accounts WHERE id = {bank}"),
+        )
+    };
+    assert_eq!(of_bank("kind"), "savings");
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(of_bank("owner"), "Anna");
+}
+
 /// #2164 review: a depot „Abrufweg umstellen“ marked matches its bank depot by
 /// the mark and the number with or without the sub-account `00`. After the
 /// kind changed away from a depot, a later edit of the folded depot from a
@@ -6389,6 +6432,10 @@ fn folded_twin_preserves_split_uuids() {
         .into_iter()
         .map(|p| p.uuid)
         .collect();
+    exec(
+        &v,
+        &format!("INSERT INTO hidden_part_tags VALUES ({id}, 'old', 5, '[]')"),
+    );
     drop(v);
     let v = open(&dir, "a.db");
     let id = n(
@@ -6404,6 +6451,16 @@ fn folded_twin_preserves_split_uuids() {
         expected
     );
     assert_eq!(n(&v, "SELECT COUNT(*) FROM transaction_splits"), 2);
+    assert_eq!(
+        n(
+            &v,
+            &format!(
+                "SELECT COUNT(*) FROM hidden_part_tags WHERE transaction_id={id} AND part_uuid='old'"
+            ),
+        ),
+        1,
+        "the tags of a part it had before come along (#3974)"
+    );
 }
 
 #[test]
