@@ -692,7 +692,16 @@ impl FinTsConnector {
                 .iter_mut()
                 .find(|e| e.account_number == a.account_number && e.sub_account == a.sub_account)
             {
-                *existing = a;
+                let old = std::mem::replace(existing, a);
+                // the same account sent again, or two that differ in bank, IBAN or kind?
+                let key = |u: &UpdAccount| {
+                    let blz = if u.blz.is_empty() { &self.blz } else { &u.blz };
+                    let kind = super::accounts::kind_from_code(u.kind_code);
+                    (blz.clone(), u.iban.clone(), kind, u.is_depot())
+                };
+                if key(&old) != key(existing) {
+                    self.upd_replaced.push(old);
+                }
             } else {
                 self.upd.push(a);
             }
