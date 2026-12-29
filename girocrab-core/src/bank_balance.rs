@@ -55,6 +55,7 @@ pub(crate) fn matches_stored(conn: &Connection, id: i64) -> CoreResult<bool> {
 pub(crate) struct Reading {
     cents: i64,
     currency: String,
+    date: String,
     /// Bookings after the balance's date: what the date says the balance does not cover yet.
     after: i64,
     /// All bookings.
@@ -81,6 +82,7 @@ fn reading(conn: &Connection, id: i64, today: &str) -> CoreResult<Option<Reading
         currency,
         after: booked_between(conn, id, &date, Some(today))?,
         booked: booked_between(conn, id, "0001-01-01", Some(today))?,
+        date,
     }))
 }
 
@@ -115,12 +117,21 @@ pub(crate) fn date_current_balances(
     today: &str,
 ) -> CoreResult<()> {
     for id in ids {
-        let (Some(old), Some(new)) = (before.get(&id), reading(conn, id, today)?) else {
+        let Some(old) = before.get(&id) else {
+            continue;
+        };
+        let Some(new) = reading(conn, id, today)? else {
             continue;
         };
         let added = new.booked - old.booked;
         let expected = old.cents + old.after + added;
         if new.after == 0 || old.currency != new.currency || new.cents + new.after == expected {
+            continue;
+        }
+        // Older bookings loaded only now can be in the previous balance already: without them the
+        // bank's date may agree after all.
+        let moved = booked_between(conn, id, &old.date, Some(today))?;
+        if new.cents + new.after == old.cents + moved {
             continue;
         }
         // The second case: the previous balance was itself stored with too old a date.

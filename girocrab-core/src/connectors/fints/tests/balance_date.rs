@@ -203,6 +203,18 @@ async fn late_bookings_with_an_old_booking_day_are_part_of_the_proof() {
 }
 
 #[tokio::test]
+async fn older_bookings_loaded_later_are_no_proof() {
+    let l = login("bd-history");
+    l.fetch(500, 5, &[START, A]).await;
+    assert_eq!(l.days(), [(0, 2_500), (5, 500)]);
+    // the same older balance again, and an old booking that happens to undo today's
+    l.fetch(500, 5, &[START, A, (7, -2_000, "Nachgeladen")])
+        .await;
+    assert_eq!(l.account().balance_date, day_ago(5));
+    assert_eq!(l.days(), [(0, 2_500), (5, 500), (7, 0)]);
+}
+
+#[tokio::test]
 async fn bookings_that_cancel_out_change_nothing() {
     let l = login("bd-zero");
     let back = (0, -2_000, "Ruecklauf");
