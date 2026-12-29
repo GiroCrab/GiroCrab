@@ -172,7 +172,8 @@ struct DepotPlansChart: View {
         return plans.map { plan in
             let name = plan.merchant.name, security = plan.merchant.key.replacingOccurrences(of: "security:", with: "")
             guard count[name, default: 0] > 1, !security.isEmpty else { return name }
-            return security.contains(where: \.isLowercase) ? security.capitalized : "\(name) \(security)"
+            let isISIN = security.range(of: "^[A-Za-z]{2}[A-Za-z0-9]{9}[0-9]$", options: .regularExpression) != nil
+            return "\(name) \(isISIN ? security.uppercased() : "(\(security))")"
         }
     }
 

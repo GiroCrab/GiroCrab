@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// As wide as its content, up to `width`; a longer text wraps and gets the height for it. `.frame(maxWidth:)` in a view of its
+/// Lays out one view (more are ignored): as wide as its content, up to `width`; a longer text wraps and gets the height for it. `.frame(maxWidth:)` in a view of its
 /// ideal size (`.fixedSize()`, like the cards at the pointer) measures the text as one line and cuts off the rest.
 struct WidthLimit: Layout {
     let width: CGFloat

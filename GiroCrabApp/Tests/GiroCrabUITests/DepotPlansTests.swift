@@ -142,7 +142,9 @@ final class DepotPlansTests: XCTestCase {
         }
         // the bank gave no ISIN
         d.plans[1].merchant.key = "security:vanguard ftse japan"
-        XCTAssertEqual(DepotPlansChart.names(d.plans)[1], "Vanguard Ftse Japan")
+        XCTAssertEqual(DepotPlansChart.names(d.plans)[1], "Vanguard (vanguard ftse japan)")
+        d.plans[1].merchant.key = "security:ie00b3rbwm25"
+        XCTAssertEqual(DepotPlansChart.names(d.plans)[1], "Vanguard IE00B3RBWM25")
     }
 
     /// Which plan paid how much stands nowhere else in the chart.
