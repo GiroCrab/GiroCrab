@@ -81,7 +81,7 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
-use super::history::ListedPeriod;
+use super::history::{ListedPeriod, late_start_hint};
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, ScheduledTransferJob, StandingOrderJob,
@@ -1309,6 +1309,7 @@ impl BankConnector for FinTsConnector {
                     .as_ref()
                     .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
                 let mut read_all = false;
+                let earlier_errors = errors.len();
                 // camt left bookings unreadable and an empty loan answer sent us to MT940
                 let mut camt_unreadable = false;
                 if can_camt {
@@ -1409,6 +1410,19 @@ impl BankConnector for FinTsConnector {
                 let stored = !ctx.skipped_accounts.contains(label)
                     && ctx.only_account.as_ref().is_none_or(|o| o == label);
                 if read_all && stored {
+                    // a warning about these statements says enough
+                    if ctx.full_fetch && errors.len() == earlier_errors {
+                        // `done`: camt answered, else MT940
+                        let kept = [self.st.kaz_storage_days, self.st.caz_storage_days];
+                        let kept = kept[usize::from(done)];
+                        let asked =
+                            statements::stored_since(&start, &crate::dates::iso(today), kept);
+                        let booked = txs
+                            .iter()
+                            .filter(|t| !t.external_id.starts_with(camt::HOLD_PREFIX));
+                        let oldest = booked.map(|t| t.booking_date.as_str()).min();
+                        not_offered.extend(late_start_hint(label, &asked, oldest, today));
+                    }
                     let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
                     self.st.listed.insert(label.clone(), period);
                 }

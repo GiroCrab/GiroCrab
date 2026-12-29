@@ -767,20 +767,21 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty)
     }
 
-    /// "Neue Überweisung …" (⌘N) during the wait empties the form: the click on the old one is over.
-    func testANewFormEndsAWaitingClick() async throws {
+    /// "Neue Überweisung …" (⌘N) during the wait changes nothing: the form keeps the order, the click sends it once.
+    func testNewTransferLeavesAWaitingClickAlone() async throws {
         model.showTransferSheet = true
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.openTransfer()
-        XCTAssertEqual(model.transferDraft.amountText, "", "a new form")
-        XCTAssertFalse(model.transferBusy)
+        XCTAssertEqual(model.transferDraft.amountText, "12,34")
+        XCTAssertNotNil(model.waitingOrderStart)
         try await releaseDownload()
-        XCTAssertTrue(sessions.isEmpty)
-        XCTAssertFalse(model.transferBusy)
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents), [-1234])
+        XCTAssertEqual(sessions.count, 1)
     }
 
-    /// So does a new standing order form that takes the place of the one the click was made in.
+    /// A new standing order form ends the click when it takes the place of the one the click was made in.
     func testANewStandingOrderFormEndsAWaitingClick() async throws {
         model.newStandingOrder()
         XCTAssertTrue(model.showStandingSheet)

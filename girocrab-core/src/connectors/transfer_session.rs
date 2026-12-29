@@ -363,7 +363,8 @@ impl TransferSession {
     }
 
     /// Stores a booking marked "Status unklar" so the possibly executed order
-    /// stays visible (until the bank's booking arrives or 14 days pass).
+    /// stays visible (until the bank's booking arrives or 14 days pass, counted from the
+    /// execution date of a scheduled one). Never under "Geplant": those are certain.
     fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
         st.in_flight = false;

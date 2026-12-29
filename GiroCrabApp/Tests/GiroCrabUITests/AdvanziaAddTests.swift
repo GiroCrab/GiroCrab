@@ -70,6 +70,14 @@ final class AdvanziaAddTests: XCTestCase {
         let connection = try XCTUnwrap(saved)
         let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
         XCTAssertEqual(profile.portalKind, .gebuhrenfrei)
+        // The same user name at mein.advanzia.com is a login of its own.
+        let other = draft(); other.portal = .card
+        let otherSaved = await other.save(pin: pin, model: model)
+        let card = try XCTUnwrap(otherSaved)
+        XCTAssertNotEqual(card.id, connection.id)
+        let kept = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        XCTAssertEqual(kept.portalKind, .gebuhrenfrei)
+        XCTAssertEqual(kept.profileId, profile.profileId)
     }
     func testIncompleteInputDoesNotAddAConnection() async throws {
         let state = AdvanziaAddState(keychain: fake.client)
