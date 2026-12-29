@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::{OTHER, RestorePreview};
+use crate::asset_classification::{AssetClass, InstrumentKind};
 use crate::error::CoreError;
 use crate::vault::Vault;
 
@@ -262,6 +263,23 @@ fn removed_prices_and_symbols_need_no_confirmation() {
         );
         assert!(!v.restore_preview().unwrap().needs_confirmation, "{old}");
     }
+}
+
+/// Back to the automatic classification: the row stays for the sync, the choice is gone.
+#[test]
+fn a_reset_security_classification_needs_no_confirmation() {
+    let v = fresh("classification");
+    let key = || "crypto:BTC".to_string();
+    let other = || v.restore_preview().unwrap().other;
+    v.set_asset_class_override(key(), Some(AssetClass::Commodity))
+        .unwrap();
+    v.set_instrument_override(key(), Some(InstrumentKind::Fund))
+        .unwrap();
+    assert!(other());
+    v.set_asset_class_override(key(), None).unwrap();
+    assert!(other(), "the instrument is still the user's choice");
+    v.set_instrument_override(key(), None).unwrap();
+    assert!(!v.restore_preview().unwrap().needs_confirmation);
 }
 
 #[test]
