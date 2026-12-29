@@ -259,11 +259,12 @@ Nur noch in Ansichten außerhalb der Hauptspalten. `.card()` (`Formatting.swift`
 
 Seitenleiste: Zeilen mindestens `34 * scale` hoch; Salden rechts in `subheadline` mit
 `monospacedDigit`, Name kürzt sich. Gruppen- und Bereichssummen in derselben Spalte.
-Mac, Dichte „Kompakt“: Kontozeilen ohne Symbol (Bank-Logos bleiben, wenn eingeschaltet), Name in normaler
+Mac, Dichte „Kompakt“: Kontozeilen ohne Symbol; mit eingeschalteten Bank-Logos trägt jede Zeile ein Logo oder,
+wo es keines gibt, das Symbol des Kontos (`SidebarDensity.showsAccountIcons`). Name in normaler
 Stärke, positive Salden in `secondary`; negative und Kreditsalden behalten ihre Farbe. „Großzügig“ zeigt die Symbole.
 Konten stehen in jeder Gruppierung („Gruppen“, „Banken“, „Kontoart“) eine Stufe (`DisclosureChevron.indentStep`,
 12 pt) rechts vom Symbol ihres Ordners, wie Untergruppen unter ihrer Gruppe; die Ordnerzeilen selbst bleiben links.
-Ausnahme Mac „Kompakt“: Ohne Symbol beginnen die Konten auf der Symbolachse ihres Ordners.
+Ausnahme Mac „Kompakt“ ohne Bank-Logos: Ohne Symbol beginnen die Konten auf der Symbolachse ihres Ordners.
 
 Mac: Die Fußzeile trägt rechts „Seitenleiste anpassen“ (`switch.2`) und „+“ in gleicher Größe und Farbe,
 iPhone und iPad nur „Seitenleiste anpassen“ (Tippfläche 44 × 44 pt). Das Zahnrad
