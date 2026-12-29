@@ -15756,6 +15756,17 @@
         }
       }
     },
+    "Die Suche filtert die Monate und „Zahlungen“ nach Wertpapier. Kennzahlen, Diagramm und „Monatsübersicht“ zählen alles." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The search filters the months and “Payments” by security. Figures, chart and “Monthly overview” count everything."
+          }
+        }
+      }
+    },
     "Die Suche filtert die Zahlungen der Monate und die Liste je Wertpapier. Kennzahlen, Diagramm und Tabelle zählen alle." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25460,6 +25471,17 @@
         }
       }
     },
+    "Je Wertpapier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By security"
+          }
+        }
+      }
+    },
     "Jede PDF wird gelesen; bei vielen Dateien kann das einige Minuten dauern." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29615,6 +29637,17 @@
         }
       }
     },
+    "Letzte Zahlung im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last payment in the period"
+          }
+        }
+      }
+    },
     "Letzten Abruf anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32103,6 +32136,39 @@
         }
       }
     },
+    "Netto im Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period."
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period. Yield: gross of the last twelve months, only the net amount for some payments."
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period. Yield: gross of the last twelve months."
+          }
+        }
+      }
+    },
     "Netto in %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33775,6 +33841,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Tags Yet"
+          }
+        }
+      }
+    },
+    "Noch keine Zahlung in diesem Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No payment in this period yet."
           }
         }
       }
@@ -37398,6 +37475,17 @@
         }
       }
     },
+    "Rendite %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield %@"
+          }
+        }
+      }
+    },
     "Rendite 12 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37405,6 +37493,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yield, 12 months"
+          }
+        }
+      }
+    },
+    "Rendite auf den Einstand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield on cost %@"
           }
         }
       }
@@ -46392,6 +46491,17 @@
         }
       }
     },
+    "Zeigt die letzte Zahlung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the last payment"
+          }
+        }
+      }
+    },
     "Zeigt in den Details einer Buchung alle Abschnitte, die sich dort mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47120,6 +47230,17 @@
         }
       }
     },
+    "Zuletzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last"
+          }
+        }
+      }
+    },
     "Zuletzt %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47701,6 +47822,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "on the last day of the month"
+          }
+        }
+      }
+    },
+    "auf Einstand" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "on cost"
           }
         }
       }

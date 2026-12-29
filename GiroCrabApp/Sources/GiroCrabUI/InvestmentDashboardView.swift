@@ -62,13 +62,13 @@ struct PlanGrid: View {
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow {
                         HStack(spacing: 8) {
-                            // names, ISINs and initials of securities: hidden when the report asks for labels
+                            // names and initials of securities: hidden when the report asks for labels; the ISIN is personal
                             MerchantSignet(merchant: plan.merchant, size: 28).sensitive(.labels)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(plan.merchant.name).appFont(compact ? .footnote : .callout, weight: .medium).lineLimit(compact ? 2 : 1).minimumScaleFactor(0.85)
                                     .sensitive(.labels)
                                 Text(planSubtitle(plan)).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.secondary).lineLimit(1)
-                                    .sensitive(.labels)
+                                    .sensitive([.personal, .labels])
                             }
                         }
                         ForEach(plan.executions.filter { shownMonths.contains($0.month) }, id: \.month) { e in
@@ -176,6 +176,8 @@ struct InvestmentFlowChart: View {
                     .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),
                 ]
             ))
+            // the height of the columns gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
         }
         .card()
     }

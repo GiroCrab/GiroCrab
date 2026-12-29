@@ -511,6 +511,13 @@ impl Vault {
                             AND EXISTS(SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)",
                         rusqlite::params![id],
                     )?;
+                    let parts: Vec<String> = tx
+                        .prepare_cached(
+                            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1",
+                        )?
+                        .query_map([id], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    crate::tags::hide_entries(&tx, id, &parts)?;
                     tx.execute(
                         "DELETE FROM transaction_splits WHERE transaction_id = ?1",
                         rusqlite::params![id],
@@ -931,6 +938,47 @@ mod tests {
             to_fetch(conn, "Amazon", b),
         )
         .unwrap();
+    }
+
+    /// #3974: a corrected total drops the parts; their tags stay known for a merge with a
+    /// device that still has them.
+    #[test]
+    fn a_corrected_total_keeps_the_tags_of_its_parts_for_a_merge() {
+        let (_dir, v, conn) = amazon_vault("girocrab-amazon-parts");
+        stored(&v, conn, &[("amazon:302-1", "2026-02-14")]);
+        let id: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        let line = |amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(id, vec![line(-60), line(-40)])
+            .unwrap();
+        let part = v.list_transaction_splits(id).unwrap()[0].uuid.clone();
+        let tag = v.create_tag("Büro".into(), String::new()).unwrap().id;
+        v.set_part_tags(id, part.clone(), vec![tag]).unwrap();
+        let json = r#"{"orders":[{"code":"302-1","date":"February 14, 2026","items":[{"title":"x"}],
+            "rows":[{"label":"Grand Total:","value":"€2.00","bold":true}]}]}"#;
+        Arc::clone(&v)
+            .import_amazon_orders(conn, json.into())
+            .unwrap();
+        assert!(v.list_transaction_splits(id).unwrap().is_empty());
+        let kept: bool = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT tag_uuids = (SELECT json_array(uuid) FROM tags WHERE id = ?2)
+                   FROM hidden_part_tags WHERE part_uuid = ?1",
+                rusqlite::params![part, tag],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(kept);
     }
 
     /// #1035: known orders before the cutoff are not read again; younger ones
