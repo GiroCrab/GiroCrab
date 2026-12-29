@@ -257,6 +257,36 @@ fn a_copy_the_user_unlinked_stays_unlinked() {
 }
 
 #[test]
+fn a_booking_that_has_the_content_gets_no_second_copy() {
+    // a second copy without a booking stays as it is when the booking already has the content
+    let (_dir, v) = vault("girocrab-dedup-second-copy");
+    let c = connection(&v);
+    let booking = with_bookings(&v, c);
+    let giro = account_id(&v, "giro");
+    imported(&v, Some(giro), Some(booking("b")));
+    crate::documents::insert_doc(
+        &v.db().unwrap(),
+        None,
+        Some(giro),
+        "Import",
+        "kontoauszug",
+        "application/pdf",
+        "import.pdf",
+        PDF,
+        "import:2",
+        "2026-11-30",
+    )
+    .unwrap();
+    let data = FetchResult {
+        documents: vec![at("b", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 2);
+    assert_eq!(booking_of(&v, "import:2"), None);
+}
+
+#[test]
 fn a_deleted_document_comes_back_once() {
     // #3020: the deleted copy is no longer in the vault, so its content is new again
     let (_dir, v) = vault("girocrab-dedup-deleted");

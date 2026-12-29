@@ -4708,6 +4708,10 @@ fn a_statement_already_fetched_from_the_bank_is_not_imported_again() {
         .import_moneymoney_database(path, PW.into(), options_from(&p, false))
         .unwrap();
     assert_eq!((r.documents_imported, r.documents_existing), (1, 1));
+    assert_eq!(
+        r.documents_unlisted, 0,
+        "the listed file is not counted as unlisted"
+    );
     let all = v
         .list_all_documents(crate::documents::DocumentFilter::default())
         .unwrap();

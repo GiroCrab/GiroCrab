@@ -96,6 +96,8 @@ const LINK_COPY_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?
                                                    WHERE key = 'doc.unlinked.' || d.id)
                                            ORDER BY d.id LIMIT 1)
                                 AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
+                                AND NOT EXISTS (SELECT 1 FROM booking_documents INDEXED BY booking_documents_hash
+                                                 WHERE content_sha256 = ?2 AND booking_id = ?1)
                               RETURNING id";
 
 /// The stored copy of content `sha` (#4111), if there is one (see `SAME_CONTENT_SQL`): then

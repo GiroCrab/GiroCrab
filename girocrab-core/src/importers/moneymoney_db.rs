@@ -2137,13 +2137,7 @@ impl StatementFiles {
     /// first with its checksum), else by checksum anywhere below the folder.
     fn find(&mut self, d: &SrcDoc) -> Option<PathBuf> {
         let name = component(&d.filename)?;
-        let mut hit = self.root.as_ref().and_then(|root| {
-            let at_place = relative_dir(&d.directory).map(|dir| root.join(dir).join(name));
-            at_place
-                .into_iter()
-                .chain([root.join(name)])
-                .find(|c| self.safe_file(c))
-        });
+        let mut hit = self.at_place(d, name);
         if hit.is_none() {
             hit = self.extra_by_name(d, name);
         }
@@ -2189,6 +2183,25 @@ impl StatementFiles {
             self.used.insert(h.clone());
         }
         hit
+    }
+
+    /// The file of a listed document at its original place, else by name directly in the folder.
+    fn at_place(&self, d: &SrcDoc, name: &str) -> Option<PathBuf> {
+        self.root.as_ref().and_then(|root| {
+            let at_place = relative_dir(&d.directory).map(|dir| root.join(dir).join(name));
+            at_place
+                .into_iter()
+                .chain([root.join(name)])
+                .find(|c| self.safe_file(c))
+        })
+    }
+
+    /// Counts the file of a listed document that is not imported as listed, without reading it:
+    /// only at its place, else by name directly in the folder.
+    fn mark_listed(&mut self, d: &SrcDoc) {
+        if let Some(h) = component(&d.filename).and_then(|name| self.at_place(d, name)) {
+            self.used.insert(h);
+        }
     }
 
     /// The extra file named like the document whose checksum it lists (any
@@ -4214,6 +4227,9 @@ fn import_document(
         && (exists(&d.digest)?
             || crate::documents::adopt_copy(conn, &d.digest, None, Some(account_id))?.is_some())
     {
+        if let Some(f) = files {
+            f.mark_listed(d);
+        }
         res.documents_existing += 1;
         return Ok(());
     }
