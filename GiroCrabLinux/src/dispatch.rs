@@ -23,6 +23,7 @@ unsafe extern "C" {
     ) -> bool;
     fn girocrab_copy_secret(text: *const std::os::raw::c_char);
     fn girocrab_clipboard_concealed() -> bool;
+    fn girocrab_screen_locked() -> bool;
     fn girocrab_compose_report(
         base: *const std::os::raw::c_char,
         masks: *const f64,
@@ -708,6 +709,7 @@ fn call(method: &str, a: &Value) -> R {
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
+        "depot_debug_enabled" => ok(girocrab_core::depot_debug::enabled()),
         // Sensitive.qml (#3760): how private a kind of data is
         "privacy_level" => ok(girocrab_core::privacy::privacy_level(arg(a, "data")?)),
         // --- Settings › Allgemein › Sprache (LanguagePreference.swift) ---
@@ -884,6 +886,11 @@ fn call(method: &str, a: &Value) -> R {
         "clipboard_concealed" => {
             // SAFETY: Core.call runs on the GUI thread (QClipboard); no pointers are passed.
             ok(unsafe { girocrab_clipboard_concealed() })
+        }
+        // AutoSync.qml (#3641): asks the desktop over D-Bus, so only off the GUI thread
+        "screen_locked" => {
+            // SAFETY: no pointers are passed; QtDBus connections may be used from any thread.
+            ok(unsafe { girocrab_screen_locked() })
         }
         "read_text_file" => read_text_file(a),
         "write_text_file" => write_text_file(a),
@@ -2221,9 +2228,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
 }
 
 fn split_editor_data(v: &Vault, a: &Value) -> R {
-    let (booking_cents, parts) = v
-        .split_editor_data(arg(a, "transaction_id")?)
+    let state = v
+        .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
+    let (booking_cents, parts) = (state.amount_cents, state.parts);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,
@@ -2522,7 +2530,7 @@ vault_methods! {
     // Offline-Darlehen mit manueller Tilgung (#1981)
     create_offline_loan(name, currency, original_cents, remaining_cents)
     // Tagesgeldzinsen (#1785)
-    list_savings_accounts()
+    list_savings_accounts() create_savings_account(name, currency, opening_cents, setup)
     mirror_offline_loan_payment(booking_id, account_id, principal_cents)
     // --- Geplante Zahlungen (AppModel+Planned, PlannedPaymentsView) ---
     list_planned_payments(from, to, account_ids) planned_payment_totals(from, to, account_ids)
@@ -3846,6 +3854,8 @@ mod tests {
         let level = |data: &str| call_ok("privacy_level", json!({ "data": data }));
         assert_eq!(level("TagName"), json!("Personal"));
         assert_eq!(level("CategoryName"), json!("Label"));
+        assert_eq!(level("GroupName"), json!("Label"));
+        assert_eq!(level("SecurityName"), json!("Label"));
     }
 
     /// AppModel.loadOffMain: a batch answers in call order, stops at the first error and
@@ -5060,6 +5070,29 @@ mod tests {
         super::book_savings_interest(&v, &args).unwrap();
         let all = json!({ "vault_identity": identity, "account_id": null });
         assert_eq!(super::book_savings_interest(&v, &all).unwrap(), json!(0));
+
+        // "Neues Offline-Konto" with interest from a past day: its due credits are booked
+        let create = |setup: &Value| {
+            let a = json!({ "name": "Tagesgeld", "currency": "EUR", "opening_cents": 1_000_000,
+                            "setup": setup });
+            dispatch_vault(&v, "create_savings_account", &a).unwrap()
+        };
+        let created = create(&json!({ "rate_ppm": 35_000, "interval": "Monthly",
+                                      "start_date": setup["start_date"] }))
+        .unwrap();
+        let all = list();
+        let info = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["account_id"] == created)
+            .unwrap();
+        assert!(info["status"]["credited_count"].as_i64().unwrap() > 0);
+        assert!(
+            create(&json!({ "rate_ppm": 2_000_000, "interval": "Monthly",
+                               "start_date": "2026-01-01" }))
+            .is_err()
+        );
         drop(v);
         let _ = std::fs::remove_file(&path);
     }

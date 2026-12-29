@@ -17,6 +17,8 @@ use crate::i18n::tr;
 use crate::schema::has_table;
 use crate::secret::raw_key_sql;
 
+pub(super) mod replaced;
+
 /// Shortest password `write_backup` accepts (the macOS dialog requires the same).
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 
@@ -99,17 +101,42 @@ fn drop_device_settings(path: &str, password: &str) -> CoreResult<()> {
     copy.close().map_err(|(_, e)| e.into())
 }
 
-/// Copies `from` to `dest` (replacing it), readable by the owner only.
+/// Copies `from` to `dest`, readable by the owner only. An earlier `dest` is replaced once the
+/// copy is complete: a full disk or an unplugged drive must not cost the backup that was there.
+/// Only in a folder that takes no new file it is overwritten in place, without that safety.
 fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
-    let failed = |e: std::io::Error| CoreError::Database {
+    let target = std::path::Path::new(dest);
+    // a short name of its own: `dest` may be as long as the file system allows
+    let tmp = target.with_file_name(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let res = std::fs::File::open(from).and_then(|mut source| {
+        let (mut file, beside) = match crate::fsutil::create_private(&tmp) {
+            Ok(file) => (file, true),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let file = crate::fsutil::create_private(target)?;
+                // it keeps the mode it had; only the owner may change that
+                #[cfg(unix)]
+                let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+                (file, false)
+            }
+            Err(e) => return Err(e),
+        };
+        std::io::copy(&mut source, &mut file)?;
+        file.sync_all()?;
+        drop(file); // Windows renames no open file
+        if beside {
+            std::fs::rename(&tmp, target)?;
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_file(&tmp);
+    res.map_err(|e| CoreError::Database {
         message: format!("{dest}: {e}"),
-    };
-    remove_with_sidecars(dest);
-    crate::fsutil::create_private(std::path::Path::new(dest)).map_err(failed)?;
-    std::fs::copy(from, dest).map(drop).map_err(|e| {
-        let _ = std::fs::remove_file(dest);
-        failed(e)
-    })
+    })?;
+    // left over from whatever had the earlier file open
+    for suffix in SIDECARS {
+        let _ = std::fs::remove_file(format!("{dest}{suffix}"));
+    }
+    Ok(())
 }
 
 /// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login.
@@ -175,8 +202,11 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
     }
 }
 
+/// What SQLite may keep next to a database file.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
 fn remove_with_sidecars(path: &str) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
+    for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
 }
@@ -215,14 +245,23 @@ impl Vault {
     /// Replaces this vault's contents with the backup at `backup_path`
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
-    /// newer app is refused. Nothing changes if the backup cannot be read.
+    /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
+    /// Does not check what it replaces: use `restore_confirmed_backup` where the
+    /// vault may already hold data.
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        let password = Zeroizing::new(password);
-        let staging = format!("{}.restore", self.path);
-        remove_with_sidecars(&staging);
-        let res = self.restore_via(&staging, &backup_path, &password);
-        remove_with_sidecars(&staging);
-        res
+        self.restore(&backup_path, password, None).map(|_| ())
+    }
+
+    /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
+    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
+    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
+    pub fn restore_confirmed_backup(
+        &self,
+        backup_path: String,
+        password: String,
+        expected_state: String,
+    ) -> CoreResult<bool> {
+        self.restore(&backup_path, password, Some(&expected_state))
     }
 }
 
@@ -315,10 +354,31 @@ impl Vault {
         failure.is_none()
     }
 
-    /// Copies the backup into `staging` under the device key, then over the
-    /// open vault (SQLite backup API, same key on both sides).
-    fn restore_via(&self, staging: &str, backup_path: &str, password: &str) -> CoreResult<()> {
-        let tmp = Connection::open(staging)?;
+    fn restore(
+        &self,
+        backup_path: &str,
+        password: String,
+        confirmed: Option<&str>,
+    ) -> CoreResult<bool> {
+        let password = Zeroizing::new(password);
+        let staging = format!("{}.restore", self.path);
+        remove_with_sidecars(&staging);
+        let res = self.restore_via(&staging, backup_path, &password, confirmed);
+        remove_with_sidecars(&staging);
+        res
+    }
+
+    /// Copies the backup into `staging` under the device key and brings it up to date there,
+    /// then copies it over the open vault (SQLite backup API, same key on both sides; a copy
+    /// that breaks off is rolled back).
+    fn restore_via(
+        &self,
+        staging: &str,
+        backup_path: &str,
+        password: &str,
+        confirmed: Option<&str>,
+    ) -> CoreResult<bool> {
+        let mut tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
         // wrong password or no database: the attach or the first read fails
         tmp.execute(
@@ -347,6 +407,11 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
+        if let Some(state) = confirmed
+            && !self.may_restore(&main, state)?
+        {
+            return Ok(false);
+        }
         let (device, here): (Vec<(String, String, i64)>, _) = {
             let mut stmt = main.prepare(&format!(
                 "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
@@ -380,6 +445,10 @@ impl Vault {
         }
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
         tmp.execute_batch("DETACH DATABASE bak")?;
+        // Everything that can fail happens before the vault is touched (#4049).
+        Self::migrate(&mut tmp)?;
+        Self::restored_life_wins(&tmp)?;
+        Self::keep_stores_in_use(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
@@ -387,10 +456,8 @@ impl Vault {
         // the pages changed without moving the change count, also when the copy broke off
         self.data_replaced();
         copied?;
-        Self::migrate(&mut main)?;
-        Self::restored_life_wins(&main)?;
         Self::repair(&main);
-        Self::keep_stores_in_use(&main)
+        Ok(true)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

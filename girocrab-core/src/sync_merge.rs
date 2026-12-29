@@ -949,4 +949,6 @@ pub(crate) fn assert_converged(a: &crate::vault::Vault, b: &crate::vault::Vault)
 }
 
 #[cfg(test)]
+mod edit_stamp_tests;
+#[cfg(test)]
 mod tests;

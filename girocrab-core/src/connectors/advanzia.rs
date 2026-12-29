@@ -66,7 +66,7 @@ pub(crate) fn bank_descriptor(kind: ConnectorKind) -> super::BankDescriptor {
         bank_code: String::new(), sf_symbol: "creditcard.fill".into(),
         login_label: tr("Advanzia-Benutzername").into(),
         secret_label: tr("(Anmeldung im Browser-Fenster)").into(), required_settings: vec![],
-        note: tr("Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen.").into(),
+        note: tr("Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com, mein.gebuhrenfrei.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen.").into(),
     }
 }
 
@@ -99,7 +99,8 @@ pub struct AdvanziaProfile {
     pub bank_account_id: Option<String>,
     pub has_account: bool,
     pub auth_method: String,
-    /// `card` (mein.advanzia.com) or `tagesgeld` (mein.advanziakonto.com).
+    /// `card` (mein.advanzia.com), `gebuhrenfrei` (mein.gebuhrenfrei.com) or
+    /// `tagesgeld` (mein.advanziakonto.com).
     pub portal: String,
     /// Existing legacy account requiring one explicit confirmation, never a guessed card.
     pub legacy_account_id: Option<i64>,

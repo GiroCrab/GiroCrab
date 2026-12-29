@@ -238,13 +238,16 @@ impl Vault {
     pub fn mark_collected(&self, mandate_ids: Vec<i64>, due_date: String) -> Result<(), CoreError> {
         check_date(&due_date)?;
         let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
         for id in mandate_ids {
-            db.execute(
+            tx.execute(
                 "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
                    AND (last_collected IS NULL OR last_collected < ?2)",
                 rusqlite::params![id, due_date],
             )?;
+            super::unclear::settle(&tx, id, &due_date, None)?;
         }
+        tx.commit()?;
         Ok(())
     }
 }

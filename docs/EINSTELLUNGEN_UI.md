@@ -5,7 +5,7 @@
 | Reiter | Einstellungen |
 | --- | --- |
 | Allgemein | Sprache, Buchungsverhalten, Auswertungen und Überweisungen. Auf dem Mac stehen hier auch Dock und Menüleiste, auf iPhone und iPad die Projektmitteilungen. |
-| Darstellung | Erscheinungsbild, Buchungs- und Seitenleistenlayout, Übersicht, Saldoverlauf, Logos und Privatmodus. |
+| Darstellung | Zugang zu [Ansicht anpassen](ANSICHTEN_UI.md), Erscheinungsbild, Saldoverlauf, Logos und Privatmodus. |
 | Banken | Bankzugänge, Zeitraum für den ersten Abruf und FinTS-Registrierung. |
 | Händler | Händlererkennung und die Regeln für eigene und eingebaute Händler. |
 | Sicherheit | Tresor, Sicherung und Synchronisierung. |
@@ -41,7 +41,7 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 
 ## Seitenleiste auf dem Mac
 
-Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu sehen (`SidebarParts.swift`). Sein Menü enthält sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. Zu Beginn sind alle Häkchen an, die Konten selbst bleiben immer sichtbar.
+Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste** (`SidebarParts.swift`): sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. In „Erweitert“ sind zu Beginn alle Häkchen an, in „Einfach“ fehlen Zahlungen, Dokumente und die Knöpfe bei „Konten“. Die Konten selbst bleiben immer sichtbar.
 
 | Häkchen | Blendet aus |
 | --- | --- |
@@ -52,9 +52,13 @@ Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu 
 | Dokumente | „Belege & Postbox“ |
 | Kategorien | „Ohne Kategorie“ und alle Kategorien |
 
-Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) öffnet dasselbe Menü, ebenso **Darstellung › Seitenleiste anpassen** in der Menüleiste. Die Dichte steht weiter auch unter **Einstellungen › Darstellung › Buchungen › Seitenleiste**.
+Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
 
-Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“. iPhone und iPad haben Knopf und Häkchen nicht.
+Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
+
+### Seitenleiste auf iPhone und iPad
+
+Auf iPhone und iPad sitzt der Knopf **Seitenleiste anpassen** rechts in der Fußzeile. Er öffnet [Ansicht anpassen](ANSICHTEN_UI.md#iphone-und-ipad) › **Seitenleiste** mit denselben sechs Schaltern, der Kontenansicht, der Dichte und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. War die Seitenleiste als Blatt offen, steht sie nach „Fertig“ wieder da. Fehlt die Zeile einer Seite, bietet das Menü ⋯ der Seitenleiste **Ausgeblendete Seite öffnen** an, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
 
 ## Bankabruf und Dokumente
 

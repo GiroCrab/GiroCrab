@@ -342,8 +342,8 @@ struct TagManagerView: View {
     }
 }
 
-/// „Ungenutzte entfernen …“: the tags without bookings as coloured chips, then
-/// one confirmation.
+/// „Ungenutzte entfernen …“: the tags without bookings and rules as coloured chips,
+/// then one confirmation. Stays open if a tag was put to use meanwhile, and names it.
 struct TagUnusedSheet: View {
     /// The tags with the names the tag sheet shows.
     let tags: [GiroCrabCore.Tag]
@@ -352,30 +352,55 @@ struct TagUnusedSheet: View {
     @Environment(\.textScale) private var textScale
     /// Taken on appear, so the chips don't vanish while the sheet closes.
     @State private var unused: [GiroCrabCore.Tag] = []
+    /// Shown, but in use by the time of the click (a sync, #4049): not removed.
+    @State private var kept: [GiroCrabCore.Tag] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            (unused.count == 1 ? Text("1 ungenutzten Tag entfernen?") : Text("\(unused.count) ungenutzte Tags entfernen?"))
-                .appFont(.headline)
-            Text("Diese Tags sind keiner Buchung zugeordnet.")
-                .appFont(.callout)
-                .foregroundStyle(Theme.secondary)
-            TagChipFlow(tags: unused)
-            HStack {
-                Spacer()
-                Button("Abbrechen", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Entfernen", role: .destructive) {
-                    model.removeUnusedTags()
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(unused.isEmpty)
-            }
+            if kept.isEmpty { confirmation } else { result }
         }
         .padding(20)
         .frame(width: 440 * textScale)
-        .onAppear { unused = tags.filter { $0.bookingCount == 0 } }
+        .onAppear {
+            model.reloadRules()
+            let ids = Set(model.unusedTags.map(\.id))
+            unused = tags.filter { ids.contains($0.id) }
+        }
+    }
+
+    @ViewBuilder private var result: some View {
+        (kept.count == 1 ? Text("1 Tag wurde nicht entfernt") : Text("\(kept.count) Tags wurden nicht entfernt"))
+            .appFont(.headline)
+        Text("Inzwischen in einer Buchung oder Regel verwendet:")
+            .appFont(.callout)
+            .foregroundStyle(Theme.secondary)
+        TagChipFlow(tags: kept)
+        HStack {
+            Spacer()
+            Button("OK") { dismiss() }
+                .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    @ViewBuilder private var confirmation: some View {
+        (unused.count == 1 ? Text("1 ungenutzten Tag entfernen?") : Text("\(unused.count) ungenutzte Tags entfernen?"))
+            .appFont(.headline)
+        Text("Diese Tags sind keiner Buchung zugeordnet und stehen in keiner Regel.")
+            .appFont(.callout)
+            .foregroundStyle(Theme.secondary)
+        TagChipFlow(tags: unused)
+        HStack {
+            Spacer()
+            Button("Abbrechen", role: .cancel) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button("Entfernen", role: .destructive) {
+                let ids = model.removeUnusedTags(unused.map(\.id))
+                kept = unused.filter { ids.contains($0.id) }
+                if kept.isEmpty { dismiss() }
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(unused.isEmpty)
+        }
     }
 }
 

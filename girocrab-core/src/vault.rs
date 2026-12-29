@@ -43,6 +43,7 @@ mod rules;
 mod settings;
 mod transfer_pairs;
 
+pub use backup::replaced::RestorePreview;
 pub(crate) use bookings::{LIVE_BOOKINGS_SQL, PENDING_SQL, enrich, sql_int_list};
 pub use connections::ConnectionStatus;
 pub use enable_banking_apps::{ConnectionEnableBankingApp, EnableBankingLoginApp};
@@ -199,10 +200,12 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
+    /// Serialize incoming DAB snapshots and the replay of approved snapshots.
+    pub(crate) dab_capture_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
         std::collections::HashMap<
             i64,
-            (crate::models::ConnectorKind, crate::connectors::FetchResult),
+            Vec<crate::connectors::account_selection::DeferredAccountFetch>,
         >,
     >,
     /// EquatePlus PDF import: the stored slots a download of the current run has already matched
@@ -559,6 +562,8 @@ impl Vault {
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
         // depot activity in bookings an older version stored
         let _ = crate::connectors::derive_stored_activities(conn);
+        // direct debits the app was handing to the bank when it ended (#4044)
+        let _ = crate::mandates::recover_sending(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
@@ -899,8 +904,10 @@ impl Vault {
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
+        crate::dates::register_next_version_stamp(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
+            dab_capture_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
             path,
@@ -911,7 +918,7 @@ impl Vault {
             refunds: Default::default(),
             refund_offsets,
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
-            data_generation: AtomicU64::new(0),
+            data_generation: AtomicU64::new(rand::random()),
             price_loads: AtomicU64::new(0),
             used_customer_ids: Default::default(),
             _open: OpenVault::new(),
@@ -952,9 +959,13 @@ impl Vault {
     }
 
     /// Number of rows changed through this vault since it was opened; the
-    /// app compares it to notice local changes worth syncing.
+    /// app compares it to notice local changes worth syncing. A restore moves
+    /// it too, although it replaces pages and not rows.
     pub fn change_count(&self) -> u64 {
-        self.db().map(|c| c.total_changes()).unwrap_or(0)
+        self.db().map_or(0, |c| {
+            let replaced = self.data_generation.load(Ordering::SeqCst);
+            c.total_changes().wrapping_add(replaced)
+        })
     }
     /// Flushes the WAL into the main vault file (`wal_checkpoint(TRUNCATE)`),
     /// so copying the file (e.g. to iCloud) never misses committed frames.

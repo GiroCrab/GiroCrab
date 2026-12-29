@@ -866,7 +866,13 @@ fun GiroCrabRoot(
                                 Icon(t.icon, contentDescription = t.label)
                             }
                         },
-                        label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        label = {
+                            Text(
+                                t.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -1054,6 +1060,7 @@ fun GiroCrabRoot(
                             onUpsertAsset = vm::upsertAsset,
                             onDeleteAsset = vm::deleteAsset,
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
+                            onDepotHistoryDays = vm::setDepotHistoryDays,
                           )
                         }
                         MainTab.More -> if (showDocuments) {

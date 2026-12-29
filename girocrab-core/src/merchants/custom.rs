@@ -339,7 +339,13 @@ impl Vault {
             .map(|e| BuiltinMerchant {
                 key: e.key.to_string(),
                 name: e.name.to_string(),
-                needles: e.needles.iter().map(|n| n.trim().to_string()).collect(),
+                // "=name" is the table's own syntax, not a word a copy could search for
+                needles: e
+                    .needles
+                    .iter()
+                    .filter(|n| !n.starts_with('='))
+                    .map(|n| n.trim().to_string())
+                    .collect(),
                 kind: e.kind,
                 enabled: !disabled.contains(e.key),
                 replaced: custom.iter().any(|c| c.based_on == e.key),
