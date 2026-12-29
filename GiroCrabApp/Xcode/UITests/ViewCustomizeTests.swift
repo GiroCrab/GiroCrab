@@ -89,7 +89,10 @@ final class ViewCustomizeTests: XCTestCase {
             app.navigationBars["GiroCrab"].buttons["Mehr"].firstMatch.tap()
             XCTAssertTrue(app.buttons["Einstellungen"].firstMatch.waitForExistence(timeout: 5))
             XCTAssertEqual(app.buttons["Ausgeblendete Seite öffnen"].exists, !shown, "Ausgeblendete Seiten im ⋯-Menü")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9)).tap()
+            let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9))
+            outside.tap()
+            // Geht das Menü auf einem langsamen Rechner noch auf, verpufft der erste Tipp.
+            if !app.buttons["Einstellungen"].firstMatch.waitForNonExistence(timeout: 5) { outside.tap() }
             XCTAssertTrue(app.buttons["Einstellungen"].firstMatch.waitForNonExistence(timeout: 5), "⋯-Menü bleibt offen")
         }
         // zurück geht es auch zur ganzen Seite
