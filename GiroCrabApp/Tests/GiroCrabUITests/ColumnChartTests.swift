@@ -21,7 +21,7 @@ final class ColumnChartTests: XCTestCase {
     private let layout = PeriodColumns.Layout(plot: CGRect(x: 0, y: 0, width: 200, height: 150), zero: 100, unit: 1, periods: ["a", "b"], lanes: 1)
 
     private func piece(_ period: String, _ euros: Int64, lane: Int = 0) -> PeriodColumns.Piece {
-        .init(period: period, lane: lane, cents: euros * 100, color: .red)
+        .init(period: period, lane: lane, name: "", cents: euros * 100, color: .red)
     }
 
     /// The pieces stand on each other in one column, which alone is rounded: however thin the last piece is.
@@ -46,6 +46,39 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(layout.period(at: CGPoint(x: 99, y: 5)), "a")
         XCTAssertEqual(layout.period(at: CGPoint(x: 101, y: 5)), "b")
         XCTAssertNil(layout.period(at: CGPoint(x: 210, y: 5)))
+    }
+
+    /// A month without a payment keeps its place.
+    func testAPeriodWithoutAColumnLeavesAGap() {
+        let layout = PeriodColumns.Layout(plot: layout.plot, zero: 100, unit: 1, periods: ["a", "gap", "b", "c"], lanes: 1)
+        let columns = PeriodColumns.Column.columns([piece("a", 10), piece("b", 10)]).compactMap(layout.place)
+        XCTAssertEqual(columns.map(\.frame.midX), [25, 125])
+    }
+
+    /// „bis heute“ goes before the columns do.
+    @MainActor func testTheRunningPeriodSaysSoWhereThereIsRoom() throws {
+        let chart = { (height: CGFloat) in
+            PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb", isRunning: true)],
+                          pieces: [self.piece("a", 10), self.piece("b", 20)], currency: "EUR", pointer: ColumnPointer())
+                .frame(width: 300, height: height)
+        }
+        let toDate = String(localized: "bis heute")
+        XCTAssertEqual(try DrawnContent(chart(140)).occurrences(of: toDate), 1)
+        let low = try DrawnContent(chart(60))
+        XCTAssertFalse(low.contains(toDate), low.text)
+        XCTAssertTrue(low.contains("Feb"), low.text)
+    }
+
+    @MainActor func testASecondTapPutsTheCardAway() {
+        let pointer = ColumnPointer(), point = CGPoint(x: 5, y: 5)
+        pointer.toggle("a", at: point)
+        XCTAssertEqual(pointer.period, "a")
+        pointer.toggle("b", at: point)
+        XCTAssertEqual(pointer.period, "b")
+        pointer.toggle("b", at: point)
+        XCTAssertNil(pointer.period)
+        pointer.toggle(nil, at: point)
+        XCTAssertNil(pointer.period, "a period without a column")
     }
 
     /// A month in which more was sold than bought goes below the base line; the amounts go with the redaction.

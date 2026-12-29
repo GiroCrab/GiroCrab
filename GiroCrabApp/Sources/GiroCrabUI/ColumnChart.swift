@@ -15,6 +15,9 @@ enum ColumnChart {
     /// Room above the highest column for its amount.
     static let sumRoom: CGFloat = 18
 
+    /// The least height with room for two lines below the columns; less leaves out „bis heute“.
+    static func leastHeight(_ textScale: CGFloat) -> CGFloat { 56 + 28 * textScale }
+
     /// A whole column, also a stacked one: its pieces are cut out of it, so the last one is rounded however thin it is.
     static func shape(isBelowZero: Bool = false) -> UnevenRoundedRectangle {
         UnevenRoundedRectangle(topLeadingRadius: isBelowZero ? 0 : cornerRadius, bottomLeadingRadius: isBelowZero ? cornerRadius : 0,
@@ -90,7 +93,24 @@ struct ColumnLegendItem<Name: View>: View {
     }
 }
 
+/// The height of a column chart without its legend. On the iPhone and iPad it grows with the text, so that the names below do
+/// not take the place of the columns; on the Mac the window decides (`ChartArea`).
+private struct ColumnChartHeight: ViewModifier {
+    @Environment(\.chartAreaHeight) private var chartAreaHeight
+    @ScaledMetric(relativeTo: .caption2) private var textScale = 1.0
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.frame(height: max(chartAreaHeight, ColumnChart.leastHeight(textScale)))
+        #else
+        content.frame(height: chartAreaHeight)
+        #endif
+    }
+}
+
 extension View {
+    func columnChartHeight() -> some View { modifier(ColumnChartHeight()) }
+
     /// The look of a card at the pointer.
     func hoverCard() -> some View {
         padding(.horizontal, 8).padding(.vertical, 6)
