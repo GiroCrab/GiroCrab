@@ -25,6 +25,8 @@ struct PieRing: View {
     var cardOnTap = false
     #endif
     @Environment(\.privacyModeRedaction) private var privacyMode
+    /// A mouse or trackpad is over the ring, also on the iPad: its click finds the card open already.
+    @State private var isHovering = false
 
     var body: some View {
         let arcs = Arc.arcs(slices, hole: hole), active = hovered ?? selected
@@ -43,13 +45,14 @@ struct PieRing: View {
             .contentShape(Rectangle())
             // the pointer in the host's coordinates, for the card; the slice is looked up in the ring's own
             .onContinuousHover(coordinateSpace: .named(HoverCardSpace.name)) { phase in
-                guard case .active(let point) = phase else { return report(nil) }
+                guard case .active(let point) = phase else { isHovering = false; return report(nil) }
+                if !isHovering { isHovering = true }
                 let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
                 report(Arc.at(CGPoint(x: point.x - origin.x, y: point.y - origin.y), in: geo.size, arcs)?.id, at: point)
             }
             .onTapGesture { point in
                 let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
-                tapped(Arc.at(point, in: geo.size, arcs)?.id, at: CGPoint(x: origin.x + point.x, y: origin.y + point.y))
+                tapped(Arc.at(point, in: geo.size, arcs)?.id, at: CGPoint(x: origin.x + point.x, y: origin.y + point.y), underPointer: isHovering)
             }
         }
         // the card stands where the pointer was: not over another size, other data or a pie that comes back
@@ -61,9 +64,9 @@ struct PieRing: View {
     }
 
     /// Opens the slice, or shows its card; a second tap puts the card away.
-    func tapped(_ id: String?, at point: CGPoint) {
+    func tapped(_ id: String?, at point: CGPoint, underPointer: Bool = false) {
         if let id, tap?(id) == true { return }
-        if cardOnTap { report(id == hovered ? nil : id, at: point) }
+        if cardOnTap { report(id == hovered && !underPointer ? nil : id, at: point) }
     }
 
     private func report(_ id: String?, at point: CGPoint = .zero) {
