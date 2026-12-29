@@ -39,39 +39,22 @@ final class ChartPrivacyTests: XCTestCase {
         return host
     }
 
-    /// Every value and label of the accessibility tree.
-    private func spoken(_ element: Any, depth: Int = 0) -> [String] {
-        guard depth < 30, let element = element as? NSAccessibilityProtocol else { return [] }
-        let own = [element.accessibilityValue() as? String, element.accessibilityLabel()].compactMap { $0 }
-        return own + (element.accessibilityChildren() ?? []).flatMap { spoken($0, depth: depth + 1) }
-    }
-
-    private func spoken(of view: NSView, until done: ([String]) -> Bool) async throws -> [String] {
-        var texts: [String] = []
-        for _ in 0..<20 {
-            try await Task.sleep(for: .milliseconds(150))
-            texts = spoken(view)
-            if done(texts) { break }
-        }
-        return texts
-    }
-
     private func image(_ view: NSView) throws -> CGImage {
         let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)
         return try XCTUnwrap(rep.cgImage)
     }
 
-    func testVoiceOverReadsNoAmountFromTheBalanceChart() async throws {
-        let points = [DailyBalance(date: "2026-12-01", balanceCents: 1_234_56), DailyBalance(date: "2026-12-02", balanceCents: 987_65),
-                      DailyBalance(date: "2026-12-03", balanceCents: 2_000_00)]
-        let chart = BalanceChart(points: points)
-        let visible = try await spoken(of: show(chart, []), until: { $0.contains { $0.contains("€") } })
-        XCTAssertTrue(visible.contains { $0.contains("€") }, "control: \(visible)")
-        let label = String(localized: "Saldoverlauf")
-        let hidden = try await spoken(of: show(chart, .amounts), until: { $0.contains(label) })
-        XCTAssertTrue(hidden.contains(label), "control, the chart is there: \(hidden)")
-        XCTAssertFalse(hidden.contains { $0.contains("€") }, "\(hidden)")
+    /// The line stays, but the Audio Graph behind it has no figure. (What VoiceOver reads as the chart's value is not
+    /// covered: a test process builds no accessibility tree.)
+    func testTheAudioGraphOfTheBalanceChartHasNoFigures() {
+        let points = [(Date(timeIntervalSince1970: 0), 1_234.56), (Date(timeIntervalSince1970: 86_400), 987.65)]
+        let shown = BalanceChartDescriptor(points: points).makeChartDescriptor()
+        XCTAssertEqual(shown.series.first?.dataPoints.count, 2, "control")
+        XCTAssertEqual((shown.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1_234.56, "control")
+        let hidden = BalanceChartDescriptor(points: points, hidesAmounts: true).makeChartDescriptor()
+        XCTAssertEqual(hidden.series.first?.dataPoints.count, 0)
+        XCTAssertEqual((hidden.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1, "the scale gives nothing away either")
     }
 
     func testTheBarsOfACategoryAreHidden() async throws {
@@ -82,7 +65,6 @@ final class ChartPrivacyTests: XCTestCase {
 
     /// The bars of the cashflow, open: only the title row keeps its colours.
     func testTheBarsOfTheCashflowAreHidden() async throws {
-        let label = "Cashflow"
         let shown = show(CashflowCard(), [])
         let hidden = show(CashflowCard(), .amounts)
         var visibleInk = false
@@ -93,7 +75,7 @@ final class ChartPrivacyTests: XCTestCase {
         XCTAssertTrue(visibleInk, "control: the bars are drawn")
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertFalse(try drawsColor(in: chartPart(hidden)))
-        XCTAssertTrue(spoken(hidden).contains { $0.contains(label) }, "control, the card is there")
+        XCTAssertTrue(try drawsColor(in: image(hidden), .opaqueInk), "control, the card with its title row is there")
     }
 
     /// The middle of the card: below the title row, above the legend.

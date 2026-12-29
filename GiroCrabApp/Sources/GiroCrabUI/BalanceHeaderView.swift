@@ -1644,12 +1644,13 @@ struct BalanceChart: View {
     private var hidesAmounts: Bool { redaction.effective.contains(.amounts) }
 
     private var currentValue: String {
-        if hidesAmounts { return hover.bar.map { barTitle($0) } ?? hover.point.map { $0.date.formatted(.dateTime.weekday(.wide).day().month(.wide)) } ?? "" }
+        let hidden = hidesAmounts
         if drawStyle == .bars, let b = hover.bar {
-            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
+            return hidden ? barTitle(b) : String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
         }
-        guard let h = hover.point else { return summary }
-        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: currency))"
+        guard let h = hover.point else { return hidden ? "" : summary }
+        let day = h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return hidden ? day : "\(day): \(Money.format(h.cents, currency: currency))"
     }
 
     private func barTitle(_ b: BalanceBucket) -> String {
@@ -1715,7 +1716,7 @@ struct BalanceChart: View {
                 }
             }
             .accessibilityAction(named: selectAccessibilityAction) { selectHovered() }
-            .accessibilityChartDescriptor(BalanceChartDescriptor(points: hidesAmounts ? [] : pts.map { ($0.date, $0.euros) }, currency: currency))
+            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency, hidesAmounts: hidesAmounts))
     }
 
     @ViewBuilder private var interactiveChart: some View {
@@ -2238,11 +2239,14 @@ private struct ObservationScope<Content: View>: View {
 }
 
 /// Audio Graph / VoiceOver chart description of the balance history.
-private struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
+struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
     let points: [(Date, Double)]
     var currency = "EUR"
+    /// Privacy mode: the graph has no data, neither to read nor to play.
+    var hidesAmounts = false
 
     func makeChartDescriptor() -> AXChartDescriptor {
+        let points = hidesAmounts ? [] : points
         let dates = points.map(\.0)
         let values = points.map(\.1)
         let lo = dates.first?.timeIntervalSince1970 ?? 0
