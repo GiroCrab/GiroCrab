@@ -231,8 +231,9 @@ fn save_file(_title: &str, name: &str) -> Option<PathBuf> {
 }
 
 /// Asks whether to adopt device-bound RAH-10 keys from a legacy backup (GCI-FD-2).
-/// Only `Yes` confirms adoption; `No`, `Cancel` and any other result abort the restore
-/// rather than silently replacing the vault with default-deny.
+/// Only `Yes` confirms adoption; `No` rejects adoption but continues the restore
+/// with the core's default-deny and re-setup notice, matching the other clients.
+/// Dismissing the dialog (`Cancel`/`Ok`/custom) still aborts.
 #[cfg(windows)]
 fn confirm_legacy_rah10(prompt: &str) -> Result<bool, String> {
     match rfd::MessageDialog::new()
@@ -243,8 +244,8 @@ fn confirm_legacy_rah10(prompt: &str) -> Result<bool, String> {
         .show()
     {
         rfd::MessageDialogResult::Yes => Ok(true),
-        rfd::MessageDialogResult::No
-        | rfd::MessageDialogResult::Ok
+        rfd::MessageDialogResult::No => Ok(false),
+        rfd::MessageDialogResult::Ok
         | rfd::MessageDialogResult::Cancel
         | rfd::MessageDialogResult::Custom(_) => Err("Wiederherstellung abgebrochen.".to_string()),
     }
