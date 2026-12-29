@@ -420,7 +420,6 @@ extension Period {
         let menu = Period.menu(now: now)
         let parts = storageKey.split(separator: ":")
         let n = parts.count == 2 ? Int(parts[1]) : nil
-        let date = parts.count == 2 ? parts[1].split(separator: "-").compactMap { Int($0) } : []
         switch (parts.first.map(String.init), n) {
         case ("all", _): self = .all
         case ("months12", _): self = .months12
@@ -429,11 +428,26 @@ extension Period {
         case ("month", let i?) where menu[2].indices.contains(i): self = menu[2][i]
         case ("quarter", let i?) where menu[3].indices.contains(i): self = menu[3][i]
         case ("year", let i?) where menu[4].indices.contains(i): self = menu[4][i]
-        case ("month", nil) where date.count == 2 && (1...12).contains(date[1]): self = .month(date[0], date[1])
-        case ("quarter", nil) where date.count == 2 && (1...4).contains(date[1]): self = .quarter(date[0], date[1])
-        case ("year", let y?) where y >= 1900: self = .year(y)
+        case let (unit?, _) where parts.count == 2:
+            guard let dated = Period.dated(unit, String(parts[1]), now: now) else { return nil }
+            self = dated
         default: return nil
         }
+    }
+
+    /// "2024-3" for a month or quarter, "2019" for a year. nil: damaged, or it has not begun yet.
+    private static func dated(_ unit: String, _ date: String, now: Date) -> Period? {
+        let numbers = date.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+        guard let year = numbers.first, (1900...9999).contains(year) else { return nil }
+        let period: Period
+        switch (unit, numbers.count) {
+        case ("month", 2) where (1...12).contains(numbers[1]): period = .month(year, numbers[1])
+        case ("quarter", 2) where (1...4).contains(numbers[1]): period = .quarter(year, numbers[1])
+        case ("year", 1): period = .year(year)
+        default: return nil
+        }
+        guard let start = period.range(now: now).0, start <= DateText.iso(now) else { return nil }
+        return period
     }
 
     /// `storageKey` plus `.custom`, whose dates are saved separately: the period restored at launch (#840).

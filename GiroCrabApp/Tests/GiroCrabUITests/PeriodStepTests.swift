@@ -7,6 +7,8 @@ import GiroCrabCore
 final class PeriodStepTests: XCTestCase {
     private let now = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 2, day: 10, hour: 12))!
 
+    override func tearDown() async throws { AppDefaults.store.removeObject(forKey: AppModel.lastPeriodKey) }
+
     func testStepsCrossTheTurnOfTheYear() {
         XCTAssertEqual(Period.month(2026, 1).stepped(by: -1, now: now), .month(2025, 12))
         XCTAssertEqual(Period.month(2025, 12).stepped(by: 1, now: now), .month(2026, 1))
@@ -32,9 +34,14 @@ final class PeriodStepTests: XCTestCase {
             XCTAssertEqual(Period(lastChoiceKey: period.lastChoiceKey(now: now), now: later), period)
         }
         XCTAssertEqual(Period(lastChoiceKey: Period.month(2025, 12).lastChoiceKey(now: now), now: later), .month(2026, 12))
-        for key in ["month:2024-13", "quarter:2024-0", "month:", "year:9", "month:9"] {
+    }
+
+    func testADamagedOrFutureKeyIsNoPeriod() {
+        for key in ["month:2024-13", "quarter:2024-0", "month:", "year:9", "month:9", "month:2024", "month:2024-x-3", "month:-2024-3",
+                    "month:2024-3-1", "year:2024-1", "month:9223372036854775807-1", "month:2026-3", "quarter:2026-2", "year:2027"] {
             XCTAssertNil(Period(storageKey: key, now: now), key)
         }
+        XCTAssertEqual(Period(storageKey: "month:2024-3", now: now), .month(2024, 3), "a good one is read")
     }
 
     func testAStepMovesTheList() async throws {
@@ -42,7 +49,11 @@ final class PeriodStepTests: XCTestCase {
         model.period = Period.menu()[2][0]
         let earlier = try XCTUnwrap(model.period.stepped(by: -1))
         model.interactivePeriod = earlier
+        await model.selectionLoadTask?.value
         XCTAssertEqual(model.period, Period.menu()[2][1])
         XCTAssertEqual(AppModel.storedPeriod, earlier)
+        let (from, to) = earlier.range()
+        XCTAssertFalse(model.bookings.isEmpty)
+        for booking in model.bookings { XCTAssertTrue(booking.bookingDate >= (from ?? "") && booking.bookingDate <= (to ?? "9"), booking.bookingDate) }
     }
 }

@@ -570,7 +570,7 @@ struct StreamHeaderCard: View {
     #endif
 
     /// The period menu (also above Sachwerte charts).
-    private var periodMenu: some View { PeriodMenuButton().filterPill(active: model.period == .custom) }
+    private var periodMenu: some View { PeriodMenuButton(steps: true).filterPill(active: model.period == .custom) }
 
     /// Category views: only the bookings of the chosen accounts (GitHub #406).
     private var categoryAccountMenu: some View {
@@ -1201,6 +1201,8 @@ struct PeriodMenuButton: View {
     var forDepot = false
     /// Next to the chart's period chips (`ChartPeriodChips`): only the calendar while a chip names the period.
     var iconOnly = false
+    /// ‹ › before the name. Only where the row can scroll: beside the chart's period chips they would squeeze the chips.
+    var steps = false
 
     var body: some View {
         HStack(spacing: 2) {
@@ -1214,10 +1216,10 @@ struct PeriodMenuButton: View {
     /// ‹ › for a month, a quarter or a year; the other periods have no neighbours. At the current one › stays, switched off.
     @ViewBuilder
     private func step(_ n: Int, _ symbol: String, _ name: LocalizedStringKey) -> some View {
-        if !iconOnly, model.period.stepped(by: -1) != nil {
+        if steps, model.period.stepped(by: -1) != nil {
             let next = model.period.stepped(by: n)
             Button { if let next { model.interactivePeriod = next } } label: {
-                Image(systemName: symbol).padding(.horizontal, 3).contentShape(Rectangle())
+                Image(systemName: symbol).frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
                     #if os(iOS)
                     .mobileTouchTarget()
                     #endif
@@ -1226,6 +1228,7 @@ struct PeriodMenuButton: View {
             .disabled(next == nil)
             .help(name)
             .accessibilityLabel(name)
+            .accessibilityValue(model.period.title)
         }
     }
 
