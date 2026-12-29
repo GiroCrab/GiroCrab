@@ -171,7 +171,8 @@ final class VaultBackupTests: XCTestCase {
     /// The reminder (#3032) ends with the saved file, not when the backup is made or cancelled.
     func testHintEndsWithTheSavedBackup() async throws {
         let (url, _) = try demoBackup()
-        _ = await model.restoreBackup(from: url, password: password)
+        let restored = await restore(url, password)
+        XCTAssertTrue(restored, model.toast ?? "")
         XCTAssertTrue(showsHint)
         let made = await model.makeBackup(password: password)
         XCTAssertNotNil(made)
@@ -196,8 +197,10 @@ final class VaultBackupTests: XCTestCase {
     /// The key changed while the save dialog was open: that file is not this vault's.
     func testBackupOfAnEarlierKeyKeepsTheHint() async throws {
         let (url, _) = try demoBackup()
-        _ = await model.restoreBackup(from: url, password: password)
-        _ = await model.makeBackup(password: password)
+        let restored = await restore(url, password)
+        XCTAssertTrue(restored, model.toast ?? "")
+        let made = await model.makeBackup(password: password)
+        XCTAssertNotNil(made)
         model.vaultKeyChanged()
         model.backupSaved()
         XCTAssertTrue(showsHint)

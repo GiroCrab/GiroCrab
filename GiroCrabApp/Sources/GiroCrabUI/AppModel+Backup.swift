@@ -32,8 +32,10 @@ extension AppModel {
         do {
             let (data, hasAccounts) = try await trackBackupWork {
                 try await Self.offMain {
+                    // before and after: an account added while an empty backup is written is not in it
+                    let hadAccounts = try v.accountCount() > 0
                     try v.writeBackup(destPath: url.path, password: password)
-                    return (try Data(contentsOf: url), try v.accountCount() > 0)
+                    return (try Data(contentsOf: url), try hadAccounts && v.accountCount() > 0)
                 }
             }
             if hasAccounts { backupGeneration = generation }

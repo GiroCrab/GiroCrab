@@ -2207,6 +2207,7 @@ public final class AppModel {
                 }
                 if pasted != current {
                     // First, so that quitting halfway never hides the reminder.
+                    let backedUp = AppDefaults.store.bool(forKey: Self.vaultBackedUpKey)
                     self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
@@ -2214,7 +2215,9 @@ public final class AppModel {
                         try VaultKeyManager.shared.importKey(pasted, replacing: current)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
-                        try? v.rekey(newKey: current)
+                        if (try? v.rekey(newKey: current)) != nil, backedUp {
+                            AppDefaults.store.set(true, forKey: Self.vaultBackedUpKey) // the backup still is of this key
+                        }
                         throw error
                     }
                 }
