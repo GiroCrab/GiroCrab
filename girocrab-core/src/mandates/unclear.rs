@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::connectors::DebitSubmission;
-use crate::dates::{days, iso, now_ms, today, today_iso};
+use crate::dates::{days, iso, next_version_stamp, today, today_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::vault::Vault;
@@ -79,8 +79,7 @@ fn write(db: &Connection, mandate_id: i64, marker: &Marker) -> CoreResult<()> {
 
 /// A stamp newer than the stored ones, even if they came from a clock that ran ahead.
 fn next_stamp(marker: &Marker) -> i64 {
-    let newest = marker.values().map(|(stamp, _)| *stamp).max().unwrap_or(0);
-    now_ms().max(newest.saturating_add(1))
+    next_version_stamp(marker.values().map(|(stamp, _)| *stamp).max().unwrap_or(0))
 }
 
 fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {

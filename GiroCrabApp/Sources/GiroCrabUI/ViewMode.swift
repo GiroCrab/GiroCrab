@@ -23,6 +23,11 @@ enum ViewMode: String, CaseIterable, Identifiable {
 
     var menuTitle: String { String(localized: "Ansicht „\(title)“") }
 
+    var switchHelp: String {
+        let other: ViewMode = self == .simple ? .advanced : .simple
+        return String(localized: "Ansicht „\(title)“ ist aktiv. Klicken zeigt „\(other.title)“ (⌥⌘E).")
+    }
+
     var template: ViewTemplate {
         switch self {
         case .simple: .simple
@@ -38,8 +43,14 @@ struct ViewSets {
     static let setsKey = "view.sets"
     /// Set while the values are swapped: a switch cut off by a crash is finished at the next launch.
     static let pendingKey = "view.switchingTo"
+    /// In a saved set: it knows which sections are folded. Sets from before (#4115) do not.
+    static let sectionsKey = "view.sections"
 
     var defaults: UserDefaults = AppDefaults.store
+
+    /// Whether GiroCrab never ran here. Every start leaves something in the app's settings (the inspector's level of
+    /// detail, window frames), so whoever has any keeps „Erweitert“, also without a vault of their own.
+    static func isNewInstallation(stored: [String: Any]?, hasVault: Bool) -> Bool { !hasVault && stored?.isEmpty ?? true }
 
     /// Without a stored choice the app looks as it always did.
     var active: ViewMode { defaults.string(forKey: Self.activeKey).flatMap(ViewMode.init) ?? .advanced }
@@ -49,12 +60,19 @@ struct ViewSets {
         if let pending = defaults.string(forKey: Self.pendingKey).flatMap(ViewMode.init) { load(pending) }
     }
 
+    /// For a new installation and after „App zurücksetzen“. A stored choice stays.
+    func startSimple() {
+        if defaults.object(forKey: Self.activeKey) == nil { load(.simple) }
+    }
+
     func switchTo(_ mode: ViewMode) {
         guard mode != active else { return }
         var sets = savedSets
-        sets[active.rawValue] = Dictionary(uniqueKeysWithValues: ViewOption.all.compactMap { option in
+        var values = Dictionary(uniqueKeysWithValues: ViewOption.all.compactMap { option in
             defaults.object(forKey: option.key).map { (option.key, $0) }
         })
+        values[Self.sectionsKey] = true
+        sets[active.rawValue] = values
         defaults.set(sets, forKey: Self.setsKey)
         load(mode)
     }
@@ -64,7 +82,10 @@ struct ViewSets {
     private func load(_ mode: ViewMode) {
         defaults.set(mode.rawValue, forKey: Self.pendingKey)
         if let saved = savedSets[mode.rawValue] as? [String: Any] {
-            for option in ViewOption.all { option.store(saved[option.key], in: defaults) }
+            // an older set leaves the sections as they are: both views shared them
+            for option in ViewOption.all where option.pages != .none || saved[Self.sectionsKey] != nil {
+                option.store(saved[option.key], in: defaults)
+            }
         } else {
             ViewOption.restore(to: mode.template, in: defaults)
         }

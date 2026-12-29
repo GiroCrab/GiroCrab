@@ -435,19 +435,35 @@ public final class VaultKeyManager: @unchecked Sendable {
 
     #if os(macOS)
     /// Puts the key on `pasteboard` under [`keyPasteboardType`] only, marked
-    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s.
+    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s or on quitting.
     /// Not `TransientType`: that would keep it off Universal Clipboard.
-    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general) {
+    /// False when the pasteboard did not take it; nothing of the key stays there then.
+    @discardableResult
+    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general,
+                                                      lifetime: Duration = .seconds(keyClipboardLifetime)) -> Bool {
         let custom = NSPasteboard.PasteboardType(keyPasteboardType)
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         pb.clearContents()
-        pb.declareTypes([custom, concealed], owner: nil)
-        pb.setData(Data(text.utf8), forType: custom)
-        pb.setData(Data(), forType: concealed)
-        let count = pb.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + keyClipboardLifetime) {
+        // `setData` does not change this count; macOS refuses it once another app has taken over
+        let count = pb.declareTypes([custom, concealed], owner: nil)
+        guard pb.setData(Data(text.utf8), forType: custom), pb.setData(Data(), forType: concealed) else {
+            if pb.changeCount == count { pb.clearContents() } // else another app has copied something meanwhile
+            return false
+        }
+        // the timer below dies with the app: quitting earlier removes the key as well
+        nonisolated(unsafe) let board = pb // the notification arrives on the main thread
+        let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            if board.changeCount == count { board.clearContents() }
+        }
+        // this clock runs on while the Mac sleeps, like the countdown; `DispatchTime` stands still.
+        // Set here, not in the task: one that starts late (the Mac slept) must not begin a new minute.
+        let expiry = ContinuousClock.now + lifetime
+        Task {
+            try? await Task.sleep(until: expiry, tolerance: .zero, clock: .continuous)
+            NotificationCenter.default.removeObserver(quit)
             if pb.changeCount == count { pb.clearContents() }
         }
+        return true
     }
 
     /// The key copied by [`copyKeyToPasteboard`] (here or on another device), if the
@@ -460,9 +476,12 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
     #else
     /// Not `.localOnly`: the key has to reach the Mac via Universal Clipboard (#1138).
-    @MainActor public static func copyKeyToPasteboard(_ text: String) {
+    /// Always true: UIKit does not report whether `setItems` worked.
+    @discardableResult
+    @MainActor public static func copyKeyToPasteboard(_ text: String) -> Bool {
         UIPasteboard.general.setItems([[keyPasteboardType: Data(text.utf8)]],
                                       options: [.expirationDate: Date().addingTimeInterval(keyClipboardLifetime)])
+        return true
     }
 
     /// See the macOS variant: clears the pasteboard once the key is read.

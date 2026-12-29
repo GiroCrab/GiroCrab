@@ -17,6 +17,8 @@ use crate::i18n::tr;
 use crate::schema::has_table;
 use crate::secret::raw_key_sql;
 
+pub(super) mod replaced;
+
 /// Shortest password `write_backup` accepts (the macOS dialog requires the same).
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 
@@ -241,14 +243,23 @@ impl Vault {
     /// Replaces this vault's contents with the backup at `backup_path`
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
-    /// newer app is refused. Nothing changes if the backup cannot be read.
+    /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
+    /// Does not check what it replaces: use `restore_confirmed_backup` where the
+    /// vault may already hold data.
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        let password = Zeroizing::new(password);
-        let staging = format!("{}.restore", self.path);
-        remove_with_sidecars(&staging);
-        let res = self.restore_via(&staging, &backup_path, &password);
-        remove_with_sidecars(&staging);
-        res
+        self.restore(&backup_path, password, None).map(|_| ())
+    }
+
+    /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
+    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
+    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
+    pub fn restore_confirmed_backup(
+        &self,
+        backup_path: String,
+        password: String,
+        expected_state: String,
+    ) -> CoreResult<bool> {
+        self.restore(&backup_path, password, Some(&expected_state))
     }
 }
 
@@ -341,10 +352,31 @@ impl Vault {
         failure.is_none()
     }
 
-    /// Copies the backup into `staging` under the device key, then over the
-    /// open vault (SQLite backup API, same key on both sides).
-    fn restore_via(&self, staging: &str, backup_path: &str, password: &str) -> CoreResult<()> {
-        let tmp = Connection::open(staging)?;
+    fn restore(
+        &self,
+        backup_path: &str,
+        password: String,
+        confirmed: Option<&str>,
+    ) -> CoreResult<bool> {
+        let password = Zeroizing::new(password);
+        let staging = format!("{}.restore", self.path);
+        remove_with_sidecars(&staging);
+        let res = self.restore_via(&staging, backup_path, &password, confirmed);
+        remove_with_sidecars(&staging);
+        res
+    }
+
+    /// Copies the backup into `staging` under the device key and brings it up to date there,
+    /// then copies it over the open vault (SQLite backup API, same key on both sides; a copy
+    /// that breaks off is rolled back).
+    fn restore_via(
+        &self,
+        staging: &str,
+        backup_path: &str,
+        password: &str,
+        confirmed: Option<&str>,
+    ) -> CoreResult<bool> {
+        let mut tmp = Connection::open(staging)?;
         Self::apply_key(&tmp, &self.kept_key())?;
         // wrong password or no database: the attach or the first read fails
         tmp.execute(
@@ -373,6 +405,11 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
+        if let Some(state) = confirmed
+            && !self.may_restore(&main, state)?
+        {
+            return Ok(false);
+        }
         let (device, here): (Vec<(String, String, i64)>, _) = {
             let mut stmt = main.prepare(&format!(
                 "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
@@ -406,6 +443,9 @@ impl Vault {
         }
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
         tmp.execute_batch("DETACH DATABASE bak")?;
+        // Everything that can fail happens before the vault is touched (#4049).
+        Self::migrate(&mut tmp)?;
+        Self::restored_life_wins(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
@@ -413,10 +453,8 @@ impl Vault {
         // the pages changed without moving the change count, also when the copy broke off
         self.data_replaced();
         copied?;
-        Self::migrate(&mut main)?;
-        Self::restored_life_wins(&main)?;
         Self::repair(&main);
-        Ok(())
+        Ok(true)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

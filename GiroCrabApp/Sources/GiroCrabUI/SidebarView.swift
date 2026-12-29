@@ -400,7 +400,7 @@ struct SidebarView: View {
         .background(sidebarFill)
         .navigationTitle("GiroCrab")
         #if os(iOS)
-        .modifier(AppMenuToolbar())
+        .modifier(AppMenuToolbar(inSidebar: true))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -426,7 +426,6 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)
-                SidebarOptionsButton(model: model)
                 Menu {
                     creationActions
                 } label: {
