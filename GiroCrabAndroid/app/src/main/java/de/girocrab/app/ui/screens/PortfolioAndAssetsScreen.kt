@@ -67,6 +67,13 @@ private fun pct(value: Double, masked: Boolean): String =
 
 private fun parseDecimal(s: String): Double? = s.trim().replace(".", "").replace(',', '.').toDoubleOrNull()
 
+/** Purchase-price input: German grouped comma values and dot-decimal values both work. */
+private fun parsePurchasePrice(s: String): Double? {
+    val t = s.trim()
+    if (t.isEmpty()) return null
+    return if (',' in t) t.replace(".", "").replace(',', '.').toDoubleOrNull() else t.toDoubleOrNull()
+}
+
 private fun parsePortfolioCents(s: String): Long? = parseDecimal(s)?.let { Math.round(it * 100) }
 
 private fun qtyText(q: Double): String =
@@ -500,7 +507,7 @@ private fun AssetsTab(
                         onClick = onRefreshCrypto,
                         enabled = !state.cryptoRefreshing,
                     ) { Text(if (state.cryptoRefreshing) "Lade Kurse …" else "Kurse") }
-                    TextButton(onClick = { cryptoCreating = true }) { Text("Anlegen") }
+                    TextButton(enabled = !m, onClick = { cryptoCreating = true }) { Text("Anlegen") }
                 }
             }
         }
@@ -516,7 +523,7 @@ private fun AssetsTab(
                 state.cryptoPositions,
                 key = { "crypto-${it.accountId}-${it.symbol}" },
             ) { p ->
-                Card(Modifier.fillMaxWidth().clickable { cryptoEditing = p }) {
+                Card(Modifier.fillMaxWidth().clickable(enabled = !m) { cryptoEditing = p }) {
                     Row(
                         Modifier.padding(12.dp).fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -527,7 +534,7 @@ private fun AssetsTab(
                             Text(
                                 "${if (m) MASK else qtyText(p.quantity)} ${p.symbol}" +
                                     (p.priceEur?.let {
-                                        " · ${money(Math.round(it * 100), masked = m)}/Stk."
+                                        " · ${if (m) MASK else if (it >= 0.005) money(Math.round(it * 100)) else String.format(java.util.Locale.GERMANY, "%.6f", it) + " €"}/Stk."
                                     } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -548,7 +555,7 @@ private fun AssetsTab(
             onDelete = editing?.let { e -> { onDelete(e.id); editing = null } },
         )
     }
-    if (state.vaultState == VaultState.Own && cryptoCreating) {
+    if (state.vaultState == VaultState.Own && !m && cryptoCreating) {
         CryptoEditorDialog(
             initial = null,
             onSave = { sym, qty, price -> onSaveCrypto(null, sym, qty, price); cryptoCreating = false },
@@ -556,7 +563,7 @@ private fun AssetsTab(
             onDelete = null,
         )
     }
-    if (state.vaultState == VaultState.Own && cryptoEditing != null) {
+    if (state.vaultState == VaultState.Own && !m && cryptoEditing != null) {
         val current = cryptoEditing
         CryptoEditorDialog(
             initial = current,
@@ -642,7 +649,7 @@ private fun CryptoEditorDialog(
         mutableStateOf(initial?.purchasePriceEur?.toString()?.replace('.', ',') ?: "")
     }
     val qty = quantity.trim().replace(',', '.').toDoubleOrNull()
-    val price = if (purchase.isBlank()) null else parseDecimal(purchase)
+    val price = if (purchase.isBlank()) null else parsePurchasePrice(purchase)
     val error = when {
         symbol.isBlank() -> "Symbol eingeben."
         qty == null || qty <= 0.0 -> "Menge größer 0 eingeben."

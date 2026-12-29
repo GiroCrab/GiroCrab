@@ -872,6 +872,7 @@ class AppViewModel(
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
     @Volatile private var cryptoPositionsGen = 0
+    @Volatile private var cryptoRefreshGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -1516,6 +1517,10 @@ class AppViewModel(
                     merchantHistory = null,
                     merchantLogo = null,
                     depotHistory = emptyList(),
+                    cryptoPositions = emptyList(),
+                    cryptoLoading = false,
+                    cryptoRefreshing = false,
+                    cryptoError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -4064,11 +4069,21 @@ class AppViewModel(
     /** 4.7: refreshes crypto prices and reloads the positions afterwards. */
     fun refreshCryptoPrices() {
         val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
-        _state.update { it.copy(cryptoRefreshing = true) }
+        val gen = synchronized(recipientLock) {
+            val g = ++cryptoRefreshGen
+            _state.update { it.copy(cryptoRefreshing = true) }
+            g
+        }
         lastWrite = viewModelScope.launch(ioDispatcher) {
             val outcome = runCatching { vault.refreshCryptoPrices() }
+            val refreshed = if (outcome.isSuccess) runCatching { vault.snapshot() }.getOrNull() else null
             synchronized(recipientLock) {
-                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                if (refreshed != null && ownVault === vault) {
+                    ownSnapshot = refreshed
+                }
+                if (cleared || gen != cryptoRefreshGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
                     return@launch
                 }
                 outcome.fold(
@@ -4082,7 +4097,11 @@ class AppViewModel(
                             else -> "${result.updated} Krypto-Kurse aktualisiert."
                         }
                         _state.update {
-                            it.copy(cryptoRefreshing = false, notice = notice)
+                            it.copy(
+                                cryptoRefreshing = false,
+                                notice = notice,
+                                data = refreshed ?: it.data,
+                            )
                         }
                     },
                     onFailure = { e ->
