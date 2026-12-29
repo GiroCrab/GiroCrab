@@ -13,6 +13,9 @@ final class ColumnPointer {
         if self.period != period { self.period = period }
         if period != nil, self.point != point { self.point = point }
     }
+
+    /// A tap: a second one on the same period puts the card away.
+    func toggle(_ period: String?, at point: CGPoint) { move(to: self.period == period ? nil : period, at: point) }
 }
 
 /// Columns per period in the look of `ColumnChart`: side by side (`lanes`) or stacked. The columns of the period under the
@@ -31,6 +34,8 @@ struct PeriodColumns: View {
         let period: String
         /// Which of the columns side by side it belongs to.
         var lane = 0
+        /// For VoiceOver.
+        let name: String
         let cents: Int64
         let color: Color
     }
@@ -39,7 +44,8 @@ struct PeriodColumns: View {
     /// Dynamic Type of the iPhone and iPad; always 1 on the Mac.
     @ScaledMetric(relativeTo: .caption2) private var mobileTextScale = 1.0
     private var textScale: CGFloat { macTextScale * mobileTextScale }
-    @State private var width: CGFloat = 700
+    @Environment(\.reportRedaction) private var redaction
+    @State private var size = CGSize(width: 700, height: 140)
     let periods: [Period]
     let pieces: [Piece]
     var lanes = 1
@@ -48,10 +54,12 @@ struct PeriodColumns: View {
 
     var body: some View {
         let columns = Column.columns(pieces)
-        let slot = ColumnChart.slot(periods.count, width: width, textScale: textScale)
+        let slot = ColumnChart.slot(periods.count, width: size.width, textScale: textScale)
         let named = ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key)
         let showsSums = ColumnChart.showsSums(columns.map(\.cents), currency: currency,
                                               room: lanes == 1 ? slot : slot * ColumnChart.widthRatio / CGFloat(lanes), textScale: textScale)
+        let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
+        let hasRoomBelow = size.height >= ColumnChart.leastHeight(textScale)
         let titles = Dictionary(periods.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         Chart {
             // only for the scale
@@ -62,7 +70,7 @@ struct PeriodColumns: View {
             }
         }
         .chartXScale(domain: periods.map(\.key))
-        .chartYScale(range: .plotDimension(endPadding: showsSums ? ColumnChart.sumRoom * textScale : 0))
+        .chartYScale(range: .plotDimension(startPadding: columns.contains { $0.cents < 0 } ? sumRoom : 0, endPadding: sumRoom))
         .chartLegend(.hidden)
         .chartYAxis { DistributionChart.axis(currency) }
         .chartXAxis {
@@ -71,7 +79,7 @@ struct PeriodColumns: View {
                 AxisValueLabel(verticalSpacing: slot < ColumnChart.nameRoom(textScale) ? 7 * textScale : nil) {
                     // iOS 27 draws every name in spite of `values`
                     if let key = value.as(String.self), named.contains(key), let period = titles[key] {
-                        ColumnLabel(title: period.title, isRunning: period.isRunning)
+                        ColumnLabel(title: period.title, isRunning: period.isRunning && hasRoomBelow)
                     }
                 }
             }
@@ -92,27 +100,42 @@ struct PeriodColumns: View {
                     Color.clear.contentShape(Rectangle())
                         #if os(iOS)
                         .onTapGesture { point in
-                            let shown = pointer.period
-                            report(point, layout, geo)
-                            // a second tap puts it away
-                            if pointer.period == shown { pointer.move(to: nil) }
+                            pointer.toggle(period(at: point, layout, in: columns), at: cardPoint(point, geo))
                         }
                         #endif
                         .onContinuousHover { phase in
                             guard case .active(let point) = phase else { return pointer.move(to: nil) }
-                            report(point, layout, geo)
+                            pointer.move(to: period(at: point, layout, in: columns), at: cardPoint(point, geo))
                         }
                 }
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .accessibilityChildren {
+            ForEach(periods, id: \.key) { period in
+                Text(verbatim: period.title).accessibilityValue(spoken(period.key))
+            }
+        }
+        // the card stands where the pointer was: not over another size, other data or a chart that comes back
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; pointer.move(to: nil) }
         .onChange(of: pieces) { pointer.move(to: nil) }
+        .onDisappear { pointer.move(to: nil) }
     }
 
-    private func report(_ point: CGPoint, _ layout: Layout, _ geo: GeometryProxy) {
-        guard let period = layout.period(at: point) else { return pointer.move(to: nil) }
+    /// „Konsum 120,00 €, Investiert 50,00 €“
+    private func spoken(_ period: String) -> String {
+        pieces.filter { $0.period == period }.map { piece in
+            "\(piece.name) \(redaction.masking(Money.format(piece.cents, currency: currency), .amounts))"
+        }.formatted(.list(type: .and, width: .narrow))
+    }
+
+    /// The period under a point; one without a column has nothing to show.
+    private func period(at point: CGPoint, _ layout: Layout, in columns: [Column]) -> String? {
+        layout.period(at: point).flatMap { period in columns.contains { $0.period == period } ? period : nil }
+    }
+
+    private func cardPoint(_ point: CGPoint, _ geo: GeometryProxy) -> CGPoint {
         let origin = geo.frame(in: .named(HoverCardSpace.name)).origin
-        pointer.move(to: period, at: CGPoint(x: origin.x + point.x, y: origin.y + point.y))
+        return CGPoint(x: origin.x + point.x, y: origin.y + point.y)
     }
 }
 

@@ -121,7 +121,6 @@ struct PlanGrid: View {
 }
 
 struct InvestmentFlowChart: View {
-    @Environment(\.chartAreaHeight) private var chartAreaHeight
     let dashboard: InvestmentDashboard
     @State private var pointer = ColumnPointer()
 
@@ -137,15 +136,16 @@ struct InvestmentFlowChart: View {
                     ColumnLegendItem(color: Theme.invest) { Text(invested) }
                 }
                 .foregroundStyle(Theme.secondary)
-                .accessibilityHidden(true)   // the chart descriptor names both series
+                .accessibilityHidden(true)   // the chart names both series
                 PeriodColumns(
                     periods: dashboard.monthly.map { .init(key: $0.month, title: DateText.monthLabel($0.month), isRunning: $0.month == running) },
                     pieces: dashboard.monthly.flatMap { m -> [PeriodColumns.Piece] in
-                        [.init(period: m.month, lane: 0, cents: m.consumptionCents, color: Theme.tertiary),
-                         .init(period: m.month, lane: 1, cents: m.investmentCents, color: Theme.invest)]
+                        [.init(period: m.month, lane: 0, name: consumption, cents: m.consumptionCents, color: Theme.tertiary),
+                         .init(period: m.month, lane: 1, name: invested, cents: m.investmentCents, color: Theme.invest)]
                     },
                     lanes: 2, currency: currency, pointer: pointer
                 )
+                .columnChartHeight()
                 .accessibilityLabel("Konsum vs. Investition")
                 .accessibilityChartDescriptor(BarChartDescriptor(
                     title: String(localized: "Konsum vs. Investition"),
@@ -160,7 +160,6 @@ struct InvestmentFlowChart: View {
                     ]
                 ))
             }
-            .frame(height: chartAreaHeight)
             .chartArea()
         }
         .columnCard(pointer) { month in
