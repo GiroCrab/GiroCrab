@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 import XCTest
 import GiroCrabCore
@@ -18,12 +19,27 @@ final class ColumnChartTests: XCTestCase {
             return String(format: "%d-%02d", year, month)
         }
         XCTAssertEqual([months.first, months.last], ["2022-06", "2026-12"])
-        XCTAssertEqual(ColumnChart.yearStarts(months, slot: 14, textScale: 1), ["2023-01", "2024-01", "2025-01", "2026-01"])
-        XCTAssertEqual(ColumnChart.yearStarts(months, slot: 5, textScale: 3), ["2024-01", "2026-01"], "every other year at a large text")
-        XCTAssertEqual(ColumnChart.yearStarts(months, slot: 50, textScale: 1), [], "every month has its name")
-        XCTAssertEqual(ColumnChart.yearStarts(Array(months.suffix(13)), slot: 20, textScale: 1), [], "one year begins: months")
-        XCTAssertEqual(ColumnChart.yearStarts(["2024-Q1", "2024-Q2", "2024-Q3", "2024-Q4", "2025-Q1"], slot: 20, textScale: 1), ["2024-Q1", "2025-Q1"])
-        XCTAssertEqual(ColumnChart.yearStarts(["2024", "2025", "2026"], slot: 20, textScale: 1), [])
+        let starts = { (keys: [String], slot: CGFloat, textScale: CGFloat) in ColumnChart.yearStarts(keys, slot: slot, textScale: textScale) }
+        XCTAssertEqual(starts(months, 14, 1).map(\.key), ["2023-01", "2024-01", "2025-01", "2026-01"])
+        XCTAssertTrue(starts(months, 14, 1).allSatisfy(\.isNamed))
+        XCTAssertEqual(starts(months, 50, 1), [], "every month has its name")
+        XCTAssertEqual(starts(Array(months.suffix(13)), 20, 1), [], "one year begins: months")
+        XCTAssertEqual(starts(["2024-Q1", "2024-Q2", "2024-Q3", "2024-Q4", "2025-Q1"], 20, 1).map(\.key), ["2024-Q1", "2025-Q1"])
+        XCTAssertEqual(starts(["2024", "2025", "2026"], 20, 1), [])
+    }
+
+    /// Without a line at 2025 its columns would read as 2024.
+    func testAYearWithoutRoomForItsNumberKeepsItsLine() {
+        let months = (0..<48).map { (i: Int) -> String in String(format: "%d-%02d", 2023 + i / 12, i % 12 + 1) }
+        let starts = ColumnChart.yearStarts(months, slot: 2.4, textScale: 1)
+        XCTAssertEqual(starts.map(\.key), ["2023-01", "2024-01", "2025-01", "2026-01"])
+        XCTAssertEqual(starts.filter(\.isNamed).map(\.key), ["2024-01", "2026-01"])
+    }
+
+    func testAYearBeginsLeftOfItsFirstColumn() throws {
+        let layout = PeriodColumns.Layout(plot: CGRect(x: 10, y: 0, width: 300, height: 100), zero: 100, unit: 1,
+                                          periods: ["2025-12", "2026-01", "2026-02"], lanes: 1)
+        XCTAssertEqual(try XCTUnwrap(layout.start(of: "2026-01")), 110, accuracy: 0.01)
     }
 
     @MainActor func testTheYearsAreDrawnAtTheirBeginning() throws {
@@ -45,20 +61,33 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(few(0, 1_730), [0, 1_500])
         XCTAssertEqual(few(0, 600), [0, 600])
         XCTAssertEqual(few(-250, 100), [0, -200])
+        XCTAssertEqual(few(0, 1.73), [0, 1], "no 1,50 that would read as 2 €")
+        XCTAssertEqual(few(0, 0.7), [0])
         XCTAssertEqual(few(0, 0), [0])
+        XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 92, textScale: 1), "the iPhone's chart at its standard text")
         XCTAssertNil(ColumnChart.fewAmounts(from: 0, to: 600, height: 140, textScale: 1.3), "the Mac's largest text has room")
     }
 
-    /// At a large text the scale names fewer amounts, so that they do not run into each other.
+    /// The lowest charts: the usual scale at the standard text, fewer amounts at a large one.
     @MainActor func testTheAmountsOfTheScaleDoNotOverlap() throws {
+        let sides: [(least: Int64, most: Int64)] = [(0, 5), (0, 47), (0, 99), (0, 310), (0, 500), (0, 999), (0, 4_321), (0, 7_100), (-900, 2_300), (-2_000, 4_000)]
         for textScale: CGFloat in [1, 1.3, 2, 3.5] {
-            let chart = PeriodColumns(periods: [.init(key: "2026-01", title: "Jan.")],
-                                      pieces: [.init(period: "2026-01", name: "", cents: 4_321_00, color: .red)], currency: "EUR", pointer: ColumnPointer())
-                .environment(\.textScale, textScale).frame(width: 500, height: ColumnChart.leastHeight(textScale))
-            let drawn = try DrawnContent(chart)
-            let amounts = drawn.lines.filter { $0.text.contains("€") }.map(\.frame).sorted { $0.minY < $1.minY }
-            XCTAssertGreaterThan(amounts.count, 1, "\(textScale) \(drawn.lines)")
-            for (upper, lower) in zip(amounts, amounts.dropFirst()) { XCTAssertLessThanOrEqual(upper.maxY, lower.minY + 1, "\(textScale)") }
+            for (least, most) in sides {
+                let height = ColumnChart.leastHeight(textScale), message = "\(textScale): \(least) \(most)"
+                let few = ColumnChart.fewAmounts(from: Double(least), to: Double(most), height: height, textScale: textScale)
+                XCTAssertEqual(few == nil, textScale == 1, message)
+                // not `PeriodColumns`: it learns its height only after the first frame, which may be the one drawn here
+                let drawn = try DrawnContent(Chart {
+                    BarMark(x: .value("", ""), y: .value("", most))
+                    BarMark(x: .value("", ""), y: .value("", least))
+                }
+                .chartXAxis { AxisMarks { _ in AxisValueLabel { ColumnLabel(title: " ", isRunning: true).opacity(0) } } }
+                .chartYAxis { DistributionChart.axis("EUR", values: few, textScale: textScale) }
+                .environment(\.textScale, textScale).frame(width: 700, height: height).padding(40))
+                let amounts = drawn.lines.filter { $0.text.contains("€") }.map(\.frame).sorted { $0.minY < $1.minY }
+                XCTAssertGreaterThan(amounts.count, 1, message)
+                for (upper, lower) in zip(amounts, amounts.dropFirst()) { XCTAssertLessThanOrEqual(upper.maxY, lower.minY + 1, message) }
+            }
         }
     }
 

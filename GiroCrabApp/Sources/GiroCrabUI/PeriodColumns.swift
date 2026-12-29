@@ -56,7 +56,7 @@ struct PeriodColumns: View {
         let columns = Column.columns(pieces)
         let slot = ColumnChart.slot(periods.count, width: size.width, textScale: textScale)
         let years = ColumnChart.yearStarts(periods.map(\.key), slot: slot, textScale: textScale)
-        let named = years.isEmpty ? ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key) : years
+        let named = years.isEmpty ? ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key) : years.map(\.key)
         let hasRoomBelow = size.height >= ColumnChart.leastHeight(textScale)
         let sumSides: CGFloat = columns.contains { $0.cents < 0 } ? 2 : 1
         let showsSums = ColumnChart.hasRoomForSums(height: size.height, sides: sumSides, textScale: textScale)
@@ -97,9 +97,9 @@ struct PeriodColumns: View {
                 if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0), let one = proxy.position(forY: 1.0) {
                     let layout = Layout(plot: plot, zero: plot.minY + zero, unit: zero - one, periods: periods.map(\.key), lanes: lanes)
                     // between the names of months only the lines, without a year
-                    YearLines(years: years.isEmpty ? layout.yearStarts.map { ($0, "") }
-                                  : years.compactMap { key in layout.start(of: key).map { ($0, String(key.prefix(4))) } },
-                              plot: plot, textScale: textScale)
+                    YearLines(years: years.isEmpty ? layout.yearStarts.map { ($0, "") } : years.compactMap { year in
+                        layout.start(of: year.key).map { ($0, year.isNamed ? String(year.key.prefix(4)) : "") }
+                    }, plot: plot, textScale: textScale)
                     PlacedColumns(columns: columns.compactMap { layout.place($0) }, sums: showsSums ? currency : nil, pointer: pointer)
                     Color.clear.contentShape(Rectangle())
                         #if os(iOS)
