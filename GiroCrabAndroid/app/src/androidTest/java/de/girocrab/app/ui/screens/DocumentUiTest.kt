@@ -49,11 +49,6 @@ class DocumentUiTest {
         compose.waitForIdle()
     }
 
-    private fun scrollToControls() {
-        compose.onNodeWithTag("documents-list").performScrollToKey("document-controls")
-        compose.waitForIdle()
-    }
-
     private fun doc(
         id: Long,
         title: String,
@@ -109,7 +104,6 @@ class DocumentUiTest {
         compose.onNodeWithText("Link-Beleg").assertExists()
 
         // Scope „Belege“: eigene Belege und Link-Belege, keine Bankdokumente.
-        scrollToControls()
         compose.onNodeWithTag("document-scope-Receipts").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Kassenbeleg").assertExists()
@@ -118,7 +112,6 @@ class DocumentUiTest {
         compose.onNodeWithText("Kontoauszug").assertDoesNotExist()
 
         // Scope „Postbox“: nur Bankdokumente.
-        scrollToControls()
         compose.onNodeWithTag("document-scope-Postbox").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Kontoauszug").assertExists()
@@ -237,7 +230,7 @@ class DocumentUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithTag("document-import").performScrollTo().performClick()
+        compose.onNodeWithTag("document-import").performClick()
         compose.waitForIdle()
         assertEquals("der Import-Einstieg meldet sich", 1, imported.size)
 
@@ -248,23 +241,23 @@ class DocumentUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("2 ausgewählt").assertExists()
 
-        compose.onNodeWithTag("document-unlink").performScrollTo().performClick()
+        compose.onNodeWithTag("document-unlink").performClick()
         compose.waitForIdle()
         assertEquals("Zuordnung aufheben nimmt die Auswahl", listOf(listOf(1L, 2L)), unlinked)
 
-        compose.onNodeWithTag("document-set-account").performScrollTo().performClick()
+        compose.onNodeWithTag("document-set-account").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("document-account-7").performClick()
         compose.waitForIdle()
         assertEquals(listOf(listOf(1L, 2L) to 7L), assigned)
 
-        compose.onNodeWithTag("document-set-booking").performScrollTo().performClick()
+        compose.onNodeWithTag("document-set-booking").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("document-booking-99").performClick()
         compose.waitForIdle()
         assertEquals(listOf(listOf(1L, 2L) to 99L), linked)
 
-        compose.onNodeWithTag("document-delete").performScrollTo().performClick()
+        compose.onNodeWithTag("document-delete").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("2 Belege werden unwiderruflich gelöscht.").assertExists()
         assertEquals("vor der Bestätigung wird nichts gelöscht", 0, deleted.size)
