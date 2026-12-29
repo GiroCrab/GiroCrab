@@ -96,14 +96,13 @@ run() { # <Gerät> <UDID>
 rc=0
 worst() { if [ "$1" -ne 0 ] && { [ "$rc" -eq 0 ] || [ "$1" -lt "$rc" ]; }; then rc=$1; fi; }
 names=() ids=()
-add() { # <Gerät> <Name-Muster …>, das erste mit Treffer gilt
-  local device="$1" id="" name; shift
+add() { # <Gerät> <Name-Muster>
+  local device="$1" id; id="$(udid "$2")"
   rm -rf "$OUT/$device.xcresult" "$OUT/$device.log" # auch wenn schon der Build scheitert, bleibt kein altes Ergebnis liegen
-  for name in "$@"; do [ -n "$id" ] || id="$(udid "$name")"; done
   if [ -n "$id" ]; then names+=("$device"); ids+=("$id"); else report "$device: kein Simulator gefunden"; worst 3; fi
 }
-case "$which" in iphone|both) add iphone '^iPhone [0-9]' '^iPhone ' ;; esac
-case "$which" in package) add package '^iPhone [0-9]' '^iPhone ' ;; esac
+case "$which" in iphone|both) add iphone '^iPhone ' ;; esac
+case "$which" in package) add package '^iPhone ' ;; esac
 case "$which" in ipad|both) add ipad '^iPad Pro' ;; esac
 [ ${#ids[@]} -gt 0 ] || exit "$rc"
 
