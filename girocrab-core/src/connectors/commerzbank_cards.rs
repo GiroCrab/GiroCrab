@@ -85,12 +85,16 @@ fn display_cents(v: &Value) -> Option<i64> {
     crate::money::parse_cents(v.as_str()?).ok()
 }
 
+/// A booked row: the last digits of the card it was paid with and its bookings (`None`: it cannot
+/// be read).
+type Row<'a> = (&'a str, Option<Vec<RemoteTransaction>>);
+
 /// One card of the snapshot that the page script fetched bookings for.
 struct Card<'a> {
     account: RemoteAccount,
     last4: String,
     /// Its booked rows, each with the last digits of the card it was paid with.
-    rows: Vec<(&'a str, Vec<RemoteTransaction>)>,
+    rows: Vec<Row<'a>>,
     spent: Option<i64>,
     limit: Option<i64>,
     /// The portal failed on a longer range: older bookings may be missing.
@@ -121,7 +125,7 @@ fn card<'a>(c: &'a Value) -> CoreResult<Option<Card<'a>>> {
         balance_date: String::new(),
     };
     Ok(Some(Card {
-        rows: booked(rows.as_array().ok_or_else(invalid)?, &account)?,
+        rows: booked(rows.as_array().ok_or_else(invalid)?, &account),
         account,
         last4,
         spent: display_cents(&c["spent"]),
@@ -203,20 +207,43 @@ fn bookings(t: &Value, account: &RemoteAccount) -> CoreResult<Vec<RemoteTransact
 /// Bookings of this login that are already stored: `external_id` -> accounts holding it.
 type Stored = HashMap<String, HashSet<String>>;
 
-/// The booked rows of one card's list, each with the last digits of the card it was paid with.
-fn booked<'a>(
-    rows: &'a [Value],
-    account: &RemoteAccount,
-) -> CoreResult<Vec<(&'a str, Vec<RemoteTransaction>)>> {
-    let mut out = Vec::new();
-    for t in rows {
-        // A row that is not booked yet is left out unread: the portal fills in its
-        // booking date and final amount only later.
-        if text(t, "status")? == BOOKED {
-            out.push((optional(t, "cardLast4"), bookings(t, account)?));
-        }
+/// The booked rows of one card's list. A row that is not booked yet is left out unread: the
+/// portal fills in its booking date and final amount only later.
+fn booked<'a>(rows: &'a [Value], account: &RemoteAccount) -> Vec<Row<'a>> {
+    rows.iter()
+        .filter(|t| !matches!(text(t, "status"), Ok(status) if status != BOOKED))
+        .map(|t| {
+            let rows = text(t, "status").and_then(|_| bookings(t, account));
+            (optional(t, "cardLast4"), rows.ok())
+        })
+        .collect()
+}
+
+/// The card (index) a booking of a list belongs to: the one it was paid with, else (paid with a
+/// card that is not fetched, such as the blocked predecessor) the one whose list this is. The
+/// last digits need not be unique, so the list's own card comes first and digits that several
+/// cards of the login have, fetched or not, decide nothing. `None`: it may belong to a card that
+/// failed (one without digits may be any card); it is imported once that card can be read again,
+/// never into another account.
+fn owner(
+    index: usize,
+    paid_with: &str,
+    cards: &[Card],
+    listed: &[Value],
+    failed: &HashSet<String>,
+) -> Option<usize> {
+    if !paid_with.is_empty() && (failed.contains(paid_with) || failed.contains("?")) {
+        return None;
     }
-    Ok(out)
+    let same = listed.iter().filter(|c| optional(c, "last4") == paid_with);
+    if paid_with == cards[index].last4 || same.count() != 1 {
+        return Some(index);
+    }
+    let currency = &cards[index].account.currency;
+    let other = cards
+        .iter()
+        .position(|c| c.last4 == paid_with && c.account.currency == *currency);
+    Some(other.unwrap_or(index))
 }
 
 fn skipped(card: &str) -> String {
@@ -290,29 +317,26 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
     {
         return Err(invalid());
     }
-    // The card (index) a booking of a list belongs to: the one it was paid with, else (paid with
-    // a card that is not fetched, such as the blocked predecessor) the one whose list this is.
-    // The last digits need not be unique, so the list's own card comes first and digits that
-    // several cards of the login have, fetched or not, decide nothing.
-    let unique = |digits: &str| {
-        let same = listed.iter().filter(|c| optional(c, "last4") == digits);
-        same.count() == 1
-    };
-    let owner = |index: usize, paid_with: &str| {
-        // It may belong to a card that failed (one without digits may be any card): imported
-        // once that card can be read again, never into another account.
-        if !paid_with.is_empty() && (failed.contains(paid_with) || failed.contains("?")) {
-            return None;
+    // A booking that cannot be read fails the card it belongs to, and only that one. All of them
+    // are found first, so that the order of the cards does not matter.
+    let broken: HashSet<_> = (0..cards.len())
+        .flat_map(|index| cards[index].rows.iter().map(move |row| (index, row)))
+        .filter(|(_, (_, rows))| rows.is_none())
+        .filter_map(|(index, (paid_with, _))| owner(index, paid_with, &cards, listed, &failed))
+        .collect();
+    let mut index = 0;
+    cards.retain(|card| {
+        let keep = !broken.contains(&index);
+        if !keep {
+            result.warnings.push(skipped(&card.last4));
+            failed.insert(card.last4.clone());
         }
-        if paid_with == cards[index].last4 || !unique(paid_with) {
-            return Some(index);
-        }
-        let currency = &cards[index].account.currency;
-        let other = cards
-            .iter()
-            .position(|c| c.last4 == paid_with && c.account.currency == *currency);
-        Some(other.unwrap_or(index))
-    };
+        index += 1;
+        keep
+    });
+    if cards.is_empty() {
+        return Err(invalid());
+    }
     // Cards of one billing account deliver the same list (a replacement card next to its
     // blocked predecessor, several holders of one company): each booking is imported once.
     // The list of an account that is switched off comes last, so that it takes no booking that
@@ -325,7 +349,8 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
         .iter()
         .flat_map(|index| cards[*index].rows.iter().map(move |row| (*index, row)));
     for (index, (paid_with, rows)) in rows {
-        let Some(owner) = owner(index, paid_with) else {
+        let (Some(owner), Some(rows)) = (owner(index, paid_with, &cards, listed, &failed), rows)
+        else {
             continue;
         };
         let id = &rows[0].external_id;
@@ -895,6 +920,50 @@ mod tests {
             let r = read(&f.to_string()).unwrap();
             assert!(r.transactions.is_empty());
             assert_eq!((r.accounts.len(), r.warnings.len()), (1, 1));
+        }
+    }
+
+    /// Three active cards that share one list, in every combination of failures: each readable
+    /// card gets exactly its own bookings, a failed one costs no other card anything.
+    #[test]
+    fn a_failure_stays_with_its_card_in_every_combination() {
+        // none, reported by the page script, a broken booking in every list, both
+        for case in 0..4_usize.pow(3) {
+            let state = |i: usize| case / 4_usize.pow(i as u32) % 4;
+            let digits = |i: usize| format!("000{}", i + 1);
+            let mut list = Vec::new();
+            for i in 0..3 {
+                for n in 0..2 {
+                    let mut t = tx(&format!("10000000010{i}{n}"), 5.0, "2026-03-04");
+                    t["cardLast4"] = json!(digits(i));
+                    if n == 1 && state(i) >= 2 {
+                        t["accountingDate"] = json!(null);
+                    }
+                    list.push(t);
+                }
+            }
+            let cards: Vec<Value> = (0..3)
+                .map(|i| {
+                    if state(i) % 2 == 1 {
+                        return json!({"index": i, "last4": digits(i), "failed": true});
+                    }
+                    json!({"index": i, "id": format!("990000000000000{i}"), "last4": digits(i),
+                        "status": "ACTIVE", "currency": "EUR", "transactions": list})
+                })
+                .collect();
+            let f = json!({"version": 1, "fetchedOn": "2026-11-22", "cards": cards});
+            let healthy: Vec<usize> = (0..3).filter(|i| state(*i) == 0).collect();
+            let Ok(r) = read(&f.to_string()) else {
+                assert!(healthy.is_empty(), "case {case}");
+                continue;
+            };
+            assert_eq!(r.accounts.len(), healthy.len(), "case {case}");
+            assert_eq!(r.warnings.len(), 3 - healthy.len(), "case {case}");
+            assert_eq!(r.transactions.len(), 2 * healthy.len(), "case {case}");
+            for t in &r.transactions {
+                let i = t.external_id.chars().rev().nth(1).unwrap();
+                assert!(t.account_ref.ends_with(i), "case {case}");
+            }
         }
     }
 
