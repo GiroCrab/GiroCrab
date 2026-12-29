@@ -25,7 +25,7 @@ final class CategoryPeriodTests: XCTestCase {
             XCTAssertEqual(k.flatMap { Period(storageKey: $0, now: now) }, p)
         }
         XCTAssertNil(Period.custom.storageKey())
-        XCTAssertNil(Period(storageKey: "year:-1"))
+        XCTAssertNil(Period(storageKey: "year:9"))
         XCTAssertNil(Period(storageKey: "bogus"))
     }
 

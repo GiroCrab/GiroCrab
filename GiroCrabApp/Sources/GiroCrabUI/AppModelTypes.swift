@@ -400,7 +400,8 @@ struct PeriodSetting: Equatable {
 
 extension Period {
     /// Relative, launch-independent form for per-category defaults (#425):
-    /// "this year" stays "this year" next January. `nil` for `.custom`.
+    /// "this year" stays "this year" next January. A period older than the menu's entries was reached
+    /// with ‹ and keeps its date ("month:2024-3"). `nil` for `.custom`.
     func storageKey(now: Date = Date()) -> String? {
         let menu = Period.menu(now: now)
         switch self {
@@ -409,42 +410,28 @@ extension Period {
         case .months12: return "months12"
         case .sinceSalary: return "sinceSalary"
         case .custom: return nil
-        case .month: return back(from: menu[2][0]).map { "month:\($0)" }
-        case .quarter: return back(from: menu[3][0]).map { "quarter:\($0)" }
-        case .year: return back(from: menu[4][0]).map { "year:\($0)" }
+        case .month(let y, let m): return menu[2].firstIndex(of: self).map { "month:\($0)" } ?? "month:\(y)-\(m)"
+        case .quarter(let y, let q): return menu[3].firstIndex(of: self).map { "quarter:\($0)" } ?? "quarter:\(y)-\(q)"
+        case .year(let y): return menu[4].firstIndex(of: self).map { "year:\($0)" } ?? "year:\(y)"
         }
-    }
-
-    /// How many months, quarters or years this one lies before `current`; nil if after it.
-    private func back(from current: Period) -> Int? {
-        let n: Int
-        switch (current, self) {
-        case (.month(let cy, let cm), .month(let y, let m)): n = (cy - y) * 12 + cm - m
-        case (.quarter(let cy, let cq), .quarter(let y, let q)): n = (cy - y) * 4 + cq - q
-        case (.year(let cy), .year(let y)): n = cy - y
-        default: return nil
-        }
-        return n >= 0 ? n : nil
     }
 
     init?(storageKey: String, now: Date = Date()) {
         let menu = Period.menu(now: now)
         let parts = storageKey.split(separator: ":")
         let n = parts.count == 2 ? Int(parts[1]) : nil
+        let date = parts.count == 2 ? parts[1].split(separator: "-").compactMap { Int($0) } : []
         switch (parts.first.map(String.init), n) {
         case ("all", _): self = .all
         case ("months12", _): self = .months12
         case ("sinceSalary", _): self = .sinceSalary
         case ("days", let n?) where n > 0: self = .days(n)
-        case ("month", let i?) where i >= 0 && i < 1200:
-            guard let period = menu[2][0].stepped(by: -i, now: now) else { return nil }
-            self = period
-        case ("quarter", let i?) where i >= 0 && i < 1200:
-            guard let period = menu[3][0].stepped(by: -i, now: now) else { return nil }
-            self = period
-        case ("year", let i?) where i >= 0 && i < 1200:
-            guard let period = menu[4][0].stepped(by: -i, now: now) else { return nil }
-            self = period
+        case ("month", let i?) where menu[2].indices.contains(i): self = menu[2][i]
+        case ("quarter", let i?) where menu[3].indices.contains(i): self = menu[3][i]
+        case ("year", let i?) where menu[4].indices.contains(i): self = menu[4][i]
+        case ("month", nil) where date.count == 2 && (1...12).contains(date[1]): self = .month(date[0], date[1])
+        case ("quarter", nil) where date.count == 2 && (1...4).contains(date[1]): self = .quarter(date[0], date[1])
+        case ("year", let y?) where y >= 1900: self = .year(y)
         default: return nil
         }
     }

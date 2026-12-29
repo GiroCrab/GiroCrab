@@ -25,13 +25,16 @@ final class PeriodStepTests: XCTestCase {
         for period: Period in [.all, .days(30), .months12, .sinceSalary, .custom] { XCTAssertNil(period.stepped(by: -1, now: now)) }
     }
 
-    /// A period older than the menu's entries is kept over a launch, like the ones in the menu.
-    func testAPeriodOlderThanTheMenuIsSaved() {
+    /// The menu's entries are saved relative to today; an older period keeps its date, also after the turn of a month.
+    func testAPeriodOlderThanTheMenuIsSavedWithItsDate() {
+        let later = Calendar(identifier: .gregorian).date(byAdding: .year, value: 1, to: now)!
         for period: Period in [.month(2024, 8), .quarter(2023, 3), .year(2019)] {
-            XCTAssertEqual(Period(lastChoiceKey: period.lastChoiceKey(now: now), now: now), period)
+            XCTAssertEqual(Period(lastChoiceKey: period.lastChoiceKey(now: now), now: later), period)
         }
-        XCTAssertEqual(Period.month(2025, 12).lastChoiceKey(now: now), "month:2", "the menu's entries keep their key")
-        XCTAssertNil(Period.month(2026, 3).storageKey(now: now), "not begun")
+        XCTAssertEqual(Period(lastChoiceKey: Period.month(2025, 12).lastChoiceKey(now: now), now: later), .month(2026, 12))
+        for key in ["month:2024-13", "quarter:2024-0", "month:", "year:9", "month:9"] {
+            XCTAssertNil(Period(storageKey: key, now: now), key)
+        }
     }
 
     func testAStepMovesTheList() async throws {
