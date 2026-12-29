@@ -62,6 +62,15 @@ final class PieHoverTests: XCTestCase {
         }
     }
 
+    /// The size of a slice gives its share away. The legend keeps its colours, so only the ring's place is looked at.
+    @MainActor func testTheHeaderPieHidesItsRingWithTheAmounts() throws {
+        let slices = [WealthSlice(id: "1", label: "Rent", cents: 900, color: .red), WealthSlice(id: "2", label: "Energy", cents: 100, color: .blue)]
+        let ring = HeaderPieChart(slices: slices, emptyText: "").frame(width: 400, height: 100)
+            .frame(width: 100, alignment: .leading).clipped()
+        XCTAssertTrue(try drawsColor(ring))
+        XCTAssertFalse(try drawsColor(ring.environment(\.reportRedaction, .amounts)))
+    }
+
     func testShareTextNeedsAPositiveTotal() {
         XCTAssertEqual(PieValueMode.shareText(1, of: 0), "–")
         XCTAssertEqual(PieValueMode.shareText(250, of: 1000), DepotFormat.percent(25, digits: 1))

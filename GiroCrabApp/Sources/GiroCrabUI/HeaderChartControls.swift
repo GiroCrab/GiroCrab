@@ -238,6 +238,7 @@ struct HeaderPieChart: View {
                 PieRing(slices: slices.map { .init(id: $0.id, cents: $0.cents, color: $0.color) }, hovered: $hovered, spot: $spot, tap: onSelect)
                     .aspectRatio(1, contentMode: .fit)
                     .accessibilityHidden(true)
+                    .sensitive(.amounts) // the size of a slice is its share
                 legend(total: total)
                 Spacer(minLength: 0)
             }
