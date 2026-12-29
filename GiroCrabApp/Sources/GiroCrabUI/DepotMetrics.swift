@@ -500,6 +500,11 @@ enum DepotComposition {
 
     /// Positions with a positive value are drawn; the others are listed in `excluded`.
     static func drawable(_ assets: [ClassifiedAsset]) -> [ClassifiedAsset] { assets.filter { $0.holding.valueCents > 0 } }
+    /// The card's filter as far as its drawing shows it: nil when the chosen position is sold, worth nothing or in no depot
+    /// shown. Tables, exports and the card's „Filter aufheben“ go by the same, so that nothing is hidden unsaid.
+    static func effective(_ keys: Set<String>?, in assets: [ClassifiedAsset]) -> Set<String>? {
+        keys.flatMap { keys in drawable(assets).contains { keys.contains(key($0.holding)) } ? keys : nil }
+    }
     static func excludedCount(_ assets: [ClassifiedAsset]) -> Int { assets.count - drawable(assets).count }
 
     /// All groups with a positive value, largest first. Colours come from the business key alone

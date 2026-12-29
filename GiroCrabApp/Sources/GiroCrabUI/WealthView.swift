@@ -630,7 +630,7 @@ struct WealthView: View {
         .onDisappear { unwatchEscapeKey() }
         #endif
         .onChange(of: scope) { (classFilter, compositionFilter) = ("all", nil) }
-        .onChange(of: ownerFilter) { classFilter = "all" }
+        .onChange(of: ownerFilter) { (classFilter, compositionFilter) = ("all", nil) }
         .onChange(of: storedGrouping) { classFilter = "all" }
         .onChange(of: cashGrouping) { classFilter = "all" }
         .onChange(of: hideDirectProperty) { classFilter = "all" }
@@ -703,7 +703,7 @@ struct WealthView: View {
                     .opacity(staleOpacity)
             }
             if showsBreakdown, scope == .tangibles {
-                tangiblesTable(s, totalInBand: bandTotal(s, d))
+                tangiblesTable(s, d, totalInBand: bandTotal(s, d))
                     .opacity(staleOpacity)
             }
         }
@@ -1786,6 +1786,11 @@ struct WealthView: View {
         }
     }
 
+    /// What the tables show of the card's filter; by class the cards below them filter instead.
+    private func tableFilter(_ d: Derived) -> Set<String>? {
+        showsDiagrams && !classMode ? DepotComposition.effective(compositionFilter, in: heldAssets(d)) : nil
+    }
+
     /// The click filter of the composition card. By position it filters the table (`compositionFilter`); by class or
     /// instrument the class cards below read `classFilter`, so the click is translated to that class and back.
     private func compositionFilterBinding(_ d: Derived) -> Binding<Set<String>?> {
@@ -1836,12 +1841,12 @@ struct WealthView: View {
         WealthSecuritiesTable(
             positions: WealthSnapshotViewData.securitiesPositions(depots: d.summary.depots, assets: d.selection.assets, snapshot: activeSnapshot),
             depots: d.summary.depots, assets: d.selection.assets, sort: $positionsSort,
-            historical: activeSnapshot != nil, compositionFilter: showsDiagrams ? compositionFilter : nil, wide: wide, onClassify: { editingClassification = $0 })
+            historical: activeSnapshot != nil, compositionFilter: tableFilter(d), wide: wide, onClassify: { editingClassification = $0 })
     }
 
     /// Held Sachwerte in the same table; a click opens the account with the item selected, a double click the editor.
     @ViewBuilder
-    private func tangiblesTable(_ s: WealthSummary, totalInBand: Int64?) -> some View {
+    private func tangiblesTable(_ s: WealthSummary, _ d: Derived, totalInBand: Int64?) -> some View {
         let items = tangibleRows(s).map(\.item)
         let positions = TangiblePositions.positions(items: items, classified: effectiveClassified.values.flatMap { $0 },
                                                     unvalued: activeSnapshot?.unvaluedTangibleItemIds ?? [])
@@ -1849,7 +1854,7 @@ struct WealthView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Positionen der Sachwerte").appFont(.headline)
                 DepotPositionsTable(
-                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: showsDiagrams ? compositionFilter : nil), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
+                    positions: DepotPosition.sorted(DepotPosition.filtered(positions, keys: tableFilter(d)), by: positionsSort), totalCount: positions.count, sort: $positionsSort,
                     wide: wide, currency: "EUR", onClassify: { editingClassification = $0 },
                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) },
                     notesCalculatedGain: false, countInBand: items.count, totalValueInBand: totalInBand,

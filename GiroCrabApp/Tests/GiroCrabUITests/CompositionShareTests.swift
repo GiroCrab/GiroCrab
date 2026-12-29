@@ -58,7 +58,9 @@ final class CompositionShareTests: XCTestCase {
 
     func testAFilterOfAnotherViewIsNotOffered() throws {
         let gone = try card(slices(5), filter: ["elsewhere"], display: .ring)
-        XCTAssertFalse(gone.text.contains(String(localized: "Filter aufheben")))
+        let set = try card(slices(5), filter: ["k0"], display: .ring), clear = String(localized: "Filter aufheben")
+        XCTAssertTrue(set.text.contains(clear))
+        XCTAssertFalse(gone.text.contains(clear))
         XCTAssertTrue(gone.text.contains("Position 4"))
     }
 
