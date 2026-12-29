@@ -26,6 +26,8 @@ final class LargeTextChartTests: XCTestCase {
         analysis.tap()
         let title = app.buttons["„Monatsbudgets“ ausklappen"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let amounts = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '€ / '")).firstMatch
+        XCTAssertTrue(amounts.waitForExistence(timeout: 10), "erst die Beträge machen es eng")
         XCTAssertGreaterThan(title.frame.width, title.frame.height * 2, "der Titel steht nicht in einer Zeile")
         attachNavigationScreenshot("cashflow-large-text")
     }
