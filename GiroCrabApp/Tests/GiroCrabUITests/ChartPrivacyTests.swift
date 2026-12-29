@@ -62,11 +62,11 @@ final class ChartPrivacyTests: XCTestCase {
         XCTAssertEqual(shown.series.first?.dataPoints.count, 2, "control")
         XCTAssertEqual((shown.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1_234.56, "control")
         let hidden = BalanceChartDescriptor(points: points, hidesAmounts: true).makeChartDescriptor()
-        XCTAssertEqual(hidden.series.first?.dataPoints.count, 0)
+        XCTAssertTrue(hidden.series.isEmpty)
         XCTAssertEqual((hidden.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1, "the scale gives nothing away either")
         // switched on while the graph is open
         BalanceChartDescriptor(points: points, hidesAmounts: true).updateChartDescriptor(shown)
-        XCTAssertEqual(shown.series.first?.dataPoints.count, 0)
+        XCTAssertTrue(shown.series.isEmpty)
         XCTAssertEqual((shown.yAxis as? AXNumericDataAxisDescriptor)?.range.upperBound, 1)
     }
 

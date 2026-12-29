@@ -2261,7 +2261,9 @@ struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
             name: String(localized: "Saldo"), isContinuous: true,
             dataPoints: points.map { AXDataPoint(x: $0.0.timeIntervalSince1970, y: $0.1) }
         )
-        return AXChartDescriptor(title: String(localized: "Saldoverlauf"), summary: nil, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
+        return AXChartDescriptor(title: String(localized: "Saldoverlauf"), summary: nil, xAxis: x, yAxis: y, additionalAxes: [],
+                                 // the system averages every series and crashes our formatter on the NaN of an empty one
+                                 series: points.isEmpty ? [] : [series])
     }
 
     /// SwiftUI makes the descriptor once per view: without this an open graph keeps the old balances when privacy
