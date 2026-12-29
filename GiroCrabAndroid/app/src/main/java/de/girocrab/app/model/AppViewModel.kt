@@ -384,6 +384,12 @@ data class AppUiState(
     val depotHistoryScopeKey: String? = null,
     /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
     val depotHistoryCurrency: String = "EUR",
+    /** Open tangible-asset history dialog (4.7). */
+    val assetHistoryItemId: String? = null,
+    val assetHistoryName: String = "",
+    val assetHistoryPoints: List<AssetHistoryPoint> = emptyList(),
+    val assetHistoryLoading: Boolean = false,
+    val assetHistoryError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -866,6 +872,7 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
+    @Volatile private var assetHistoryGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -3979,6 +3986,67 @@ class AppViewModel(
             }
         }
         if (changed && days != null) loadDepotHistory()
+    }
+
+    /** 4.7: loads the value history of one tangible asset for the history dialog. */
+    fun openAssetItemHistory(asset: TangibleAsset) {
+        val id = asset.id.toLongOrNull()
+        if (id == null) {
+            _state.update { it.copy(notice = "Sachwertverlauf gibt es nur für Werte aus dem Kern.") }
+            return
+        }
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own } ?: return
+        val gen = synchronized(recipientLock) {
+            ++assetHistoryGen
+            assetHistoryGen
+        }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = asset.id,
+                assetHistoryName = asset.name,
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = true,
+                assetHistoryError = null,
+            )
+        }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.assetItemHistory(id) }
+            synchronized(recipientLock) {
+                if (cleared || gen != assetHistoryGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { points ->
+                        _state.update { it.copy(assetHistoryPoints = points, assetHistoryLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                assetHistoryPoints = emptyList(),
+                                assetHistoryLoading = false,
+                                assetHistoryError = errorText("Sachwertverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** Closes the tangible-asset history dialog and drops late results. */
+    fun closeAssetItemHistory() {
+        synchronized(recipientLock) { ++assetHistoryGen }
+        _state.update {
+            it.copy(
+                assetHistoryItemId = null,
+                assetHistoryName = "",
+                assetHistoryPoints = emptyList(),
+                assetHistoryLoading = false,
+                assetHistoryError = null,
+            )
+        }
     }
 
     /**

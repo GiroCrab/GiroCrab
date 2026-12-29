@@ -789,6 +789,9 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** One day of the value history of one tangible asset (`Vault::asset_item_history`). */
+data class AssetHistoryPoint(val date: String, val valueCents: Long)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,
