@@ -164,6 +164,8 @@ data class AppUiState(
     val loading: Boolean = false,
     /** A write through the core plus the reload behind it is running (#1430). */
     val saving: Boolean = false,
+    /** A user-initiated metal/asset price refresh is running. */
+    val assetPriceRefreshing: Boolean = false,
     val privacyMode: Boolean = false,
     /**
      * #1428 (2.5): the app left the foreground. The vault stays open and the data stays loaded —
@@ -4046,6 +4048,45 @@ class AppViewModel(
                     onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
                     onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
                 )
+            }
+        }
+    }
+
+    /**
+     * 4.7: user-initiated refresh of missing metal/asset prices. Only automatic items contact the
+     * API; the core keeps the last known prices on network errors. A change reloads the snapshot.
+     */
+    fun refreshAssetPrices(force: Boolean = true) {
+        val current = _state.value
+        if (current.vaultState != VaultState.Own) {
+            _state.update { it.copy(notice = "Metallkurse lassen sich nur im eigenen Tresor aktualisieren.") }
+            return
+        }
+        if (current.assetPriceRefreshing) return
+        val vault = ownVault ?: return
+        _state.update { it.copy(assetPriceRefreshing = true) }
+        lastWrite = viewModelScope.launch {
+            try {
+                val result = vault.refreshAssetPrices(force)
+                if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                if (result.requested) {
+                    val outcome = runWrite("Metallkurse aktualisieren", vault) {}
+                    if (outcome == WriteOutcome.Dropped) return@launch
+                }
+                val message = when {
+                    result.error != null -> "Metallkurse konnten nicht geladen werden: ${result.error}"
+                    result.requested -> "Metallkurse aktualisiert"
+                    else -> "Keine automatischen Metallkurse vorhanden."
+                }
+                _state.update { it.copy(notice = message) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                    _state.update { it.copy(notice = errorText("Metallkurse aktualisieren", e)) }
+                }
+            } finally {
+                _state.update { it.copy(assetPriceRefreshing = false) }
             }
         }
     }

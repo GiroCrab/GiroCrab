@@ -1,5 +1,6 @@
 package de.girocrab.app.security
 
+import de.girocrab.app.model.AssetPriceRefresh
 import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.DocumentFilter
@@ -31,6 +32,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
+import uniffi.girocrab_core.AssetPriceRefresh as CoreAssetPriceRefresh
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
 import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
@@ -357,6 +359,10 @@ interface OwnVault : AutoCloseable {
      * kann; eine leere Domain beantwortet der Kern ebenfalls mit `null`.
      */
     suspend fun fetchLogo(domain: String): ByteArray? = null
+
+    /** Fetches missing metal/asset prices (`Vault::refresh_asset_prices`). */
+    suspend fun refreshAssetPrices(force: Boolean): AssetPriceRefresh =
+        throw UnsupportedOperationException("refreshAssetPrices läuft hier nicht über den Kern")
 
 
     // ---- Dokumente lesen (Block 4.1a) ----
@@ -1984,6 +1990,16 @@ class NativeVaultOpener {
 
         override suspend fun fetchLogo(domain: String): ByteArray? =
             callSuspendWith("fetchLogo", domain) as? ByteArray
+
+        override suspend fun refreshAssetPrices(force: Boolean): AssetPriceRefresh {
+            val raw = callSuspendWith("refreshAssetPrices", force) as? CoreAssetPriceRefresh
+                ?: throw IllegalStateException("refreshAssetPrices did not return a result")
+            return AssetPriceRefresh(
+                requested = raw.requested,
+                pricesStored = raw.pricesStored.toInt(),
+                error = raw.error,
+            )
+        }
 
         override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
             val coreFilter = CoreDocumentFilter(
