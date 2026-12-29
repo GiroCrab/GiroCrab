@@ -15,8 +15,13 @@ enum ColumnChart {
     /// Room above the highest column for its amount.
     static let sumRoom: CGFloat = 18
 
-    /// The least height with room for two lines below the columns and an amount above; less leaves out „bis heute“ and the amounts.
+    /// The least height with room for two lines below the columns; less leaves out „bis heute“.
     static func leastHeight(_ textScale: CGFloat) -> CGFloat { 56 + 28 * textScale }
+
+    /// Whether amounts above the columns, and with `sides` 2 also below them, leave the columns enough height beside two lines of names.
+    static func hasRoomForSums(height: CGFloat, sides: CGFloat, textScale: CGFloat) -> Bool {
+        height - (28 + sides * sumRoom) * textScale >= 38
+    }
 
     /// A whole column, also a stacked one: its pieces are cut out of it, so the last one is rounded however thin it is.
     static func shape(isBelowZero: Bool = false) -> UnevenRoundedRectangle {

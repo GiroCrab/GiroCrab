@@ -93,6 +93,34 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertFalse(try shown(90, -3))
     }
 
+    /// The least height of the iPhone's chart grows with the text, but only for the names.
+    @MainActor func testLargeTextLeavesTheAmountsOutBeforeTheColumns() throws {
+        let sum = DistributionChart.whole(700, "EUR")
+        for textScale in [1, 1.35, 2.2, 3.1] {
+            let chart = { (height: CGFloat) in
+                PeriodColumns(periods: [.init(key: "a", title: "Jan", isRunning: true)], pieces: [self.piece("a", 7)], currency: "EUR", pointer: ColumnPointer())
+                    .environment(\.textScale, textScale).frame(width: 360, height: height)
+            }
+            let least = ColumnChart.leastHeight(textScale)
+            XCTAssertFalse(try DrawnContent(chart(least - 1)).contains(sum), "\(textScale)")
+            XCTAssertTrue(try drawsColor(chart(least)), "\(textScale)")
+            XCTAssertTrue(try DrawnContent(chart(least + 20 * textScale)).contains(sum), "\(textScale)")
+        }
+        XCTAssertFalse(ColumnChart.hasRoomForSums(height: ColumnChart.leastHeight(2.2), sides: 1, textScale: 2.2))
+    }
+
+    @MainActor func testVoiceOverReadsEveryPeriod() {
+        let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb", isRunning: true)],
+                                  pieces: [.init(period: "b", name: "World", cents: 5000, color: .red), .init(period: "b", name: "Japan", cents: 2500, color: .blue)],
+                                  currency: "EUR", pointer: ColumnPointer())
+        XCTAssertEqual(chart.spokenName(chart.periods[0]), "Jan")
+        XCTAssertEqual(chart.spoken("a"), Money.format(0, currency: "EUR"), "nothing paid")
+        XCTAssertTrue(chart.spokenName(chart.periods[1]).contains(String(localized: "bis heute")))
+        for part in ["World \(Money.format(5000, currency: "EUR"))", "Japan \(Money.format(2500, currency: "EUR"))"] {
+            XCTAssertTrue(chart.spoken("b").contains(part), chart.spoken("b"))
+        }
+    }
+
     @MainActor func testASecondTapPutsTheCardAway() {
         let pointer = ColumnPointer(), point = CGPoint(x: 5, y: 5)
         pointer.toggle("a", at: point)
