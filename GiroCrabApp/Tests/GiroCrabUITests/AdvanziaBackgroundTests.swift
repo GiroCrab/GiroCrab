@@ -19,10 +19,16 @@ private final class FictionalAdvanziaSession: AdvanziaSessionDriving {
     var collected = 0
     var stopped = false
     var rejectCollection = false
+    var rejectSubmission = false
+    /// Runs once, inside the next tick: the user acts while the page is being read.
+    var duringTick: (() -> Void)?
     init(profile: AdvanziaProfile) { self.profile = profile }
-    func tick(loginName: String) async {}
+    func tick(loginName: String) async { let action = duringTick; duringTick = nil; action?() }
     func submitSMS(_ code: String) async throws { submitted += 1 }
-    func submitCredentials(loginName: String, password: String) async throws { credentialsSubmitted += 1 }
+    func submitCredentials(loginName: String, password: String) async throws {
+        if rejectSubmission { throw AdvanziaBrowserError(code: "AUTH") }
+        credentialsSubmitted += 1
+    }
     func stop() { stopped = true }
     func collect() async throws -> AdvanziaCapture {
         collected += 1
@@ -338,6 +344,33 @@ final class AdvanziaBackgroundTests: XCTestCase {
         fake.authentication = .credentials
         await job.advance()
         XCTAssertEqual(job.phase, .credentials); XCTAssertEqual(job.error, reason); XCTAssertTrue(job.canSubmitPassword)
+    }
+    /// The page was read just before the new password was sent: its old notice does not come back.
+    func testOldRejectionDoesNotReturnWhenThePasswordIsSentWhileThePageIsRead() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        fake.duringTick = { job.submitPassword("fictional-one-time-password") }
+        await job.advance()
+        XCTAssertNil(job.error)
+        for _ in 0..<200 where job.submittingCode { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(fake.credentialsSubmitted, 1)
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .signingIn); XCTAssertNil(job.error)
+    }
+    /// The message offers another try, so the password field must be there.
+    func testPasswordFieldStaysWhenSendingFailsAfterARejection() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        fake.rejectSubmission = true
+        job.submitPassword("fictional-one-time-password")
+        for _ in 0..<200 where job.submittingCode { try await Task.sleep(for: .milliseconds(5)) }
+        let message = try XCTUnwrap(job.error)
+        fake.authentication = .credentials
+        await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertEqual(job.error, message)
     }
     func testRetryGivesTheFormItsTimeAgainAfterAVerySlowPage() async throws {
         fake.authentication = .credentials

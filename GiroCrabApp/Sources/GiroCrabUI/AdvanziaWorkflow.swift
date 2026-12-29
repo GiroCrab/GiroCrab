@@ -110,7 +110,8 @@ final class AdvanziaWorkflow {
     func advance() async {
         guard active, let session, phase != .failed, phase != .finished, !submittingCode else { return }
         await session.tick(loginName: connection.loginName)
-        guard active, !Task.isCancelled else { return }
+        // sent while the page was being read: what it said is outdated
+        guard active, !Task.isCancelled, !submittingCode else { return }
         if let failure = session.error { fail(failure); return }
         if session.ready {
             stalledTicks = 0
@@ -151,7 +152,7 @@ final class AdvanziaWorkflow {
             // Give saved credentials time to submit, counted from when the form appears
             // (not while the page loads); never resubmit them in a loop.
             // One unreadable tick in between is still the same form.
-            if previousAuthentication != .credentials, previousAuthentication != .unknown { credentialTicks = 0 }
+            if ![.credentials, .unknown, .rejected].contains(previousAuthentication) { credentialTicks = 0 }
             credentialTicks += 1
             if credentialTicks >= 8 { phase = .credentials; showPrompt = true }
         case .rejected:
@@ -205,6 +206,7 @@ final class AdvanziaWorkflow {
             } catch {
                 guard active, !Task.isCancelled else { return }
                 self.error = String(localized: "Das Passwort konnte nicht sicher übermittelt werden. Sie können es erneut versuchen oder die Bankseite öffnen.")
+                credentialTicks = 8 // the field stays, saved credentials had their time
                 phase = .credentials; showPrompt = true
             }
         }
