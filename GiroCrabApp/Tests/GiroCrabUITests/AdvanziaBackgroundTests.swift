@@ -101,6 +101,23 @@ final class AdvanziaBackgroundTests: XCTestCase {
         }
     }
 
+    /// The reload after an import ends the refresh of an edit, so it has to bring that edit's counters itself.
+    func testReloadAfterAnImportShowsAnEditMadeMeanwhile() async throws {
+        let (model, pin) = (model!, pin!)
+        let booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        let task = Task { await model.advanziaDidImport(pin: pin) }
+        for _ in 0..<2 { // as above
+            await Task.yield()
+            usleep(300_000)
+        }
+        let before = model.groups
+        model.setChecked(!booking.checked, for: booking)
+        await task.value
+        let now = try await pin.run { try $0.listAccountGroups() }
+        XCTAssertNotEqual(now, before, "the edit moves a counter")
+        XCTAssertEqual(model.groups, now)
+    }
+
     private func started() async throws -> AdvanziaWorkflow {
         let job = try XCTUnwrap(flow)
         job.start()
