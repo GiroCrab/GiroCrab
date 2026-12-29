@@ -42,6 +42,8 @@ ScrollView {
         forgetCheck()
     }
     readonly property var config: clientConfig
+    /// The MCP entry holds the key: hidden and not copied in privacy mode; without one it stays usable.
+    readonly property bool configBlocked: ExternalAccess.newToken !== "" && AppModel.secretsBlocked
 
     // CheckState: "" (idle), "running", or a LocalApiCheck name ("works", "failed", …)
     property string check: ""
@@ -280,14 +282,16 @@ ScrollView {
                     // starts at „gcapi_…“ like the Mac's truncated line (lineLimit(1))
                     readOnly: true; selectByMouse: true; clip: true; autoScroll: false
                     font.family: "monospace"; font.pixelSize: Theme.caption; color: Theme.text
-                    Sensitive {}
+                    enabled: !AppModel.secretsBlocked   // covered: Strg+A, Strg+C must not reach it either
+                    Sensitive { amounts: true }   // hidden in every privacy mode
                 }
                 IconButton {
                     symbol: "doc.on.doc"
                     ToolTip.text: qsTr("Kopieren")
                     Accessible.name: qsTr("Kopieren")
                     // VaultKeyManager.copyToPasteboard: cleared from the clipboard after 60 s
-                    onClicked: AppModel.copySecret(ExternalAccess.newToken)
+                    enabled: !AppModel.secretsBlocked
+                    onClicked: AppModel.copyShownSecret(ExternalAccess.newToken)
                 }
             }
             Note {
@@ -327,7 +331,8 @@ ScrollView {
                 readOnly: true; selectByMouse: true
                 wrapMode: TextEdit.WrapAnywhere
                 font.family: "monospace"; font.pixelSize: Theme.caption; color: Theme.text
-                Sensitive {}   // the key, and a path that may name the user
+                enabled: !pane.configBlocked
+                Sensitive { amounts: ExternalAccess.newToken !== "" }   // the key, and a path that may name the user
             }
             Note {
                 visible: pane.config !== null && ExternalAccess.newToken === ""
@@ -339,7 +344,8 @@ ScrollView {
                 Button {
                     text: qsTr("Eintrag kopieren")
                     // With the key in it: cleared from the clipboard after 60 s.
-                    onClicked: ExternalAccess.newToken !== "" ? AppModel.copySecret(pane.config) : AppModel.copyToClipboard(pane.config)
+                    enabled: !pane.configBlocked
+                    onClicked: ExternalAccess.newToken !== "" ? AppModel.copyShownSecret(pane.config) : AppModel.copyToClipboard(pane.config)
                 }
                 Button {
                     text: qsTr("Programmpfad kopieren")
