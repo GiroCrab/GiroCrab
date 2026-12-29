@@ -395,5 +395,6 @@
   "Nur Summe": "Total only",
   "Aufgeteilt": "Split",
   "Nur die Gesamtlinie": "Only the total line",
-  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter"
+  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter",
+  "Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen.": "This order was not sent because the previous, cancelled order may still be carried out. Please check its status first."
 }

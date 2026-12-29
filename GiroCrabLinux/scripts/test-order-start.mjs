@@ -33,6 +33,8 @@ function world() {
             return w.begun.length;
         },
         coreAsync: (method, a) => { if (method === "session_start") w.sent.push(a.session); },
+        Payments: w, Qt: { callLater: (f, ...a) => w.later.push(() => f(...a)) }, later: [], transferCancelsPending: 0, transferCancelNotice: null, resumePaymentLink() {},
+        setDraft: p => { w.transferDraft = { ...w.transferDraft, ...p }; }, setBatch: p => { w.batchDraft = { ...w.batchDraft, ...p }; }, setStanding: p => { w.standingDraft = { ...w.standingDraft, ...p }; },
         waitingOrder: null, activeTransfer: null, transferBusy: false, transferError: "", showTransferSheet: true,
         transferDraft: { account_id: 1, amountText: "12,34", bic: "", name: "Anna", iban: "DE1", purpose: "", pin: "" },
         batchDraft: { account_id: 1, pin: "", singleBookings: false }, rows: [{ name: "Anna", iban: "DE1", bic: "", purpose: "", amountText: "12,34" }],
@@ -43,7 +45,7 @@ function world() {
         collectionFiles: [{ mandate_ids: [1], sequence: "RCUR" }], cents: 1234, collectionItems: () => [{ mandate_id: 1, amount_cents: w.cents }]
     });
     for (const [source, signatures] of [
-        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)"]],
+        [model, ["startOrder(approved, action, changed)", "cancelOrderStart()", "settleTransferCancel(session, outcome, confirmedMessage)", "startTransfer()", "startTransferChecked(d)", "runPaymentSession(session, connection, kind, comparison)"]],
         [payments, ["startBatch()", "startBatchChecked(d, rows, executionDate)", "sessionTarget(accountID, pin)", "startStandingOrder()", "startStandingOrderChecked(d)"]],
         [debits, ["submitCollection(due, b2bConfirmed, pin)", "startNextGroup()"]]
     ]) for (const s of signatures) vm.runInContext(fn(source, s), w);
@@ -89,12 +91,17 @@ for (const [name, d] of Object.entries(dialogs)) {
 
     test(`${name}: „Zurück“ ends the click, a later one is its own`, () => {
         const w = world();
+        for (const f of ["transferDraft", "batchDraft", "standingDraft"]) w[f].pin = "1234";
         d.start(w);
         const click = w.waitingOrder;
         assert.equal(w.cancelOrderStart(), true);
+        assert.deepEqual([w.transferDraft.pin, w.batchDraft.pin, w.standingDraft.pin], ["", "", ""], "the PIN typed for it goes too");
+        w.transferDraft.pin = "1234";
         assert.equal(w.cancelOrderStart(), false, "nothing waits any more");
+        assert.equal(w.transferDraft.pin, "1234", "without a waiting click the PIN stays");
+        w.transferDraft.pin = "";
         assert.equal(w.transferBusy, false);
-        assert.deepEqual([click.approved, click.action], [null, null], "order and PIN are dropped at once");
+        assert.deepEqual([click.approved, click.action, click.changed], [null, null, null], "order and PIN are dropped at once");
         d.start(w);
         w.checks.shift()();
         assert.equal(w.begun.length, 0, "the check of the cancelled click");
@@ -113,6 +120,23 @@ for (const [name, d] of Object.entries(dialogs)) {
     });
 }
 
+test("the result of an earlier cancellation: a click made meanwhile goes on, or its form says why not", () => {
+    for (const [name, d] of Object.entries(dialogs)) for (const outcome of ["Cancelled", { CancellationFailed: { reason: "ausgeführt" } }, null]) {
+        const w = world();
+        d.start(w);
+        w.settleTransferCancel(1, outcome, null);
+        while (w.later.length) w.later.shift()();
+        w.answer();
+        if (outcome === "Cancelled") {
+            assert.equal(w.sent.length, 1, name);
+            continue;
+        }
+        assert.equal(w.begun.length, 0, name + ": may be the same payment");
+        assert.equal(w.transferBusy, false);
+        assert.match(message(w), /nicht gesendet/, name);
+    }
+});
+
 test("two different orders do not start side by side", () => {
     const w = world();
     w.startTransfer();
@@ -121,22 +145,21 @@ test("two different orders do not start side by side", () => {
     assert.deepEqual(w.begun.map(b => b.method), ["begin_transfer"]);
 });
 
-test("closing a sheet, a lock, another vault and a late cancellation result end the click", () => {
+test("closing a sheet, a lock and another vault end the click", () => {
     for (const flag of ["showTransferSheet", "Payments.showBatchSheet", "Payments.showStandingSheet"])
         assert.match(model, new RegExp(`if \\(!(model\\.)?${flag.replace(".", "\\.")}\\) \\{ model\\.cancelOrderStart\\(\\)`));
     assert.match(debits, /onShowCollectionSheetChanged: if \(!showCollectionSheet\) AppModel\.cancelOrderStart\(\)/);
-    for (const s of ["vaultSwitched()", "endTransferForLock()", "settleTransferCancel(session, outcome, confirmedMessage)"])
+    for (const s of ["vaultSwitched()", "endTransferForLock()"])
         assert.match(fn(model, s), /cancelOrderStart\(\)/);
 });
 
 test("„Zurück“, Esc and a withdrawn confirmation reach the waiting click in every dialog", () => {
     const sheets = Object.fromEntries(["TransferSheet", "BatchTransferSheet", "StandingOrderSheet", "CollectionSheet"].map(f => [f, read(f + ".qml")]));
-    // the PIN typed for the cancelled click leaves the form; without one „Zurück“ keeps it
-    assert.match(fn(sheets.TransferSheet, "goBack()"), /if \(AppModel\.cancelOrderStart\(\)\) AppModel\.setDraft\(\{ pin: "" \}\)/);
+    assert.match(fn(sheets.TransferSheet, "goBack()"), /AppModel\.cancelOrderStart\(\)/);
     assert.match(sheets.TransferSheet, /text: qsTr\("Zurück"\); onClicked: sheet\.goBack\(\)/);
     assert.match(sheets.TransferSheet, /sequence: "Escape"\n\s*enabled: [^\n]*!AppModel\.orderRunning[^\n]*\n\s*onActivated: sheet\.goBack\(\)/);
-    for (const [f, set] of [["BatchTransferSheet", "setBatch"], ["StandingOrderSheet", "setStanding"]])
-        assert.ok(sheets[f].includes(`text: qsTr("Zurück"); onClicked: { if (AppModel.cancelOrderStart()) Payments.${set}({ pin: "" })`), f);
+    for (const f of ["BatchTransferSheet", "StandingOrderSheet"])
+        assert.ok(sheets[f].includes('text: qsTr("Zurück"); onClicked: { AppModel.cancelOrderStart(); '), f);
     // no „Zurück“ here: the confirmation can be taken back
     assert.match(sheets.CollectionSheet, /onB2bConfirmedChanged: AppModel\.cancelOrderStart\(\)/);
     // Esc closes the other dialogs while a click waits (closing ends it, see above), never a running order

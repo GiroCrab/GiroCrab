@@ -5617,7 +5617,7 @@ QtObject {
     function setRecipientHidden(iban, hidden) { run(() => core("set_recipient_hidden", { iban: iban, hidden: hidden })) }
 
     /// AppModel+Transfer.swift › startOrder (#3854): a click on „freigeben“ waits here for the banking
-    /// policy, busy and one at a time: { approved, action } or null. Dropping it drops order and PIN.
+    /// policy, busy and one at a time: { approved, action, changed } or null. Dropping it drops order and PIN.
     property var waitingOrder: null
     readonly property bool orderStartWaiting: waitingOrder !== null
     /// An order is with the bank: the sheets stay open. A click that only waits can still be cancelled.
@@ -5626,7 +5626,7 @@ QtObject {
     /// sent and `changed(message)` says so. `action` gets copies made at the click, never the drafts.
     function startOrder(approved, action, changed) {
         if (waitingOrder !== null || activeTransfer !== null) return
-        const click = { approved: approved(), action: action }
+        const click = { approved: approved(), action: action, changed: changed }
         waitingOrder = click
         transferBusy = true
         withFreshBankingPolicy(() => {
@@ -5635,18 +5635,22 @@ QtObject {
             waitingOrder = null
             transferBusy = false   // the order sets it again when it goes out
             if (approved() === click.approved) click.action()
-            else changed(qsTr("Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben."))
+            else click.changed(qsTr("Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben."))
         })
     }
-    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault. True when one did:
-    /// „Zurück“ then clears the PIN typed for it from the form too.
+    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault. The PIN typed for it
+    /// leaves the form too; without a waiting click it stays. True when one did.
     function cancelOrderStart() {
         if (waitingOrder === null) return false
         // the check still on its way holds this click: PIN and order go now, not with its answer
         waitingOrder.approved = null
         waitingOrder.action = null
+        waitingOrder.changed = null
         waitingOrder = null
         transferBusy = false
+        setDraft({ pin: "" })
+        Payments.setBatch({ pin: "" })
+        Payments.setStanding({ pin: "" })
         return true
     }
 
@@ -5827,8 +5831,15 @@ QtObject {
     }
     function settleTransferCancel(session, outcome, confirmedMessage) {
         transferCancelsPending = Math.max(0, transferCancelsPending - 1)
-        cancelOrderStart()   // the result of an earlier order: a waiting click may be the same payment
-        if (outcome === null || outcome === undefined || outcome === "Cancelled") {
+        const cancelled = outcome === null || outcome === undefined || outcome === "Cancelled"
+        // The earlier order may still go out, and a click made meanwhile may be the same payment: it is not
+        // sent, and its form says so. After a confirmed cancellation it goes on.
+        if (outcome !== "Cancelled" && waitingOrder !== null) {
+            const changed = waitingOrder.changed
+            cancelOrderStart()
+            Qt.callLater(changed, qsTr("Dieser Auftrag wurde nicht gesendet, weil der vorige, abgebrochene Auftrag vielleicht noch ausgeführt wird. Bitte zuerst dessen Status prüfen."))
+        }
+        if (cancelled) {
             transferCancelNotice = null
             if (confirmedMessage) { transferError = confirmedMessage; showTransferSheet = true }
         } else {
