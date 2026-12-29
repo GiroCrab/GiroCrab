@@ -2294,7 +2294,7 @@ pub(crate) fn fold_imported_parts(
 }
 
 /// Moves category, note and check mark from `from` to `to` where `to` has none,
-/// except a category or note the user cleared there (as in `copy_hold_entries`),
+/// except what the user cleared there (as in `copy_hold_entries`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
     db.execute(
@@ -2315,7 +2315,8 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
     )?;
     db.execute(
         "UPDATE transactions SET checked = 1, checked_ms = next_version_stamp(checked_ms)
-          WHERE id = ?2 AND checked = 0 AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
+          WHERE id = ?2 AND checked = 0 AND checked_ms = 0
+            AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
         [from, to],
     )?;
     crate::refunds::move_booking(db, from, to)?;
@@ -6479,22 +6480,24 @@ mod hold_tests {
         for booking in [hold, post] {
             v.set_transaction_category(booking, Some(category)).unwrap();
             v.update_transaction_note(booking, "Notiz".into()).unwrap();
+            v.set_transaction_checked(booking, true).unwrap();
         }
         v.set_transaction_category(post, None).unwrap();
         v.update_transaction_note(post, String::new()).unwrap();
+        v.set_transaction_checked(post, false).unwrap();
         v.link_document(receipt, Some(post)).unwrap();
         sync(&v, conn, &b).unwrap();
         assert_eq!(ids(&v), ["id:AT9"], "the hold is settled");
-        let left: (Option<i64>, String) = v
+        let left: (Option<i64>, String, bool) = v
             .db()
             .unwrap()
             .query_row(
-                "SELECT category_id, note FROM transactions WHERE id = ?1",
+                "SELECT category_id, note, checked FROM transactions WHERE id = ?1",
                 [post],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(left, (None, String::new()));
+        assert_eq!(left, (None, String::new(), false));
     }
 
     #[test]

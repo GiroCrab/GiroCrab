@@ -921,18 +921,19 @@ impl Vault {
         for (stale, live, deleted) in stale_bookings {
             if !deleted {
                 // SET expressions see the old values of the live booking
-                // A category or note the user cleared on it stays cleared (as in `copy_hold_entries`).
+                // What the user cleared on it stays cleared (as in `copy_hold_entries`).
                 const TAKE: &str = "transactions.category_source <> 'manual' AND s.category_source = 'manual'
                     AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
                 const TAKE_NOTE: &str = "transactions.note = '' AND transactions.note_ms = 0";
+                const TAKE_CHECK: &str =
+                    "transactions.checked = 0 AND transactions.checked_ms = 0 AND s.checked = 1";
                 tx.execute(
                     &format!(
                         "UPDATE transactions SET
                             note = CASE WHEN {TAKE_NOTE} THEN s.note ELSE transactions.note END,
                             note_ms = CASE WHEN {TAKE_NOTE} THEN s.note_ms ELSE transactions.note_ms END,
-                            checked = MAX(transactions.checked, s.checked),
-                            checked_ms = CASE WHEN transactions.checked = 0 AND s.checked = 1
-                                              THEN s.checked_ms ELSE transactions.checked_ms END,
+                            checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
+                            checked_ms = CASE WHEN {TAKE_CHECK} THEN s.checked_ms ELSE transactions.checked_ms END,
                             category_id = CASE WHEN {TAKE} THEN s.category_id ELSE transactions.category_id END,
                             category_ms = CASE WHEN {TAKE} THEN s.category_ms ELSE transactions.category_ms END,
                             rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
@@ -2719,9 +2720,21 @@ mod tests {
         };
         v.set_transaction_category(stale, Some(by_hand)).unwrap();
         v.update_transaction_note(stale, "Notiz".into()).unwrap();
+        v.set_transaction_checked(stale, true).unwrap();
         on_live(&v, booking, by_rule);
         v.switch_comdirect_access(c).unwrap();
         (v, booking, by_hand, dir)
+    }
+
+    fn note_and_check_of(v: &Vault, booking: i64) -> (String, bool) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT note, checked FROM transactions WHERE id = ?1",
+                [booking],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
     }
 
     fn category_of(v: &Vault, booking: i64) -> Option<i64> {
@@ -2760,6 +2773,7 @@ mod tests {
                 assert_eq!(category_of(v, booking), Some(by_rule));
             });
         assert_eq!(category_of(&v, booking), Some(by_hand));
+        assert_eq!(note_and_check_of(&v, booking), ("Notiz".into(), true));
         let rule = v
             .list_rules()
             .unwrap()
@@ -2778,18 +2792,11 @@ mod tests {
                 v.set_transaction_category(booking, None).unwrap();
                 v.update_transaction_note(booking, "Alt".into()).unwrap();
                 v.update_transaction_note(booking, String::new()).unwrap();
+                v.set_transaction_checked(booking, true).unwrap();
+                v.set_transaction_checked(booking, false).unwrap();
             });
         assert_eq!(category_of(&v, booking), None);
-        let note: String = v
-            .db()
-            .unwrap()
-            .query_row(
-                "SELECT note FROM transactions WHERE id = ?1",
-                [booking],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(note, "");
+        assert_eq!(note_and_check_of(&v, booking), (String::new(), false));
     }
 
     #[test]
