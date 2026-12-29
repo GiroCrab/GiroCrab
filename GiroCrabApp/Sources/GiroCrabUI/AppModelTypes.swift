@@ -55,8 +55,7 @@ enum SidebarItem: Hashable {
                           hidden: Set<SidebarItem> = [], extends: Bool = false) -> SidebarItem? {
         if !hidden.isEmpty {
             if rows == Set(previous?.rows ?? []).subtracting(hidden) { return nil }
-            // more than one row comes only from such a click, also when the key is up again by now
-            if extends || rows.count > 1 { return combining(rows.union(hidden), previous: previous) }
+            if extends { return combining(rows.union(hidden), previous: previous) }
         }
         if rows.count <= 1 { return rows.first }
         let added = rows.subtracting(previous?.rows ?? [])

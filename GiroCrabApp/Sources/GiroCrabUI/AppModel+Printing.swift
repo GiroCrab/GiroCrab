@@ -235,7 +235,7 @@ extension AppModel {
         case .expense: notes = [PrintDirection.expenses.title]
         }
         // the title may name only how many
-        if let names = pickedCategoryNames, let count = sidebarSelection?.categoryIDs.count {
+        if let names = pickedCategoryNames, let count = shownSelection?.categoryIDs.count {
             notes.append(String(localized: "\(count) Kategorien: \(names)"))
         }
         if let note = tagFilterNote { notes.append(note) }

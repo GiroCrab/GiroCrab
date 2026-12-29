@@ -40,7 +40,7 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertNil(SidebarItem.combining([fun], previous: both, hidden: [food]))
         XCTAssertNil(SidebarItem.combining([], previous: both, hidden: [food, fun]))
         XCTAssertEqual(SidebarItem.combining([fun, car], previous: both, hidden: [food], extends: true), picked([1, 2, 3]))
-        XCTAssertEqual(SidebarItem.combining([fun, car], previous: both, hidden: [food]), picked([1, 2, 3]), "⌘ is up again")
+        XCTAssertEqual(SidebarItem.combining([fun, car], previous: both, hidden: [food]), picked([2, 3]), "dragged over without a key")
         XCTAssertEqual(SidebarItem.combining([car], previous: both, hidden: [food]), car, "a plain click replaces everything")
 
         let model = demo()
