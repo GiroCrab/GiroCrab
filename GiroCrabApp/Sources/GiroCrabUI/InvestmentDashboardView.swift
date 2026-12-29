@@ -161,6 +161,8 @@ struct InvestmentFlowChart: View {
                 ))
             }
             .chartArea()
+            // the height of the columns gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
         }
         .columnCard(pointer) { month in
             if let m = dashboard.monthly.first(where: { $0.month == month }) {

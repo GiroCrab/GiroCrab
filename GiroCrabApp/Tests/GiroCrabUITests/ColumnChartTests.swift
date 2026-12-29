@@ -137,8 +137,6 @@ final class ColumnChartTests: XCTestCase {
             XCTAssertTrue(visible.contains(amount), "\(amount) in \(visible.text)")
             XCTAssertFalse(hidden.contains(amount), hidden.text)
         }
-        XCTAssertTrue(hidden.contains(DateText.monthLabel("2026-02")), hidden.text)
-        XCTAssertTrue(hidden.contains(String(localized: "Konsum")), hidden.text)
     }
 
     /// Moving on within the same period must not redraw the highlight.
