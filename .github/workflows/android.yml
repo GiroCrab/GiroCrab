@@ -107,7 +107,7 @@ jobs:
       # secret; the instrumented-test job never needs one.
       - name: Build native library and Kotlin bindings
         env:
-          # Not for unreviewed dependencies: dependabot-cargo.yml starts this workflow for Dependabot's PRs.
+          # Not for unreviewed dependencies: the commit of dependabot-cargo.yml on Dependabot's PRs.
           GIROCRAB_FINTS_PRODUCT_ID: ${{ github.actor != 'github-actions[bot]' && secrets.FINTS_PRODUCT_ID || '' }}
         run: ./GiroCrabAndroid/scripts/build-rust-android.sh
 
