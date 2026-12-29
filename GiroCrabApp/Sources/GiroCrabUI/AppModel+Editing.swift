@@ -50,6 +50,12 @@ extension AppModel {
             if bookings.contains(where: { $0.splitCount > 0 }), let vault {
                 do {
                     let replacement = try vault.categoryReplacement(transactionIds: bookings.map(\.id))
+                    // the split is gone by now, only the list is older: nothing to ask, but still to check
+                    if replacement.splitCount == 0 {
+                        if skippedZero > 0 { errorMessage = Self.zeroSplitNote }
+                        setCategory(categoryID, forBookingIDs: bookings.map(\.id), replacing: replacement)
+                        return
+                    }
                     splitCategoryRequest = SplitCategoryRequest(bookings: bookings, categoryID: categoryID,
                                                                 skippedZero: skippedZero, replacement: replacement)
                 } catch {

@@ -1204,10 +1204,14 @@ struct SplitCategoryRequest {
     var splitCount: Int { Int(replacement.splitCount) }
 
     /// What the parts carry besides their categories, for the question.
-    var alsoLost: [String] {
-        (replacement.notes ? [String(localized: "Notizen")] : [])
-            + (replacement.refunds ? [String(localized: "Erstattungszuordnungen")] : [])
-            + (replacement.loans ? [String(localized: "Darlehenszuordnungen")] : [])
+    var alsoLost: [String] { (replacement.notes ? [String(localized: "Notizen")] : []) + replacement.lostLinks }
+}
+
+extension CategoryReplacement {
+    /// The links of the parts that go with a split.
+    var lostLinks: [String] {
+        (refunds ? [String(localized: "Erstattungszuordnungen")] : [])
+            + (loans ? [String(localized: "Darlehenszuordnungen")] : [])
     }
 }
 

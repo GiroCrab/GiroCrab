@@ -71,6 +71,11 @@ extension AppModel {
         return try? await vaultOffMain { try $0.splitEditorState(transactionId: id) }
     }
 
+    /// What goes when the split of `booking` is removed; `nil`: could not be read.
+    func categoryReplacement(for booking: Booking) -> CategoryReplacement? {
+        try? vault?.categoryReplacement(transactionIds: [booking.id])
+    }
+
     /// Error text, or `nil` on success. `splitState`: the one of the `splitEditorState` the edit is
     /// based on; when the stored split is another one by now, the core saves nothing (#4049).
     func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking, basedOn splitState: String) -> String? {
@@ -1108,12 +1113,9 @@ struct SplitSheet: View {
     @FocusState private var focusedPart: UUID?
     /// The part the share buttons fill: the one typed in last, else the last part.
     @State private var pickTarget: UUID?
-    /// Removing a split whose parts carry loan links asks first (#2345).
+    /// Removing a split whose parts carry refund or loan links asks first (#2345).
     @State private var confirmRemoveSplit = false
-
-    private var hasPartLoanLinks: Bool {
-        booking.parts.contains { $0.loanAccountId != nil }
-    }
+    @State private var lostLinks: CategoryReplacement?
 
     /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
     private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
@@ -1270,7 +1272,9 @@ struct SplitSheet: View {
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
-                        if hasPartLoanLinks {
+                        // as stored now: this sheet does not show the links
+                        lostLinks = model.categoryReplacement(for: booking)
+                        if lostLinks?.lostLinks.isEmpty == false {
                             confirmRemoveSplit = true
                         } else {
                             store([])
@@ -1300,7 +1304,11 @@ struct SplitSheet: View {
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            if let lostLinks, lostLinks.refunds {
+                Text("Damit gehen auch verloren: \(lostLinks.lostLinks.formatted(.list(type: .and))).")
+            } else {
+                Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            }
         }
         // "50 %" becomes the amount once the field is left (#1663)
         .onChange(of: focusedPart) { old, new in

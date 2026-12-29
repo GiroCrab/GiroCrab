@@ -259,6 +259,32 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [String(localized: "Notizen")])
     }
 
+    /// The list still shows a split that a sync removed: no question about something that is gone.
+    func testASplitThatIsGoneByNowIsNotAskedAbout() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let booking = try split(XCTUnwrap(splittable(in: model).first), in: model)
+        let target = try XCTUnwrap(model.categories.first { $0.id != booking.categoryId }).id
+        try XCTUnwrap(model.vault).setTransactionSplits(transactionId: booking.id, splits: [])
+        model.setCategory(target, for: [booking])
+        XCTAssertNil(model.splitCategoryRequest)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.bookings.first { $0.id == booking.id }?.categoryId, target)
+    }
+
+    /// Removing the split in the sheet names a refund link, which the sheet does not show.
+    func testRemovingASplitKnowsTheRefundLinksOfItsParts() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try split(XCTUnwrap(splittable(in: model).first { $0.amountCents < 0 }), in: model)
+        XCTAssertEqual(model.categoryReplacement(for: booking)?.lostLinks, [])
+        let refund = try vault.saveManualBooking(accountId: vault.createOfflineAccount(name: "Bar", kind: .cash, currency: "EUR", openingCents: 0),
+                                                 bookingId: nil, setup: ManualBookingSetup(bookingDate: "2026-12-01", amountCents: 1,
+                                                     counterparty: "Beispielhandel", purpose: "", categoryId: nil, note: ""))
+        let part = try XCTUnwrap(vault.listTransactionSplits(transactionId: booking.id).first).uuid
+        _ = try vault.linkRefund(refundId: refund, refundPart: "", originalId: booking.id, originalPart: part)
+        XCTAssertEqual(model.categoryReplacement(for: booking)?.lostLinks, [String(localized: "Erstattungszuordnungen")])
+    }
+
     /// #4049: a split changed while the question was open (here past the model, as a sync does it) stays,
     /// and none of the selected bookings gets the category.
     func testAnOutdatedAnswerReplacesNoSplit() throws {
