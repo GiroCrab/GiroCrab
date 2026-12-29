@@ -1063,7 +1063,7 @@ class AppViewModel(
             _state.update {
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
-                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
                     selectedBookingIds = emptySet(),
                     currentVaultKey = vaultKey,
                     // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
@@ -1514,7 +1514,7 @@ class AppViewModel(
                     depotHistory = emptyList(),
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
-                    scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    scope = Scope.All, filter = BookingFilter(), search = "", searchAppliedCategoryId = null, error = null,
                     selectedBookingIds = emptySet(),
                     transferBusy = false, transferChallenge = null, transferPayee = null,
                     transferInstantDeclined = null, transferUnknown = null,
@@ -9361,7 +9361,7 @@ class AppViewModel(
             val f = s.filter
             val intent = SearchQueryParser.analyze(s.search, s.data.categories)
             val q = intent.keyword.trim()
-            val categoryId = f.categoryId ?: s.searchAppliedCategoryId ?: intent.categoryId
+            val categoryId = f.categoryId ?: intent.categoryId
             return s.data.bookings.asSequence()
                 .filter { it.accountId in ids }
                 .filter { b ->
