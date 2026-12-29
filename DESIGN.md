@@ -240,7 +240,7 @@ Jeden Kreis der App zeichnet `PieRing.swift`: ein Ring ohne Verlauf mit schmalen
 verblassen die übrigen Stücke auf 35 %, eine Karte nennt Name, Betrag und Anteil. Ein Klick auf ein Stück tut dasselbe wie einer auf
 seine Zeile in der Legende. Gibt es dort nichts zu öffnen, zeigt auf iPhone und iPad ein Tipp die Karte. Die Legende gehört zur
 jeweiligen Ansicht. Das Loch ist größer, wenn die Summe darin steht (Zusammensetzung).
-Im Datenschutzmodus ist der Ring verdeckt, denn die Größe eines Stücks verrät seinen Anteil.
+Der Kreis im Kopf ist im Datenschutzmodus verdeckt, denn die Größe eines Stücks verrät seinen Anteil.
 
 ### Flat Sections
 
