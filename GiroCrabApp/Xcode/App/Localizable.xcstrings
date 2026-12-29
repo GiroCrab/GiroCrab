@@ -34541,6 +34541,17 @@
         }
       }
     },
+    "Nächster Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next Period"
+          }
+        }
+      }
+    },
     "Nächstes Konto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44355,6 +44366,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Previous Transaction"
+          }
+        }
+      }
+    },
+    "Vorheriger Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous Period"
           }
         }
       }

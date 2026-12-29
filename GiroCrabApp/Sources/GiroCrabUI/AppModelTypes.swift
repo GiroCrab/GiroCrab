@@ -183,6 +183,23 @@ enum Period: Hashable, Identifiable {
         ]
     }
 
+    /// The month, quarter or year `n` later (negative: earlier). nil: the period has no neighbour, or it has not begun yet.
+    func stepped(by n: Int, now: Date = Date()) -> Period? {
+        let next: Period
+        switch self {
+        case .month(let y, let m):
+            let i = y * 12 + m - 1 + n
+            next = .month(i / 12, i % 12 + 1)
+        case .quarter(let y, let q):
+            let i = y * 4 + q - 1 + n
+            next = .quarter(i / 4, i % 4 + 1)
+        case .year(let y): next = .year(y + n)
+        case .all, .days, .months12, .sinceSalary, .custom: return nil
+        }
+        guard let start = next.range(now: now).0, start <= DateText.iso(now) else { return nil }
+        return next
+    }
+
     /// The month before the current one (default of the date dialog, demo print).
     static func previousMonth(now: Date = Date()) -> Period { menu(now: now)[2][1] }
     /// The year before the current one.
@@ -392,10 +409,22 @@ extension Period {
         case .months12: return "months12"
         case .sinceSalary: return "sinceSalary"
         case .custom: return nil
-        case .month: return menu[2].firstIndex(of: self).map { "month:\($0)" }
-        case .quarter: return menu[3].firstIndex(of: self).map { "quarter:\($0)" }
-        case .year: return menu[4].firstIndex(of: self).map { "year:\($0)" }
+        case .month: return back(from: menu[2][0]).map { "month:\($0)" }
+        case .quarter: return back(from: menu[3][0]).map { "quarter:\($0)" }
+        case .year: return back(from: menu[4][0]).map { "year:\($0)" }
         }
+    }
+
+    /// How many months, quarters or years this one lies before `current`; nil if after it.
+    private func back(from current: Period) -> Int? {
+        let n: Int
+        switch (current, self) {
+        case (.month(let cy, let cm), .month(let y, let m)): n = (cy - y) * 12 + cm - m
+        case (.quarter(let cy, let cq), .quarter(let y, let q)): n = (cy - y) * 4 + cq - q
+        case (.year(let cy), .year(let y)): n = cy - y
+        default: return nil
+        }
+        return n >= 0 ? n : nil
     }
 
     init?(storageKey: String, now: Date = Date()) {
@@ -407,9 +436,15 @@ extension Period {
         case ("months12", _): self = .months12
         case ("sinceSalary", _): self = .sinceSalary
         case ("days", let n?) where n > 0: self = .days(n)
-        case ("month", let i?) where menu[2].indices.contains(i): self = menu[2][i]
-        case ("quarter", let i?) where menu[3].indices.contains(i): self = menu[3][i]
-        case ("year", let i?) where menu[4].indices.contains(i): self = menu[4][i]
+        case ("month", let i?) where i >= 0 && i < 1200:
+            guard let period = menu[2][0].stepped(by: -i, now: now) else { return nil }
+            self = period
+        case ("quarter", let i?) where i >= 0 && i < 1200:
+            guard let period = menu[3][0].stepped(by: -i, now: now) else { return nil }
+            self = period
+        case ("year", let i?) where i >= 0 && i < 1200:
+            guard let period = menu[4][0].stepped(by: -i, now: now) else { return nil }
+            self = period
         default: return nil
         }
     }

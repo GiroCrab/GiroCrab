@@ -20,6 +20,10 @@ schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblende
 Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
+Bei einem Monat, Quartal oder Jahr stehen im Zeitraum-Knopf **‹ ›** vor dem Namen und blättern um einen Zeitraum
+(`Period.stepped`). Beide stehen links, damit sie nicht wandern, wenn der Name kürzer oder länger wird. Beim laufenden
+Zeitraum ist › ausgegraut. Zurück geht es beliebig weit; auch ein Zeitraum, den das Menü nicht mehr nennt, bleibt gemerkt.
+
 | Element | Verhalten |
 | --- | --- |
 | Farbe | Einstellungen › Darstellung › „Farbstil“ (Schiefer oder Graphit): **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |

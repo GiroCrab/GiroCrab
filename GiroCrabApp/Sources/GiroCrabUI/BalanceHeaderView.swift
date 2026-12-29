@@ -1203,8 +1203,35 @@ struct PeriodMenuButton: View {
     var iconOnly = false
 
     var body: some View {
+        HStack(spacing: 2) {
+            // both before the name: its length changes from month to month, and › would move away under the pointer
+            step(-1, "chevron.left", "Vorheriger Zeitraum")
+            step(1, "chevron.right", "Nächster Zeitraum")
+            menu
+        }
+    }
+
+    /// ‹ › for a month, a quarter or a year; the other periods have no neighbours. At the current one › stays, switched off.
+    @ViewBuilder
+    private func step(_ n: Int, _ symbol: String, _ name: LocalizedStringKey) -> some View {
+        if !iconOnly, model.period.stepped(by: -1) != nil {
+            let next = model.period.stepped(by: n)
+            Button { if let next { model.interactivePeriod = next } } label: {
+                Image(systemName: symbol).padding(.horizontal, 3).contentShape(Rectangle())
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #endif
+            }
+            .buttonStyle(.plain)
+            .disabled(next == nil)
+            .help(name)
+            .accessibilityLabel(name)
+        }
+    }
+
+    private var menu: some View {
         @Bindable var model = model
-        Menu {
+        return Menu {
             // sections as in the usual period menus (#382), each an inline picker on the same selection
             ForEach(Array(Period.menu().enumerated()), id: \.offset) { _, section in
                 Picker("Zeitraum", selection: $model.interactivePeriod) {
