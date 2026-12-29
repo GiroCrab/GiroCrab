@@ -18,7 +18,9 @@
 //! (`transactions.tags_ms`, like `splits_ms`): the newest edit wins as a whole. On a
 //! split booking that holds per part (`transaction_splits.tags_ms`, NULL = the
 //! booking's stamp), so edits of different parts on two devices both stay
-//! ([`merge::merge_part_tags`]).
+//! ([`merge::merge_part_tags`]). The tags of a part that is removed, and those of the whole
+//! booking while it is split, stay in `hidden_part_tags` with their stamp (#3974): a split
+//! from another device can show the entry again, whatever the order of the merges.
 //! A deleted tag drops off every booking without a stamp (like a deleted
 //! category); a tag merged into another (`merged_into`) moves its bookings to
 //! the survivor, on every device.
@@ -58,6 +60,18 @@ CREATE TABLE IF NOT EXISTS transaction_tags (
     PRIMARY KEY (transaction_id, tag_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS transaction_tags_tag ON transaction_tags(tag_id, transaction_id);
+";
+
+/// Step 83 (#3974): the tags of the entries a booking does not show at the moment. They live
+/// as long as the booking: a device that was away for long may still show the entry.
+pub(crate) const HIDDEN_PART_TAGS: &str = "
+CREATE TABLE IF NOT EXISTS hidden_part_tags (
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    part_uuid      TEXT    NOT NULL,                -- '' = the whole booking, while it is split
+    tags_ms        INTEGER NOT NULL,                -- edit stamp of these tags
+    tag_uuids      TEXT    NOT NULL,                -- JSON array, sorted; [] = no tags
+    PRIMARY KEY (transaction_id, part_uuid)
+) WITHOUT ROWID;
 ";
 
 /// Longest tag name (characters).
@@ -200,8 +214,31 @@ pub(crate) fn rename_part(conn: &Connection, id: i64, old: &str, new: &str) -> C
     Ok(())
 }
 
-/// Stamps the tag sets of the parts `parts` of booking `id` as edited now; its other parts
-/// keep the stamp they had.
+/// Keeps the tags and stamps of `entries` of booking `id` (parts, or `""` for the whole booking)
+/// in `hidden_part_tags`, for an edit that is about to remove them (#3974).
+pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> CoreResult<()> {
+    let mut keep = conn.prepare_cached(
+        "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+         SELECT t.id, ?2,
+                COALESCE((SELECT sp.tags_ms FROM transaction_splits sp
+                           WHERE sp.transaction_id = t.id AND sp.uuid = ?2), t.tags_ms),
+                (SELECT json_group_array(uuid) FROM
+                    (SELECT g.uuid FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                      WHERE x.transaction_id = t.id AND x.part_uuid = ?2 AND g.deleted_ms IS NULL
+                      ORDER BY g.uuid))
+           FROM transactions t WHERE t.id = ?1
+         ON CONFLICT(transaction_id, part_uuid) DO UPDATE
+            SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
+          WHERE excluded.tags_ms >= hidden_part_tags.tags_ms",
+    )?;
+    for entry in entries {
+        keep.execute(params![id, entry])?;
+    }
+    Ok(())
+}
+
+/// Stamps the tag sets of the parts `parts` of booking `id` as edited now, later than the hidden
+/// tags of the part and of the whole booking (#3974); its other parts keep the stamp they had.
 pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreResult<()> {
     conn.execute(
         "UPDATE transaction_splits
@@ -211,13 +248,18 @@ pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreR
     )?;
     for part in parts {
         conn.execute(
-            "UPDATE transaction_splits SET tags_ms = next_version_stamp(tags_ms)
+            "UPDATE transaction_splits SET tags_ms = next_version_stamp(MAX(tags_ms,
+                    COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                               WHERE h.transaction_id = ?1 AND h.part_uuid IN (?2, '')), 0)))
               WHERE transaction_id = ?1 AND uuid = ?2",
             params![id, part],
         )?;
     }
     conn.execute(
-        "UPDATE transactions SET tags_ms = next_version_stamp(tags_ms) WHERE id = ?1",
+        "UPDATE transactions SET tags_ms = next_version_stamp(MAX(tags_ms,
+                COALESCE((SELECT MAX(sp.tags_ms) FROM transaction_splits sp
+                           WHERE sp.transaction_id = ?1), 0)))
+          WHERE id = ?1",
         [id],
     )?;
     Ok(())
@@ -447,13 +489,17 @@ pub(crate) fn copy_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<usi
     )?)
 }
 
-/// Stamps the tag sets of `ids` as edited now (#2773).
+/// Stamps the tag sets of `ids` as edited now (#2773): later than the tags they replace,
+/// those of hidden entries included (#3974).
 fn stamp_bookings(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     for chunk in ids.chunks(500) {
         let ph = vec!["?"; chunk.len()].join(",");
         conn.execute(
             &format!(
-                "UPDATE transactions SET tags_ms = next_version_stamp(tags_ms) WHERE id IN ({ph})"
+                "UPDATE transactions SET tags_ms = next_version_stamp(MAX(tags_ms,
+                        COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                   WHERE h.transaction_id = transactions.id), 0)))
+                  WHERE id IN ({ph})"
             ),
             params_from_iter(chunk),
         )?;

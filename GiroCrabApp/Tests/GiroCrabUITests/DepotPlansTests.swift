@@ -119,6 +119,21 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertNotEqual(DepotPlans.key(("2026-01-01", nil)), DepotPlans.key((nil, "2026-01-01")))
     }
 
+    /// The ISIN is the security's own, as in the list of positions, and personal like there.
+    func testThePlanListShowsTheIsinOfTheSecurityAndHidesItAsPersonal() throws {
+        let dashboard = try plans()
+        let isins = dashboard.plans.map(\.merchant.isin)
+        let held = Set(try XCTUnwrap(model.vault).listHoldings(accountId: depot).map(\.isin))
+        XCTAssertTrue(isins.allSatisfy { !$0.isEmpty && held.contains($0) }, "\(isins) \(held)")
+        let grid = PlanGrid(dashboard: dashboard).environment(model).frame(width: 900)
+        let visible = try DrawnContent(grid), hidden = try DrawnContent(grid.environment(\.reportRedaction, .personal))
+        for plan in dashboard.plans {
+            XCTAssertTrue(visible.contains(plan.merchant.isin), visible.text)
+            XCTAssertFalse(hidden.contains(plan.merchant.isin), hidden.text)
+            XCTAssertTrue(hidden.contains(plan.merchant.name), hidden.text)
+        }
+    }
+
     /// Amounts and shares are hidden for `.amounts`, names only for `.labels`; with none nothing is.
     func testTheShareCardHidesAmountsAndNamesAsRequested() throws {
         let dashboard = try plans()

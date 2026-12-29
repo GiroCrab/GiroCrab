@@ -46,7 +46,7 @@ struct PlannedPaymentsView: View {
                     // Appearing never takes the focus (#1533): the list shows up only once
                     // the background load is in, and grabbing the focus then turned the
                     // sidebar's selection from accent blue to grey a moment after the click.
-                    .focusable()
+                    .focusable(ViewLayout.listsTakeFocus)
                     .focusEffectDisabled()
                     .focused($listFocused)
                     .onKeyPress(.downArrow) { model.movePlannedSelection(1); return .handled }
