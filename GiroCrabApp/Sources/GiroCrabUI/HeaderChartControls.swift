@@ -287,6 +287,8 @@ struct HeaderPieChart: View {
                 case .amount: Text(Money.format(s.cents, currency: currency))
                 }
             }
+            // both, as in the card, which VoiceOver cannot open
+            .accessibilityLabel(Text(verbatim: "\(Money.format(s.cents, currency: currency)), \(PieValueMode.shareText(s.cents, of: total))"))
             .sensitive(.amounts)
             .monospacedDigit()
             .foregroundStyle(BandText.secondary)

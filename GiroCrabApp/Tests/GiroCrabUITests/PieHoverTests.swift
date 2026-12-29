@@ -56,6 +56,8 @@ final class PieHoverTests: XCTestCase {
         }
         ring(nil).tapped("income", at: .zero)
         XCTAssertEqual(hovered, "income")
+        ring(nil).tapped("income", at: .zero, underPointer: true)
+        XCTAssertEqual(hovered, "income", "a trackpad on the iPad opens the card before the click")
         ring(nil).tapped(nil, at: .zero)
         XCTAssertNil(hovered, "the hole")
         XCTAssertEqual(opened, ["7"])
