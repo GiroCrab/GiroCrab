@@ -126,17 +126,24 @@ fn access_locked(reply: &BankReply) -> bool {
 /// any rejected order, so the text decides; the TAN medium, the customer *system* ID (#3412) and
 /// the PIN/TAN procedure are something else.
 fn customer_id_or_pin_refused(reply: &BankReply) -> bool {
+    fn words(part: &str) -> Vec<&str> {
+        part.split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
     reply.codes.iter().any(|c| {
         let text = c.2.to_lowercase();
-        let words: Vec<&str> = text
-            .split(|ch: char| !ch.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect();
-        // "PIN/TAN", "PIN-TAN" and "PIN / TAN" name the procedure, not the PIN
-        let names_pin = (0..words.len())
-            .any(|i| words[i] == "pin" && words.get(i + 1).is_none_or(|next| *next != "tan"));
+        // "PIN/TAN", "PIN-TAN" and "PIN / TAN" name the procedure, not the PIN; in
+        // "Falsche PIN. TAN-Eingabe nicht möglich." the full stop separates the two
+        let names_pin = text
+            .split(|ch: char| !(ch.is_alphanumeric() || ch.is_whitespace() || "/-".contains(ch)))
+            .map(words)
+            .any(|part| {
+                (0..part.len())
+                    .any(|i| part[i] == "pin" && part.get(i + 1).is_none_or(|next| *next != "tan"))
+            });
         // "Kunden-ID", "KundenID", "Kunden ID"; "Kundensystem-ID" contains neither
-        let joined = words.concat();
+        let joined = words(&text).concat();
         let names_customer_id = joined.contains("kundenid") || joined.contains("kundenkennung");
         let wrong = [
             "falsch",

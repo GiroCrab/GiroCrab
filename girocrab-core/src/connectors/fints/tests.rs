@@ -467,6 +467,8 @@ async fn other_wordings_of_a_wrong_customer_id_or_pin_are_sent_only_once() {
         "Inkorrekte Kunden-ID oder PIN",
         "Kundenkennung nicht korrekt",
         "PIN fehlerhaft",
+        "Falsche PIN. TAN-Eingabe nicht möglich.",
+        "Falsche PIN, TAN nicht geprüft",
     ] {
         let refused: &'static str = format!(
             "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9800::Abgebrochen.'HIRMS:3:2:3+9210::{text}'"
