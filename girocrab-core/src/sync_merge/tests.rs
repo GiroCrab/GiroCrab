@@ -3452,6 +3452,34 @@ fn edited_text_syncs() {
     );
 }
 
+/// Saving the text or note a booking already has is no edit: the other device's stays.
+#[test]
+fn text_and_note_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-text-unchanged",
+        |a, b| {
+            let old = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            let old = text(b, old);
+            let [counterparty, purpose, note]: [String; 3] = old
+                .splitn(3, '/')
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            a.update_transaction_text(1, "Alpha".into(), "neu".into())
+                .unwrap();
+            a.update_transaction_note(1, "Notiz".into()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.update_transaction_text(1, counterparty, purpose).unwrap();
+            b.update_transaction_note(1, note).unwrap();
+        },
+        |v| {
+            let sql = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            assert_eq!(text(v, sql), "Alpha/neu/Notiz");
+        },
+    );
+}
+
 #[test]
 fn incoming_splits_must_match_the_kept_bank_booking_amount() {
     let dir = temp_dir("split-amount-sync");
