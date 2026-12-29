@@ -93,15 +93,28 @@ struct LedgerCursor {
     /// Effective `datetime_start` parameter used for pagination (`None` = API default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     datetime_start: Option<String>,
-    /// Original requested `datetime_start` when a `DateTooLow` (Code 25) fallback
-    /// narrowed the query to `datetime_start`. Used to detect genuinely wider
-    /// requests without restarting an already-accepted fallback scan at page 1.
+    /// Original requested `datetime_start` when pagination was narrowed by a
+    /// `DateTooLow` (Code 25) fallback or a later-day catch-up scan. Used by
+    /// `covered_start()` so pending full-history syncs do not restart already
+    /// covered history at page 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requested_start: Option<String>,
+    /// Distinguishes a `DateTooLow` (Code 25) fallback (`Some(true)`) from a
+    /// later-day catch-up cursor (`Some(false)`), while preserving backward
+    /// compatibility with previously saved fallback cursors that omitted this
+    /// field (`None` with both `requested_start` and `datetime_start` set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused_fallback: Option<bool>,
     /// Next 1-based page to request, or `None` once this coin completed its
     /// scan while another coin is still paginating the same multi-sync run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_page: Option<usize>,
+    /// ISO day (`YYYY-MM-DD`) on which this coin last completed its scan
+    /// (`next_page == None`). On any sync on a later day while another coin is
+    /// still paginating, this coin catches up from `completed_on - 1 day`
+    /// instead of being skipped until cursors clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed_on: Option<String>,
 }
 
 impl LedgerCursor {
@@ -110,6 +123,16 @@ impl LedgerCursor {
         self.requested_start
             .as_deref()
             .or(self.datetime_start.as_deref())
+    }
+
+    /// Whether this cursor represents a `DateTooLow`-narrowed scan, including
+    /// legacy cursors serialized before `refused_fallback` existed.
+    fn is_refused_fallback(&self) -> bool {
+        self.refused_fallback.unwrap_or_else(|| {
+            self.requested_start.is_some()
+                && self.datetime_start.is_some()
+                && self.next_page.is_some()
+        })
     }
 }
 
@@ -323,6 +346,39 @@ fn parse_rate(v: &Value) -> CoreResult<Decimal> {
 fn rfc3339_start(since: &str) -> Option<String> {
     let d = crate::dates::parse_iso(since.trim())?;
     Some(format!("{}T00:00:00+00:00", crate::dates::iso(d)))
+}
+
+/// Returns `00:00:00+00:00` for one calendar day before `day` (`YYYY-MM-DD`),
+/// providing a 1-day overlap across time zones when catching up a completed coin.
+fn prev_day_rfc3339(day: &str) -> Option<String> {
+    let d = crate::dates::parse_iso(day.trim())?;
+    Some(format!(
+        "{}T00:00:00+00:00",
+        crate::dates::iso(d - crate::dates::days(1))
+    ))
+}
+
+/// Merges retained failure/cancel state (`last_nonce` + newly discovered
+/// `tracked_currencies`) onto the currently stored `state_json` row so
+/// concurrent `cancel_full_history`/`request_full_history` cursor resets or
+/// newer nonces from another session are never overwritten.
+pub(super) fn merge_kept_state(
+    current: Option<&SecretJson>,
+    kept: &SecretJson,
+) -> Option<SecretJson> {
+    let kept: State = kept.decode().ok()?;
+    let mut merged: State = match current.filter(|s| !s.is_empty()) {
+        Some(s) => s.decode().ok()?,
+        None => State::default(),
+    };
+    merged.last_nonce = merged.last_nonce.max(kept.last_nonce);
+    let currencies: BTreeSet<String> = merged
+        .tracked_currencies
+        .into_iter()
+        .chain(kept.tracked_currencies)
+        .collect();
+    merged.tracked_currencies = currencies.into_iter().collect();
+    SecretJson::encode(&merged).ok()
 }
 
 /// Parses an RFC 3339 ledger timestamp (e.g. `"2015-08-13T10:20:27+02:00"`) into
@@ -875,6 +931,7 @@ impl BitcoinDeConnector {
         start_page: usize,
         mut datetime_start: Option<String>,
         mut requested_start: Option<String>,
+        mut refused_fallback: bool,
     ) -> LedgerOutcome {
         let path = format!("/{coin}/account/ledger");
         let mut out = Vec::new();
@@ -887,9 +944,11 @@ impl BitcoinDeConnector {
                 return LedgerOutcome::Paused {
                     txs: out,
                     cursor: LedgerCursor {
+                        refused_fallback: requested_start.as_ref().map(|_| refused_fallback),
                         datetime_start,
                         requested_start,
                         next_page: Some(page),
+                        completed_on: None,
                     },
                     refused_fallback_day,
                 };
@@ -917,6 +976,7 @@ impl BitcoinDeConnector {
                             requested_start = datetime_start.clone();
                         }
                         datetime_start = fallback_start;
+                        refused_fallback = true;
                         refused_fallback_day = Some(fallback_day);
                         page = 1;
                         continue;
@@ -924,9 +984,11 @@ impl BitcoinDeConnector {
                     return LedgerOutcome::Failed {
                         txs: out,
                         cursor: LedgerCursor {
+                            refused_fallback: requested_start.as_ref().map(|_| refused_fallback),
                             datetime_start,
                             requested_start,
                             next_page: Some(page),
+                            completed_on: None,
                         },
                         refused_fallback_day,
                         error: ApiFailure::DateTooLow,
@@ -937,9 +999,11 @@ impl BitcoinDeConnector {
                     return LedgerOutcome::Failed {
                         txs: out,
                         cursor: LedgerCursor {
+                            refused_fallback: requested_start.as_ref().map(|_| refused_fallback),
                             datetime_start,
                             requested_start,
                             next_page: Some(page),
+                            completed_on: None,
                         },
                         refused_fallback_day,
                         error,
@@ -950,9 +1014,11 @@ impl BitcoinDeConnector {
                 return LedgerOutcome::Failed {
                     txs: out,
                     cursor: LedgerCursor {
+                        refused_fallback: requested_start.as_ref().map(|_| refused_fallback),
                         datetime_start,
                         requested_start,
                         next_page: Some(page),
+                        completed_on: None,
                     },
                     refused_fallback_day,
                     error: ApiFailure::Core(incomplete()),
@@ -966,9 +1032,13 @@ impl BitcoinDeConnector {
                         return LedgerOutcome::Failed {
                             txs: out,
                             cursor: LedgerCursor {
+                                refused_fallback: requested_start
+                                    .as_ref()
+                                    .map(|_| refused_fallback),
                                 datetime_start,
                                 requested_start,
                                 next_page: Some(page),
+                                completed_on: None,
                             },
                             refused_fallback_day,
                             error: ApiFailure::Core(e),
@@ -1134,7 +1204,9 @@ impl BankConnector for BitcoinDeConnector {
                             LedgerCursor {
                                 datetime_start: requested_start.clone(),
                                 requested_start: None,
+                                refused_fallback: None,
                                 next_page: Some(1),
+                                completed_on: None,
                             },
                         );
                     }
@@ -1158,24 +1230,44 @@ impl BankConnector for BitcoinDeConnector {
                     if !ledger_permitted {
                         break;
                     }
-                    let (start_page, coin_start, coin_requested) = match next_cursors.get(coin) {
-                        Some(c)
-                            if !cursor_is_superseded(
-                                c.covered_start(),
-                                requested_start.as_deref(),
-                            ) =>
-                        {
-                            match c.next_page {
-                                None => continue,
-                                Some(p) => (
-                                    p.max(1),
-                                    c.datetime_start.clone(),
-                                    c.requested_start.clone(),
-                                ),
+                    let mut restored_complete_bounds: Option<(Option<String>, Option<String>)> =
+                        None;
+                    let (start_page, coin_start, coin_requested, was_refused_fallback) =
+                        match next_cursors.get(coin) {
+                            Some(c)
+                                if !cursor_is_superseded(
+                                    c.covered_start(),
+                                    requested_start.as_deref(),
+                                ) =>
+                            {
+                                match c.next_page {
+                                    None => match c.completed_on.as_deref() {
+                                        Some(day) if day < today.as_str() => {
+                                            let catchup = prev_day_rfc3339(day)
+                                                .or_else(|| rfc3339_start(day));
+                                            restored_complete_bounds = Some((
+                                                c.datetime_start.clone(),
+                                                c.requested_start.clone(),
+                                            ));
+                                            (
+                                                1,
+                                                catchup,
+                                                c.covered_start().map(str::to_string),
+                                                false,
+                                            )
+                                        }
+                                        _ => continue,
+                                    },
+                                    Some(p) => (
+                                        p.max(1),
+                                        c.datetime_start.clone(),
+                                        c.requested_start.clone(),
+                                        c.is_refused_fallback(),
+                                    ),
+                                }
                             }
-                        }
-                        _ => (1, requested_start.clone(), None),
-                    };
+                            _ => (1, requested_start.clone(), None, false),
+                        };
 
                     match self
                         .fetch_currency_ledger(
@@ -1184,6 +1276,7 @@ impl BankConnector for BitcoinDeConnector {
                             start_page,
                             coin_start.clone(),
                             coin_requested.clone(),
+                            was_refused_fallback,
                         )
                         .await
                     {
@@ -1193,9 +1286,9 @@ impl BankConnector for BitcoinDeConnector {
                         } => {
                             out.security_transactions.extend(txs);
                             let warning_day = refused_fallback_day.or_else(|| {
-                                coin_requested
-                                    .as_ref()
-                                    .and(coin_start.as_deref())
+                                was_refused_fallback
+                                    .then_some(coin_start.as_deref())
+                                    .flatten()
                                     .and_then(|s| s.get(..10))
                                     .map(str::to_string)
                             });
@@ -1205,12 +1298,16 @@ impl BankConnector for BitcoinDeConnector {
                                     &day,
                                 ));
                             }
+                            let (done_start, done_requested) =
+                                restored_complete_bounds.unwrap_or((coin_start, coin_requested));
                             next_cursors.insert(
                                 coin.clone(),
                                 LedgerCursor {
-                                    datetime_start: coin_start,
-                                    requested_start: coin_requested,
+                                    datetime_start: done_start,
+                                    requested_start: done_requested,
+                                    refused_fallback: None,
                                     next_page: None,
+                                    completed_on: Some(today.clone()),
                                 },
                             );
                         }
@@ -1296,9 +1393,9 @@ impl BankConnector for BitcoinDeConnector {
                             out.security_transactions.extend(txs);
                             let warning_day = refused_fallback_day.or_else(|| {
                                 cursor
-                                    .requested_start
-                                    .as_ref()
-                                    .and(cursor.datetime_start.as_deref())
+                                    .is_refused_fallback()
+                                    .then_some(cursor.datetime_start.as_deref())
+                                    .flatten()
                                     .and_then(|s| s.get(..10))
                                     .map(str::to_string)
                             });
@@ -1308,12 +1405,16 @@ impl BankConnector for BitcoinDeConnector {
                                     &day,
                                 ));
                             }
+                            let (done_start, done_requested) = restored_complete_bounds
+                                .unwrap_or((cursor.datetime_start, cursor.requested_start));
                             next_cursors.insert(
                                 coin.clone(),
                                 LedgerCursor {
-                                    datetime_start: cursor.datetime_start,
-                                    requested_start: cursor.requested_start,
+                                    datetime_start: done_start,
+                                    requested_start: done_requested,
+                                    refused_fallback: None,
                                     next_page: None,
+                                    completed_on: Some(today.clone()),
                                 },
                             );
                         }
@@ -3049,5 +3150,248 @@ mod tests {
         assert_eq!(tracked, vec!["btc", "eth"]);
         assert_eq!(kept["ledger_cursors"]["btc"]["next_page"], 2);
         assert!(kept["last_nonce"].as_u64().unwrap() > 100);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completed_currency_catches_up_on_later_day_while_sibling_resumes() {
+        // BTC completed its full-history scan on an earlier day (`2026-01-01`),
+        // while ETH paused at page 2. On a later day (`today`), BTC must catch up
+        // from `2025-12-31T00:00:00+00:00` (importing the Jan 3 BTC sale) instead
+        // of being skipped before cursors clear.
+        let (mut c, recorded) = mock_connector(
+            vec![
+                ok_json(json!({
+                    "data": {
+                        "balances": {
+                            "btc": { "total_amount": "0.5" },
+                            "eth": { "total_amount": "1.0" }
+                        }
+                    },
+                    "errors": [],
+                    "credits": 50
+                })),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "60000" }, "errors": [], "credits": 47 }),
+                ),
+                ok_json(
+                    json!({ "rates": { "rate_weighted": "3000" }, "errors": [], "credits": 44 }),
+                ),
+                // BTC catch-up (page 1 from 2025-12-31) returns the Jan 3 sale.
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2026-01-03T12:00:00+01:00",
+                        "type": "sell",
+                        "reference": "BTC-JAN3-SALE",
+                        "cashflow": "-0.1",
+                        "balance": "0.5",
+                        "trade": {
+                            "trade_id": "BTC-JAN3-SALE",
+                            "trading_pair": "btceur",
+                            "price": "60000.00",
+                            "volume": "6000.00",
+                            "fee_currency": "eur",
+                            "fee": "10.00"
+                        }
+                    }],
+                    "page": { "current": 1, "last": 1 },
+                    "errors": [],
+                    "credits": 41
+                })),
+                // ETH resumes page 2 and completes.
+                ok_json(json!({
+                    "account_ledger": [{
+                        "date": "2026-01-20T10:00:00+01:00",
+                        "type": "inpayment",
+                        "reference": "ETH-P2",
+                        "cashflow": "0.5",
+                        "balance": "1.0"
+                    }],
+                    "page": { "current": 2, "last": 2 },
+                    "errors": [],
+                    "credits": 38
+                })),
+            ],
+            no_spot(),
+        );
+        let mut context = ctx("k", "s");
+        context.since = "2024-01-01".into();
+        context.state = SecretJson::encode(&json!({
+            "last_nonce": 100,
+            "tracked_currencies": ["btc", "eth"],
+            "ledger_cursors": {
+                "btc": {
+                    "datetime_start": "2024-01-01T00:00:00+00:00",
+                    "completed_on": "2026-01-01"
+                },
+                "eth": {
+                    "datetime_start": "2024-01-01T00:00:00+00:00",
+                    "next_page": 2
+                }
+            }
+        }))
+        .unwrap();
+
+        c.begin(&context).await.unwrap();
+        let res = c.fetch(&context).await.unwrap();
+
+        assert!(!res.history_incomplete);
+        let refs: Vec<&str> = res
+            .security_transactions
+            .iter()
+            .map(|t| t.transaction.external_id.as_str())
+            .collect();
+        assert!(
+            refs.iter().any(|id| id.contains("BTC-JAN3-SALE")),
+            "BTC catch-up must import post-scan booking before cursors clear: {refs:?}"
+        );
+        assert!(refs.iter().any(|id| id.contains("ETH-P2")));
+        let btc_uri = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.uri.contains("/btc/account/ledger"))
+            .expect("expected BTC catch-up request")
+            .uri
+            .clone();
+        assert!(
+            btc_uri.contains("datetime_start=2025-12-31"),
+            "BTC catch-up should start one day before completed_on, got {btc_uri}"
+        );
+        assert!(
+            res.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            res.warnings
+        );
+        let saved: Value = res.state.unwrap().decode().unwrap();
+        assert!(saved.get("ledger_cursors").is_none());
+
+        // Legacy DateTooLow fallback cursor without `refused_fallback` field
+        // still preserves refusal status, while an explicit catch-up cursor does not.
+        let legacy: LedgerCursor = serde_json::from_value(json!({
+            "datetime_start": "2026-09-29T00:00:00+00:00",
+            "requested_start": "2015-01-01T00:00:00+00:00",
+            "next_page": 51
+        }))
+        .unwrap();
+        assert!(legacy.is_refused_fallback());
+        let catchup: LedgerCursor = serde_json::from_value(json!({
+            "datetime_start": "2025-12-31T00:00:00+00:00",
+            "requested_start": "2024-01-01T00:00:00+00:00",
+            "refused_fallback": false,
+            "next_page": 51
+        }))
+        .unwrap();
+        assert!(!catchup.is_refused_fallback());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_sync_merges_with_current_state_and_does_not_restore_cancelled_cursor() {
+        let path = crate::test_support::thread_temp_path("bitcoinde-merge-cancel-cursor.db");
+        let vault = Vault::open(path.to_string_lossy().into(), vec![9u8; 32]).unwrap();
+        let cid = vault
+            .add_bank_connection(ConnectorKind::BitcoinDe, "Bitcoin.de".into(), "k".into())
+            .unwrap();
+        vault
+            .request_full_history(cid, super::super::HistoryRange::Maximum)
+            .unwrap();
+        let seed_state = json!({
+            "last_nonce": 500_000_000_000_000u64,
+            "tracked_currencies": ["btc"],
+            "ledger_cursors": {
+                "btc": { "datetime_start": "2020-01-01T00:00:00+00:00", "next_page": 51 }
+            }
+        });
+        vault
+            .db()
+            .unwrap()
+            .execute(
+                "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+                rusqlite::params![seed_state.to_string(), cid],
+            )
+            .unwrap();
+
+        let vault_bg = vault.clone();
+        let call_n = Arc::new(Mutex::new(0usize));
+        let transport: MockTransport = Box::new(move |_req| {
+            let mut n = call_n.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                Ok(ok_json(json!({
+                    "data": {
+                        "balances": {
+                            "btc": { "total_amount": "0.5" },
+                            "eth": { "total_amount": "1.0" }
+                        }
+                    },
+                    "errors": [],
+                    "credits": 20
+                })))
+            } else {
+                // While sync is in flight, user cancels full history (clears stored cursor)
+                // and another session commits a higher nonce.
+                vault_bg.cancel_full_history(cid).unwrap();
+                vault_bg
+                    .db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+                        rusqlite::params![
+                            json!({
+                                "last_nonce": 900_000_000_000_000u64,
+                                "tracked_currencies": ["btc", "sol"]
+                            })
+                            .to_string(),
+                            cid
+                        ],
+                    )
+                    .unwrap();
+                Ok((
+                    403,
+                    None,
+                    json!({ "errors": [{ "message": "Invalid key", "code": 1 }], "credits": 20 }),
+                ))
+            }
+        });
+        let c = BitcoinDeConnector::with_mock(transport, no_spot());
+        let mut context = ctx("k", "s");
+        context.connection_id = cid;
+        context.state = SecretJson::encode(&seed_state).unwrap();
+        let session = super::super::SyncSession::new(
+            vault.clone(),
+            ConnectorKind::BitcoinDe,
+            Box::new(c),
+            context,
+            Some("max".into()),
+        );
+        let err = session.start().await.unwrap_err();
+        assert!(matches!(err, CoreError::Authentication { .. }));
+
+        let raw_state: String = vault
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT state_json FROM bank_connections WHERE id = ?1",
+                [cid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let saved: Value = serde_json::from_str(&raw_state).unwrap();
+        assert!(
+            saved.get("ledger_cursors").is_none(),
+            "failed sync must not restore a cancelled full-history cursor: {saved}"
+        );
+        assert_eq!(
+            saved["last_nonce"].as_u64(),
+            Some(900_000_000_000_000u64),
+            "must preserve the higher stored nonce"
+        );
+        let tracked: Vec<&str> = saved["tracked_currencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(tracked, vec!["btc", "eth", "sol"]);
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use rusqlite::OptionalExtension;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use crate::error::{CoreError, CoreResult};
@@ -312,6 +313,23 @@ impl SyncSession {
             )
             .is_ok()
         {
+            if self.kind == ConnectorKind::BitcoinDe {
+                let Ok(Some(current)) = db
+                    .query_row(
+                        "SELECT state_json FROM bank_connections
+                         WHERE id = ?1 AND deleted_ms IS NULL",
+                        [connection_id],
+                        |r| r.get::<_, Option<SecretJson>>(0),
+                    )
+                    .optional()
+                else {
+                    return;
+                };
+                let Some(merged) = bitcoin_de::merge_kept_state(current.as_ref(), &state) else {
+                    return;
+                };
+                state = merged;
+            }
             // not into a login deleted meanwhile: deleting it dropped its
             // bank session, adding it again revives the row
             let _ = db.execute(
