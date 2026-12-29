@@ -91,6 +91,8 @@ SettingsFormSection {
     }
     Connections {
         target: BackupModel
-        function onLegacyRah10PendingChanged(pending) { if (pending) confirmLegacyRah10.open() }
+        function onLegacyRah10PendingChanged() {
+            if (BackupModel.legacyRah10Pending) confirmLegacyRah10.open()
+        }
     }
 }
