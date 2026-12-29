@@ -3,7 +3,8 @@ package de.girocrab.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import de.girocrab.app.ui.theme.GiroColors
@@ -73,6 +75,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -767,6 +771,7 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
             selected = selected,
             onClick = { open = true },
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp)) },
+            isDropdown = true,
         )
         DropdownMenu(open, { open = false }) {
             options.forEach { (text, action) ->
@@ -788,6 +793,7 @@ private fun CompactFilterChip(
     modifier: Modifier = Modifier,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
+    isDropdown: Boolean = false,
 ) {
     val contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
     else MaterialTheme.colorScheme.onSurfaceVariant
@@ -956,16 +962,27 @@ private fun BookingRow(
         Modifier.fillMaxWidth()
             .pointerInput(selectionActive, booking.id) {
                 if (!selectionActive) return@pointerInput
-                var total = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { total = 0f },
-                    onHorizontalDrag = { change, drag ->
-                        change.consume()
-                        total += drag
-                    },
-                    onDragEnd = { if (abs(total) >= 56.dp.toPx()) onSwipeToggle() },
-                    onDragCancel = { total = 0f },
-                )
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var totalX = 0f
+                    var totalY = 0f
+                    var horizontal = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (!horizontal) {
+                            if (abs(totalY) > slop && abs(totalY) > abs(totalX)) break
+                            if (abs(totalX) > slop && abs(totalX) > abs(totalY)) horizontal = true
+                        }
+                        if (horizontal) change.consume()
+                    }
+                    if (horizontal && abs(totalX) >= 56.dp.toPx()) onSwipeToggle()
+                }
             }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .background(
