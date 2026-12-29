@@ -1603,6 +1603,18 @@ fn store_fetch_inner(
             super::equateplus::prepare_import(&tx, connection_id, &mut data)?;
         }
         super::depot_split::follow_cash_half(&tx, connection_id, &mut data)?;
+        let today_iso = crate::dates::iso(crate::dates::today());
+        let is_fints = matches!(
+            kind,
+            ConnectorKind::FinTsGeneric
+                | ConnectorKind::VolksbankKasselGoettingen
+                | ConnectorKind::Direkt1822
+        );
+        let balances_before = if is_fints {
+            crate::bank_balance::readings(&tx, connection_id, &today_iso)?
+        } else {
+            HashMap::new()
+        };
         let generic_bank_name = descriptor(kind).name;
         // No name from the bank: the connection's display name (the bank picked
         // when adding it, or renamed later) beats the generic "FinTS-Bank".
@@ -2865,7 +2877,6 @@ fn store_fetch_inner(
         // that came with this sync is in it, one the bank dates later is not, and the bookings
         // after today move it like a bank's balance (none is counted twice, whatever date the
         // bank gave).
-        let today_iso = crate::dates::iso(crate::dates::today());
         for (id, was_derived) in open_cards {
             match card_open_balance_until(&tx, id, Some(&today_iso))? {
                 Some(open) => {
@@ -2886,6 +2897,12 @@ fn store_fetch_inner(
                 None => {}
             }
         }
+        // An amount that already covers the new bookings, sent with an older date (#3770).
+        let delivered = account_ids
+            .iter()
+            .filter(|(r, _)| !data.balances_unknown.contains(r))
+            .map(|(_, id)| *id);
+        crate::bank_balance::date_current_balances(&tx, &balances_before, delivered, &today_iso)?;
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
         let mut same_file = 0u32;
