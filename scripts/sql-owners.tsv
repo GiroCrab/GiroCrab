@@ -1,0 +1,4 @@
+# Declarative SQL structural rules enforced by scripts/lint-sql-owners.sh.
+# Format (tab-separated): kind	table	spec	owner_or_allow	hint
+update	transactions	category_id,category_source,rule_id,category_ms	girocrab-core/src/booking_category.rs	Use girocrab-core/src/booking_category.rs (write_category, clear_categories, ...).
+insert_stamps	transactions	category_ms,note_ms,checked_ms	girocrab-core/src/sync_merge/bookings.rs,girocrab-core/src/offline.rs,girocrab-core/src/importers/moneymoney_import.rs,girocrab-core/src/importers/moneymoney_db.rs,girocrab-core/src/connectors/trade_republic.rs	Only sanctioned constructors and sync_merge may INSERT *_ms stamp columns directly.
