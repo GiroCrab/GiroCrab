@@ -36,6 +36,7 @@ mod categories;
 pub(crate) mod connection_ids;
 mod reversal_ids;
 mod rules;
+pub(crate) mod stamped;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
