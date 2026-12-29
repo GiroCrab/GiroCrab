@@ -1734,6 +1734,85 @@ mod tests {
     }
 
     #[test]
+    fn other_currencies_follow_splits_refunds_and_the_accounts() {
+        let (v, dir) = vault();
+        let food = cat(&v, "Test-Essen", None);
+        let trip = cat(&v, "Test-Reise", None);
+        tx(&v, "eur", "2025-03-01", -5_00, Some(food));
+        let dinner = tx(&v, "dinner", "2025-03-02", -30_00, Some(food));
+        let back = tx(&v, "back", "2025-03-03", 10_00, Some(trip));
+        let split = tx(&v, "split", "2025-03-04", -20_00, None);
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(split, vec![part(food, -8_00), part(trip, -12_00)])
+            .unwrap();
+        let dollars = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO accounts(group_id, external_ref, name, currency)
+                 VALUES ((SELECT id FROM account_groups), 'D', 'Dollar', 'USD')",
+                [],
+            )
+            .unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "UPDATE transactions SET currency = 'USD', account_id = ?1 WHERE external_id <> 'eur'",
+                [id],
+            )
+            .unwrap();
+            id
+        };
+        let net = |category_ids, account_ids, respect_in_total| {
+            let page = v
+                .list_transactions(BookingFilter {
+                    category_ids,
+                    account_ids,
+                    respect_in_total,
+                    ..Default::default()
+                })
+                .unwrap();
+            let others: Vec<_> = page
+                .net_other_currencies
+                .into_iter()
+                .map(|c| (c.currency, c.cents))
+                .collect();
+            (page.net_cents, others)
+        };
+        let usd = |cents| vec![("USD".to_string(), cents)];
+        // a split booking adds only its part
+        assert_eq!(net(vec![food], vec![], false), (-5_00, usd(-38_00)));
+        assert_eq!(net(vec![food, trip], vec![], false), (-5_00, usd(-40_00)));
+        // one account: its own currency is the sum
+        assert_eq!(net(vec![food], vec![dollars], false), (-38_00, vec![]));
+        // a netted refund lowers what it refunds
+        v.link_refund(back, String::new(), dinner, String::new())
+            .unwrap();
+        v.set_net_refunds_in_stats(true).unwrap();
+        assert_eq!(net(vec![food], vec![], false), (-5_00, usd(-28_00)));
+        assert_eq!(net(vec![food], vec![dollars], false), (-28_00, vec![]));
+        // a currency that adds up to zero is no figure
+        tx(&v, "pay", "2025-03-05", 12_00, Some(trip));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'USD', account_id = ?1 WHERE external_id = 'pay'",
+                [dollars],
+            )
+            .unwrap();
+        assert_eq!(net(vec![trip], vec![], false), (0, vec![]));
+        // an account left out of the totals adds nothing to them
+        assert_eq!(net(vec![food], vec![], true), (-5_00, usd(-28_00)));
+        v.set_account_include_in_total(dollars, false).unwrap();
+        assert_eq!(net(vec![food], vec![], true), (-5_00, vec![]));
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn category_history_without_an_end_fills_empty_periods_up_to_today() {
         let (v, dir) = vault();
         let ins = cat(&v, "Test-Versicherung", None);

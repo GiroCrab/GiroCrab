@@ -20,16 +20,6 @@ schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblende
 Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
-### Mehrere Kategorien wählen
-
-Auf dem Mac nimmt ein ⌘-Klick in der Seitenleiste eine Kategorie dazu oder heraus, ⇧-Klick wählt einen Bereich (`SidebarItem.combining`).
-Die Liste zeigt die Buchungen aus allen gewählten Kategorien; Haupt- und Unterkategorie zusammen zählen einmal. Andere Einträge
-(Konten, Gruppen, „Ohne Kategorie“ …) ersetzen die Auswahl, eingeklappte Kategorien bleiben gewählt. Wird eine gewählte Kategorie
-gelöscht, zeigt die Liste wieder „Alle Konten“. Der Titel nennt zwei Namen, ab drei die Anzahl; Druck und PDF nennen alle.
-„Summe im Zeitraum“ ist die Summe der gelisteten Buchungen einschließlich Umbuchungen, wie bei einer Kategorie, weitere Währungen
-stehen daneben („Zusätzlich: …“). Es gelten die gemeinsamen Filter der Kategorien; anheften lassen sie sich nur für eine einzelne.
-Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
-
 | Element | Verhalten |
 | --- | --- |
 | Farbe | Einstellungen › Darstellung › „Farbstil“ (Schiefer oder Graphit): **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |
@@ -42,6 +32,16 @@ Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
 | Demo-Hinweis | macOS: Karte direkt unter dem Band. |
 
 Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installationen: `docs/KOPFBAND_UI.md`.
+
+### Mehrere Kategorien wählen
+
+Auf dem Mac nimmt ein ⌘-Klick in der Seitenleiste eine Kategorie dazu oder heraus, ⇧-Klick wählt einen Bereich (`SidebarItem.combining`).
+Die Liste zeigt die Buchungen aus allen gewählten Kategorien; Haupt- und Unterkategorie zusammen zählen einmal. Andere Einträge
+(Konten, Gruppen, „Ohne Kategorie“ …) ersetzen die Auswahl, eingeklappte Kategorien bleiben gewählt. Wird eine gewählte Kategorie
+gelöscht, zeigt die Liste wieder „Alle Konten“. Der Titel nennt zwei Namen, ab drei die Anzahl; der Tooltip des Titels, Druck und PDF nennen alle.
+„Summe im Zeitraum“ ist die Summe der gelisteten Buchungen einschließlich Umbuchungen, wie bei einer Kategorie, weitere Währungen
+stehen daneben („Zusätzlich: …“). Es gelten die gemeinsamen Filter der Kategorien; anheften lassen sie sich nur für eine einzelne.
+Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
 
 ## Tagesüberschrift (`DayHeader`)
 

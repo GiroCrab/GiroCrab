@@ -40,6 +40,7 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertNil(SidebarItem.combining([fun], previous: both, hidden: [food]))
         XCTAssertNil(SidebarItem.combining([], previous: both, hidden: [food, fun]))
         XCTAssertEqual(SidebarItem.combining([fun, car], previous: both, hidden: [food], extends: true), picked([1, 2, 3]))
+        XCTAssertEqual(SidebarItem.combining([fun, car], previous: both, hidden: [food]), picked([1, 2, 3]), "⌘ is up again")
         XCTAssertEqual(SidebarItem.combining([car], previous: both, hidden: [food]), car, "a plain click replaces everything")
 
         let model = demo()
@@ -132,6 +133,27 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, .allAccounts)
     }
 
+    func testASingleSubcategoryGoesWithItsParent() throws {
+        let model = demo()
+        let child = try XCTUnwrap(model.categories.first { $0.parentId != nil })
+        model.sidebarSelection = .category(child.id)
+        model.deleteCategory(try XCTUnwrap(child.parentId))
+        XCTAssertEqual(model.sidebarSelection, .allAccounts)
+    }
+
+    /// An iCloud merge reloads in the background.
+    func testACategoryDeletedOnAnotherDeviceEndsTheSelection() async throws {
+        for several in [false, true] {
+            let model = demo()
+            let tops = model.categories.filter { $0.depth == 0 }.map(\.id)
+            model.sidebarSelection = several ? picked([tops[0], tops[1]]) : .category(tops[1])
+            try XCTUnwrap(model.vault).deleteCategory(id: tops[1])
+            model.reloadAllInBackground()
+            for _ in 0..<1500 where model.sidebarSelection != .allAccounts { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertEqual(model.sidebarSelection, .allAccounts, "several: \(several)")
+        }
+    }
+
     /// The closing balance of a bank statement file covers every booking of the account.
     func testAStatementExportIgnoresThePickedCategories() throws {
         let model = demo()
@@ -151,6 +173,8 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertTrue(tops.prefix(2).allSatisfy { model.title.contains($0.name) }, model.title)
         model.sidebarSelection = picked(tops.map(\.id))
         XCTAssertEqual(model.title, String(localized: "\(3) Kategorien"))
+        let names = try XCTUnwrap(model.pickedCategoryNames)
+        XCTAssertTrue(tops.allSatisfy { names.contains($0.name) }, names)
         let report = model.exportReport(bookings: [], accountIDs: nil, period: .all, bookingIDs: nil, options: nil)
         XCTAssertTrue(tops.allSatisfy { top in report.filterNotes.contains { $0.contains(top.name) } }, "\(report.filterNotes)")
     }
