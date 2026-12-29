@@ -201,7 +201,7 @@ fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
         params![cid,group,format!("amazon-orders-{cid}"),crate::dates::iso(today)])?;
     let account = conn.last_insert_rowid();
     let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox", None)?;
-    crate::user_groups::assign(conn, account, Some(&uuid), 0)?;
+    crate::user_groups::assign(conn, account, Some(&uuid), false)?;
     for (days, code, cents, item) in [
         (3, "302-1234567-8901234", -3999, "USB-Kabel"),
         (18, "302-2345678-9012345", -2490, "Buch"),
@@ -511,6 +511,7 @@ fn demo_tags(conn: &Connection) -> CoreResult<()> {
     // split demo bookings carry them on their parts (#2773)
     crate::tags::normalize_part_tags(conn, None)?;
     conn.execute(
+        // stamp: new demo bookings, nothing is replaced
         "UPDATE transactions SET tags_ms = ?1
           WHERE id IN (SELECT transaction_id FROM transaction_tags)",
         [now],
@@ -2774,7 +2775,7 @@ impl Vault {
             let (uuid, _) =
                 crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym, None)?;
             for r in refs {
-                crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), 0)?;
+                crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), false)?;
             }
         }
         let mut n = 0u32;
@@ -2960,7 +2961,7 @@ impl Vault {
         crate::opening_balance::refresh(&tx, cash)?;
         let (everyday, _) =
             crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person", None)?;
-        crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
+        crate::user_groups::assign(&tx, cash, Some(&everyday), false)?;
         // Offline savings account with automatic interest (#1785): the terms are seeded
         // here, the credit that fell due is booked after the commit like on a real start.
         let savings =
@@ -2979,7 +2980,7 @@ impl Vault {
             "chart.pie",
             None,
         )?;
-        crate::user_groups::assign(&tx, savings, Some(&savings_group), 0)?;
+        crate::user_groups::assign(&tx, savings, Some(&savings_group), false)?;
         crate::opening_balance::refresh(&tx, savings)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;

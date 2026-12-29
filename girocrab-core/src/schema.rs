@@ -449,6 +449,13 @@ fn account_notes(conn: &Connection) -> CoreResult<()> {
 /// whose time lies more than this before its stamp for one the import of v0.8.5 made.
 pub(crate) const ARCHIVE_STAMP_GAP_MS: i64 = 2000;
 
+/// The import of v0.8.5 archived an account wrongly (SQL condition on `accounts`): its time lies
+/// more than [`ARCHIVE_STAMP_GAP_MS`] before its stamp. Not from 2026-12-28 on: since then an
+/// archive someone chose has such a gap too, when it follows a stamp from a clock that is ahead
+/// (`next_version_stamp`). Step 38 needs no such limit, it runs before any of those exist.
+pub(crate) const WRONGLY_ARCHIVED: &str = "(archived_unix IS NOT NULL
+    AND archived_unix * 1000 < archived_ms - 2000 AND archived_ms < 1798416000000)";
+
 /// Step 38 (#998): the MoneyMoney import of v0.8.5 read `cancel_tsp` (when the last refresh of an
 /// account was cancelled there, e.g. a TAN not confirmed) as "closed" and archived accounts that
 /// are in use: they left the totals and syncs skipped them. Such an archive carries MoneyMoney's
@@ -881,7 +888,7 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
             let mut rules = crate::vault::Vault::load_rules(&tx)?;
             rules.retain(|r| crate::rules::CompiledRule::compile(r.clone()).is_ok());
             for id in disabled {
-                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, 0)?;
+                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, false)?;
             }
         }
     }

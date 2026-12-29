@@ -1,6 +1,6 @@
 # Ansichten (macOS)
 
-Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang. Neue Installationen beginnen in „Einfach“, ebenso nach „App zurücksetzen“. Wer GiroCrab schon benutzt hat, auch nur mit Demo-Daten, bleibt nach dem Update in „Erweitert“ und behält alle Einstellungen. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
+Die Mac-App hat zwei gespeicherte Ansichten. **Einfach** zeigt weniger Knöpfe und Bereiche, **Erweitert** ist der volle Umfang. Neue Installationen beginnen in „Einfach“, ebenso nach „App zurücksetzen“. Wer GiroCrab schon benutzt hat, auch nur mit Demo-Daten, behält nach dem Update die gewählte Ansicht und alle Einstellungen; wer noch keine gewählt hat, bleibt in „Erweitert“. Umschalten ändert nur, was zu sehen ist: Auswahl, Zeitraum, Filter und Daten bleiben gleich, also auch die Liste.
 
 - Der Schalter in der Titelleiste (`ViewModeSwitch.swift`) steht über der Seitenleiste und nennt die aktive Ansicht. Ein Klick wechselt sofort, ohne Menü. Rechts daneben öffnet ein Knopf [Ansicht anpassen](#ansicht-anpassen). Beide bleiben bei ausgeblendeter Seiten- oder Symbolleiste stehen. Sie passen gerade in die schmalste Seitenleiste (240 pt mal Schriftgröße); breiter dürfen sie nicht werden.
 - Umschalten geht auch über **Darstellung** (⌥⌘E), ⌘K und den Schalter oben in **Ansicht anpassen**. Menü und Schalter wechseln nicht, solange ein Dialog an einem Fenster hängt.
@@ -40,7 +40,19 @@ Einen zweiten Ort haben nur Dinge, die man oft oder direkt am Objekt umschaltet:
 
 **Auf Standard zurücksetzen …** fragt, ob nur der offene Reiter oder alle auf ihren Anfang zurückgehen. Es gilt nur für die aktive Ansicht. Die andere, Auswahl, Filter, archivierte Konten, Farben und Schriftgröße bleiben. „Ausführliche Infospalte“ ist danach in „Erweitert“ an und in „Einfach“ aus. Ohne Zurücksetzen bleibt diese Einstellung, wie sie gespeichert ist.
 
-iPhone und iPad haben das Fenster nicht. Dort stehen die Werte in den Einstellungen und im Menü [Seitenleiste anpassen](EINSTELLUNGEN_UI.md#seitenleiste-auf-iphone-und-ipad).
+### iPhone und iPad
+
+Dort ist **Ansicht anpassen** eine Seite (`ViewCustomizePage.swift`) statt eines Fensters mit Reitern. Sie öffnet als Blatt über **⋯ › Ansicht anpassen …** und steht oben in **Einstellungen › Darstellung**.
+
+| Abschnitt | Werte |
+| --- | --- |
+| Über der Liste | Diagramm, Auswertungen, Budgets |
+| Kontokopf (eigene Seite) | Bankname, IBAN, Kontoinhaber, Abrufzeit, Kontonotiz |
+| In der Liste | Buchungsdichte, Kategorie in Buchungen, Saldo |
+| Einzelne Buchung | „Ausführliche Buchungsdetails“ (auf dem Mac „Ausführliche Infospalte“) |
+| Seitenleiste (eigene Seite) | Bereiche, „Konten anzeigen“, Dichte, „Archivierte Konten anzeigen“ |
+
+Die Schlüssel sind dieselben wie auf dem Mac, die Werte gelten je Gerät. Der Knopf [Seitenleiste anpassen](EINSTELLUNGEN_UI.md#seitenleiste-auf-iphone-und-ipad) öffnet die Seite „Seitenleiste“ direkt. Schnell umschalten lassen sich weiter das Diagramm in der Navigationsleiste sowie Kontenansicht und archivierte Konten an der Überschrift „Konten“. Zwei Ansichten, Symbolleiste und Elemente der Kopfleiste gibt es dort nicht. Prüfen: `--demo-seed --demo-sheet customize`.
 
 ## Verzeichnis (`ViewOption.swift`)
 

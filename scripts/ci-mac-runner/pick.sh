@@ -8,7 +8,9 @@ set -uo pipefail
 label=macmini-ci
 hosted() { echo macos-latest; exit 0; }
 
-# Started by a workflow, not a person: unreviewed updates of dependabot-cargo.yml.
+# A second attempt goes to GitHub: watch.sh re-runs a run the Mac did not take.
+[ "${GITHUB_RUN_ATTEMPT:-1}" = 1 ] || hosted
+# Triggered by a workflow, not a person: the commit of dependabot-cargo.yml on Dependabot's PRs.
 [ "${GITHUB_ACTOR:-}" != 'github-actions[bot]' ] || hosted
 if [ "${EVENT:-}" = pull_request ]; then
   case "${ASSOCIATION:-}" in OWNER|MEMBER|COLLABORATOR) ;; *) hosted ;; esac

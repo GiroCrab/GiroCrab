@@ -441,7 +441,7 @@ pub(super) fn adopt_exact(
         if let Some(after) = retired_after {
             db.execute(
                 "UPDATE accounts SET created_ms = max(created_ms, ?2) WHERE id = ?1",
-                params![id, crate::dates::now_ms().max(after)],
+                params![id, crate::dates::next_version_stamp(after)],
             )?;
         }
     }
