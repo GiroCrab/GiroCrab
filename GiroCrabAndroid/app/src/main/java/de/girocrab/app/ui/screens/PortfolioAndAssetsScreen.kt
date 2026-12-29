@@ -43,6 +43,7 @@ import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.TangibleAsset
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
@@ -78,7 +79,7 @@ private fun parseDate(s: String): LocalDate? = runCatching { LocalDate.parse(s.t
 @Composable
 fun PortfolioAndAssetsScreen(
     state: AppUiState,
-    onUpsertLoan: (ManualLoan) -> Unit,
+    onUpsertLoan: (ManualLoan, (Boolean) -> Unit) -> Unit,
     onDeleteLoan: (String) -> Unit,
     onUpsertAsset: (TangibleAsset) -> Unit,
     onDeleteAsset: (String) -> Unit,
@@ -215,7 +216,7 @@ private fun HoldingRow(h: Holding, masked: Boolean) {
 // ---------------------------------------------------------------- Loans
 
 @Composable
-private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete: (String) -> Unit) {
+private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan, (Boolean) -> Unit) -> Unit, onDelete: (String) -> Unit) {
     val m = state.privacyMode
     var editing by remember { mutableStateOf<ManualLoan?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -226,10 +227,10 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
         emptyText = "Keine Kredite oder Darlehen.",
         addLabel = "Kredit anlegen",
         onAdd = { creating = true },
-        showAdd = true,
+        showAdd = !m,
     ) {
         items(loans, key = { it.accountId }) { l ->
-            Card(Modifier.fillMaxWidth().clickable { editing = l }) {
+            Card(Modifier.fillMaxWidth().clickable(enabled = !m) { editing = l }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -266,11 +267,22 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
             }
         }
     }
-    if (creating || editing != null) {
+    var saving by remember { mutableStateOf(false) }
+    if (!m && (creating || editing != null)) {
         LoanEditorDialog(
             initial = editing,
-            onDismiss = { creating = false; editing = null },
-            onSave = { onUpsert(it); creating = false; editing = null },
+            saving = saving,
+            onDismiss = { if (!saving) { creating = false; editing = null } },
+            onSave = { loan ->
+                saving = true
+                onUpsert(loan) { ok ->
+                    saving = false
+                    if (ok || state.vaultState != VaultState.Own) {
+                        creating = false
+                        editing = null
+                    }
+                }
+            },
             onDelete = editing?.let { e -> { onDelete(e.accountId); editing = null } },
         )
     }
@@ -342,6 +354,7 @@ internal fun editedLoan(
 @Composable
 private fun LoanEditorDialog(
     initial: ManualLoan?,
+    saving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (ManualLoan) -> Unit,
     onDelete: (() -> Unit)?,
@@ -386,7 +399,7 @@ private fun LoanEditorDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = error == null,
+                enabled = error == null && !saving,
                 onClick = {
                     onSave(
                         editedLoan(

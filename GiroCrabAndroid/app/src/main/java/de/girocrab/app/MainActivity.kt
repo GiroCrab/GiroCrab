@@ -1055,7 +1055,7 @@ fun GiroCrabRoot(
                         MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
                           PortfolioAndAssetsScreen(
                             state = state,
-                            onUpsertLoan = vm::upsertLoan,
+                            onUpsertLoan = { loan, done -> vm.upsertLoan(loan, done) },
                             onDeleteLoan = vm::deleteLoan,
                             onUpsertAsset = vm::upsertAsset,
                             onDeleteAsset = vm::deleteAsset,
