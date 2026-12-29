@@ -613,8 +613,19 @@ fn merge_converges_overlapping_credits_of_different_intervals() {
         assert_eq!(live_a, credit_rows(&a, a_id, true));
         assert_eq!(live_a, credit_rows(&b, b_id, true));
 
-        crate::sync_merge::assert_no_dangling_refs(&a);
-        crate::sync_merge::assert_no_dangling_refs(&b);
+        for vault in [&a, &b] {
+            let left: i64 = vault
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM loan_links l JOIN transactions t ON t.id = l.transaction_id
+                      WHERE t.deleted_ms IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0, "a removed credit keeps no loan link");
+        }
 
         // the winning schedule's credits survive with their amounts
         let merged: HashMap<_, _> = live_a
