@@ -217,6 +217,22 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertNil(pointer.period)
         pointer.toggle(nil, at: point)
         XCTAssertNil(pointer.period, "a period without a column")
+        // a trackpad on the iPad opens the card before the click
+        pointer.isHovering = true
+        pointer.move(to: "a", at: point)
+        pointer.toggle("a", at: point)
+        XCTAssertEqual(pointer.period, "a")
+    }
+
+    /// The longest column fills the chart, also where the shortest is almost as long.
+    @MainActor func testColumnsOfSimilarLengthFillTheChart() throws {
+        for (amounts, side) in [([100, 90], Alignment.top), ([-100, -90], .bottom)] as [([Int64], Alignment)] {
+            let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb")],
+                                      pieces: [.init(period: "a", name: "", cents: amounts[0] * 100, color: MarkerColor.red), .init(period: "b", name: "", cents: amounts[1] * 100, color: MarkerColor.red)],
+                                      currency: "EUR", pointer: ColumnPointer())
+            // the third of the chart at the end of the columns
+            XCTAssertTrue(try drawsColor(chart.frame(width: 300, height: 210).frame(height: 70, alignment: side).clipped(), .markerRed), "\(amounts)")
+        }
     }
 
     /// A month in which more was sold than bought goes below the base line; the amounts go with the redaction.

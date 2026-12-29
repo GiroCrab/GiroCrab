@@ -8,6 +8,8 @@ import GiroCrabCore
 final class ColumnPointer {
     private(set) var period: String?
     private(set) var point = CGPoint.zero
+    /// A mouse or trackpad is over the chart, also on the iPad: its click finds the card open already.
+    @ObservationIgnored var isHovering = false
 
     func move(to period: String?, at point: CGPoint = .zero) {
         if self.period != period { self.period = period }
@@ -15,7 +17,7 @@ final class ColumnPointer {
     }
 
     /// A tap: a second one on the same period puts the card away.
-    func toggle(_ period: String?, at point: CGPoint) { move(to: self.period == period ? nil : period, at: point) }
+    func toggle(_ period: String?, at point: CGPoint) { move(to: self.period == period && !isHovering ? nil : period, at: point) }
 }
 
 /// Columns per period in the look of `ColumnChart`: side by side (`lanes`) or stacked. The columns of the period under the
@@ -68,8 +70,8 @@ struct PeriodColumns: View {
                                              height: size.height, sums: sumSides * sumRoom, textScale: textScale)
         let titles = Dictionary(periods.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         Chart {
-            // only for the scale
-            ForEach(Set([0, columns.map(\.cents).max() ?? 0, columns.map(\.cents).min() ?? 0]).sorted(), id: \.self) { cents in
+            // only for the scale: at most one mark on each side of zero, because Charts stacks marks of one side
+            ForEach(Set([0, max(0, cents.max() ?? 0), min(0, cents.min() ?? 0)]).sorted(), id: \.self) { cents in
                 BarMark(x: .value("Zeitraum", periods.first?.key ?? ""), y: .value("Betrag", Double(cents) / 100))
                     .opacity(0)
                     .accessibilityHidden(true)
@@ -108,7 +110,8 @@ struct PeriodColumns: View {
                         }
                         #endif
                         .onContinuousHover { phase in
-                            guard case .active(let point) = phase else { return pointer.move(to: nil) }
+                            guard case .active(let point) = phase else { pointer.isHovering = false; return pointer.move(to: nil) }
+                            pointer.isHovering = true
                             pointer.move(to: period(at: point, layout, in: columns), at: cardPoint(point, geo))
                         }
                 }
