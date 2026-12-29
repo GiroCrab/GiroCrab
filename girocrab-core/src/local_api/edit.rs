@@ -116,7 +116,8 @@ struct SplitPartParam {
     #[serde(default)]
     uuid: Option<String>,
     amount_cents: i64,
-    /// Omitted = inherit the booking's category before splitting; `null` = uncategorized.
+    /// Omitted = keep the category of a retained `uuid`, or when first splitting inherit the
+    /// booking's category (a new part of a split booking gets none); `null` = uncategorized.
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     category_id: Option<Option<i64>>,
     /// Omitted = preserve the existing note on a retained `uuid` (empty on a new part);
