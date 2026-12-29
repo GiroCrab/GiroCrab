@@ -284,6 +284,20 @@ fn a_typed_tag_is_created_only_for_a_booking_that_can_carry_it() {
     assert_eq!(part_names(&v, ids[2]), vec![Vec::<String>::new(); 2]);
 }
 
+/// #4049: a tag only one part of a split booking carries is in use.
+#[test]
+fn a_tag_of_one_part_is_not_unused() {
+    let dir = TempDir::new("part-tags-unused");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v, 3);
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let parts = split(&v, ids[2], &[-100, -200]);
+    v.set_part_tags(ids[2], parts[1].clone(), vec![trip])
+        .unwrap();
+    assert_eq!(v.delete_unused_tags(vec![trip]).unwrap(), [trip]);
+    assert_eq!(part_names(&v, ids[2]), [vec![], vec!["Urlaub".to_string()]]);
+}
+
 #[test]
 fn split_edits_carry_the_tags() {
     let dir = TempDir::new("part-tags-edit");
@@ -602,9 +616,14 @@ fn editor_saves_new_parts_and_tag_edits_atomically() {
             },
         ]
     };
-    assert!(v.save_tagged_splits(id, rows(vec![-1])).is_err());
+    let state = initial.split_state;
+    assert!(state.is_empty());
+    assert!(
+        v.save_tagged_splits(id, rows(vec![-1]), state.clone())
+            .is_err()
+    );
     assert!(v.split_editor_state(id).unwrap().parts.is_empty());
-    v.save_tagged_splits(id, rows(vec![])).unwrap();
+    v.save_tagged_splits(id, rows(vec![]), state).unwrap();
     let saved = v.split_editor_state(id).unwrap();
     assert!(saved.common_tag_ids.is_empty());
     assert_eq!(saved.tags_by_uuid[&saved.parts[0].uuid], [trip]);
@@ -627,7 +646,10 @@ fn editor_saves_new_parts_and_tag_edits_atomically() {
         tag_ids,
     };
     let edits = vec![edit(0, -60, Some(vec![])), edit(1, -40, Some(vec![-1]))];
-    assert!(v.save_tagged_splits(id, edits).is_err());
+    assert!(
+        v.save_tagged_splits(id, edits, saved.split_state.clone())
+            .is_err()
+    );
     assert_eq!(state(), before);
 }
 
@@ -655,6 +677,7 @@ fn editor_tag_edits_follow_the_part_when_rows_are_reordered() {
             row(None, -10, None),
             row(Some(&uuids[0]), -50, None),
         ],
+        v.split_editor_state(id).unwrap().split_state,
     )
     .unwrap();
 
@@ -682,3 +705,40 @@ fn editor_tag_edits_follow_the_part_when_rows_are_reordered() {
 }
 
 mod reconciliation;
+
+/// #4049: the other device's edit arrives while the editor is open.
+#[test]
+fn editor_does_not_overwrite_a_split_that_changed_since_it_was_opened() {
+    use crate::models::TaggedSplitInput;
+    let dir = TempDir::new("editor-outdated");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = seed(&a, 1)[0];
+    seed(&b, 1);
+    let uuids = split(&a, id, &[-60, -40]);
+    merge(&b, &a);
+    let row = |uuid: &str, amount| TaggedSplitInput {
+        part: part(Some(uuid), None, amount),
+        tag_ids: None,
+    };
+    let mine = || vec![row(&uuids[0], -70), row(&uuids[1], -30)];
+
+    let opened = a.split_editor_state(id).unwrap().split_state;
+    let on_b = listed(&b, BookingFilter::default())[0];
+    let mut theirs = vec![
+        part(Some(&uuids[0]), None, -60),
+        part(Some(&uuids[1]), None, -40),
+    ];
+    theirs[1].note = "Garantie bis 2029".into();
+    b.set_transaction_splits(on_b, theirs).unwrap();
+    merge(&a, &b);
+
+    assert!(a.save_tagged_splits(id, mine(), opened).is_err());
+    let now = a.split_editor_state(id).unwrap();
+    assert_eq!(now.parts[1].note, "Garantie bis 2029");
+    assert_eq!(now.parts[0].amount_cents, -60);
+
+    // a merge that brings nothing new leaves the editor usable
+    merge(&a, &b);
+    a.save_tagged_splits(id, mine(), now.split_state).unwrap();
+    assert_eq!(a.list_transaction_splits(id).unwrap()[0].amount_cents, -70);
+}

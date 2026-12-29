@@ -527,9 +527,9 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
 /// A deleted connection added again comes back as a new row in time.
 pub(crate) fn revive_connection(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
-        "UPDATE bank_connections SET created_ms = max(?1, IFNULL(deleted_ms + 1, 0)),
-         deleted_ms = NULL WHERE id = ?2",
-        params![now_ms(), id],
+        "UPDATE bank_connections SET created_ms = next_version_stamp(IFNULL(deleted_ms, 0)),
+         deleted_ms = NULL WHERE id = ?1",
+        [id],
     )?;
     Ok(())
 }
@@ -942,5 +942,7 @@ pub(crate) fn assert_converged(a: &crate::vault::Vault, b: &crate::vault::Vault)
     assert_eq!(synced_state(a), synced_state(b), "vaults did not converge");
 }
 
+#[cfg(test)]
+mod edit_stamp_tests;
 #[cfg(test)]
 mod tests;

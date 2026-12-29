@@ -1816,11 +1816,10 @@ fn store_fetch_inner(
                     continue;
                 }
                 if crate::sync_merge::retire_deleted_account(&tx, id)? {
-                    retired_after = tx.query_row(
-                        "SELECT deleted_ms + 1 FROM accounts WHERE id = ?1",
-                        [id],
-                        |r| r.get(0),
-                    )?;
+                    retired_after =
+                        tx.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
+                            r.get(0)
+                        })?;
                     existing = if kind == ConnectorKind::Dab && stored == Some(id) {
                         // The canonical reference is now free. A uniquely matching
                         // offline import takes its place without reviving the deleted row.
@@ -2014,7 +2013,7 @@ fn store_fetch_inner(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::now_ms().max(retired_after), include_in_total],
+                                crate::dates::next_version_stamp(retired_after), include_in_total],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;
@@ -2035,7 +2034,7 @@ fn store_fetch_inner(
                     ) && !is_amex_name(&acc.name)
                         && !is_amex_name(&bank_name)))
             {
-                crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
+                crate::bank_balance::record(&tx, id)?;
             }
             let credit_limit = data
                 .credit_limits
@@ -2301,6 +2300,8 @@ fn store_fetch_inner(
         let mut renewed_ids = HashSet::new();
         // FinTS holds this fetch stored for the first time (#3056)
         let mut new_holds: Vec<NewHold> = Vec::new();
+        // One time for all of them, however long storing takes: `booking_of_hold` compares it.
+        let fetched_unix = crate::dates::now_ms() / 1000;
         let mut changed_document_ids = HashSet::new();
         let mut imported = 0u32;
         let mut skipped_archived = 0u32;
@@ -2308,8 +2309,8 @@ fn store_fetch_inner(
             let mut ins = tx.prepare(
                 "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency,
                          counterparty, counterparty_iban, purpose, booking_text, purpose_code, gvc,
-                         end_to_end_id, mandate_id, creditor_id, item_refs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                         end_to_end_id, mandate_id, creditor_id, item_refs, imported_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?;
             // (account, id) pairs this fetch delivers: a stored row under such an
             // id stays with its own booking. Per account, as content ids do not
@@ -2520,7 +2521,8 @@ fn store_fetch_inner(
                                 t.end_to_end_id,
                                 t.mandate_id,
                                 t.creditor_id,
-                                t.item_refs
+                                t.item_refs,
+                                fetched_unix
                             ])?;
                             let new_id = tx.last_insert_rowid();
                             if advanzia_hold {
@@ -2754,7 +2756,9 @@ fn store_fetch_inner(
                         }
                     }
                 }
-                take_over_hold_entries(&tx, &vanished, &inserted_ids, &like)?;
+                // other banks' hold ids are built from the content, not from a reference
+                let reference_prefix = (kind == ConnectorKind::EnableBanking).then_some(prefix);
+                take_over_hold_entries(&tx, &vanished, &inserted_ids, reference_prefix, &like)?;
                 // FinTS card holds stored as bookings by older versions (#2113): the
                 // ones still open came again above as holds, the rest are booked or gone.
                 // The stored columns can't tell such a row from a booked payment whose
@@ -3494,8 +3498,8 @@ impl Vault {
     }
 
     /// Syncs a comdirect FinTS login and fetches its PostBox now, whenever it
-    /// was fetched last (#838). Same session / TAN flow as `begin_sync`, with
-    /// the PostBox approval first.
+    /// was fetched last (#838). Same session / TAN flow as `begin_sync`; the
+    /// PostBox approval comes during the fetch, once FinTS is done (#3718).
     pub fn fetch_comdirect_postbox(
         self: Arc<Self>,
         connection_id: i64,
@@ -4852,6 +4856,7 @@ impl Vault {
         demo: bool,
     ) -> Result<Arc<TransferSession>, CoreError> {
         use crate::connectors::fints::pain008::DebitScheme;
+        let known = self.collection_status(request.items.iter().map(|i| i.mandate_id))?;
         let plan =
             self.plan_collection(request.account_id, &request.items, &request.collection_date)?;
         // the items are one file's mandates: exactly one group, with the sequence
@@ -4903,6 +4908,7 @@ impl Vault {
             OrderKind::Debit(DebitSubmission {
                 job,
                 mandate_ids: ids,
+                known,
             }),
             request.account_id,
         )))
@@ -5083,15 +5089,24 @@ fn settle_by_new_holds(tx: &rusqlite::Connection, holds: Vec<NewHold>) -> CoreRe
     Ok(())
 }
 
-/// A bank links a card hold and its booking by no reference. So the category and note
-/// the user set on a hold that `vanished` from one account go to the booking this fetch
-/// stored in its place (#3232), but only when there is no doubt which: one vanished hold
-/// of that amount, and one new booking of it from the hold's day to a week later. What
-/// the booking already has of the user's stays.
+/// SQL: booking `b` can be hold `h` of account `a` as far as day and currency (an empty one is
+/// the account's) tell. From a week before the hold to 31 days after it: card schemes keep a
+/// reservation open for about a month, and the stored day of a hold stays that of the first fetch.
+const MAY_BE_HOLD: &str = "b.booking_date BETWEEN date(h.booking_date, '-7 days') AND date(h.booking_date, '+31 days')
+    AND upper(COALESCE(NULLIF(b.currency, ''), a.currency)) = upper(COALESCE(NULLIF(h.currency, ''), a.currency))";
+
+/// The category and note the user set on a hold that `vanished` from one account go to the
+/// booking in its place (#3232), but only when there is no doubt which: the booking with
+/// the hold's bank reference, whatever its amount (#4045), unless that differs and another
+/// new booking that may be the hold's (`MAY_BE_HOLD`) has the hold's amount. Most banks link the
+/// two by no reference; then one vanished hold of that amount, and one new booking of it from the
+/// hold's day to a week later. What the booking already has of the user's stays.
 fn take_over_hold_entries(
     tx: &rusqlite::Connection,
     vanished: &[i64],
     inserted: &HashSet<i64>,
+    // prefix of hold ids that end in the bank's reference
+    reference_prefix: Option<&str>,
     // LIKE pattern of the connector's open holds: never the booking
     open_like: &str,
 ) -> CoreResult<()> {
@@ -5114,8 +5129,45 @@ fn take_over_hold_entries(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // First what the reference settles, also for holds without entries. In the guess by amount
+    // below such a booking never takes the entries of another hold, but it and its hold still
+    // count: the bank does name references, so what is left over may be another payment.
+    // `false`: day or currency do not fit. Then the hold is left to the guess too.
+    let mut linked: HashMap<i64, (i64, bool)> = HashMap::new();
+    if let Some(prefix) = reference_prefix {
+        for &hold in vanished {
+            if let Some(booking) = booking_of_hold(tx, hold, inserted, prefix)? {
+                linked.insert(hold, booking);
+            }
+        }
+    }
     for (hold, account, amount, date, has_entries) in &holds {
-        if !has_entries || holds.iter().filter(|h| h.2 == *amount).count() != 1 {
+        if !has_entries {
+            continue;
+        }
+        if let Some(&(booking, true)) = linked.get(hold) {
+            // Another amount, while a new booking that no reference explains has the hold's:
+            // either may be the hold's, as banks reuse references.
+            let cents: i64 = read.query_row([booking], |r| r.get(1))?;
+            let doubt = cents != amount.0
+                && tx
+                    .prepare_cached(&format!(
+                        "SELECT b.id FROM transactions h
+                           JOIN transactions b ON b.account_id = h.account_id AND b.amount_cents = h.amount_cents
+                           JOIN accounts a ON a.id = h.account_id
+                          WHERE h.id = ?1 AND b.external_id NOT LIKE 'pending-%'
+                            AND {MAY_BE_HOLD}"
+                    ))?
+                    .query_map([hold], |r| r.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?
+                    .iter()
+                    .any(|id| inserted.contains(id) && !linked.values().any(|b| *b == (*id, true)));
+            if !doubt {
+                copy_hold_entries(tx, *hold, booking)?;
+            }
+            continue;
+        }
+        if holds.iter().filter(|h| h.2 == *amount).count() != 1 {
             continue;
         }
         let booked: Vec<i64> = tx
@@ -5132,19 +5184,73 @@ fn take_over_hold_entries(
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
+        if linked.values().any(|b| b.0 == booking) {
+            continue;
+        }
         copy_hold_entries(tx, *hold, booking)?;
     }
     Ok(())
 }
 
+/// The booking with the bank reference of a hold, in the same direction, and whether it
+/// `MAY_BE_HOLD`. A booking stored before the hold is another payment (banks reuse
+/// references), unless this fetch gave it the id; so is one stored in the same fetch with
+/// another amount. The row id does not tell the order: a vault merge gives out new ones.
+/// `None` when the id holds no reference of the bank or several holds or bookings share it.
+fn booking_of_hold(
+    tx: &rusqlite::Connection,
+    hold: i64,
+    inserted: &HashSet<i64>,
+    prefix: &str,
+) -> CoreResult<Option<(i64, bool)>> {
+    let id: String = tx
+        .prepare_cached("SELECT external_id FROM transactions WHERE id = ?1")?
+        .query_row([hold], |r| r.get(0))?;
+    let Some(reference) = id.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    if is_content_id(reference, CONTENT_ID_PREFIX)
+        || reference.contains('\u{1f}')
+        || super::enable_banking::is_placeholder_ref(reference)
+    {
+        return Ok(None);
+    }
+    // further bookings of one reference have ids `<reference>` + U+001F + …, see
+    // `separate_reversals`
+    Ok(tx
+        .prepare_cached(&format!(
+            "SELECT b.id, b.imported_unix < h.imported_unix + (b.amount_cents <> h.amount_cents), {MAY_BE_HOLD}
+               FROM transactions h JOIN transactions b
+                 ON b.account_id = h.account_id AND b.external_id = ?2
+               JOIN accounts a ON a.id = h.account_id
+              WHERE h.id = ?1 AND b.deleted_ms IS NULL
+                AND (b.amount_cents < 0) = (h.amount_cents < 0)
+                AND NOT EXISTS (SELECT 1 FROM transactions o
+                     WHERE o.account_id = h.account_id
+                       AND (o.amount_cents < 0) = (h.amount_cents < 0)
+                       AND (o.external_id > ?2 || char(31) AND o.external_id < ?2 || char(32)
+                         OR o.external_id > ?3 || char(31) AND o.external_id < ?3 || char(32)))",
+        ))?
+        .query_row(params![hold, reference, id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?
+        .filter(|(booking, before, _): &(i64, bool, bool)| !before || inserted.contains(booking))
+        .map(|(booking, _, fits)| (booking, fits)))
+}
+
 fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
     // SET expressions see the old values of the booking
-    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
+    // A category or note the user cleared on the booking stays cleared. Rules only count `category_ms`
+    // up by one; a time in it is the user's (or a rule applied or deleted by hand).
+    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL
+        AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
+    const TAKE_NOTE: &str = "transactions.note = '' AND h.note <> '' AND transactions.note_ms = 0";
     tx.execute(
         &format!(
             "UPDATE transactions SET
-                note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
-                note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
+                note = CASE WHEN {TAKE_NOTE} THEN h.note ELSE transactions.note END,
+                note_ms = CASE WHEN {TAKE_NOTE} THEN h.note_ms ELSE transactions.note_ms END,
                 category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
                 category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
                 rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
@@ -5301,11 +5407,12 @@ impl Vault {
                    AND (last_collected IS NULL OR last_collected < ?2)",
                 params![id, job.collection_date],
             )?;
+            crate::mandates::settle_unclear(&tx, *id, &d.job.collection_date, d.known.get(id))?;
             if job.sequence == SequenceType::Final {
                 // the switch-off is an edit: the stamp lets a vault merge carry it over
                 tx.execute(
-                    "UPDATE mandates SET active = 0, updated_ms = ?2 WHERE id = ?1",
-                    params![id, crate::dates::now_ms()],
+                    "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+                    [id],
                 )?;
             }
         }
@@ -5383,13 +5490,11 @@ fn adopt_past_deleted_twin(
         params![format!("{}#deleted-{deleted}", acc.external_ref), deleted],
     )?;
     tx.execute(
-        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
-        params![
-            connection_id,
-            acc.external_ref,
-            crate::dates::now_ms(),
-            twin
-        ],
+        // later than the deletion under this key, also one made by a clock ahead
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms =
+                (SELECT next_version_stamp(IFNULL(d.deleted_ms, 0)) FROM accounts d WHERE d.id = ?3)
+          WHERE id = ?4",
+        params![connection_id, acc.external_ref, deleted, twin],
     )?;
     Ok(Some(twin))
 }

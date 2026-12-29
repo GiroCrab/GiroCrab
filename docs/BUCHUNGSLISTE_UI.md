@@ -2,7 +2,7 @@
 
 Diese Seite beschreibt die Buchungsliste im Hauptfenster (`BookingStreamView`, `DayHeader`, `DayCardRow`, `BookingRow` in
 `GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift`). Auf macOS stehen **Standard**, **Großzügig** und **Kompakt**
-unter Ansicht › Dichte zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
+unter Darstellung › Ansicht anpassen … › Buchungsliste zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
 unter jeder Buchung. Kompakt klappt die Details für die ausgewählte Buchung auf.
 
 ## Grundprinzip
@@ -39,12 +39,14 @@ Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installatione
 | --- | --- |
 | Band | Hellblau wie die Filterzeile (`Theme.accent` mit 10 % Deckkraft), oben und unten eine Trennlinie |
 | Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary`. Auf dem iPhone mit Saldenanzeige das kurze Datum ohne Wochentag (VoiceOver liest das lange); bei Bedienungshilfen-Schriftgrößen steht der Tagessaldo dann darunter. Das iPhone hat in „Standard“ außerdem weniger Abstand in Zeile und Tageskopf sowie zwischen den Tagen |
-| Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit Ansicht › Saldo anzeigen und einer Kontoauswahl, #577) |
+| Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit „Saldo anzeigen“ und einer Kontoauswahl, #577) |
 | Markierter Tag | Der Tag, auf den der Marker im Saldo-Diagramm zeigt: Punkt und Akzentfarbe statt Grau (#593) |
 
 ## Buchungszeile (`BookingRow`)
 
-Die Kategorie der Buchung steht in der Zeile, solange **Einstellungen › Darstellung › Kategorie in Buchungen anzeigen** an ist und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
+Auf dem iPhone steht die Buchungszeile bei Bedienungshilfen-Schriftgrößen untereinander (#4082): der Name neben dem Signet über die ganze Breite, darunter Kategorie und Zweck, dann Zeichen und Betrag. Die Teile einer aufgeteilten Buchung setzen den Betrag unter die Kategorie (`ViewLayout.stacksBookingRow`).
+
+Die Kategorie der Buchung steht in der Zeile, solange **Kategorie in Buchungen** an ist ([Ansicht anpassen](ANSICHTEN_UI.md)) und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
 
 | Element | Anzeige auf dem Mac |
 | --- | --- |

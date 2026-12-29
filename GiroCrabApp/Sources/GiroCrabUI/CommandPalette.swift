@@ -8,6 +8,7 @@ struct CommandPaletteView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     #endif
     @State private var query = ""
     @State private var index = 0
@@ -31,6 +32,23 @@ struct CommandPaletteView: View {
     }
 
     #if os(macOS)
+    /// „Ansicht anpassen“ and one entry per option of its directory (`ViewOption`).
+    static func customizeItems(_ model: AppModel, open: @escaping () -> Void) -> [Item] {
+        let window = String(localized: "Ansicht anpassen")
+        func item(_ title: String, _ subtitle: String, _ tab: ViewTab) -> Item {
+            Item(title: title, subtitle: subtitle, symbol: "slider.horizontal.3") {
+                model.viewTab = tab
+                open()
+            }
+        }
+        return [item(window, String(localized: "Ansicht"), model.tabForOpenPage)]
+            + [item(String(localized: "Seitenleiste anpassen"), "\(window) › \(ViewTab.sidebar.title)", .sidebar),
+               item(String(localized: "Auswertungen in der Übersicht anzeigen"), "\(window) › \(ViewTab.list.title)", .list)]
+            + ViewOption.all.compactMap { option in
+                option.name.map { item($0, "\(window) › \(option.tab.title)", option.tab) }
+            }
+    }
+
     /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
     static func uncategorizedItem(_ model: AppModel) -> Item {
         Item(title: model.uncategorizedLabel, subtitle: String(localized: "Kategorien"), symbol: "questionmark.folder", hides: .labels) {
@@ -55,7 +73,7 @@ struct CommandPaletteView: View {
                 out.append(Item(title: s.title, subtitle: String(localized: "Ansicht"), symbol: "rectangle.split.3x1") { model.selectScope(s) })
             }
         }
-        if model.canTransfer {
+        if model.canOpenNewTransfer {
             out.append(Item(title: String(localized: "Überweisung senden"), subtitle: "\(action) · ⌘N", symbol: "paperplane") { model.openTransfer() })
         }
         if !model.bankingBlocksAll {
@@ -98,6 +116,14 @@ struct CommandPaletteView: View {
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: "\(action) · ⌘,", symbol: "gearshape") { openSettings() })
         #else
         out.append(Item(title: String(localized: "Einstellungen"), subtitle: action, symbol: "gearshape") { model.showSettings = true })
+        #endif
+        #if os(macOS)
+        for mode in ViewMode.allCases where mode != model.viewMode {
+            out.append(Item(title: mode.menuTitle, subtitle: String(localized: "Ansicht") + " · ⌥⌘E", symbol: "switch.2") {
+                model.switchView(to: mode)
+            })
+        }
+        out += Self.customizeItems(model) { openWindow(id: ViewCustomizeWindow.id) }
         #endif
         out.append(Item(title: String(localized: "Alle Konten"), subtitle: String(localized: "Konten"), symbol: "square.grid.2x2") { model.interactiveSidebarSelection = .allAccounts })
         out.append(Item(title: String(localized: "Neue Umsätze"), subtitle: String(localized: "Konten"), symbol: "tray.full") { model.interactiveSidebarSelection = .newBookings })
@@ -249,16 +275,11 @@ struct CategorizerAmounts: View {
         }
     }
 
-    /// The texts as drawn. Hidden ones are all alike: mask widths and line breaks must not depend on the values.
-    func shown(_ redaction: ReportRedaction) -> [String] {
-        amounts.map { redaction.masking($0, .amounts) }
-    }
-
     var body: some View {
-        let shown = shown(redaction)
         TagFlow(spacing: 8) {
-            ForEach(shown.indices, id: \.self) { index in
-                Text(shown[index])
+            ForEach(amounts.indices, id: \.self) { index in
+                // Keep mask widths and line breaks independent of the hidden values.
+                Text(redaction.masking(amounts[index], .amounts))
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
                     .sensitive(.amounts)

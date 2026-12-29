@@ -386,8 +386,8 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Web-Login mit SMS- oder App-Freigabe" => "Web login with SMS or app approval",
         "Advanzia-Benutzername" => "Advanzia username",
-        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
-            "Unofficial web interface: card transactions (mein.advanzia.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
+        "Inoffizielle Web-Schnittstelle: Kreditkartenumsätze (mein.advanzia.com, mein.gebuhrenfrei.com) oder Tagesgeldkonto (mein.advanziakonto.com). Beim Hinzufügen das Portal wählen. SMS-Code im Bankfenster eingeben oder in der Advanzia-App bestätigen. Getrennte Sitzungen für verschiedene Logins. Die Nutzung kann gegen Nutzungsbedingungen verstoßen." => {
+            "Unofficial web interface: card transactions (mein.advanzia.com, mein.gebuhrenfrei.com) or overnight savings account (mein.advanziakonto.com). Choose the portal when adding. Enter the SMS code in the bank window or approve in the Advanzia app. Separate sessions for different logins. Use may violate terms of service."
         }
         "Bitte bei Advanzia im Bankfenster anmelden und die gewählte Freigabe bestätigen." => {
             "Please sign in to Advanzia in the bank window and confirm the chosen approval method."
@@ -1388,8 +1388,18 @@ fn english(de: &str) -> Option<&'static str> {
         "ING: Die Seite der Post-Box wurde nicht erkannt." => {
             "ING: the Post-Box page was not recognised."
         }
-        "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten." => {
-            "Approved. {0} of {1} documents loaded, then the accounts are fetched."
+        "Freigabe erhalten. {0} von {1} Dokumenten geladen." => {
+            "Approved. {0} of {1} documents loaded."
+        }
+        "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf." => {
+            "Bookings and balances are already fetched. If you skip this approval, only the documents are missing. Cancelling discards the whole fetch."
+        }
+        "Die Freigabe ist abgelaufen." => "The approval has expired.",
+        "Freigabe ausgelassen, die Dokumente wurden nicht geladen." => {
+            "Approval skipped, the documents were not loaded."
+        }
+        "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen." => {
+            "{0} of {1} documents loaded, the rest was skipped."
         }
         "Die Postbox lässt sich nur für comdirect-Zugänge per FinTS zusätzlich abrufen." => {
             "The Postbox can only be fetched additionally for comdirect logins via FinTS."
@@ -1402,6 +1412,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
             "Login name or PIN was refused. At some banks the PIN is the online banking password (e.g. Deutsche Bank: the password of the Deutsche Bank ID). Please check before trying again: after several failed attempts the bank locks the access."
+        }
+        "Anmeldename, Kunden-ID oder PIN wurden abgelehnt. Manche Banken vergeben neben dem Anmeldenamen eine eigene Kunden-ID. Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
+            "Login name, customer ID or PIN was refused. Some banks issue a customer ID of its own in addition to the login name. Please check before trying again: after several failed attempts the bank locks the access."
         }
         "Die Bank meldet Ihren Zugang als vorläufig gesperrt. Heben Sie die PIN-Sperre im Online-Banking oder in der App Ihrer Bank auf (oder wenden Sie sich an die Bank) und rufen Sie danach erneut ab." => {
             "The bank reports your access as temporarily locked. Lift the PIN lock in your bank's online banking or app (or contact the bank), then fetch again."
@@ -2813,6 +2826,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Ungültiger Zeitraum." => "Invalid period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
+        "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert." => {
+            "The split has changed in the meantime. Nothing was saved."
+        }
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
             "A split booking needs at least two non-zero parts."
         }
@@ -3259,8 +3275,26 @@ fn english(de: &str) -> Option<&'static str> {
             "bunq accepted the cancellation, but the status is not confirmed yet."
         }
         "Die Überweisung wurde bereits ausgeführt." => "The transfer has already been executed.",
+        "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen." => {
+            "The bank may have accepted the collection anyway. Please check there before you submit it again."
+        }
+        "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
+            "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
+        }
+        "Die Bank hat den Einzug bereits angenommen." => {
+            "The bank has already accepted the collection."
+        }
+        "Der Einzug kann bei der Bank schon freigegeben sein." => {
+            "The collection may already have been approved at the bank."
+        }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
+        }
+        "Die Bank hat den Auftrag nicht eindeutig bestätigt." => {
+            "The bank did not clearly confirm the order."
+        }
+        "Ob die Bank den Auftrag verarbeitet hat, ist unklar." => {
+            "It is unclear whether the bank processed the order."
         }
         "bunq meldet den Status „{0}“." => "bunq reports the status \"{0}\".",
         "Das Quellkonto wurde bei bunq nicht gefunden." => {

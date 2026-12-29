@@ -394,6 +394,10 @@ enum AccountSidebarMode: String, CaseIterable, Identifiable {
     case byGroup
     case byBank
     case byKind
+    static let defaultsKey = "sidebar.accountView"
+    static func loadChoice() -> AccountSidebarMode? {
+        AppDefaults.store.string(forKey: defaultsKey).flatMap(AccountSidebarMode.init)
+    }
     var id: String { rawValue }
     var title: LocalizedStringKey {
         switch self {

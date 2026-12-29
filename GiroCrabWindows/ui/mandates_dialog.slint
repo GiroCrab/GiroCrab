@@ -4,7 +4,7 @@
 // and runs every vault call on a worker thread.
 import { Button, ListView, LineEdit, ComboBox, CheckBox, ScrollView } from "std-widgets.slint";
 
-export struct MdRow { title: string, detail: string, amount: string, checked: bool, negative: bool }
+export struct MdRow { title: string, detail: string, amount: string, checked: bool, negative: bool, hint: string }
 
 export global MandatesState {
     in-out property <bool> open: false;
@@ -129,7 +129,7 @@ component Rows inherits Frame {
     if root.rows.length == 0: Text { text: root.empty; color: root.muted; horizontal-alignment: center; vertical-alignment: center; }
     ListView {
         for r[i] in root.rows: Rectangle {
-            height: 44px;
+            height: r.hint == "" ? 44px : 58px;
             background: root.selected == i ? root.accent.with-alpha(0.18) : transparent;
             TouchArea { clicked => { root.pick(i); } }
             HorizontalLayout {
@@ -143,6 +143,7 @@ component Rows inherits Frame {
                     spacing: 2px;
                     Text { text: r.title; color: root.ink; font-size: 13px; font-weight: 600; overflow: elide; }
                     Text { text: r.detail; color: root.muted; font-size: 11px; overflow: elide; }
+                    if r.hint != "": Text { text: r.hint; color: root.negative; font-size: 11px; overflow: elide; }
                 }
                 Text { text: r.amount; color: r.negative ? root.negative : root.ink; font-size: 13px; vertical-alignment: center; }
             }

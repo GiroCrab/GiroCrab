@@ -29,6 +29,7 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -115,13 +116,22 @@ public final class AppModel {
     var accountMarkers: [Int64: AccountMarker] = [:] { didSet { refreshAccountMarkerVisibility() } }
     /// Custom label for „Ohne Kategorie“ (vault setting `ui.uncategorized_name`, #597); empty = default.
     var uncategorizedName = ""
-    var categories: [GiroCrabCore.Category] = [] {
+    private(set) var categories: [GiroCrabCore.Category] = [] {
         didSet {
             categoriesRequest = categorySumsRequest
             categoriesAwaitRefresh = false
             refreshOtherCurrencies()
         }
     }
+    /// Every category by the filters of the shown view, a pinned one (#1469) too: parts of one whole, all in `currency`.
+    /// Nil until the shown view has its own.
+    private(set) var categoryShares: (rows: [GiroCrabCore.Category], currency: String)?
+    /// Sets the sidebar's rows and the pie's parts from one load.
+    func publish(_ sums: CategorySums) {
+        categories = sums.rows
+        categoryShares = (sums.base, sumCurrency(forAccounts: sums.baseAccounts))
+    }
+    func dropCategoryShares() { categoryShares = nil }
     /// What `categories` were loaded for: a column without a booking list reloads them only
     /// when it needs other sums (#1413).
     @ObservationIgnored var categoriesRequest: CategorySumsRequest?
@@ -164,9 +174,9 @@ public final class AppModel {
     @ObservationIgnored var bookingIndexByID: [Booking.ID: Int] = [:]
     var page: BookingPage?
     /// Balance after each loaded booking and per loaded day (#577); empty unless
-    /// Ansicht › Saldo anzeigen and the selection is accounts (`listHasBalances`).
+    /// „Saldo anzeigen“ and the selection is accounts (`listHasBalances`).
     var listBalances = ListBalances()
-    /// Watches Ansicht › Saldo anzeigen, which the settings window can change too.
+    /// Watches „Saldo anzeigen“, which the settings window can change too.
     @ObservationIgnored private var runningBalanceObserver: NSKeyValueObservation?
     /// Order evidence of the current selection, one entry per booking currency
     /// (never added up), primary currency first (#337); the tiles and the
@@ -177,7 +187,11 @@ public final class AppModel {
     /// it — the booking list count alone does not move, it is a proof view.
     var totalsVersion = 0
     /// Flows of the selected account/group in the selected period; nil = not loaded yet.
-    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? { didSet { refreshOtherCurrencies() } }
+    var selectionFlow: (consumption: Int64, invested: Int64, income: Int64)? {
+        didSet { selectionFlowVersion &+= 1; refreshOtherCurrencies() }
+    }
+    /// Counts what was published in `selectionFlow`: a load that started before the latest one drops its own figures.
+    @ObservationIgnored private(set) var selectionFlowVersion = 0
     /// „Ohne Kategorie“ badge while list filters narrow the sums; nil = the accounts' own counts (#357).
     /// Any count published here is newer than the one `reloadUncategorizedCount` may still be loading (#2479).
     var uncategorizedFilteredCount: Int? { didSet { uncategorizedCountTask?.cancel() } }
@@ -201,9 +215,13 @@ public final class AppModel {
     /// Display-only issuer data from the request that produced the current history.
     var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
-    var categoryHistory: [CategoryPeriodSum] = []
+    var categoryHistory: [CategoryPeriodSum] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Currency of `categoryHistory`, set with it: that of the one account the category is narrowed to, else EUR.
+    var categoryHistoryCurrency = "EUR"
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
-    var categoryOtherCurrencies: [CurrencyAmount] = []
+    var categoryOtherCurrencies: [CurrencyAmount] = [] { didSet { categoryChartVersion &+= 1 } }
+    /// Counts every write of these two, like `selectionFlowVersion`.
+    @ObservationIgnored private(set) var categoryChartVersion = 0
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
@@ -318,7 +336,10 @@ public final class AppModel {
     /// and other window-level views read this instead of the selection: assigning an equal
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
-    private(set) var mainColumn: MainColumn = .bookings
+    private(set) var mainColumn: MainColumn = .bookings {
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
+        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+    }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
     private(set) var showsOverview = true
@@ -558,10 +579,8 @@ public final class AppModel {
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String { filterSymbol(direction: directionFilter) }
-
-    func filterSymbol(direction: BookingDirection) -> String {
-        statusFilter == .all && direction == .all && !excludesSubcategories
+    var filterSymbol: String {
+        statusFilter == .all && directionFilter == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.
@@ -756,15 +775,13 @@ public final class AppModel {
     /// The individual filters of the pinned categories, saved (#1469).
     @ObservationIgnored var categorySets: [String: ListFilterSet] = AppModel.loadCategorySets()
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
-    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
-        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: SidebarPart.categoriesCollapsedKey) {
+        didSet { AppDefaults.store.set(categoriesCollapsed, forKey: SidebarPart.categoriesCollapsedKey) }
     }
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
             SidebarPart.saveHidden(hiddenSidebarParts)
-            // without its field a search would keep accounts out of the list unseen
-            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
         }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
@@ -784,9 +801,17 @@ public final class AppModel {
         }
     }
     /// Explicit per-device choice; `nil` = "Nach Gruppe" once groups exist.
-    var accountViewChoice: AccountSidebarMode? = AppDefaults.store.string(forKey: "sidebar.accountView").flatMap(AccountSidebarMode.init) {
-        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: "sidebar.accountView") }
+    var accountViewChoice: AccountSidebarMode? = AccountSidebarMode.loadChoice() {
+        didSet { AppDefaults.store.set(accountViewChoice?.rawValue, forKey: AccountSidebarMode.defaultsKey) }
     }
+    #if os(macOS)
+    /// „Einfach“ or „Erweitert“; changed by `switchView(to:)`.
+    var viewMode: ViewMode = .advanced
+    /// The tab „Ansicht anpassen“ shows.
+    var viewTab: ViewTab = .sidebar
+    /// Counted up by „Abschnitte ordnen …“ there: the inspector starts its edit mode.
+    var inspectorLayoutRequest = 0
+    #endif
     /// Settings tab on screen (set to `.groups` by "Gruppen bearbeiten …").
     var settingsTab: SettingsTab = .general
     /// macOS: the main window opens Settings when this is set (see `openSettings(_:)`).
@@ -849,10 +874,16 @@ public final class AppModel {
     var mandateError: String?
     var mandateNote: String?
     var mandatesVersion = 0 { didSet { refreshSidebarCounts() } }
+    /// Number of the last mandate load started and of the one shown: loads run side by side (page, sync),
+    /// and an older one that ends later must not bring back its list.
+    @ObservationIgnored var mandatesLoad = 0
+    @ObservationIgnored var mandatesShown = 0
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
+    var showCollectionSheet = false {
+        didSet { if showCollectionSheet != oldValue { cancelOrderStart() }; if !showCollectionSheet { resumePaymentLink() } }
+    }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
@@ -884,6 +915,10 @@ public final class AppModel {
     #endif
     /// iOS: Einstellungen as a sheet over the main view (macOS opens its own window, `openSettings`).
     var showSettings = false
+    #if os(iOS)
+    /// That sheet shows „Ansicht anpassen“ (`openViewCustomize`) instead, with these pages open, until it is closed.
+    var settingsCustomizePath: [ViewCustomizeSubpage]?
+    #endif
     /// A sync started in the Einstellungen sheet, run once the sheet is gone (#1831).
     @ObservationIgnored var afterSettingsDismiss: (@MainActor () -> Void)?
     var showCommandPalette = false
@@ -1159,7 +1194,7 @@ public final class AppModel {
     @ObservationIgnored var accountsLoaded = false
     /// A transfer form is being swapped for the batch form or back: closing the one must not let a
     /// waiting link take the form before the other opens (`switchToBatchTransfer`, `switchToSingleTransfer`).
-    @ObservationIgnored var transferKindSwitching = false
+    var transferKindSwitching = false
     /// Opt-in clipboard check (#663): pasteboard `changeCount` last looked at, so the same
     /// content is offered once. Never the content itself; in memory only.
     var clipboardChangeCountHandled: Int?
@@ -1202,6 +1237,8 @@ public final class AppModel {
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
+    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets = SyncTargets()
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1215,6 +1252,8 @@ public final class AppModel {
     @ObservationIgnored var syncGeneration = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
@@ -1363,9 +1402,15 @@ public final class AppModel {
     public init(options: LaunchOptions = .current) {
         self.options = options
         StartupClock.mark("AppModel.init begin")
+        #if os(macOS)
+        startSimpleIfNew() // before anything is written
+        #endif
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
         InspectorDetail.migrate()
+        #if os(macOS)
+        prepareViewSets()
+        #endif
         if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
@@ -1522,10 +1567,6 @@ public final class AppModel {
                     if name == "collection-files" { self.buildCollection(dueDate: Date().addingTimeInterval(5 * 86_400)) }
                 }
             }
-        #if os(macOS)
-        case "toolbar":
-            ToolbarLayoutStore.shared.isCustomizing = true // Ansicht › Symbolleiste anpassen … (#2049)
-        #endif
         case "tags", "tags-accounts":
             // Konten › Tags verwalten … (#228); `tags-accounts`: the first tag's bookings per account
             showTagManager = true
@@ -1613,6 +1654,10 @@ public final class AppModel {
             openRuleEditor(draft: rules.first { $0.categoryId == 0 } ?? rules.first)
         case "palette":
             showCommandPalette = true
+        #if os(iOS)
+        case "customize":
+            openViewCustomize()
+        #endif
         case "categorizer":
             if selectedBookingID == nil { selectedBookingID = bookings.first?.id }
             showCategorizer = true
@@ -1864,7 +1909,7 @@ public final class AppModel {
             prepared = try Self.preparedDemoVaultPath(ProcessInfo.processInfo.environment)
         } catch {
             // refused before anything is touched: the own vault stays as it was
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
             return
         }
         if prepared == nil {
@@ -1908,7 +1953,7 @@ public final class AppModel {
             selectedBookingID = (bookings.first(where: { $0.flow == .consumption && $0.documentCount > 0 }) ?? bookings.first(where: { $0.flow == .consumption }))?.id
             #endif
         } catch {
-            vaultState = .failed(describe(error))
+            leaveMainView(to: .failed(describe(error)))
         }
     }
 
@@ -2096,7 +2141,7 @@ public final class AppModel {
             action()
         } else {
             pendingOwnVaultAction = action
-            vaultState = .locked
+            leaveMainView(to: .locked)
             if let request = requestOwnVaultUnlock { request() } else { unlock() }
         }
     }
@@ -2132,7 +2177,7 @@ public final class AppModel {
                     self.keyAdoption = .idle
                     self.adoptSyncKey(text)
                 }
-                vaultState = .locked
+                leaveMainView(to: .locked)
                 if let request = requestOwnVaultUnlock { request() } else { unlock() }
             } else if isMissingKeyRecoveryAllowed {
                 adoptSyncKeyWhileLocked(pasted)
@@ -2144,7 +2189,7 @@ public final class AppModel {
         keyAdoption = .working
         Task {
             do {
-                let current = try await VaultKeyManager.shared.unlock()
+                let current = try await readCurrentKey()
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2171,6 +2216,8 @@ public final class AppModel {
                     }
                 }
                 await cloud.sync(vault: v)
+                // Locked (or swapped) during the awaits: a released vault is never shown again.
+                guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
                 self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
@@ -2181,8 +2228,17 @@ public final class AppModel {
     }
 
 
+    /// Copying the vault key (`AppModel+KeyCopy`): one copy at a time, and when the copied
+    /// key leaves the clipboard; the buttons count down to it (#909).
+    var isCopyingVaultKey = false
+    var vaultKeyCopiedUntil: Date?
+    /// Tests replace both: no Keychain, no real clipboard.
+    @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
+    @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
+
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
+    @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
     @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
 
     /// True when the last unlock failed because the keychain entry for an existing vault is missing.
@@ -2397,9 +2453,10 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
             await MenuBarTracking.closeOpenMenu()
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false
@@ -2503,7 +2560,7 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
         } else {
-            vaultState = .locked
+            leaveMainView(to: .locked)
             unlock()
         }
     }
@@ -2532,7 +2589,7 @@ public final class AppModel {
         guard demoActive, ownVault == nil, !Self.vaultMayHoldRealData else { return }
         lockPreview = true
         demoDismissedLock = true
-        vaultState = .locked
+        leaveMainView(to: .locked)
     }
 
     /// Leaves the lock-screen preview back to the demo (never offered with real data).
@@ -2551,6 +2608,16 @@ public final class AppModel {
         releaseVaultState()
         scheduledBankSyncPaused = hadSchedule
         vaultState = .locked
+    }
+
+    /// Shows the lock screen in place of the main view without releasing a vault (leaving the demo,
+    /// or a demo that does not open).
+    /// `lock()` and the reset end the text editing in `releaseVaultState()`.
+    private func leaveMainView(to state: VaultState) {
+        #if os(macOS)
+        ToolbarSearch.endEditing()
+        #endif
+        vaultState = state
     }
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
@@ -2601,7 +2668,7 @@ public final class AppModel {
         resetSubscriptionState()
         resetNavigationHistory()
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
         historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]

@@ -299,11 +299,11 @@ impl Vault {
         let n = match stamp {
             None => tx.execute(
                 "UPDATE accounts SET group_id = ?2, kind = ?1,
-                        kind_ms = CASE WHEN kind IS ?1 THEN kind_ms ELSE max(kind_ms + 1, ?4) END,
+                        kind_ms = CASE WHEN kind IS ?1 THEN kind_ms ELSE next_version_stamp(kind_ms) END,
                         include_in_total = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
-                        total_ms = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?4, total_ms + 1) ELSE total_ms END
+                        total_ms = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN next_version_stamp(total_ms) ELSE total_ms END
                   WHERE id = ?3",
-                params![kind.as_str(), gid, account_id, crate::dates::now_ms()],
+                params![kind.as_str(), gid, account_id],
             )?,
             Some(ms) => tx.execute(
                 "UPDATE accounts SET kind = ?1, group_id = ?2, kind_ms = ?4 WHERE id = ?3",
@@ -1628,8 +1628,8 @@ impl Vault {
 impl Vault {
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?3 WHERE id = ?2",
-            params![name, account_id, crate::dates::now_ms()],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+            params![name, account_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1763,9 +1763,9 @@ impl Vault {
     pub fn set_account_owner(&self, account_id: i64, owner: String) -> Result<(), CoreError> {
         let db = self.db()?;
         db.execute(
-            "UPDATE accounts SET owner = ?1, owner_ms = max(owner_ms + 1, ?3)
+            "UPDATE accounts SET owner = ?1, owner_ms = next_version_stamp(owner_ms)
               WHERE id = ?2 AND owner IS NOT ?1",
-            params![owner.trim(), account_id, crate::dates::now_ms()],
+            params![owner.trim(), account_id],
         )?;
         let exists: bool = db.query_row(
             "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
@@ -1826,9 +1826,9 @@ impl Vault {
                     )));
                 }
                 db.execute(
-                    "UPDATE accounts SET iban = ?1, iban_ms = max(iban_ms + 1, ?3)
+                    "UPDATE accounts SET iban = ?1, iban_ms = next_version_stamp(iban_ms)
                       WHERE id = ?2 AND IFNULL(iban, '') IS NOT ?1",
-                    params![iban, account_id, crate::dates::now_ms()],
+                    params![iban, account_id],
                 )?;
                 Ok(())
             }
@@ -1842,9 +1842,9 @@ impl Vault {
     pub fn set_account_note(&self, account_id: i64, note: String) -> Result<(), CoreError> {
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE accounts SET note = ?1, note_ms = max(note_ms + 1, ?3)
+            "UPDATE accounts SET note = ?1, note_ms = next_version_stamp(note_ms)
              WHERE id = ?2 AND note IS NOT ?1",
-            params![note.trim(), account_id, crate::dates::now_ms()],
+            params![note.trim(), account_id],
         )?;
         if n > 0 {
             db.execute(
@@ -1878,9 +1878,9 @@ impl Vault {
         let db = self.db()?;
         db.execute(
             "UPDATE accounts SET initial_balance_cents = ?1,
-                    initial_balance_ms = max(initial_balance_ms + 1, ?3)
+                    initial_balance_ms = next_version_stamp(initial_balance_ms)
               WHERE id = ?2 AND initial_balance_cents IS NOT ?1",
-            params![cents, account_id, crate::dates::now_ms()],
+            params![cents, account_id],
         )?;
         let exists: bool = db.query_row(
             "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
@@ -1919,7 +1919,7 @@ impl Vault {
         if current == label {
             return Ok(());
         }
-        let now = crate::dates::now_ms().max(stamp + 1);
+        let now = crate::dates::next_version_stamp(stamp);
         db.execute(
             "UPDATE accounts SET bank_label = ?2, bank_label_ms = ?3 WHERE id = ?1",
             params![account_id, label, now],
@@ -1953,7 +1953,7 @@ impl Vault {
             return Ok(()); // no change, no new stamp (sync keeps its win)
         }
         // strictly above the stored stamp, so a merge can order every edit
-        let now = crate::dates::now_ms().max(stamp + 1);
+        let now = crate::dates::next_version_stamp(stamp);
         db.execute(
             "UPDATE accounts SET include_in_total = ?2, total_ms = ?3 WHERE id = ?1",
             params![account_id, include_in_total, now],

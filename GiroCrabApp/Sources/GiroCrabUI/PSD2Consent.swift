@@ -209,9 +209,13 @@ extension AppModel {
     private var canStartScheduledBankSync: Bool {
         vault != nil && !isDemo && syncingConnectionID == nil && activeChallenge == nil
             && !transferBusy && pendingLogin == nil && webLoginConnection == nil
-            && setupRequest == nil && syncQueue.isEmpty && syncRun == nil
+            // a finished sync window waits for "Fertig" and only shows its result (#1997)
+            && setupRequest == nil && syncQueue.isEmpty && !syncRunActive
             // a sync asked for in the closing Einstellungen sheet comes first (#1831)
             && afterSettingsDismiss == nil
+            // so does one that waits for the banking policy: after this fetch started, "Alle Konten
+            // abrufen" and "Ausgewähltes Konto abrufen" would do nothing
+            && requestsAwaitingPolicy == 0
     }
 
     /// Last fetch or scheduled attempt (Unix seconds, 0 = neither), as `AutoSync.isDue` counts it.

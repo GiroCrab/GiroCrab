@@ -28,8 +28,8 @@ final class ToolbarLayoutTests: XCTestCase {
         window.setContentSize(NSSize(width: 720, height: 600))
         XCTAssertEqual(accessory.view.frame.width, originalWidth - 180, accuracy: 1)
 
-        host.update(content: AnyView(EmptyView()), showsToolbar: false, height: 38, geometry: MacToolbarGeometry())
-        XCTAssertEqual(accessory.view.frame.width, 40)
+        host.update(content: AnyView(EmptyView()), showsToolbar: false, controlsWidth: 320, height: 38, geometry: MacToolbarGeometry())
+        XCTAssertEqual(accessory.view.frame.width, 320, "room for the switch of the view")
         host.removeFromSuperview()
         XCTAssertTrue(window.titlebarAccessoryViewControllers.isEmpty)
     }
@@ -80,7 +80,7 @@ final class ToolbarLayoutTests: XCTestCase {
         defaults.set(["TB Is Shown": false], forKey: ToolbarLayout.legacyDefaultsKey)
         ToolbarLayout.migrateLegacy(in: defaults)
         let layout = ToolbarLayout.load(from: defaults)
-        XCTAssertTrue(layout.hasStandardArrangement)
+        XCTAssertEqual(layout.entries, ToolbarLayout.standard.entries)
         XCTAssertFalse(layout.toolbarShown)
     }
 
@@ -119,18 +119,21 @@ final class ToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(ToolbarLayout.load(from: defaults), .standard)
     }
 
+    #if os(macOS)
     @MainActor
-    func testResetPersistsButKeepsToolbarVisibility() {
+    func testResetPersistsAndShowsTheToolbar() {
         let store = ToolbarLayoutStore(defaults: defaults)
         store.layout.toolbarShown = false
         store.layout.entries.swapAt(0, 1)
-        XCTAssertFalse(ToolbarLayoutStore(defaults: defaults).layout.hasStandardArrangement)
+        XCTAssertNotEqual(ToolbarLayoutStore(defaults: defaults).layout.entries, ToolbarLayout.standard.entries)
 
-        store.arrange(.standard)
+        ViewOption.restore(.toolbar, to: .advanced, in: defaults)
+        store.reload()
         let reopened = ToolbarLayoutStore(defaults: defaults).layout
-        XCTAssertTrue(reopened.hasStandardArrangement)
-        XCTAssertFalse(reopened.toolbarShown)
+        XCTAssertEqual(reopened.entries, ToolbarLayout.standard.entries)
+        XCTAssertTrue(reopened.toolbarShown)
     }
+    #endif
 
     func testFiltersStayCenteredAsBothSpacesGrow() {
         let widths: [CGFloat] = [100, 0, 260, 0, 300]

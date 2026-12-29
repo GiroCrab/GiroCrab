@@ -1,0 +1,131 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 231540
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "cd826c8e2aff9127a",
+          "booking_date": "2026-11-27",
+          "value_date": "2026-11-27",
+          "amount_cents": -4995,
+          "counterparty": "Telekom Deutschland GmbH",
+          "purpose": "OTHR Ihre Rechnung Kundenkonto 4711 November 2026",
+          "purpose_code": "",
+          "category": "Wohnen & Energie › Internet & Telefon",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "cb8fbe1ceb48de7b2",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -2318,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-28",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "c62bca2874141bc8f",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": 84210,
+          "counterparty": "Muster Pensionskasse",
+          "purpose": "PENS Betriebsrente November 2026",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 227650
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-11-27",
+          "value_date": "2026-11-27",
+          "amount_cents": -4995,
+          "counterparty": "Telekom Deutschland GmbH",
+          "purpose": "OTHR Ihre Rechnung Kundenkonto 4711 November 2026",
+          "purpose_code": "OTHR",
+          "category": "Wohnen & Energie › Internet & Telefon",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:REF3",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": -2318,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-28",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:REF2",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": 84210,
+          "counterparty": "Muster Pensionskasse",
+          "purpose": "PENS Betriebsrente November 2026",
+          "purpose_code": "PENS",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": true,
+          "is_pending": false
+        },
+        {
+          "account": "Giro",
+          "external_id": "camt:REF4",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -3890,
+          "counterparty": "Stadtwerke Musterstadt",
+          "purpose": "Abschlag Strom Dezember 2026",
+          "purpose_code": "OTHR",
+          "category": "Wohnen & Energie › Energie",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}

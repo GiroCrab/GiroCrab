@@ -43,6 +43,7 @@ mod rules;
 mod settings;
 mod transfer_pairs;
 
+pub use backup::replaced::RestorePreview;
 pub(crate) use bookings::{LIVE_BOOKINGS_SQL, PENDING_SQL, enrich, sql_int_list};
 pub use connections::ConnectionStatus;
 pub use enable_banking_apps::{ConnectionEnableBankingApp, EnableBankingLoginApp};
@@ -559,6 +560,8 @@ impl Vault {
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
         // depot activity in bookings an older version stored
         let _ = crate::connectors::derive_stored_activities(conn);
+        // direct debits the app was handing to the bank when it ended (#4044)
+        let _ = crate::mandates::recover_sending(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
@@ -893,6 +896,8 @@ impl Vault {
         // Keep the list index hot between scans. Negative cache_size is in KiB,
         // allocated on demand, per live vault (also on mobile).
         conn.pragma_update(Some("main"), "cache_size", -16_384)?;
+        // before the repairs: they stamp what they change
+        crate::dates::register_next_version_stamp(&conn)?;
         Self::repair(&conn);
         // Fetch and import loops cycle through about a dozen cached statements
         // per booking; an LRU smaller than the cycle would evict every one.
@@ -912,7 +917,7 @@ impl Vault {
             refunds: Default::default(),
             refund_offsets,
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
-            data_generation: AtomicU64::new(0),
+            data_generation: AtomicU64::new(rand::random()),
             price_loads: AtomicU64::new(0),
             used_customer_ids: Default::default(),
             _open: OpenVault::new(),
@@ -953,9 +958,13 @@ impl Vault {
     }
 
     /// Number of rows changed through this vault since it was opened; the
-    /// app compares it to notice local changes worth syncing.
+    /// app compares it to notice local changes worth syncing. A restore moves
+    /// it too, although it replaces pages and not rows.
     pub fn change_count(&self) -> u64 {
-        self.db().map(|c| c.total_changes()).unwrap_or(0)
+        self.db().map_or(0, |c| {
+            let replaced = self.data_generation.load(Ordering::SeqCst);
+            c.total_changes().wrapping_add(replaced)
+        })
     }
     /// Flushes the WAL into the main vault file (`wal_checkpoint(TRUNCATE)`),
     /// so copying the file (e.g. to iCloud) never misses committed frames.

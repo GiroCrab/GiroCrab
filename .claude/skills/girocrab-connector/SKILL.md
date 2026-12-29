@@ -6,7 +6,7 @@ description: End-to-end checklist for adding or modifying bank, broker, or card 
 # GiroCrab Bank Connector Checklist
 
 1. **Read ADR 0001 First:**
-   - Follow `docs/adr/0001-connector-architecture.md` and mirror neighboring connectors in `girocrab-core/src/connectors/`.
+   - Follow `docs/adr/0001-connector-architecture.md` and start from `girocrab-core/src/connectors/template.rs`. Existing connectors are examples of a protocol (FinTS, PSD2, web API), not templates.
 
 2. **Four Mandatory Layers (No Core-Only Connector PRs):**
    - Core connector implementation (`girocrab-core/src/connectors/`) with strict HTTPS host validation and per-account/postbox error isolation.

@@ -1,10 +1,32 @@
 #if os(macOS)
 import Foundation
 
-/// Nothing works unseen: a filter or switch hidden with „Symbolleiste anpassen“ or „Kopfleiste anpassen“ shows
-/// for as long as it has an effect and leaves again afterwards. With every control switched on this changes nothing.
+/// Nothing works unseen: a filter or switch hidden with „Ansicht anpassen“ shows for as long as it has an effect
+/// and leaves again afterwards. With every control switched on this changes nothing.
 /// Rules: docs/SYMBOLLEISTE_UI.md.
 extension AppModel {
+    /// „Einfach“: „Neue Umsätze“ lists everything new, only accounts and amount narrow it. The other filters stay away there.
+    var offersOnlyEffectiveFilters: Bool { viewMode.template == .simple && shownSelection == .newBookings }
+
+    func offersHeaderItem(_ item: BookingHeaderLayout.Item) -> Bool {
+        guard offersOnlyEffectiveFilters else { return true }
+        switch item {
+        case .period, .direction, .tags, .uncategorized, .unchecked: return false
+        default: return true
+        }
+    }
+
+    /// What the filter menu shows on its button: only filters that work on the open page, the direction only when
+    /// no control of its own names it.
+    func filterMenuLabel(directionShown: Bool) -> (title: String, symbol: String, active: Bool) {
+        let status = offersOnlyEffectiveFilters ? .all : statusFilter
+        let direction = offersOnlyEffectiveFilters || directionShown ? .all : directionFilter
+        let named = status != .all || direction != .all
+        let active = named || (showsSubcategoryFilter && !includeSubcategories)
+        return (named ? filterTitle(direction: direction) : String(localized: "Filter"),
+                active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease", active)
+    }
+
     /// `analytics`: the account's cashflow and budgets are open.
     func headerItemsInEffect(header: BookingHeaderLayout, toolbar: ToolbarLayout, analytics: Bool) -> Set<BookingHeaderLayout.Item> {
         var items = Set<BookingHeaderLayout.Item>()

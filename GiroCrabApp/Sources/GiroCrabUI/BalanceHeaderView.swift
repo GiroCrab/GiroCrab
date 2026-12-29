@@ -272,6 +272,9 @@ struct StreamHeaderCard: View {
         case .filters:
             filterRow.flatSection(vertical: 8)
                 .background(Theme.accent.opacity(0.1))
+                #if os(macOS)
+                .contextMenu { CustomizeViewButton(model: model, tab: .header) }
+                #endif
                 .accessibilityIdentifier("bookings.filters")
         case .figureRow: figureRow
         }
@@ -335,11 +338,16 @@ struct StreamHeaderCard: View {
         } else if chartStyle == .pie {
             Group {
                 if case .category(let id) = model.shownSelection {
-                    HeaderPieChart(
-                        slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: model.categories), limit: HeaderPieSlices.limit),
-                        emptyText: "Keine Buchungen im Zeitraum"
-                    ) { slice in
-                        if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
+                    if let shares = model.categoryShares {
+                        HeaderPieChart(
+                            slices: HeaderPieSlices.fold(HeaderPieSlices.subcategories(of: id, in: shares.rows), limit: HeaderPieSlices.limit),
+                            emptyText: "Keine Buchungen im Zeitraum",
+                            currency: shares.currency
+                        ) { slice in
+                            if let sub = Int64(slice) { model.sidebarSelection = .category(sub) }
+                        }
+                    } else {
+                        Color.clear
                     }
                 } else {
                     AccountExpensePie()
@@ -348,7 +356,7 @@ struct StreamHeaderCard: View {
             .contextMenu { ChartStyleInlinePicker() }
             .frame(height: headerChartHeight)
         } else if case .category = model.shownSelection {
-            CategorySumChart(sums: model.categoryHistory, style: chartStyle)
+            CategorySumChart(sums: model.categoryHistory, currency: model.categoryHistoryCurrency, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
             BalanceChart(points: model.displayHistory(showUsedCredit: usedCreditIDs), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
@@ -476,7 +484,7 @@ struct StreamHeaderCard: View {
         let missing = model.selectionFiguresMissing
         Button { model.showRecurringSheet = true } label: {
             KPI(title: "Fixkosten offen", subtitle: missing ? "Diesen Monat" : "Diesen Monat · \(open) offen",
-                value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.balanceCurrency), tint: Theme.outflow,
+                value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.recurringMonth?.currency ?? "EUR"), tint: Theme.outflow,
                 disclosure: true, keepsAmountsVisible: keepsAmountsVisible)
         }
         .buttonStyle(.plain)
@@ -740,8 +748,12 @@ struct StreamHeaderCard: View {
             let active = model.sidebarSelection == .uncategorized
             Button { model.toggleUncategorizedPill() } label: {
                 HStack(spacing: 3) {
-                    Text(model.uncategorizedLabel).sensitive(.labels)
-                    if let count = model.uncategorizedPillCount { Text(verbatim: "(\(count))") }
+                    if active, endsWithSymbol {
+                        Image(systemName: "xmark").accessibilityLabel("Zurück zur vorherigen Ansicht")
+                    } else {
+                        Text(model.uncategorizedLabel).sensitive(.categoryNames)
+                        if let count = model.uncategorizedPillCount { Text(verbatim: "(\(count))") }
+                    }
                 }
                 // system size like the filter pills beside it (same height as the pills with an icon)
                 .font(.app(.body).weight(active ? .semibold : .medium))
@@ -752,6 +764,15 @@ struct StreamHeaderCard: View {
             .filterPill(active: active, amber: true)
             .help(active ? "Zurück zur vorherigen Ansicht" : "Nur Buchungen ohne Kategorie zeigen")
         }
+    }
+
+    /// „Einfach“: the band above names „Ohne Kategorie“ already, and the words do not fit beside „Eingänge / Ausgänge“.
+    private var endsWithSymbol: Bool {
+        #if os(macOS)
+        model.viewMode.template == .simple
+        #else
+        false
+        #endif
     }
 
     private var uncheckedPill: some View {
@@ -776,7 +797,9 @@ struct StreamHeaderCard: View {
         let header = BookingHeaderLayoutStore.shared.layout
         var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
         if let openedFilter { inEffect.insert(openedFilter) }
-        return header.visibleRows(inEffect: inEffect)
+        return header.visibleRows(inEffect: inEffect).filter { row in
+            if case .item(let item) = row { model.offersHeaderItem(item) } else { true }
+        }
     }
 
     /// The filters whose button is switched off, at the end of the menu „Filter“.
@@ -788,9 +811,10 @@ struct StreamHeaderCard: View {
             model.showsAccountFilter && model.accountFilterCandidates.count > 1 ? .accounts : nil,
             .amount,
             model.scope == .all ? .uncategorized : nil,
-        ].compactMap { $0 }.filter { !visible.contains(.item($0)) }
+        ].compactMap { $0 }.filter { !visible.contains(.item($0)) && model.offersHeaderItem($0) }
         if !offered.isEmpty {
-            Section("Weitere Filter") {
+            // nothing above them in „Neue Umsätze“
+            Section(model.offersOnlyEffectiveFilters ? "Filter" : "Weitere Filter") {
                 ForEach(offered, id: \.self) { item in
                     switch item {
                     case .tags: Button("Tags …") { openedFilter = .tags }
@@ -878,8 +902,22 @@ struct StreamHeaderCard: View {
         #endif
     }
 
-    /// The direction the filter menu names on its label.
-    private var menuDirection: BookingDirection { showsDirectionControl ? .all : model.directionFilter }
+    /// Status and direction have no effect in „Neue Umsätze“; „Einfach“ leaves them out there.
+    private var menuOffersStatus: Bool {
+        #if os(macOS)
+        !model.offersOnlyEffectiveFilters
+        #else
+        true
+        #endif
+    }
+
+    private var menuIsActive: Bool {
+        #if os(macOS)
+        model.filterMenuLabel(directionShown: showsDirectionControl).active
+        #else
+        model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories)
+        #endif
+    }
 
     @ViewBuilder
     private var bookingFilterMenu: some View {
@@ -887,14 +925,16 @@ struct StreamHeaderCard: View {
         // One filter menu keeps the row narrow.
         Menu {
             // Inline pickers show no title in a menu: name each group with a section header.
-            Section("Status") {
-                Picker("Status", selection: $model.interactiveStatusFilter) {
-                    ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
+            if menuOffersStatus {
+                Section("Status") {
+                    Picker("Status", selection: $model.interactiveStatusFilter) {
+                        ForEach(StatusFilter.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
-            if !showsDirectionControl {
+            if !showsDirectionControl, menuOffersStatus {
                 Section("Buchungsart") {
                     Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
                         ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
@@ -922,21 +962,14 @@ struct StreamHeaderCard: View {
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
             #else
-            Label {
-                if model.statusFilter == .all && menuDirection == .all {
-                    Text("Filter")
-                } else {
-                    Text(model.filterTitle(direction: menuDirection))
-                }
-            } icon: {
-                Image(systemName: model.filterSymbol(direction: menuDirection))
-            }
-            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+            let label = model.filterMenuLabel(directionShown: showsDirectionControl)
+            Label(label.title, systemImage: label.symbol)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             #endif
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .filterPill(active: model.statusFilter != .all || menuDirection != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
+        .filterPill(active: menuIsActive)
         .help("Buchungen filtern")
     }
 
@@ -1373,19 +1406,73 @@ struct BalanceChart: View {
     }
 
     private var plotContent: some View {
-        Group {
-            if mounted { chartBody } else { Color.clear }
+        VStack(spacing: 2) {
+            Group {
+                if mounted { chartBody } else { Color.clear }
+            }
+            if showsPeriodEnds { periodEndsRow }
         }
         .frame(height: preferredChartHeight)
     }
 
-    private var showsReadoutAbovePlot: Bool {
+    private var isCompactWidth: Bool {
         #if os(iOS)
-        let compact = sizeClass == .compact
+        sizeClass == .compact
         #else
-        let compact = false
+        false
         #endif
-        return Self.readoutAbovePlot(largerAxes: usesLargerAxisLabels, compact: compact, size: dynamicTypeSize)
+    }
+
+    private var showsPeriodEnds: Bool { Self.showsPeriodEnds(largerAxes: usesLargerAxisLabels, compact: isCompactWidth) }
+
+    /// Year labels of very large text do not fit under a narrow plot, and Charts then draws none:
+    /// the first and last date stand below it instead (#4090).
+    static func showsPeriodEnds(largerAxes: Bool, compact: Bool) -> Bool {
+        largerAxes && compact
+    }
+
+    /// First and last date of the drawn period: years for long periods, days for short ones,
+    /// else month and year. One entry when both read alike.
+    static func periodEnds(from first: Date, to last: Date, locale: Locale = .current) -> [String] {
+        let days = last.timeIntervalSince(first) / 86_400
+        let base: Date.FormatStyle = days > 400 ? .dateTime.year()
+            : days < 62 ? .dateTime.day().month(.abbreviated) : .dateTime.month(.abbreviated).year()
+        let format = base.locale(locale)
+        let start = first.formatted(format), end = last.formatted(format)
+        return start == end ? [start] : [start, end]
+    }
+
+    private var drawnPeriod: (first: Date, last: Date)? {
+        if drawStyle == .bars {
+            buckets.first.flatMap { f in buckets.last.map { (f.start, $0.last) } }
+        } else {
+            pts.first.flatMap { f in pts.last.map { (f.date, $0.date) } }
+        }
+    }
+
+    @ViewBuilder private var periodEndsRow: some View {
+        if let period = drawnPeriod {
+            let ends = Self.periodEnds(from: period.first, to: period.last)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    periodLabel(ends[0])
+                    Spacer(minLength: 0)
+                    if ends.count > 1 { periodLabel(ends[1]) }
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(ends, id: \.self) { periodLabel($0) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func periodLabel(_ text: String) -> some View {
+        Text(verbatim: text).appFont(.caption2).foregroundStyle(BandText.tertiary).fixedSize()
+    }
+
+    private var showsReadoutAbovePlot: Bool {
+        Self.readoutAbovePlot(largerAxes: usesLargerAxisLabels, compact: isCompactWidth, size: dynamicTypeSize)
     }
 
     /// The readout is taller than the plot at accessibility text sizes and would cover the chart
@@ -1957,7 +2044,7 @@ struct BalanceChart: View {
     /// range). Drop labels that are too close for the plot height and current text size.
     @AxisContentBuilder private func yAxis(min lo: Double, max hi: Double, domain: ClosedRange<Double>) -> some AxisContent {
         // two labels need at least their own height (plus air) between them; the x axis takes its share of the height
-        let plot = chartHeight - 20 * axisLabelScale
+        let plot = chartHeight - (showsPeriodEnds ? 0 : 20 * axisLabelScale)
         let labelGap = plot > 0 ? 18 * axisLabelScale / plot : 0.2
         let values = Self.axisValues(min: lo, max: hi, domain: domain, minGap: Swift.max(0.2, labelGap))
         AxisMarks(position: .trailing, values: values) { v in
@@ -2038,27 +2125,29 @@ struct BalanceChart: View {
     /// `centered`: bar mode puts a year/month label under the middle of its bar, not its start.
     @AxisContentBuilder private func xAxis(span: Double, centered: Bool = false) -> some AxisContent {
         let count = labelStride(span: span)
-        if span > 400 {
-            AxisMarks(values: .stride(by: .year, count: count)) { v in
-                // centred = midway to the next label: only right if that is the next year
-                AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
-                    Self.axisDate(v, .dateTime.year())
+        if !showsPeriodEnds {
+            if span > 400 {
+                AxisMarks(values: .stride(by: .year, count: count)) { v in
+                    // centred = midway to the next label: only right if that is the next year
+                    AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
+                        Self.axisDate(v, .dateTime.year())
+                    }
+                        .foregroundStyle(BandText.tertiary)
                 }
-                    .foregroundStyle(BandText.tertiary)
-            }
-        } else if span < 62 {
-            AxisMarks(values: .stride(by: .day, count: count)) { v in
-                AxisValueLabel(collisionResolution: axisCollisionResolution) {
-                    Self.axisDate(v, .dateTime.day().month(.abbreviated))
+            } else if span < 62 {
+                AxisMarks(values: .stride(by: .day, count: count)) { v in
+                    AxisValueLabel(collisionResolution: axisCollisionResolution) {
+                        Self.axisDate(v, .dateTime.day().month(.abbreviated))
+                    }
+                        .foregroundStyle(BandText.tertiary)
                 }
-                    .foregroundStyle(BandText.tertiary)
-            }
-        } else {
-            AxisMarks(values: .stride(by: .month, count: count)) { v in
-                AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
-                    Self.axisDate(v, .dateTime.month(.abbreviated))
+            } else {
+                AxisMarks(values: .stride(by: .month, count: count)) { v in
+                    AxisValueLabel(centered: centered && count == 1, collisionResolution: axisCollisionResolution) {
+                        Self.axisDate(v, .dateTime.month(.abbreviated))
+                    }
+                        .foregroundStyle(BandText.tertiary)
                 }
-                    .foregroundStyle(BandText.tertiary)
             }
         }
     }

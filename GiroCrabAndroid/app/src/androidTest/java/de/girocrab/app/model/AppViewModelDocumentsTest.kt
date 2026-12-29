@@ -151,6 +151,18 @@ class AppViewModelDocumentsTest {
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
 
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
+
         override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
             filterCalls += filter
             failure?.let { throw it }
