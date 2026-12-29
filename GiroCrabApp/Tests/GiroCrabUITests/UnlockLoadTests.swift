@@ -95,6 +95,63 @@ final class UnlockLoadTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .locked)
     }
 
+    /// Starts the unlock's opening step (without key and Touch ID) and waits until it runs.
+    private func startOpening(_ model: AppModel, key: Data) async throws -> Task<Vault?, Error> {
+        model.vaultState = .unlocking
+        let path = url.path
+        let opening = Task { try await model.openOwnVault(path: path, key: key) }
+        for _ in 0..<50 where !model.isOpeningOwnVault { await Task.yield() }
+        XCTAssertTrue(model.isOpeningOwnVault)
+        XCTAssertNil(model.ownVault)
+        return opening
+    }
+
+    /// Locked while the file is being opened: nothing is shown, the file is free again
+    /// and the next unlock opens it.
+    func testLockWhileOpeningKeepsTheLockScreen() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let key = Data(repeating: 7, count: 32)
+        _ = try makeVault()
+        AppDefaults.store.set(true, forKey: realDataKey)
+        var ranAction = false
+        model.pendingOwnVaultAction = { ranAction = true }
+
+        let opening = try await startOpening(model, key: key)
+        model.lock()
+        let shown = try await opening.value != nil
+        model.stopAutoSync()
+        XCTAssertFalse(shown)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertNil(model.ownVault)
+        XCTAssertNil(model.pendingOwnVaultAction)
+        XCTAssertFalse(ranAction)
+        XCTAssertTrue(model.demoDismissedLock, "no automatic prompt after locking")
+
+        // would throw while the dropped vault still held the file
+        let again = try await startOpening(model, key: key)
+        let v = try await again.value
+        model.stopAutoSync()
+        XCTAssertNotNil(v)
+        XCTAssertTrue(model.vault === v)
+        XCTAssertEqual(model.vaultState, .open)
+        XCTAssertFalse(ranAction)
+    }
+
+    /// First start and empty vault: nothing to protect yet, the demo comes as before.
+    func testLockWhileOpeningAnEmptyVaultStillShowsTheDemo() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        AppDefaults.store.set(false, forKey: realDataKey)
+        model.vaultState = .unlocking
+        let path = url.path
+        let opening = Task { try await model.openOwnVault(path: path, key: Data(repeating: 7, count: 32)) }
+        await Task.yield()
+        model.lock()
+        _ = try await opening.value
+        XCTAssertTrue(model.isDemo)
+        XCTAssertTrue(model.hasOwnVault)
+        XCTAssertEqual(model.vaultState, .open)
+    }
+
     #if os(macOS)
     /// Stands in for the menu bar: reports tracking like AppKit, without showing anything.
     private final class FakeMainMenu: NSMenu {

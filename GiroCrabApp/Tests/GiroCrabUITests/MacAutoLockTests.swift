@@ -30,6 +30,35 @@ final class MacAutoLockTests: XCTestCase {
         return window
     }
 
+    /// Put into the Dock right after Touch ID, while the vault still opens and loads: armed as well.
+    func testArmedWhileTheVaultOpens() async throws {
+        let realDataKey = "girocrab.hasRealData"
+        let hadRealData = AppDefaults.store.object(forKey: realDataKey)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("auto-lock-\(UUID().uuidString).girocrab")
+        defer {
+            AppDefaults.store.set(hadRealData, forKey: realDataKey)
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        let key = Data(repeating: 7, count: 32)
+        _ = try AppModel.openSeededDemoVault(at: url, key: key)
+        AppDefaults.store.set(true, forKey: realDataKey)
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        XCTAssertFalse(MacAutoLock.armed(model), "demo")
+
+        model.vaultState = .unlocking // Touch ID is still asking
+        XCTAssertFalse(MacAutoLock.armed(model))
+        let opening = Task { try await model.openOwnVault(path: url.path, key: key) }
+        for _ in 0..<50 where !model.isOpeningOwnVault { await Task.yield() }
+        XCTAssertTrue(MacAutoLock.armed(model), "file being opened")
+        for _ in 0..<1000 where !model.holdsRealData { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(model.vaultState, .unlocking)
+        XCTAssertTrue(MacAutoLock.armed(model), "lists loading")
+        model.lock()
+        _ = try await opening.value
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(MacAutoLock.armed(model))
+    }
+
     func testDefaultsAreOffWithFiveMinutes() {
         let autoLock = makeAutoLock()
         XCTAssertFalse(autoLock.lockOnMinimize)

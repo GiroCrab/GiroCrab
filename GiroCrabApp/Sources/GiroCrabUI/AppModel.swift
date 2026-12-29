@@ -2043,17 +2043,7 @@ public final class AppModel {
                 defer { key.resetBytes(in: 0..<key.count) }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                // Opening (key derivation, migrations) and the emptiness check run off the
-                // main thread: the lock screen's crab keeps moving meanwhile.
-                let path = Self.vaultURL.path
-                let (v, isEmpty) = try await Self.offMain { [key] () throws -> (Vault, Bool) in
-                    let v = try Vault.open(path: path, key: key)
-                    _ = try v.seedStarterCategories()
-                    let connections = (try? v.listBankConnections()) ?? []
-                    return (v, try v.accountCount() == 0 && connections.isEmpty)
-                }
-                StartupClock.mark("own vault opened (background)")
-                await self.adoptOpenedOwnVault(v, isEmpty: isEmpty)
+                guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: key) else { return }
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2070,6 +2060,40 @@ public final class AppModel {
             }
         }
     }
+
+    /// Opens and shows the own vault once the owner was authenticated (`unlock()`).
+    /// Nil when `lock()` came while the file was being opened: nothing is shown then
+    /// and the vault, with its file lock, is released.
+    func openOwnVault(path: String, key: Data) async throws -> Vault? {
+        lockAfterOpening = false
+        // Asked before the file exists: a first start or an empty vault (demo) has nothing to lock.
+        isOpeningOwnVault = Self.vaultMayHoldRealData
+        defer { isOpeningOwnVault = false }
+        // Opening (key derivation, migrations) and the emptiness check run off the
+        // main thread: the lock screen's crab keeps moving meanwhile.
+        let (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+            let v = try Vault.open(path: path, key: key)
+            _ = try v.seedStarterCategories()
+            let connections = (try? v.listBankConnections()) ?? []
+            return (v, try v.accountCount() == 0 && connections.isEmpty)
+        }
+        isOpeningOwnVault = false
+        StartupClock.mark("own vault opened (background)")
+        if lockAfterOpening {
+            // as after `lock()`: no automatic prompt, a waiting add or import is dropped
+            demoDismissedLock = true
+            pendingOwnVaultAction = nil
+            vaultState = .locked
+            return nil
+        }
+        await adoptOpenedOwnVault(v, isEmpty: isEmpty)
+        return v
+    }
+
+    /// The owner was authenticated and the vault file is being opened; `ownVault` is still nil.
+    @ObservationIgnored private(set) var isOpeningOwnVault = false
+    /// `lock()` came meanwhile: the vault is not shown once it is open.
+    @ObservationIgnored private var lockAfterOpening = false
 
     /// The own vault is open after `unlock()`. An empty vault normally shows demo
     /// data, except when an add/import asked for the own vault (`runInOwnVault`):
@@ -2561,7 +2585,12 @@ public final class AppModel {
     }
 
     func lock() {
-        guard holdsRealData else { return }
+        guard holdsRealData else {
+            // The file is just being opened: `openOwnVault` locks as soon as that is done.
+            // While Touch ID still asks there is nothing to do: the vault stays closed without it.
+            if isOpeningOwnVault { lockAfterOpening = true }
+            return
+        }
         // an open tag sheet keeps what it changed
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
