@@ -505,6 +505,8 @@ enum DepotComposition {
     static func effective(_ keys: Set<String>?, in assets: [ClassifiedAsset]) -> Set<String>? {
         keys.flatMap { keys in drawable(assets).contains { keys.contains(key($0.holding)) } ? keys : nil }
     }
+    /// The same for a filter by class ("all": none): it holds only while the card draws a slice for the class.
+    static func effective(_ id: String, among slices: [DepotSlice]) -> String { slices.contains { $0.id == id } ? id : "all" }
     static func excludedCount(_ assets: [ClassifiedAsset]) -> Int { assets.count - drawable(assets).count }
 
     /// All groups with a positive value, largest first. Colours come from the business key alone
