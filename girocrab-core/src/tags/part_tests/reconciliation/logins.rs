@@ -382,6 +382,42 @@ fn remembered_tags_of_a_part_that_moves_do_not_come_back() {
     assert_eq!([shown(&a), shown(&b)], [["Behalten"]; 2]);
 }
 
+/// The remembered tag was merged into the one the part shows: that is the same tag, so the part
+/// needs no later stamp, and removing the tag on another device right after stays an edit.
+#[test]
+fn a_remembered_tag_merged_into_the_shown_one_is_no_difference() {
+    let dir = TempDir::new("logins-remembered-merged");
+    let kept = Side {
+        tags_ms: 100,
+        ..Side::default()
+    };
+    let duplicate = Side {
+        part: Some("b"),
+        tag: Some(KEPT),
+        tags_ms: 400,
+        ..Side::default()
+    };
+    let a = logins(&dir.join("a.db"), &[kept, duplicate]);
+    a.db()
+        .unwrap()
+        .execute_batch(
+            "UPDATE tags SET deleted_ms = 2, merged_into = 'kept' WHERE uuid = 'gone';
+             INSERT INTO hidden_part_tags VALUES (901, '0-b', 900, '[\"gone\"]');",
+        )
+        .unwrap();
+    a.deduplicate_bank_connections().unwrap();
+    assert_eq!(shown(&a), ["Behalten"]);
+    let removed = Side {
+        tag: None,
+        tags_ms: 901,
+        ..duplicate
+    };
+    let b = logins(&dir.join("b.db"), &[removed]);
+    a.merge_other_vault(b.file_path(), KEY.to_vec()).unwrap();
+    b.merge_other_vault(a.file_path(), KEY.to_vec()).unwrap();
+    assert_eq!([shown(&a), shown(&b)], [[""; 0]; 2]);
+}
+
 /// Merges like [`joined_and_merged`]; both devices then show the parts `expected`.
 fn check_parts(sides: [Side; 2], peer: Side, expected: &str) {
     for v in joined_and_merged("logins-split-stamp", sides, peer) {

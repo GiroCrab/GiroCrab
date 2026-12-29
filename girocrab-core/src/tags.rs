@@ -477,9 +477,20 @@ fn known_entries(conn: &Connection, id: i64) -> CoreResult<[merge::EntryTags; 2]
          SELECT 1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags WHERE transaction_id = ?1",
     )?;
     let mut rows = stmt.query([id])?;
+    let mut ids = None; // few bookings remember tags
     while let Some(r) = rows.next()? {
-        let tags = serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default();
-        known[usize::from(r.get::<_, bool>(0)?)].insert(r.get(1)?, (r.get(2)?, tags));
+        let (remembered, tags): (bool, String) = (r.get(0)?, r.get(3)?);
+        let tags = if remembered {
+            if ids.is_none() {
+                ids = Some(merge::TagIds::load(conn)?);
+            }
+            ids.as_ref().and_then(|ids| ids.resolve(&tags))
+        } else {
+            Some(serde_json::from_str(&tags)?)
+        };
+        if let Some(tags) = tags {
+            known[usize::from(remembered)].insert(r.get(1)?, (r.get(2)?, tags));
+        }
     }
     Ok(known)
 }

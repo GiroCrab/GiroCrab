@@ -338,6 +338,14 @@ impl TagIds {
         })
     }
 
+    /// The live tags of a stored `hidden_part_tags.tag_uuids`. None: an unreadable row says
+    /// nothing about the tags, which is not "no tags".
+    pub(crate) fn resolve(&self, tag_uuids: &str) -> Option<BTreeSet<String>> {
+        let uuids: Vec<String> = serde_json::from_str(tag_uuids).ok()?;
+        let live = |u: &String| self.survivor.get(u).cloned();
+        Some(uuids.iter().filter_map(live).collect())
+    }
+
     /// booking id -> the tags of the entries it does not show (#3974), for `schema`. Tags
     /// deleted or merged since are resolved here, so the rows need no upkeep.
     pub(crate) fn hidden(
@@ -356,15 +364,9 @@ impl TagIds {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         for (id, entry, ms, tags) in rows {
-            // an unreadable row of a peer says nothing about the tags: not "no tags"
-            let Ok(tags) = serde_json::from_str::<Vec<String>>(&tags) else {
-                continue;
-            };
-            let tags = tags
-                .iter()
-                .filter_map(|u| self.survivor.get(u).cloned())
-                .collect();
-            out.entry(id).or_default().insert(entry, (ms, tags));
+            if let Some(tags) = self.resolve(&tags) {
+                out.entry(id).or_default().insert(entry, (ms, tags));
+            }
         }
         Ok(out)
     }
