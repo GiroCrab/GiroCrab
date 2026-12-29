@@ -1,0 +1,84 @@
+package de.girocrab.app.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SearchQueryParserTest {
+    private fun cat(id: String, name: String) = Category(id = id, name = name)
+
+    @Test fun germanPluralsAreStemmed() {
+        assertEquals(listOf("mieten", "miete", "miet"), SearchQueryParser.wordForms("mieten"))
+        assertEquals(listOf("kredite", "kredit"), SearchQueryParser.wordForms("kredite"))
+        assertEquals("rechnung", SearchQueryParser.stemPlural("rechnungen"))
+        assertEquals("abonnement", SearchQueryParser.stemPlural("abonnements"))
+        assertEquals("amazon", SearchQueryParser.stemPlural("amazon"))
+        assertEquals("kredit", SearchQueryParser.literalSearchTerm("kredite"))
+        assertEquals("Miet", SearchQueryParser.literalSearchTerm("Mieten"))
+        assertEquals("miete", SearchQueryParser.literalSearchTerm("miete"))
+        assertEquals("kredit sparkass", SearchQueryParser.literalSearchTerm("kredite sparkasse"))
+        assertEquals("miete 2024", SearchQueryParser.literalSearchTerm("miete 2024"))
+    }
+
+    @Test fun fillerWordsYieldTheKeyword() {
+        val categories = listOf(cat("1", "Lebensmittel"), cat("2", "Freizeit"))
+        assertEquals("amazon", SearchQueryParser.keywordOnly("zeige alle amazon", categories))
+        assertEquals("amazon", SearchQueryParser.keywordOnly("alle amazon buchungen", categories))
+        assertEquals("Amazon", SearchQueryParser.keywordOnly("Zeige mir alle Umsätze von Amazon!", categories))
+        assertEquals("amazon", SearchQueryParser.keywordOnly("show all „amazon“ transactions", categories))
+        assertEquals("kredit", SearchQueryParser.keywordOnly("zeige alle kredite", emptyList()))
+        assertEquals("miet", SearchQueryParser.keywordOnly("zeige alle mieten", emptyList()))
+    }
+
+    @Test fun naturalPhraseNeedsThreeWordsOrAFiller() {
+        assertFalse(SearchQueryParser.looksNatural("rewe"))
+        assertFalse(SearchQueryParser.looksNatural("rewe berlin"))
+        assertTrue(SearchQueryParser.looksNatural("Lebensmittel letzten Monat"))
+        assertTrue(SearchQueryParser.looksNatural("zeige amazon"))
+        assertTrue(SearchQueryParser.looksNatural("amazon Buchungen"))
+    }
+
+    @Test fun categoryNamesResolveDespitePluralAndLongerNames() {
+        val demo = listOf(
+            cat("1", "Kredite & Darlehen"),
+            cat("2", "Darlehensraten"),
+            cat("3", "Kreditkartenabrechnung"),
+        )
+        assertEquals("1", SearchQueryParser.matchCategory("kredite", demo)?.id)
+        assertEquals("1", SearchQueryParser.matchCategory("kredit", demo)?.id)
+        assertEquals("1", SearchQueryParser.matchCategory("darlehen", demo)?.id)
+        assertTrue(SearchQueryParser.wordMatchesCategory("kredite", "Kredite & Darlehen"))
+        assertFalse(SearchQueryParser.wordMatchesCategory("kredite", "Kreditkartenabrechnung"))
+        assertEquals("Kredite & Darlehen", SearchQueryParser.categoryOnly("zeige alle kredite", demo)?.name)
+        assertEquals("Kredite & Darlehen", SearchQueryParser.categoryOnly("kredite", demo)?.name)
+
+        val rents = listOf(cat("1", "Miete"), cat("2", "Mieteinnahmen"))
+        assertEquals("1", SearchQueryParser.matchCategory("mieten", rents)?.id)
+        assertEquals("1", SearchQueryParser.categoryOnly("mieten", rents)?.id)
+        assertNull(SearchQueryParser.matchCategory("reisen", rents))
+    }
+
+    @Test fun stripFillerReducesCompoundsAndDateWords() {
+        assertEquals("amazon", SearchQueryParser.stripFillerWords("amazonbestellungen"))
+        assertEquals("miet", SearchQueryParser.stripFillerWords("mietzahlungen november", dropDateWords = true))
+        assertEquals("rewe", SearchQueryParser.stripFillerWords("rewe november 2026", dropDateWords = true))
+        assertEquals("rewe november", SearchQueryParser.stripFillerWords("rewe november"))
+    }
+
+    @Test fun analyzeChoosesCategoryKeywordOrLiteral() {
+        val cats = listOf(cat("1", "Miete"), cat("2", "Lebensmittel"))
+        val category = SearchQueryParser.analyze("mieten", cats)
+        assertEquals("", category.keyword)
+        assertEquals("1", category.categoryId)
+
+        val keyword = SearchQueryParser.analyze("zeige alle amazon", cats)
+        assertEquals("amazon", keyword.keyword)
+        assertNull(keyword.categoryId)
+
+        val literal = SearchQueryParser.analyze("rewe berlin", cats)
+        assertEquals("rewe berlin", literal.keyword)
+        assertNull(literal.categoryId)
+    }
+}

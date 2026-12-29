@@ -3013,8 +3013,23 @@ class AppViewModel(
     }
 
     fun setSearch(text: String) {
-        _state.update { it.copy(search = text, selectedBookingIds = emptySet()) }
+        val intent = SearchQueryParser.analyze(text, _state.value.data.categories)
+        _state.update { s ->
+            if (intent.categoryId != null) {
+                s.copy(
+                    search = intent.keyword,
+                    filter = s.filter.copy(categoryId = intent.categoryId),
+                    selectedBookingIds = emptySet(),
+                )
+            } else {
+                s.copy(search = intent.keyword, selectedBookingIds = emptySet())
+            }
+        }
         refreshSelectionKpi()
+        if (intent.categoryId != null) {
+            reloadFlowTotals()
+            reloadSplitShownCents()
+        }
     }
 
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
@@ -9331,7 +9346,9 @@ class AppViewModel(
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
             val f = s.filter
-            val q = s.search.trim()
+            val intent = SearchQueryParser.analyze(s.search, s.data.categories)
+            val q = intent.keyword.trim()
+            val categoryId = f.categoryId ?: intent.categoryId
             return s.data.bookings.asSequence()
                 .filter { it.accountId in ids }
                 .filter { b ->
@@ -9344,10 +9361,10 @@ class AppViewModel(
                 .filter { f.minCents == null || kotlin.math.abs(it.amountCents) >= f.minCents }
                 .filter { f.maxCents == null || kotlin.math.abs(it.amountCents) <= f.maxCents }
                 .filter {
-                    f.categoryId == null || it.categoryId == f.categoryId ||
+                    categoryId == null || it.categoryId == categoryId ||
                         // Der Kern nullt die Kategorie der Buchung, sobald sie Splitteile hat
                         // (#3148); der Filter muss wie der Kern einen passenden Teil zählen lassen.
-                        it.splits.any { part -> part.categoryId == f.categoryId }
+                        it.splits.any { part -> part.categoryId == categoryId }
                 }
                 .filter { f.tagId == null || f.tagId in it.tagIds }
                 .filter { !f.uncategorizedOnly || it.categoryId == null }
@@ -9356,7 +9373,8 @@ class AppViewModel(
                 .filter { b ->
                     q.isEmpty() || listOf(
                         b.counterparty, b.purpose, b.note, b.reference.orEmpty(),
-                        b.merchantName, b.bookingText,
+                        b.merchantName, b.bookingText, b.paymentMethod, b.counterpartyIban,
+                        b.merchantDomain,
                     )
                         .any { it.contains(q, ignoreCase = true) }
                 }
