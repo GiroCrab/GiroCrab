@@ -1259,6 +1259,7 @@ public final class AppModel {
     var syncQueue: [BankConnection] = []
     /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
     @ObservationIgnored var queuedSyncTargets = SyncTargets()
+    @ObservationIgnored var queuedSyncSelectedAccountID: Int64?
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1270,6 +1271,9 @@ public final class AppModel {
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// Bank dialogs retired by a sync or vault switch can still be closing.
+    /// Their ownership outlives a vault revision; never carry the old connection ID.
+    var closingSyncDialogs = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Requests in `withFreshBankingPolicy` that have not started yet.
@@ -2729,7 +2733,7 @@ public final class AppModel {
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task { await session?.cancel() }
+        closeSyncDialog(session)
     }
 
     // MARK: - Off-main vault access

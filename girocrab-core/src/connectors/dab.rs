@@ -1125,6 +1125,14 @@ impl Vault {
                     )
                     .optional()?;
                 if let Some(manual_uuid) = manual_uuid {
+                    let created_at = crate::dates::now_ms() / 1000;
+                    if crate::documents::merge::dab_recapture_conflict(
+                        &tx, &source, &hash, created_at,
+                    )? {
+                        return Err(CoreError::InvalidInput {
+                            message: tr("DAB: Das Dokument wurde gerade gelöscht. Bitte in einer späteren Sekunde erneut speichern.").into(),
+                        });
+                    }
                     // A shared manual PDF may be promoted to different bank IDs
                     // on two devices. Keep the local row and metadata, but bind
                     // its new portable UUID deterministically to this bank ID.
@@ -1132,9 +1140,9 @@ impl Vault {
                     let uuid =
                         uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, key.as_bytes()).to_string();
                     tx.execute(
-                        "UPDATE booking_documents SET source_url=?1,uuid=?2
-                         WHERE source_url=?3 AND pdf_bytes=?4",
-                        rusqlite::params![source, uuid, manual_source, bytes],
+                        "UPDATE booking_documents SET source_url=?1,uuid=?2,created_at=?3
+                         WHERE source_url=?4 AND pdf_bytes=?5",
+                        rusqlite::params![source, uuid, created_at, manual_source, bytes],
                     )?;
                 }
                 tx.commit()?;
@@ -2946,6 +2954,81 @@ mod tests {
             .execute("UPDATE document_tombstones SET deleted_ms=1", [])
             .unwrap();
         assert!(save().unwrap());
+    }
+
+    #[test]
+    fn dab_local_promotion_uses_bank_capture_time_and_checks_deletion() {
+        let dir = crate::test_support::TempDir::new("dab_local_promotion_time");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        let capture = json!({"product":"cash","number":number,"currency":"EUR","opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+        v.clone()
+            .import_dab_snapshot_inner(id, incarnation, capture.to_string())
+            .unwrap();
+        let bytes = b"%PDF-1.4\n%%EOF".to_vec();
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    incarnation,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .unwrap()
+        );
+        let identity = || {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT id,uuid,source_url,created_at FROM booking_documents",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
+        let db = v.db().unwrap();
+        db.execute("UPDATE booking_documents SET created_at=1", [])
+            .unwrap();
+        let source = dab_source(&db, id, number, "42").unwrap();
+        db.execute("INSERT INTO document_tombstones(uuid,content_sha256,source_url,deleted_ms) SELECT 'previous-bank-capture',content_sha256,?1,?2 FROM booking_documents", rusqlite::params![source, crate::dates::now_ms() + 60_000]).unwrap();
+        drop(db);
+        let before = identity();
+        let save = || {
+            v.clone().import_dab_post_inner(
+                id,
+                incarnation,
+                number.into(),
+                "Test".into(),
+                "03.02.2026".into(),
+                bytes.clone(),
+                "42".into(),
+            )
+        };
+        assert!(save().is_err());
+        assert_eq!(identity(), before);
+        v.db()
+            .unwrap()
+            .execute("UPDATE document_tombstones SET deleted_ms=2000", [])
+            .unwrap();
+        let captured = crate::dates::now_ms() / 1000;
+        assert!(!save().unwrap());
+        let after = identity();
+        assert_eq!(after.0, before.0);
+        assert_ne!(after.1, before.1);
+        assert_eq!(after.2, source);
+        assert!(after.3 >= captured);
+        assert!(after.3 > before.3);
     }
 
     #[test]

@@ -386,6 +386,19 @@ final class FinishedSyncWindowTests: XCTestCase {
         XCTAssertEqual(model.syncLogVersion, before, "late callbacks must not log in the new vault")
         XCTAssertEqual(model.toast, oldToast)
         XCTAssertNil(model.syncingConnectionID)
+        XCTAssertEqual(model.closingSyncDialogs, 1)
+        XCTAssertTrue(model.setConnectionPin(newID, "12345"))
+        let next = try XCTUnwrap(model.connections.first { $0.id == newID })
+        model.requestSync(next)
+        try await waitUntil("new login queued behind old dialog") { model.syncQueue.map(\.id) == [newID] }
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.webLoginConnection)
+        session.bankIsSlow = false
+        try await waitUntil("new login started after old dialog closed") {
+            model.closingSyncDialogs == 0 && (model.syncingConnectionID == newID || model.activeChallenge?.connection.id == newID || model.pendingLogin?.connection.id == newID)
+        }
+        XCTAssertTrue(model.syncQueue.isEmpty)
     }
 
     func testVaultSwapRetiresSkippedSlowDialogBeforeNextSync() async throws {
@@ -411,11 +424,17 @@ final class FinishedSyncWindowTests: XCTestCase {
         XCTAssertNil(model.activeSession)
         XCTAssertNil(model.syncRun)
         XCTAssertTrue(model.syncQueue.isEmpty)
-        session.bankIsSlow = false
+        XCTAssertEqual(model.closingSyncDialogs, 1)
         XCTAssertTrue(model.setConnectionPin(id, "12345"))
         let next = try XCTUnwrap(model.connections.first { $0.id == id })
         model.requestSync(next)
-        try await waitUntil("new login started") { model.syncingConnectionID == id || model.activeChallenge?.connection.id == id || model.pendingLogin?.connection.id == id }
+        try await waitUntil("new login queued behind skipped dialog") { model.syncQueue.map(\.id) == [id] }
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncingConnectionID)
+        session.bankIsSlow = false
+        try await waitUntil("new login started") {
+            model.closingSyncDialogs == 0 && (model.syncingConnectionID == id || model.activeChallenge?.connection.id == id || model.pendingLogin?.connection.id == id)
+        }
         XCTAssertTrue(model.syncQueue.isEmpty)
         XCTAssertNil(model.syncRun)
     }

@@ -333,14 +333,18 @@ fn promoted_dab_source(mine: &Row, theirs: &Row) -> bool {
 /// What `mine` becomes next to `theirs` (ids of `theirs` already local).
 fn combine(mine: &Row, theirs: &Row, same_uuid_account_prefers_theirs: bool) -> Row {
     let mut out = mine.clone();
-    if promoted_dab_source(mine, theirs) {
+    let promotes = promoted_dab_source(mine, theirs);
+    if promotes {
         out.source = theirs.source.clone();
+        // The bank capture has its own identity and creation time. A deletion
+        // between the manual capture and this fetch must not erase the later PDF.
+        out.created_at = theirs.created_at;
     }
     // When pairing independent manual and Postmanager copies, keep the
     // bank document's UUID. Otherwise the smaller manual UUID can be adopted
     // by different bank IDs on separate devices and erroneously pair them
     // by UUID in a later merge.
-    if promoted_dab_source(mine, theirs) {
+    if promotes {
         out.uuid = theirs.uuid.clone();
     } else if !promoted_dab_source(theirs, mine) && mine.uuid > theirs.uuid {
         out.uuid = theirs.uuid.clone();
@@ -484,6 +488,9 @@ pub(crate) fn merge_attached(
         // unique source index or overwrite that row's association.
         if new.source != mine.source && super::source_known(conn, &new.source)? {
             new.source = mine.source.clone();
+            // No promotion took place; preserve its original identity and time.
+            new.uuid = mine.uuid.clone();
+            new.created_at = mine.created_at;
         }
         let source_changed = new.source != mine.source;
         let visible = (
@@ -500,12 +507,13 @@ pub(crate) fn merge_attached(
         if visible
             || source_changed
             || new.uuid != mine.uuid
+            || new.created_at != mine.created_at
             || (new.updated_ms, new.seen_ms) != (mine.updated_ms, mine.seen_ms)
         {
             // writing a row rewrites its file: only where something differs
             conn.execute(
                 "UPDATE booking_documents SET uuid = ?2, booking_id = ?3, account_id = ?4,
-                        doc_date = ?5, seen_at = ?6, updated_ms = ?7, seen_ms = ?8, source_url = ?9
+                        doc_date = ?5, seen_at = ?6, updated_ms = ?7, seen_ms = ?8, source_url = ?9, created_at = ?10
                   WHERE id = ?1",
                 params![
                     mine.id,
@@ -516,7 +524,8 @@ pub(crate) fn merge_attached(
                     new.seen_at,
                     new.updated_ms,
                     new.seen_ms,
-                    new.source
+                    new.source,
+                    new.created_at
                 ],
             )?;
         }
@@ -583,6 +592,96 @@ mod tests {
                 pair(std::slice::from_ref(&b), std::slice::from_ref(&a)),
                 vec![None]
             );
+        }
+    }
+
+    #[test]
+    fn dab_promoted_bank_capture_survives_earlier_tombstone_in_either_order() {
+        let bytes = b"%PDF-1.4\nTest\n%%EOF";
+        let hash = crate::documents::sync::content_sha256(bytes);
+        let manual_source = format!("dab:v2:login:file:{hash}");
+        let bank_source = "dab:v2:login:post:123456:42";
+        for deleted_source in [&manual_source[..], bank_source] {
+            for bank_receiver in [false, true] {
+                for delete_first in [false, true] {
+                    let dir = crate::test_support::TempDir::new("dab-promotion-time");
+                    let make = |name: &str, source: &str, created: i64| {
+                        let v = crate::vault::Vault::open(
+                            dir.join(name).to_string_lossy().into(),
+                            vec![7; 32],
+                        )
+                        .unwrap();
+                        let db = v.db().unwrap();
+                        let id = crate::documents::insert_doc(
+                            &db,
+                            None,
+                            None,
+                            "Test",
+                            "other",
+                            "application/pdf",
+                            "test.pdf",
+                            bytes,
+                            source,
+                            "2026-02-03",
+                        )
+                        .unwrap()
+                        .unwrap();
+                        db.execute(
+                            "UPDATE booking_documents SET created_at=?1 WHERE id=?2",
+                            params![created, id],
+                        )
+                        .unwrap();
+                        drop(db);
+                        v
+                    };
+                    let manual = make("manual.db", &manual_source, 1);
+                    let bank = make("bank.db", bank_source, 3);
+                    let deleted = make("deleted.db", deleted_source, 1);
+                    let bank_uuid: String = bank
+                        .db()
+                        .unwrap()
+                        .query_row("SELECT uuid FROM booking_documents", [], |r| r.get(0))
+                        .unwrap();
+                    let id = deleted
+                        .db()
+                        .unwrap()
+                        .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+                        .unwrap();
+                    deleted.delete_document(id).unwrap();
+                    deleted
+                        .db()
+                        .unwrap()
+                        .execute("UPDATE document_tombstones SET deleted_ms=2000", [])
+                        .unwrap();
+                    let (receiver, peer) = if bank_receiver {
+                        (&bank, &manual)
+                    } else {
+                        (&manual, &bank)
+                    };
+                    let merge = |source: &crate::vault::Vault| {
+                        source.checkpoint().unwrap();
+                        receiver
+                            .merge_other_vault(source.file_path(), vec![7; 32])
+                            .unwrap();
+                    };
+                    if delete_first {
+                        merge(&deleted);
+                        merge(peer);
+                    } else {
+                        merge(peer);
+                        merge(&deleted);
+                    }
+                    let rows = load(&receiver.db().unwrap(), "main").unwrap();
+                    assert_eq!(
+                        rows.len(),
+                        1,
+                        "{deleted_source} {bank_receiver} {delete_first}"
+                    );
+                    assert_eq!(rows[0].uuid, bank_uuid);
+                    assert_eq!(rows[0].source, bank_source);
+                    assert_eq!(rows[0].created_at, 3);
+                }
+            }
         }
     }
 

@@ -525,10 +525,7 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         let account_id = booking_account(&tx, booking_id)?;
         ensure_opening(&tx, account_id)?;
-        tx.execute(
-            "UPDATE transactions SET deleted_ms = ?1 WHERE id = ?2",
-            params![now_ms(), booking_id],
-        )?;
+        crate::sync_merge::soft_delete_booking(&tx, booking_id)?;
         if loan_payments::is_mirrored(&tx, booking_id)? {
             loan_payments::reconcile(&tx)?;
         }
