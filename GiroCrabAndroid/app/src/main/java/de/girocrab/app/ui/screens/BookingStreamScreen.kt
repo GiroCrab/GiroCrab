@@ -301,18 +301,6 @@ fun BookingStreamScreen(
             }
         }
         item {
-            BookingDensityBar(
-                compact = compact,
-                onCompact = { requested ->
-                    if (shouldChangeBookingDensity(compact, requested)) {
-                        compact = requested
-                        onClearSelection()
-                    }
-                },
-                count = shown.size,
-            )
-        }
-        item {
             FilterBar(
                 search = state.search,
                 onSearch = onSearch,
@@ -346,6 +334,13 @@ fun BookingStreamScreen(
                 onDocs = { docsOnly = it; onClearSelection() },
                 analytics = analytics,
                 onAnalytics = { analytics = it; onClearSelection() },
+                compact = compact,
+                onCompact = { requested ->
+                    if (shouldChangeBookingDensity(compact, requested)) {
+                        compact = requested
+                        onClearSelection()
+                    }
+                },
             )
         }
         item {
@@ -610,7 +605,7 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = GiroColors.SelectionAlpha),
-        contentColor = if (filled) Color.White else MaterialTheme.colorScheme.primary,
+        contentColor = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(14.dp))
@@ -622,50 +617,6 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
 
 private fun maskIban(iban: String, masked: Boolean): String =
     if (masked) "•••• •••• ${iban.takeLast(4)}" else iban.chunked(4).joinToString(" ")
-
-/** Local presentation preference, not a booking filter (iOS: BookingDensity.swift). */
-@Composable
-private fun BookingDensityBar(
-    compact: Boolean,
-    onCompact: (Boolean) -> Unit,
-    count: Int,
-    modifier: Modifier = Modifier,
-) {
-    val options = listOf(false to "Standard", true to "Kompakt")
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Buchungsdichte",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                bookingCountLabel(count),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        // 48 dp row height gives each segment a full MD3 touch target without shrinking chips.
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(48.dp)) {
-            options.forEachIndexed { index, (isCompact, label) ->
-                SegmentedButton(
-                    selected = compact == isCompact,
-                    onClick = { onCompact(isCompact) },
-                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                    modifier = Modifier.testTag("booking-density-${if (isCompact) "compact" else "standard"}"),
-                ) {
-                    Text(label, maxLines = 1)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun FilterBar(
@@ -685,6 +636,8 @@ private fun FilterBar(
     onDocs: (Boolean) -> Unit,
     analytics: Boolean,
     onAnalytics: (Boolean) -> Unit,
+    compact: Boolean,
+    onCompact: (Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         androidx.compose.foundation.text.BasicTextField(
@@ -733,7 +686,6 @@ private fun FilterBar(
                     selected = analytics,
                     onClick = { onAnalytics(!analytics) },
                     label = { Text("Analysen", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
                 )
             }
@@ -742,7 +694,14 @@ private fun FilterBar(
                     selected = tagId == t.id,
                     onClick = { onTag(if (tagId == t.id) null else t.id) },
                     label = { Text("#${t.name}", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
+                )
+            }
+            item {
+                FilterChip(
+                    selected = compact,
+                    onClick = { onCompact(!compact) },
+                    label = { Text("Kompakt", Modifier.padding(horizontal = 6.dp)) },
+                    modifier = Modifier.testTag("booking-density-compact"),
                 )
             }
             item {
@@ -750,7 +709,6 @@ private fun FilterBar(
                     selected = docsOnly,
                     onClick = { onDocs(!docsOnly) },
                     label = { Text("Dokumente", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(16.dp)) },
                 )
             }
@@ -765,7 +723,6 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
         AssistChip(
             onClick = { open = true },
             label = { Text(label, Modifier.padding(horizontal = 6.dp), maxLines = 1) },
-            modifier = Modifier.height(30.dp),
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp)) },
             border = if (selected) androidx.compose.material3.AssistChipDefaults.assistChipBorder(
                 enabled = true, borderColor = MaterialTheme.colorScheme.primary,
@@ -927,7 +884,7 @@ private fun BookingRow(
                         if (selected) "✓" else if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
