@@ -1366,6 +1366,9 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
+                            let booked_until = closing.as_ref().and_then(|c| {
+                                statements::booked_until(balance.unwrap_or(c.cents), c, &t)
+                            });
                             let recovered = !t.is_empty();
                             camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {
@@ -1379,6 +1382,15 @@ impl BankConnector for FinTsConnector {
                                 if let Some(d) = c.date {
                                     balance_date = d;
                                 }
+                            }
+                            // The bank may date its balance before bookings that are in it
+                            // (Consorsbank, #3770): the running balance would add them again.
+                            // A depot's date is the day of its valuation.
+                            if kind != AccountKind::Brokerage
+                                && let Some(day) = booked_until
+                                && day > balance_date
+                            {
+                                balance_date = day;
                             }
                             ok_any = true;
                             let unreadable = std::mem::take(&mut self.unreadable_statements);

@@ -17,6 +17,19 @@ pub(super) struct Closing {
     pub date: Option<String>,
 }
 
+/// Day of the newest booking in `listed` if a balance of `cents` already contains them all:
+/// the closing balance after them is the same amount. With the newest statement first, the
+/// last closing balance is the oldest one and proves nothing.
+pub(super) fn booked_until(
+    cents: i64,
+    closing: &Closing,
+    listed: &[RemoteTransaction],
+) -> Option<String> {
+    let last = &listed.last()?.booking_date;
+    let covers_all = listed.iter().all(|t| t.booking_date <= *last);
+    (closing.cents == cents && covers_all).then(|| last.clone())
+}
+
 /// Start date of a statement request: `since`, but not further back than the
 /// bank's storage period (`storage_days`, 0 = unknown). Dates are `YYYY-MM-DD`.
 pub(super) fn stored_since(since: &str, today: &str, storage_days: i64) -> String {
