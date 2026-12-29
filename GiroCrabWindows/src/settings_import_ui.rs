@@ -47,6 +47,8 @@ struct Ui {
     /// FinTS logins of „TAN-Verfahren“ with their methods and stored choice (#2047).
     tan_logins: Vec<view::TanLogin>,
     log: Vec<SyncLogEntry>,
+    /// Counts the log loads: only the latest one may fill the dialog.
+    log_load: u64,
     restore_armed: bool,
     clear_armed: bool,
     cancel: Option<Arc<AtomicBool>>,
@@ -124,6 +126,10 @@ pub fn on_lock(win: &MainWindow) {
     gs.set_scope_has_archived(false);
     gs.set_any_archived(false);
     gs.set_include_archived(true);
+    gs.set_log(rows(Vec::new()));
+    gs.set_log_summary(SharedString::new());
+    gs.set_log_masked(rows(Vec::new()));
+    gs.set_log_masked_summary(SharedString::new());
     if let Some(c) = with_ui(|u| u.cancel.clone()) {
         c.store(true, Ordering::SeqCst);
     }
@@ -1346,6 +1352,7 @@ fn save_net_refunds(v: &Vault, on: bool) -> (Option<bool>, Result<(), String>) {
 fn load_log(win: &MainWindow, v: &Arc<Vault>) {
     let gs = win.global::<SettingsImportState>();
     let search = gs.get_log_search().trim().to_string();
+    let searched = !search.is_empty();
     let filter = SyncLogFilter {
         connection_id: None,
         only_errors: gs.get_log_errors(),
@@ -1353,18 +1360,54 @@ fn load_log(win: &MainWindow, v: &Arc<Vault>) {
         limit: 500,
     };
     let v = v.clone();
+    let asked = v.clone();
+    let load = begin_log_load(win, searched);
     spawn(
         win,
         "Wird geladen …",
         move || v.list_sync_log(filter).map_err(|e| e.to_string()),
-        |win, list| {
-            let gs = win.global::<SettingsImportState>();
-            gs.set_log(rows(view::log_lines(&list)));
-            gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
-            set_status(win, "");
-            with_ui(|u| u.log = list);
+        move |win, list| {
+            // locked or switched meanwhile: nothing of that vault goes back into the dialog
+            if vault_now().is_some_and(|now| Arc::ptr_eq(&now, &asked)) {
+                show_log(win, load, searched, list);
+            }
         },
     );
+}
+
+/// A clear that ends after a lock must not outrank the load of the reopened vault.
+fn reload_after_clear(win: &MainWindow, cleared: &Arc<Vault>) {
+    if vault_now().is_some_and(|now| Arc::ptr_eq(&now, cleared)) {
+        load_log(win, cleared);
+    }
+}
+
+/// Numbers a new log load. A search hides the masked rows of the load before at once.
+fn begin_log_load(win: &MainWindow, searched: bool) -> u64 {
+    if searched {
+        let gs = win.global::<SettingsImportState>();
+        gs.set_log_masked(rows(Vec::new()));
+        gs.set_log_masked_summary(SharedString::new());
+    }
+    with_ui(|u| {
+        u.log_load += 1;
+        u.log_load
+    })
+}
+
+/// Fills the dialog with the answer of `load`, unless a newer one was asked for meanwhile.
+fn show_log(win: &MainWindow, load: u64, searched: bool, list: Vec<SyncLogEntry>) {
+    if with_ui(|u| u.log_load) != load {
+        return;
+    }
+    let gs = win.global::<SettingsImportState>();
+    gs.set_log(rows(view::log_lines(&list)));
+    let masked = view::masked_log_lines(&list, searched);
+    gs.set_log_masked_summary(format!("{} Einträge (Zeiten in UTC)", masked.len()).into());
+    gs.set_log_masked(rows(masked));
+    gs.set_log_summary(format!("{} Einträge (Zeiten in UTC)", list.len()).into());
+    set_status(win, "");
+    with_ui(|u| u.log = list);
 }
 
 fn wire_log(win: &MainWindow) {
@@ -1393,13 +1436,16 @@ fn wire_log(win: &MainWindow) {
             &win,
             "Wird geleert …",
             move || v.clear_sync_log().map_err(|e| e.to_string()),
-            move |win, ()| load_log(win, &vault),
+            move |win, ()| reload_after_clear(win, &vault),
         );
     });
 
     let weak = win.as_weak();
     gs.on_log_export(move || {
         let Some(win) = weak.upgrade() else { return };
+        if privacy_on(&win) {
+            return set_status(&win, "Im Privatmodus ist der Export gesperrt.");
+        }
         let list = with_ui(|u| u.log.clone());
         spawn(
             &win,
@@ -1733,6 +1779,66 @@ pub(super) mod tests {
             assert!(!gs.get_busy());
             assert_eq!(gs.get_status(), message);
         }
+    }
+
+    #[test]
+    fn a_late_older_load_does_not_bring_rows_back_into_a_search() {
+        use super::{SettingsImportState, SyncLogEntry};
+        use girocrab_core::sync_log::{SyncLogOutcome, SyncLogSource};
+        use slint::{ComponentHandle, Model};
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let entry = SyncLogEntry {
+            id: 1,
+            timestamp_ms: 0,
+            connection_id: None,
+            connection_name: "Musterbank".into(),
+            source: SyncLogSource::Manual,
+            outcome: SyncLogOutcome::Ok,
+            message: "Tagesgeld Beispiel".into(),
+            imported: 0,
+        };
+        let unfiltered = super::begin_log_load(&win, false);
+        let search = super::begin_log_load(&win, true);
+        super::show_log(&win, search, true, vec![entry.clone()]);
+        super::show_log(&win, unfiltered, false, vec![entry.clone(), entry]);
+        assert_eq!(gs.get_log_masked().row_count(), 0);
+        assert_eq!(gs.get_log().row_count(), 1);
+    }
+
+    #[test]
+    fn a_clear_of_a_locked_vault_does_not_supersede_a_newer_load() {
+        let win = test_window();
+        let path = std::env::temp_dir().join(format!("gc-stale-clear-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let old = std::sync::Arc::new(
+            girocrab_core::Vault::open(path.to_string_lossy().into_owned(), vec![7; 32]).unwrap(),
+        );
+        let newer = super::begin_log_load(&win, false);
+        super::reload_after_clear(&win, &old);
+        assert_eq!(super::with_ui(|u| u.log_load), newer);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lock_forgets_the_shown_log() {
+        use super::SettingsImportState;
+        use slint::{ComponentHandle, Model};
+
+        let win = test_window();
+        let gs = win.global::<SettingsImportState>();
+        let line = || super::Line {
+            title: "Musterbank".into(),
+            detail: "Tagesgeld Beispiel".into(),
+        };
+        gs.set_log(super::rows(vec![line()]));
+        gs.set_log_masked(super::rows(vec![line()]));
+        gs.set_log_masked_summary("1 Einträge".into());
+        super::on_lock(&win);
+        assert_eq!(gs.get_log().row_count(), 0);
+        assert_eq!(gs.get_log_masked().row_count(), 0);
+        assert!(gs.get_log_masked_summary().is_empty());
     }
 
     #[test]

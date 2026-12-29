@@ -2187,7 +2187,6 @@ pub(crate) fn fold_imported_parts(
     bank_checked: bool,
     parts: &[ImportedPart],
 ) -> Result<(), CoreError> {
-    let now = crate::dates::now_ms();
     let lines: Vec<_> = parts
         .iter()
         .map(
@@ -2280,8 +2279,8 @@ pub(crate) fn fold_imported_parts(
     crate::planning::enforce_split_rules_for(db, bank_id)?;
     if !bank_checked && parts.iter().all(|p| p.4) {
         db.execute(
-            "UPDATE transactions SET checked = 1, checked_ms = ?2 WHERE id = ?1",
-            params![bank_id, now],
+            "UPDATE transactions SET checked = 1, checked_ms = next_version_stamp(checked_ms) WHERE id = ?1",
+            [bank_id],
         )?;
     }
     if tagged > 0 {
@@ -2297,24 +2296,25 @@ pub(crate) fn fold_imported_parts(
 /// Moves category, note and check mark from `from` to `to` where `to` has none,
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
-    let now = crate::dates::now_ms();
     db.execute(
         "UPDATE transactions SET (category_id, category_source, rule_id, category_ms) =
-                (SELECT f.category_id, f.category_source, f.rule_id, ?3 FROM transactions f WHERE f.id = ?1)
+                (SELECT f.category_id, f.category_source, f.rule_id, next_version_stamp(transactions.category_ms)
+                   FROM transactions f WHERE f.id = ?1)
           WHERE id = ?2 AND category_id IS NULL
             AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
-        params![from, to, now],
+        [from, to],
     )?;
     db.execute(
-        "UPDATE transactions SET (note, note_ms) = (SELECT f.note, ?3 FROM transactions f WHERE f.id = ?1)
+        "UPDATE transactions SET (note, note_ms) =
+                (SELECT f.note, next_version_stamp(transactions.note_ms) FROM transactions f WHERE f.id = ?1)
           WHERE id = ?2 AND trim(note) = ''
             AND trim((SELECT note FROM transactions WHERE id = ?1)) != ''",
-        params![from, to, now],
+        [from, to],
     )?;
     db.execute(
-        "UPDATE transactions SET checked = 1, checked_ms = ?3
+        "UPDATE transactions SET checked = 1, checked_ms = next_version_stamp(checked_ms)
           WHERE id = ?2 AND checked = 0 AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
-        params![from, to, now],
+        [from, to],
     )?;
     crate::refunds::move_booking(db, from, to)?;
     crate::document_links::hand_over(db, from, to)?;

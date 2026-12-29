@@ -90,14 +90,13 @@ struct ViewOption: Identifiable {
         .init(ViewLayout.roomyRowsKey, .list, .bookings, String(localized: "Mehr Abstand zwischen den Zeilen"), false, simple: true),
         .init(ViewLayout.categoryChipsKey, .list, .bookings, String(localized: "Kategorie in Buchungen anzeigen"), true),
         .init(ViewLayout.runningBalanceKey, .list, .bookings, String(localized: "Saldo anzeigen"), false),
-        // these store „expanded“; without a value „Zusammensetzung“ is open, the table by the width of its page
+        // these store „expanded“; without a value „Zusammensetzung“ is open
         section(ViewLayout.depotCompositionKey, .list, simple: false),
         section(ViewLayout.tangibleCompositionKey, .list, simple: false),
         section(ViewLayout.wealthSecuritiesCompositionKey, .list, simple: false),
         section(ViewLayout.wealthTangiblesCompositionKey, .list, simple: false),
         section(ViewLayout.wealthCompositionKey(.all), .list, simple: false),
         section(ViewLayout.wealthCompositionKey(.cash), .list, simple: false),
-        section(ViewLayout.distributionTableKey, .list, simple: false),
 
         .init(ViewLayout.inspectorKey, .inspector, .inspector, String(localized: "Infospalte anzeigen"), true),
         .init(InspectorDetail.defaultsKey, .inspector, .bookings, String(localized: "Ausführliche Infospalte"),

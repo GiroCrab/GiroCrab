@@ -507,7 +507,7 @@ fn next_revision(conn: &Connection, account_id: i64) -> CoreResult<i64> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(crate::dates::now_ms().max(stored.map_or(0, |s| s.saturating_add(1))))
+    Ok(crate::dates::next_version_stamp(stored.unwrap_or(0)))
 }
 
 /// Posts all due credits of these accounts inside the caller's transaction,
