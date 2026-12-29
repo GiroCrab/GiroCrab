@@ -280,12 +280,11 @@ impl Vault {
         };
         let targets = targets(&db, scope, &ids)?;
         let tx = db.unchecked_transaction().map_err(CoreError::from)?;
-        let now = crate::dates::now_ms();
         let mut update = tx
             .prepare(
                 "UPDATE transactions SET category_id = ?1, rule_id = NULL,
                         category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-                        category_ms = ?3
+                        category_ms = next_version_stamp(category_ms)
                   WHERE id = ?2",
             )
             .map_err(CoreError::from)?;
@@ -306,7 +305,7 @@ impl Vault {
                 "skipped_manual"
             } else {
                 update
-                    .execute(params![p.category_id, id, now])
+                    .execute(params![p.category_id, id])
                     .map_err(CoreError::from)?;
                 "changed"
             };
