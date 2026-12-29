@@ -297,15 +297,19 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(model.splitCategoryRequest).alsoLost, [String(localized: "Notizen")])
     }
 
-    /// #4049: a sync split one of several selected bookings, the list does not show it yet: the question
-    /// comes, and until it is answered none of them has the category.
+    /// #4049: a sync split a selected booking, the list does not show it yet: the question comes, and
+    /// until it is answered none of the selected ones has the category.
     func testASplitTheListDoesNotShowYetIsAskedAbout() throws {
+        for count in [1, 2] { try askAboutAnUnseenSplit(selected: count) }
+    }
+
+    private func askAboutAnUnseenSplit(selected count: Int) throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = try XCTUnwrap(model.vault)
-        let candidates = Array(try splittable(in: model).prefix(2))
-        XCTAssertEqual(candidates.count, 2)
+        let candidates = Array(try splittable(in: model).prefix(count))
+        XCTAssertEqual(candidates.count, count)
         let target = try XCTUnwrap(model.categories.first { c in !candidates.contains { $0.categoryId == c.id } }).id
-        let late = candidates[1]
+        let late = try XCTUnwrap(candidates.last)
         try vault.setTransactionSplits(transactionId: late.id, splits: [
             TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -1, note: ""),
             TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: late.amountCents + 1, note: ""),
