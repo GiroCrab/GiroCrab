@@ -901,7 +901,13 @@ fun GiroCrabRoot(
                                 Icon(t.icon, contentDescription = t.label)
                             }
                         },
-                        label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        label = {
+                            Text(
+                                t.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }

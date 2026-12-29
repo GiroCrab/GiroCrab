@@ -43,6 +43,7 @@ mod rules;
 mod settings;
 mod transfer_pairs;
 
+pub use backup::replaced::RestorePreview;
 pub(crate) use bookings::{LIVE_BOOKINGS_SQL, PENDING_SQL, enrich, sql_int_list};
 pub use connections::ConnectionStatus;
 pub use enable_banking_apps::{ConnectionEnableBankingApp, EnableBankingLoginApp};
@@ -930,7 +931,7 @@ impl Vault {
             refunds: Default::default(),
             refund_offsets,
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
-            data_generation: AtomicU64::new(0),
+            data_generation: AtomicU64::new(rand::random()),
             price_loads: AtomicU64::new(0),
             used_customer_ids: Default::default(),
             _open: OpenVault::new(),

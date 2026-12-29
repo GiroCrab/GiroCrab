@@ -18,6 +18,8 @@ use crate::i18n::tr;
 use crate::schema::has_table;
 use crate::secret::raw_key_sql;
 
+pub(super) mod replaced;
+
 /// Shortest password `write_backup` accepts (the macOS dialog requires the same).
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 
@@ -416,6 +418,13 @@ fn legacy_rah10_skipped_without_local_key(
     })
 }
 
+/// Outcome of one restore attempt: whether the vault pages were replaced,
+/// plus a localized notice when legacy RAH-10 keys were skipped (GCI-FD-2).
+struct RestoreOutcome {
+    replaced: bool,
+    notice: String,
+}
+
 #[uniffi::export]
 impl Vault {
     /// Writes a consistent copy of this vault to `dest_path` (replacing it),
@@ -451,14 +460,31 @@ impl Vault {
     /// (written by [`Vault::write_backup`], opened with `password`). The data
     /// stays under this device's key; an older backup is migrated, one from a
     /// newer app is refused. Nothing changes if the backup cannot be read or migrated.
+    /// Does not check what it replaces: use `restore_confirmed_backup` where the
+    /// vault may already hold data.
     ///
     /// Device-bound RAH-10 keys from a legacy backup are **not** adopted here
     /// (GCI-FD-2): callers that want to offer adoption have to ask the user for
     /// explicit confirmation, show [`Vault::legacy_rah10_confirmation_message`]
     /// and then call [`Vault::restore_backup_with_legacy_rah10_confirmation`].
     pub fn restore_backup(&self, backup_path: String, password: String) -> CoreResult<()> {
-        self.restore_backup_with_legacy_rah10_confirmation(backup_path, password, false)?;
-        Ok(())
+        self.restore(&backup_path, password, None, false)
+            .map(|_| ())
+    }
+
+    /// [`restore_backup`](Self::restore_backup) for what the user has confirmed:
+    /// `expected_state` is the `RestorePreview::state` they were shown. `false`: the vault holds
+    /// data and has changed since, nothing is replaced; show the new preview and ask again (#4049).
+    /// Legacy RAH-10 keys are still not adopted; use the legacy-confirmation
+    /// entry point when offering that choice.
+    pub fn restore_confirmed_backup(
+        &self,
+        backup_path: String,
+        password: String,
+        expected_state: String,
+    ) -> CoreResult<bool> {
+        self.restore(&backup_path, password, Some(&expected_state), false)
+            .map(|r| r.replaced)
     }
 
     /// Localized text for the confirmation dialog before adopting device-bound
@@ -502,12 +528,8 @@ impl Vault {
         password: String,
         confirm_legacy_rah10: bool,
     ) -> CoreResult<String> {
-        let password = Zeroizing::new(password);
-        let staging = format!("{}.restore", self.path);
-        remove_with_sidecars(&staging);
-        let res = self.restore_via(&staging, &backup_path, &password, confirm_legacy_rah10);
-        remove_with_sidecars(&staging);
-        res
+        self.restore(&backup_path, password, None, confirm_legacy_rah10)
+            .map(|r| r.notice)
     }
 }
 
@@ -600,6 +622,29 @@ impl Vault {
         failure.is_none()
     }
 
+    /// Runs a restore for an optional confirmed vault state and legacy RAH-10
+    /// decision; the staging copy is always removed afterwards.
+    fn restore(
+        &self,
+        backup_path: &str,
+        password: String,
+        confirmed: Option<&str>,
+        confirm_legacy_rah10: bool,
+    ) -> CoreResult<RestoreOutcome> {
+        let password = Zeroizing::new(password);
+        let staging = format!("{}.restore", self.path);
+        remove_with_sidecars(&staging);
+        let res = self.restore_via(
+            &staging,
+            backup_path,
+            &password,
+            confirmed,
+            confirm_legacy_rah10,
+        );
+        remove_with_sidecars(&staging);
+        res
+    }
+
     /// Validates `backup_path` with `password` and copies it into `staging`
     /// under this device's key. The returned connection still has `bak`
     /// attached so the caller can read the backup's settings before replacing.
@@ -637,15 +682,17 @@ impl Vault {
     }
 
     /// Copies the backup into `staging` under the device key, then over the
-    /// open vault (SQLite backup API, same key on both sides). Returns the
-    /// localized re-setup notice when legacy RAH-10 keys were skipped.
+    /// open vault (SQLite backup API, same key on both sides). Returns whether
+    /// the vault was replaced and the localized re-setup notice when legacy
+    /// RAH-10 keys were skipped.
     fn restore_via(
         &self,
         staging: &str,
         backup_path: &str,
         password: &str,
+        confirmed: Option<&str>,
         confirm_legacy_rah10: bool,
-    ) -> CoreResult<String> {
+    ) -> CoreResult<RestoreOutcome> {
         let (mut tmp, version) = self.open_staged_backup(staging, backup_path, password)?;
         // Hold the vault connection from the device-settings read through the
         // replacement: a concurrent begin_sync must not reserve a counter range
@@ -655,6 +702,14 @@ impl Vault {
         // edit in between must neither hand a stored PIN to another login nor be
         // overwritten by the value read here.
         let mut main = self.db()?;
+        if let Some(state) = confirmed
+            && !self.may_restore(&main, state)?
+        {
+            return Ok(RestoreOutcome {
+                replaced: false,
+                notice: String::new(),
+            });
+        }
         let (device, here) = device_settings_and_logins(&main)?;
         // A legacy backup still holds RAH-10 bundles under its own login ids.
         // Read them before removing the device settings: they are adopted only
@@ -863,7 +918,10 @@ impl Vault {
         self.data_replaced();
         copied?;
         Self::repair(&main);
-        Ok(notice)
+        Ok(RestoreOutcome {
+            replaced: true,
+            notice,
+        })
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

@@ -2,6 +2,14 @@ import XCTest
 @testable import GiroCrabUI
 import GiroCrabCore
 
+extension AppModel {
+    /// Saves over whatever is stored now, as an editor opened just before does.
+    func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking) -> String? {
+        guard let state = try? vault?.splitEditorState(transactionId: booking.id).splitState else { return "locked" }
+        return saveSplits(parts, for: booking, basedOn: state)
+    }
+}
+
 /// #383: the split flow behind „Umsatz aufteilen (Splitbuchung)“ saves and reads back.
 @MainActor
 final class SplitBookingTests: XCTestCase {
@@ -35,6 +43,67 @@ final class SplitBookingTests: XCTestCase {
         let stored = await model.splits(for: booking)
         XCTAssertEqual(stored?.count, 2)
         XCTAssertEqual(stored?.reduce(0) { $0 + $1.amountCents }, booking.amountCents)
+    }
+
+    /// #4049: a split changed since the sheet was opened (here past the model, as a sync does it) stays.
+    func testAnOutdatedEditorSavesNothing() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let booking = try XCTUnwrap(model.bookings.first { $0.amountCents < 0 && !$0.isPending && $0.splitCount == 0 })
+        let half = booking.amountCents / 2
+        func parts(_ note: String) -> [TransactionSplitInput] {
+            [TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: half, note: note),
+             TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: booking.amountCents - half, note: "")]
+        }
+        let unsplit = await model.splitEditorState(for: booking)
+        try vault.setTransactionSplits(transactionId: booking.id, splits: parts("vom iPhone"))
+
+        XCTAssertNotNil(model.saveSplits(parts("hier"), for: booking, basedOn: try XCTUnwrap(unsplit).splitState))
+        XCTAssertNotNil(model.saveSplits([], for: booking, basedOn: ""), "removing the split neither")
+        XCTAssertEqual(try vault.listTransactionSplits(transactionId: booking.id).map(\.note), ["vom iPhone", ""])
+
+        // loaded again, the edit goes through
+        let now = await model.splitEditorState(for: booking)
+        XCTAssertNil(model.saveSplits([], for: booking, basedOn: try XCTUnwrap(now).splitState))
+        XCTAssertTrue(try vault.listTransactionSplits(transactionId: booking.id).isEmpty)
+    }
+
+    /// #4049: only the answer to the newest save attempt or reload counts, in whatever order they arrive.
+    func testALateAnswerNeitherLocksNorUnlocksTheSplitSheet() {
+        var read = SplitReadState()
+        read.loaded("a")
+        let first = read.saveFailed(), second = read.saveFailed()
+        read.checked("b", after: second)
+        XCTAssertTrue(read.needsReload)
+        read.checked("a", after: first)
+        XCTAssertTrue(read.needsReload, "read before the split changed")
+
+        let third = read.saveFailed()
+        read.loaded("b")
+        read.checked("a", after: third)
+        XCTAssertFalse(read.needsReload, "about the split shown before")
+        XCTAssertEqual(read.splitState, "b")
+
+        // the same split read again
+        let fourth = read.saveFailed()
+        read.loaded("b")
+        read.checked(nil, after: fourth)
+        XCTAssertFalse(read.needsReload)
+    }
+
+    /// #4049: after a failed read, the first one included, the sheet offers another try and saves nothing.
+    func testAFailedReadOffersAnotherTry() {
+        var read = SplitReadState()
+        read.loaded(nil)
+        XCTAssertTrue(read.needsReload)
+        read.loaded("a")
+        XCTAssertFalse(read.needsReload)
+        let attempt = read.saveFailed()
+        read.checked(nil, after: attempt)
+        XCTAssertTrue(read.needsReload)
+        read.loaded(nil)
+        XCTAssertTrue(read.needsReload)
+        XCTAssertEqual(read.splitState, "a")
     }
 
     /// #427: +59 EUR split into +200 EUR and a counter part of -141 EUR.

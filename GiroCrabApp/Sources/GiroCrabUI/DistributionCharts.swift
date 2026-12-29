@@ -50,7 +50,7 @@ enum DistributionChart {
     static func isOpen(_ month: String, today: Date) -> Bool { month > DateText.iso(today).prefix(7) }
 }
 
-/// What the pointer shows over a bar or a table cell; where nothing hovers (iPhone,
+/// What the pointer shows over a bar, a table cell or a line of a month card; where nothing hovers (iPhone,
 /// iPad) the charts show the same lines below for the picked month.
 struct DistributionHint: Equatable {
     struct Line: Equatable {
@@ -403,8 +403,8 @@ struct DistributionMonthsComparison: View {
 
 // MARK: months of one year
 
-/// The months of the chosen year, one bar each, with the average as a line; compared, the year before stands
-/// left of each as a pale outlined bar.
+/// The months of the chosen year, one bar each or (`split`) stacked by security, with the average as a line; compared, the year before stands
+/// left of each as a pale outlined bar, not stacked: two stacks side by side could not be read.
 struct DistributionYearMonthsChart: View {
     @Environment(\.textScale) private var textScale
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -414,6 +414,7 @@ struct DistributionYearMonthsChart: View {
     let year: Int
     let today: Date
     let compares: Bool
+    let split: Bool
     let wide: Bool
     let picked: String?
     let pick: (String) -> Void
@@ -421,21 +422,46 @@ struct DistributionYearMonthsChart: View {
     @State private var pointer = DistributionPointer()
 
     var body: some View {
-        let months = DistributionYearMonth.make(data, year: year)
+        let stacks = DistributionYearMonth.make(data, year: year, split: split)
+        let named = DistributionYearMonth.named(data)
         let begun = DistributionData.monthsCovered(year: year, firstYear: nil, today: today)
         let average = begun > 0 ? data.net(year: year) / Int64(begun) : nil
         VStack(alignment: .leading, spacing: 10) {
             legend(average: average)
-            chart(months, average: average, group: DistributionChart.plotWidth(width, textScale: scale) / 12)
+            chart(stacks, named: named, average: average, group: DistributionChart.plotWidth(width, textScale: scale) / 12)
                 .frame(height: (wide ? 230 : 180) * scale)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .accessibilityLabel("Ausschüttungen je Monat")
                 .sensitive(.amounts)
-                .distributionHints(pointer) { hint(months[(Int($0.suffix(2)) ?? 1) - 1]) }
+                .distributionHints(pointer) { hint(stacks[(Int($0.suffix(2)) ?? 1) - 1], named: named) }
+            // below the bars, so that they stay in place when it comes and goes
+            if split { securitiesLegend(stacks, named: named) }
             #if os(iOS)
-            if let picked, let month = Int(picked.suffix(2)) { DistributionHintLines(hint: hint(months[month - 1])) }
+            if let picked, let month = Int(picked.suffix(2)) { DistributionHintLines(hint: hint(stacks[month - 1], named: named)) }
             #endif
         }
+    }
+
+    private static func color(_ key: String, _ named: [String]) -> Color {
+        // a month that is not split has the colour of the bars per year
+        key == DistributionYearMonth.wholeKey ? WealthPalette.color(0) : named.firstIndex(of: key).map(WealthPalette.color) ?? WealthPalette.rest
+    }
+
+    private func name(_ key: String) -> String {
+        key == DistributionYearMonth.restKey ? String(localized: "Übrige") : data.name(key)
+    }
+
+    private func securitiesLegend(_ stacks: [DistributionYearMonth], named: [String]) -> some View {
+        let used = Set(stacks.flatMap(\.parts).map(\.id))
+        return TagFlow(spacing: 12) {
+            ForEach((named + [DistributionYearMonth.restKey]).filter(used.contains), id: \.self) { key in
+                HStack(spacing: 5) {
+                    Circle().fill(Self.color(key, named)).frame(width: 8, height: 8)
+                    Text(name(key)).sensitive(.securityNames).lineLimit(1)
+                }
+            }
+        }
+        .appFont(.caption).foregroundStyle(Theme.secondary)
     }
 
     private func legend(average: Int64?) -> some View {
@@ -464,16 +490,16 @@ struct DistributionYearMonthsChart: View {
         }
     }
 
-    private func chart(_ months: [DistributionYearMonth], average: Int64?, group: CGFloat) -> some View {
+    private func chart(_ stacks: [DistributionYearMonth], named: [String], average: Int64?, group: CGFloat) -> some View {
         let pickedMonth = picked.map { DistributionChart.months[(Int($0.suffix(2)) ?? 1) - 1] }
         return Chart {
             // first, so it runs behind the amounts over low bars instead of striking them out
             if let average, average > 0 {
                 RuleMark(y: .value("Ø", Double(average) / 100)).lineStyle(Self.dash).foregroundStyle(Theme.secondary)
             }
-            ForEach(months) { month in marks(month, group: group) }
+            ForEach(stacks) { stack in marks(stack, named: named, group: group) }
         }
-        .chartBackground { proxy in if compares { outlines(months, proxy: proxy, group: group) } }
+        .chartBackground { proxy in if compares { outlines(stacks, proxy: proxy, group: group) } }
         .chartXScale(domain: DistributionChart.months)
         .chartLegend(.hidden)
         .chartYAxis { DistributionChart.axis(data.currency) }
@@ -491,13 +517,13 @@ struct DistributionYearMonthsChart: View {
         }
     }
 
-    /// The year before, pale with an outline: a bar mark has no stroke.
-    private func outlines(_ months: [DistributionYearMonth], proxy: ChartProxy, group: CGFloat) -> some View {
+    /// The year before, pale with an outline: a bar mark has no stroke, and a grey one would read as "Übrige".
+    private func outlines(_ stacks: [DistributionYearMonth], proxy: ChartProxy, group: CGFloat) -> some View {
         GeometryReader { geo in
             if let plot = proxy.plotFrame.map({ geo[$0] }), let zero = proxy.position(forY: 0.0) {
-                ForEach(months.filter { $0.before != 0 }) { month in
-                    if let place = proxy.positionRange(forX: DistributionChart.months[month.month - 1]),
-                       let top = proxy.position(forY: Double(month.before) / 100) {
+                ForEach(stacks.filter { $0.before != 0 }) { stack in
+                    if let place = proxy.positionRange(forX: DistributionChart.months[stack.month - 1]),
+                       let top = proxy.position(forY: Double(stack.before) / 100) {
                         let width = group * 0.38
                         RoundedRectangle(cornerRadius: 2, style: .continuous)
                             .fill(Theme.secondary.opacity(0.1))
@@ -511,22 +537,22 @@ struct DistributionYearMonthsChart: View {
     }
 
     @ChartContentBuilder
-    private func marks(_ month: DistributionYearMonth, group: CGFloat) -> some ChartContent {
-        let id = DistributionData.monthKey(2000, month.month)
+    private func marks(_ stack: DistributionYearMonth, named: [String], group: CGFloat) -> some ChartContent {
+        let id = DistributionData.monthKey(2000, stack.month)
         if compares {
             // drawn by `outlines`: the mark only makes room for it on the scale
-            PointMark(x: .value("Monat", id), y: .value("Netto", Double(month.before) / 100)).symbolSize(0)
+            PointMark(x: .value("Monat", id), y: .value("Netto", Double(stack.before) / 100)).symbolSize(0)
         }
-        if month.cents != 0 {
-            BarMark(x: .value("Monat", id), y: .value("Netto", Double(month.cents) / 100), width: .fixed(group * (compares ? 0.38 : 0.66)))
+        ForEach(stack.parts) { (part: DistributionYearMonth.Part) in
+            BarMark(x: .value("Monat", id), y: .value("Netto", Double(part.cents) / 100), width: .fixed(group * (compares ? 0.38 : 0.66)))
                 .offset(x: compares ? group * 0.21 : 0)
-                // the colour of the bars per year
-                .foregroundStyle(WealthPalette.color(0))
-                .accessibilityLabel(DateText.monthYear(DistributionData.monthKey(year, month.month)))
-                .accessibilityValue(redaction.masking(Money.format(month.cents, currency: data.currency), .amounts))
+                .foregroundStyle(Self.color(part.id, named))
+                .accessibilityLabel(DateText.monthYear(DistributionData.monthKey(year, stack.month))
+                    + (split ? ", " + redaction.masking(name(part.id), .securityNames) : ""))
+                .accessibilityValue(redaction.masking(Money.format(part.cents, currency: data.currency), .amounts))
                 .annotation(position: .top, spacing: 3) {
-                    if group >= 44 * scale {
-                        Text(DistributionChart.whole(month.cents, data.currency)).sensitive(.amounts)
+                    if group >= 44 * scale, part.id == stack.parts.last?.id, stack.cents != 0 {
+                        Text(DistributionChart.whole(stack.cents, data.currency)).sensitive(.amounts)
                             .appFont(.caption2, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.text).fixedSize()
                             .padding(.horizontal, 2).background(Theme.card)
                     }
@@ -534,19 +560,20 @@ struct DistributionYearMonthsChart: View {
         }
     }
 
-    func hint(_ month: DistributionYearMonth) -> DistributionHint {
+    func hint(_ stack: DistributionYearMonth, named: [String]) -> DistributionHint {
         let money = { (cents: Int64) in Money.format(cents, currency: data.currency) }
-        let open = DistributionChart.isOpen(DistributionData.monthKey(year, month.month), today: today)
-        var lines = [DistributionHint.Line(label: String(year), value: open ? String(localized: "noch offen") : money(month.cents), strong: true)]
+        let open = DistributionChart.isOpen(DistributionData.monthKey(year, stack.month), today: today)
+        var lines = [DistributionHint.Line(label: String(year), value: open ? String(localized: "noch offen") : money(stack.cents), strong: true)]
+        if split { lines += stack.parts.map { .init(label: name($0.id), value: money($0.cents), color: Self.color($0.id, named), kind: .securityNames) } }
         if compares {
-            lines.append(.init(label: String(year - 1), value: money(month.before)))
+            lines.append(.init(label: String(year - 1), value: money(stack.before)))
             // a month that is not over yet has nothing to be measured against
-            if month.before > 0, DistributionData.monthKey(year, month.month) < DateText.iso(today).prefix(7) {
-                let percent = Double(month.cents - month.before) / Double(month.before) * 100
+            if !split, stack.before > 0, DistributionData.monthKey(year, stack.month) < DateText.iso(today).prefix(7) {
+                let percent = Double(stack.cents - stack.before) / Double(stack.before) * 100
                 lines.append(.init(label: String(localized: "Veränderung"), value: DistributionYearsChart.short(percent)))
             }
         }
-        return DistributionHint(title: DistributionsView.monthSymbols[month.month - 1], lines: lines)
+        return DistributionHint(title: DistributionsView.monthSymbols[stack.month - 1], lines: lines)
     }
 }
 
