@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
@@ -125,7 +126,7 @@ private fun DepotTab(
     val detailAccountId = state.selectedAccountId?.takeIf { id ->
         state.data.accounts.any { it.id == id && it.kind == AccountKind.Depot }
     }
-    LaunchedEffect(detailAccountId, state.vaultSession) { onDepotDetailsAccount(detailAccountId) }
+    LaunchedEffect(detailAccountId, state.vaultSession, state.analyticsEpoch) { onDepotDetailsAccount(detailAccountId) }
     DisposableEffect(Unit) { onDispose { onDepotDetailsAccount(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
@@ -174,7 +175,10 @@ private fun DepotTab(
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(holdings.sortedByDescending { it.valueCents }, key = { it.id }) { HoldingRow(it, m) }
-        if (detailAccountId != null && state.depotDetailsAccountId == detailAccountId) {
+        val detailCurrency = state.data.accounts
+            .firstOrNull { it.id == detailAccountId }?.currency ?: "EUR"
+        if (detailAccountId != null && state.depotDetailsAccountId == detailAccountId &&
+            state.vaultState == VaultState.Own) {
             item {
                 Text("Wertpapieraktivitäten", style = MaterialTheme.typography.titleMedium)
             }
@@ -205,9 +209,11 @@ private fun DepotTab(
                     }
                 }
             }
-            val sold = state.depotValuePositions.filter { !it.held }.sortedByDescending { it.lastDate }
+            val sold = state.depotValuePositions
+                .filter { !it.held && !it.name.contains("Liquidität", ignoreCase = true) }
+                .sortedByDescending { it.lastDate }
             if (sold.isNotEmpty()) {
-                item { Text("Verkaufte Positionen", style = MaterialTheme.typography.titleMedium) }
+                item { Text("Nicht gehaltene Positionen", style = MaterialTheme.typography.titleMedium) }
                 items(sold, key = { "vp-${it.id}" }) { p ->
                     Card(Modifier.fillMaxWidth()) {
                         Row(
@@ -248,8 +254,10 @@ private fun DepotTab(
                 }
             }
             if (state.depotSavingsPlans.isEmpty()) {
-                item {
-                    Text("Keine Sparpläne erkannt.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!state.depotDetailsLoading && state.depotDetailsError == null) {
+                    item {
+                        Text("Keine Sparpläne erkannt.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             } else {
                 items(state.depotSavingsPlans, key = { "sp-${it.id}" }) { plan ->
@@ -267,9 +275,9 @@ private fun DepotTab(
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("${money(plan.monthlyCents, masked = m)} / Monat")
+                                Text("${money(plan.monthlyCents, detailCurrency, masked = m)} / Monat")
                                 Text(
-                                    "insgesamt ${money(plan.totalInvestedCents, masked = m)}",
+                                    "insgesamt ${money(plan.totalInvestedCents, detailCurrency, masked = m)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
