@@ -419,8 +419,10 @@ struct PeriodSetting: Equatable {
 
     /// The period of the same length `n` later (negative: earlier). „30 Tage“ and its like move by their days, and so do the
     /// ranges ‹ leads to from there, until › is back at today. Other ranges move by their days, too, but whole calendar months
-    /// stay whole. nil: no beginning and end, or a later one has not begun yet. The pay
-    /// cycle has none, because only the latest salary is known.
+    /// stay whole. Exception: a custom range of whole months counts as one of the former if it is as long as one and ends a
+    /// multiple of its length before today (1–30 November seen on 30 December); where it came from is not stored.
+    /// nil: no beginning and end, or a later one has not begun yet. The pay cycle has none, because only the latest salary
+    /// is known.
     func stepped(by n: Int, now: Date = Date()) -> PeriodSetting? {
         if let next = period.stepped(by: n, now: now) { return PeriodSetting(next) }
         let calendar = Calendar(identifier: .gregorian), today = DateText.iso(now)
