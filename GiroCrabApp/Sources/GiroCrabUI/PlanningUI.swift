@@ -287,6 +287,22 @@ struct BudgetProgressCard: View {
         return (c.year ?? 2025, c.month ?? 1)
     }
 
+    /// Title and what stands beside it; on an iPhone below it when the title would break inside the word.
+    @ViewBuilder private func header(@ViewBuilder beside: () -> some View) -> some View {
+        let title = CardDisclosureTitle(title: "Monatsbudgets", collapsed: $collapsed), beside = beside()
+        #if os(iOS)
+        ViewThatFits(in: .horizontal) {
+            HStack { title; beside }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack { title }
+                HStack { beside }
+            }
+        }
+        #else
+        HStack { title; beside }
+        #endif
+    }
+
     private var totalSpent: Int64 { items.reduce(0) { $0 + $1.spentCents } }
     private var totalBudget: Int64 { items.reduce(0) { $0 + $1.budgetCents } }
     private var totalPercent: Double { totalBudget > 0 ? Double(totalSpent) / Double(totalBudget) * 100 : 0 }
@@ -297,8 +313,7 @@ struct BudgetProgressCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardDisclosureTitle(title: "Monatsbudgets", collapsed: $collapsed)
+            header {
                 if collapsed {
                     if !items.isEmpty {
                         Text("\(Money.format(totalSpent)) / \(Money.format(totalBudget))")
@@ -907,7 +922,10 @@ struct CashflowCard: View {
                 AxisMarks { v in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
                         .foregroundStyle(Theme.border)
-                    AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
+                    // Where the names do not all fit, the newer period keeps its own.
+                    AxisValueLabel(collisionResolution: .greedy(priority: Double(v.index), minimumSpacing: 4)) {
+                        Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize()
+                    }
                 }
             }
             .frame(height: 124)
