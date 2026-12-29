@@ -41,6 +41,7 @@ Sheet {
         if (usesPin && (storePin !== (status ? status.has_pin : false) || pin !== "") && !pinMissing) return true
         if (JSON.stringify(values) !== initialValues) return true
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) return true
+        if (isFinTs && tanMedium.trim() !== initialTanMedium) return true
         if (fullHistory !== initialFullHistory) return true
         if (syncSchedule !== initialSyncSchedule) return true
         if (isFinTs && tanChoice !== initialTanChoice) return true
@@ -52,6 +53,9 @@ Sheet {
     /// ConnectionsUI.swift › „Abrufintervall“ (#1140): this login's automatic fetch (AutoSync.qml)
     property int syncSchedule: 0
     property int initialSyncSchedule: 0
+    /// ConnectionsUI.swift › „TAN-Medium“: device name, for banks that ask for one.
+    property string tanMedium: ""
+    property string initialTanMedium: ""
     /// Full fetch at the next sync (#1043): `max`, days, or "" for none.
     property string fullHistory: ""
     property string initialFullHistory: ""
@@ -70,7 +74,7 @@ Sheet {
         || (kind === "FinTsGeneric" && ["20041111", "20041133", "20041144", "20041155"].indexOf(connection.bank_code) >= 0)
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     readonly property bool isConsorsbankFinTS: kind === "FinTsGeneric" && connection.bank_code === "76030080"
-    readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Trading212", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "Bitpanda", "Stripe"].indexOf(kind) >= 0
+    readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Trading212", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "LbsSued", "Bitpanda", "Stripe"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › ConnectionEditSheet: these portals take a password, not a PIN
     readonly property bool usesPassword: ["Easybank", "AlteLeipziger", "Uberspace", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank"].indexOf(kind) >= 0
     /// AppModel+Rah.swift › usesRah10 (#460): the secret is the key file's password, the login is fixed.
@@ -147,6 +151,8 @@ Sheet {
         documentsSupported = AppModel.documentsFetchSupported(connection.id)
         documentsFetch = AppModel.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
+        tanMedium = isFinTs ? AppModel.finTsTanMedium(connection.id) : ""
+        initialTanMedium = tanMedium.trim()
         fullHistory = AppModel.pendingFullHistory(connection.id)
         initialFullHistory = fullHistory
         syncSchedule = AutoSync.schedule(connection)
@@ -198,6 +204,12 @@ Sheet {
     function save() {
         if (!saveTanChoiceIfChanged()) return false
         if (!saveFullHistoryIfChanged(false)) return false
+        // stored for this login only: if a changed login name merges it into an older one, the core
+        // drops the device name on purpose (it may belong to another person)
+        if (isFinTs && tanMedium.trim() !== initialTanMedium) {
+            if (!AppModel.setFinTsTanMedium(connection.id, tanMedium.trim())) return false
+            initialTanMedium = tanMedium.trim()
+        }
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
             if (!AppModel.setDocumentsFetch(connection.id, documentsFetch)) return false
             initialDocumentsFetch = documentsFetch
@@ -463,6 +475,9 @@ Sheet {
                             ? qsTr("Keine wählbaren Verfahren bekannt. Der nächste Abruf aktualisiert die Liste.")
                             : qsTr("Nach dem ersten Abruf wählbar.")
                     }
+                    SettingsFormRow { visible: sheet.isFinTs && !sheet.isRah10; label: qsTr("TAN-Medium")
+                        TextField { text: sheet.tanMedium; onTextEdited: sheet.tanMedium = text; placeholderText: qsTr("Optional"); Accessible.name: qsTr("TAN-Medium")
+                                    Layout.fillWidth: true; Layout.preferredWidth: 300; Sensitive { when: parent.text !== "" } } }   // may name its owner
                     // #954: only for banks that deliver documents; applied with „Speichern“
                     CheckBox {
                         visible: sheet.documentsSupported

@@ -124,7 +124,7 @@ fn put_point(
         &format!(
             "INSERT INTO {table}(item_id, date, {col}, changed_ms, deleted_ms) VALUES (?1, ?2, ?3, ?4, NULL)
              ON CONFLICT(item_id, date) DO UPDATE SET {col} = excluded.{col},
-                 changed_ms = excluded.changed_ms, deleted_ms = NULL"
+                 changed_ms = next_version_stamp({table}.changed_ms), deleted_ms = NULL"
         ),
         params![item_id, date, value, now_ms()],
     )?;
@@ -142,7 +142,7 @@ fn drop_points(
 ) -> CoreResult<()> {
     conn.execute(
         &format!(
-            "UPDATE {table} SET deleted_ms = ?3, changed_ms = ?3
+            "UPDATE {table} SET deleted_ms = ?3, changed_ms = next_version_stamp(changed_ms)
               WHERE item_id = ?1 AND deleted_ms IS NULL AND ({filter})"
         ),
         params![item_id, arg, now_ms()],
@@ -765,6 +765,80 @@ pub(crate) fn value_series(
     end: Date,
     apply_archive_cutoff: bool,
 ) -> CoreResult<Option<Vec<i64>>> {
+    value_series_of(conn, account_ids, None, start, end, apply_archive_cutoff)
+}
+
+/// [`value_series`] of single items (`item_ids`) in the Sachwerte accounts among `account_ids`,
+/// with the same archive rule (`Vault::asset_items_history`, #3728).
+pub(crate) fn item_value_series(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+    start: Date,
+    end: Date,
+    apply_archive_cutoff: bool,
+) -> CoreResult<Option<Vec<i64>>> {
+    let items: HashSet<i64> = item_ids.iter().copied().collect();
+    value_series_of(
+        conn,
+        account_ids,
+        Some(&items),
+        start,
+        end,
+        apply_archive_cutoff,
+    )
+}
+
+/// The live items among `item_ids` in the accounts `account_ids` (the same items
+/// [`items_first_day`] and [`item_value_series`] look at).
+pub(crate) fn live_item_ids(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+) -> CoreResult<Vec<i64>> {
+    if account_ids.is_empty() || item_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut st = conn.prepare(
+        "SELECT id, account_id FROM asset_items
+          WHERE deleted_ms IS NULL
+            AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
+          ORDER BY id",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, account) = row?;
+        if item_ids.contains(&id) && account_ids.contains(&account) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// The first purchase date of the live items among `item_ids` in the accounts `account_ids`
+/// (`days == 0` of the histories).
+pub(crate) fn items_first_day(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+) -> CoreResult<Option<Date>> {
+    Ok(load_items(conn, None, None)?
+        .iter()
+        .filter(|i| account_ids.contains(&i.account_id) && item_ids.contains(&i.id))
+        .filter_map(|i| parse_iso(&i.purchase_date))
+        .min())
+}
+
+/// [`value_series`] over all items (`None`) or only `item_ids`.
+fn value_series_of(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: Option<&HashSet<i64>>,
+    start: Date,
+    end: Date,
+    apply_archive_cutoff: bool,
+) -> CoreResult<Option<Vec<i64>>> {
     let tangible: HashSet<i64> = tangible_account_ids(conn)?.into_iter().collect();
     let mut wanted: HashSet<i64> = account_ids
         .iter()
@@ -803,7 +877,7 @@ pub(crate) fn value_series(
     let prices = Prices::load(conn)?;
     let items: Vec<Loaded> = load_items(conn, None, None)?
         .into_iter()
-        .filter(|i| wanted.contains(&i.account_id))
+        .filter(|i| wanted.contains(&i.account_id) && item_ids.is_none_or(|s| s.contains(&i.id)))
         .collect();
     let mut out = Vec::new();
     let mut day = start;
@@ -891,7 +965,7 @@ fn store_item(
             conn.execute(
                 "UPDATE asset_items SET name = ?1, price_source = ?2, weight_grams = ?3, purity_permille = ?4,
                         interpolation = ?5, purchase_date = ?6, purchase_price_cents = ?7, note = ?8,
-                        symbol = ?10, changed_ms = ?11
+                        symbol = ?10, changed_ms = next_version_stamp(changed_ms)
                   WHERE id = ?9",
                 params![
                     s.name,
@@ -903,8 +977,7 @@ fn store_item(
                     s.purchase_price_cents,
                     s.note,
                     id,
-                    s.symbol,
-                    now_ms()
+                    s.symbol
                 ],
             )?;
             // the purchase point moves with the purchase date
@@ -971,7 +1044,8 @@ fn store_item(
 /// attached vault (`other`). Items are matched by uuid, points by item and
 /// date; for each the newer edit wins (`changed_ms`), and soft deletes travel
 /// along, so a deleted item or point does not come back. Vaults of older
-/// development builds lack the stamps: their rows count as oldest.
+/// development builds lack the stamps: their rows count as oldest. Two edits after the same
+/// stamp get the same one (`next_version_stamp`); then a deletion wins, else the larger content.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     for table in [
         "asset_items",
@@ -1000,6 +1074,12 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         col("asset_items", "changed_ms", "0")?,
         col("asset_items", "deleted_ms", "NULL")?,
     );
+    let content = |t: &str| {
+        format!(
+            "json_array({t}.deleted_ms IS NOT NULL, {t}.name, {t}.price_source, {t}.weight_grams, {t}.purity_permille,
+                {t}.interpolation, {t}.purchase_date, {t}.purchase_price_cents, {t}.note, {t}.symbol)"
+        )
+    };
     let mut item_map: HashMap<i64, i64> = HashMap::new();
     for (oid, uuid, oacc) in rows {
         let Some(acc) = acc_map.get(&oacc) else {
@@ -1019,7 +1099,11 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                         interpolation = excluded.interpolation, purchase_date = excluded.purchase_date,
                         purchase_price_cents = excluded.purchase_price_cents, note = excluded.note,
                         symbol = excluded.symbol, changed_ms = excluded.changed_ms, deleted_ms = excluded.deleted_ms
-                  WHERE excluded.changed_ms > asset_items.changed_ms"
+                  WHERE excluded.changed_ms > asset_items.changed_ms
+                     OR (excluded.changed_ms = asset_items.changed_ms AND excluded.changed_ms > 0
+                         AND {} > {})",
+                content("excluded"),
+                content("asset_items")
             ),
             params![oid, acc],
         )?;
@@ -1042,7 +1126,10 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
              SELECT ?2, date, {value}, {changed}, {deleted} FROM other.{table} WHERE item_id = ?1
              ON CONFLICT(item_id, date) DO UPDATE SET {value} = excluded.{value},
                     changed_ms = excluded.changed_ms, deleted_ms = excluded.deleted_ms
-              WHERE excluded.changed_ms > {table}.changed_ms"
+              WHERE excluded.changed_ms > {table}.changed_ms
+                 OR (excluded.changed_ms = {table}.changed_ms AND excluded.changed_ms > 0
+                     AND (excluded.deleted_ms IS NOT NULL, excluded.{value})
+                       > ({table}.deleted_ms IS NOT NULL, {table}.{value}))"
         );
         for (oid, id) in &item_map {
             conn.execute(&sql, params![oid, id])?;
@@ -1254,7 +1341,7 @@ impl Vault {
         // soft delete: a vault merge must not bring it back; its points stay with it
         let now = now_ms();
         tx.execute(
-            "UPDATE asset_items SET deleted_ms = ?2, changed_ms = ?2 WHERE id = ?1",
+            "UPDATE asset_items SET deleted_ms = ?2, changed_ms = next_version_stamp(changed_ms) WHERE id = ?1",
             params![item_id, now],
         )?;
         refresh_balances(&tx)?;

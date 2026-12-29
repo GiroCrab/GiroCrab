@@ -38,7 +38,7 @@ struct PlannedPaymentsView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, ViewLayout.listInset)
                         .padding(.bottom, 18)
                     }
                     // Keyboard like the booking list: ↑/↓ move the selection, which
@@ -92,7 +92,7 @@ struct PlannedPaymentsView: View {
             #if os(iOS)
             Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind.")
                 .appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, ViewLayout.controlInset)
             #endif
             let filterLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -102,7 +102,8 @@ struct PlannedPaymentsView: View {
                     Text("Alle Konten").tag(Int64?.none)
                     Divider()
                     ForEach(model.allAccounts) { a in
-                        Label(a.name, systemImage: a.sfSymbol).tag(Int64?.some(a.id))
+                        // names like „Girokonto“ repeat across banks
+                        Label(accountWithBank(a.name, bank: a.sidebarBankName), systemImage: a.sfSymbol).tag(Int64?.some(a.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -120,7 +121,7 @@ struct PlannedPaymentsView: View {
                 newStandingOrderButton
                 #endif
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, ViewLayout.controlInset)
         }
     }
 
@@ -159,7 +160,7 @@ struct PlannedPaymentsView: View {
                     .foregroundStyle(sum > 0 ? Theme.inflow : Theme.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ViewLayout.listHeadingPadding)
             .padding(.vertical, 10)
             Rectangle().fill(Theme.border).frame(height: 1)
         }
@@ -225,6 +226,10 @@ private struct PlannedRow: View {
 
     var body: some View {
         let p = payment
+        // all accounts: names like „Girokonto“ repeat across banks, so the bank comes along
+        let account = model.plannedAccountFilter == nil
+            ? p.accountLabel(bank: model.accountsByID[p.accountId]?.sidebarBankName)
+            : p.accountName
         let row = PaymentRowStyle(selected: model.selectedPlannedID == p.id, palette: palette)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
@@ -234,8 +239,8 @@ private struct PlannedRow: View {
                 HStack(spacing: 12) {
                     row.icon(p.kindSymbol)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(p.counterparty).appFont(.body, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
-                        Text(p.purpose.isEmpty ? p.accountName : "\(p.purpose) · \(p.accountName)")
+                        Text(p.counterparty).appFont(.body, weight: ViewLayout.rowTitleWeight).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
+                        Text(p.purpose.isEmpty ? account : "\(p.purpose) · \(account)")
                             .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
                         Text(p.kindText).appFont(.caption).foregroundStyle(RowText.tertiary)
                     }
@@ -247,7 +252,7 @@ private struct PlannedRow: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ViewLayout.listRowPadding)
             .padding(.vertical, 5)
             .modifier(row)
             .contentShape(Rectangle())
@@ -268,7 +273,18 @@ private struct PlannedRow: View {
     }
 }
 
+/// An account name with its bank („Girokonto bei DKB“), where names like „Girokonto“ repeat
+/// across banks; the name alone when there is no bank to show or the name already says it.
+func accountWithBank(_ name: String, bank: String?) -> String {
+    let bank = (bank ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !bank.isEmpty, !name.localizedCaseInsensitiveContains(bank) else { return name }
+    return String(localized: "\(name) bei \(bank)")
+}
+
 extension PlannedPayment {
+    /// The account with its bank, for the list of all accounts (see [`accountWithBank`]).
+    func accountLabel(bank: String?) -> String { accountWithBank(accountName, bank: bank) }
+
     var kindSymbol: String {
         switch kind {
         case .standingOrder: "repeat"

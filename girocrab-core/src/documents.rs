@@ -154,6 +154,9 @@ pub struct RemoteDocument {
     pub bytes: Vec<u8>,
     pub source_url: String,
     pub date: String,
+    /// Day the bank delivered it (`YYYY-MM-DD`), where that differs from `date`: decides whether
+    /// it arrives unread (see [`UNSEEN_DAYS`]). Empty: `date` counts.
+    pub delivered: String,
 }
 
 pub fn sniff_mime(bytes: &[u8], file_name: &str) -> String {
@@ -187,7 +190,7 @@ pub(crate) fn title_from_file(file_name: &str) -> String {
 /// or an archive import must not flood the unread count. Newer ones are unread until opened.
 pub(crate) const UNSEEN_DAYS: i64 = 45;
 
-/// `seen_at` of a document arriving with this date: now if it is old, else NULL (unread). A
+/// `seen_at` of a document delivered on this date: now if it is old, else NULL (unread). A
 /// document without a date counts as new.
 fn seen_on_arrival(date: Option<jiff::civil::Date>) -> Option<i64> {
     let old = crate::dates::days_between(date?, crate::dates::today()) > UNSEEN_DAYS;
@@ -198,6 +201,7 @@ fn seen_on_arrival(date: Option<jiff::civil::Date>) -> Option<i64> {
 /// user's delete does that itself, a merge brings the record with its original time.
 fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     let (mut volkswagen, mut sparkasse) = (false, false);
+    let mut mailbox: Vec<String> = Vec::new();
     for &doc_id in ids {
         let source: Option<String> = conn
             .query_row(
@@ -217,6 +221,9 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
         if let Some(source) = source {
             volkswagen |= source.starts_with(crate::connectors::volkswagen_bank::SOURCE_PREFIX);
             sparkasse |= source.starts_with(crate::connectors::sparkasse_postfach::SOURCE_PREFIX);
+            if source.starts_with(crate::connectors::fints::mailbox::SOURCE_PREFIX) {
+                mailbox.push(source);
+            }
         }
     }
     // a login remembers the statements it fetched: these must come again
@@ -225,6 +232,9 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     }
     if sparkasse {
         crate::connectors::sparkasse_postfach::forget_missing_for_logins(conn)?;
+    }
+    if !mailbox.is_empty() {
+        crate::connectors::fints::mailbox::forget(conn, &mailbox)?;
     }
     Ok(())
 }
@@ -235,9 +245,9 @@ pub(crate) fn mark_seen(conn: &Connection, ids: &[i64], seen: bool) -> CoreResul
     for id in ids {
         changed += conn.execute(
             "UPDATE booking_documents SET seen_at = CASE WHEN ?2 THEN strftime('%s','now') ELSE NULL END,
-                    seen_ms = MAX(seen_ms + 1, ?3)
+                    seen_ms = next_version_stamp(seen_ms)
               WHERE id = ?1 AND (seen_at IS NOT NULL) != ?2",
-            params![id, seen, crate::dates::now_ms()],
+            params![id, seen],
         )? as u32;
     }
     Ok(changed)
@@ -255,6 +265,26 @@ pub(crate) fn insert_doc(
     source_url: &str,
     date: &str,
 ) -> CoreResult<Option<i64>> {
+    insert_delivered_doc(
+        conn, booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date, "",
+    )
+}
+
+/// [`insert_doc`] for a document the bank delivered on another day than its `date`: `delivered`
+/// decides whether it arrives unread (empty = `date` does).
+pub(crate) fn insert_delivered_doc(
+    conn: &Connection,
+    booking_id: Option<i64>,
+    account_id: Option<i64>,
+    title: &str,
+    doc_type: &str,
+    mime: &str,
+    file_name: &str,
+    bytes: &[u8],
+    source_url: &str,
+    date: &str,
+    delivered: &str,
+) -> CoreResult<Option<i64>> {
     if bytes.is_empty() {
         return Err(CoreError::InvalidInput {
             message: tr("Leere Datei").into(),
@@ -263,10 +293,11 @@ pub(crate) fn insert_doc(
     // The date comes from bank or PDF text: anything but a real day is stored empty, so the
     // document falls back to its booking's date.
     let date = crate::dates::parse_iso(date);
+    let arrived = crate::dates::parse_iso(delivered).or(date);
     let n = conn.execute(
         "INSERT OR IGNORE INTO booking_documents(booking_id, account_id, title, doc_type, mime_type, file_name, pdf_bytes, source_url, doc_date, seen_at, uuid, content_sha256)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date.map(crate::dates::iso).unwrap_or_default(), seen_on_arrival(date),
+        params![booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date.map(crate::dates::iso).unwrap_or_default(), seen_on_arrival(arrived),
             uuid::Uuid::new_v4().to_string(), sync::content_sha256(bytes)],
     )?;
     Ok(if n > 0 {
@@ -1063,11 +1094,11 @@ impl Vault {
         let db = self.db()?;
         Ok(db.execute(
             "UPDATE booking_documents SET seen_at = strftime('%s','now'),
-                    seen_ms = MAX(seen_ms + 1, ?2)
+                    seen_ms = next_version_stamp(seen_ms)
               WHERE seen_at IS NULL
                 AND (?1 IS NULL OR account_id = ?1
                      OR booking_id IN (SELECT id FROM transactions WHERE account_id = ?1))",
-            params![account_id, crate::dates::now_ms()],
+            [account_id],
         )? as u32)
     }
 
@@ -1211,8 +1242,8 @@ impl Vault {
         let changed = tx.execute(
             "UPDATE booking_documents SET booking_id = ?1,
                 account_id = COALESCE((SELECT account_id FROM transactions WHERE id = ?1), account_id),
-                updated_ms = MAX(updated_ms + 1, ?3) WHERE id = ?2",
-            params![booking_id, doc_id, crate::dates::now_ms()],
+                updated_ms = next_version_stamp(updated_ms) WHERE id = ?2",
+            params![booking_id, doc_id],
         )?;
         if changed > 0 {
             let key = format!("doc.unlinked.{doc_id}");
@@ -1272,9 +1303,9 @@ impl Vault {
                 booking_id = CASE WHEN ?1 IS NOT NULL AND
                     (SELECT account_id FROM transactions WHERE id = booking_id) = ?1
                     THEN booking_id ELSE NULL END,
-                updated_ms = MAX(updated_ms + 1, ?3)
+                updated_ms = next_version_stamp(updated_ms)
               WHERE id = ?2",
-            params![account_id, doc_id, crate::dates::now_ms()],
+            params![account_id, doc_id],
         )?;
         if previous != account_id {
             tx.execute(

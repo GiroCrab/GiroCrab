@@ -8,6 +8,26 @@ extension UserDefaults {
 }
 
 enum ViewLayout {
+    /// The iPhone list is spaced tighter than the iPad's and the Mac's (#3062). The idiom, not the
+    /// size class: a narrow iPad window keeps the iPad spacing.
+    @MainActor static var isPhone: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
+    /// Booking rows stand name above amount on an iPhone at accessibility text sizes (#4082).
+    static func stacksBookingRow(phone: Bool, typeSize: DynamicTypeSize) -> Bool {
+        phone && typeSize.isAccessibilitySize
+    }
+
+    /// Top and bottom padding of a day header in the booking list.
+    static func dayHeaderPadding(_ density: BookingDensity, phone: Bool) -> CGFloat {
+        phone || density == .compact ? 3 : 6
+    }
+
     /// KPI row and cashflow card above the booking list. The header chart has
     /// its own switch, budgets have theirs (GitHub #1760).
     static let statisticsKey = "showStatistics"
@@ -17,6 +37,8 @@ enum ViewLayout {
     static let budgetsKey = "showBudgets"
     /// Balance after each booking and at the end of each day in the list (#577).
     static let runningBalanceKey = "showRunningBalance"
+    /// More space above and below each booking row, with the same content (`BookingRow.extraPadding`).
+    static let roomyRowsKey = "roomyBookingRows"
     /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
     /// Height of the header band (`ViewBand`) at standard text size.
@@ -24,12 +46,19 @@ enum ViewLayout {
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
+    /// „Zusammensetzung“ folded or not: depot, Sachwerte account and the tabs of „Vermögen“.
+    static let depotCompositionKey = "depotAnalysisExpanded"
+    static let tangibleCompositionKey = "tangibleAnalysisExpanded"
+    static let wealthSecuritiesCompositionKey = "wealthSecuritiesCompositionExpanded"
+    static let wealthTangiblesCompositionKey = "wealthTangiblesCompositionExpanded"
+    /// „Nach Wertpapier aufteilen“ over the months of a year in the distributions; off by default.
+    static let distributionsBySecurityKey = "distributionsBySecurity"
+    static func wealthCompositionKey(_ scope: WealthScope) -> String { "wealth.\(scope)CompositionExpanded" }
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"
-    // Display-only preference for individual Amazon Visa accounts.
-    static let amazonVisaUsedCreditKey = "amazonVisaUsedCredit"
-    static let amazonVisaUsedCreditDefault = false
-    static let advanziaUsedCreditKey = "advanziaUsedCreditAccountIDs"
+    static let legacyAmazonVisaUsedCreditKey = "amazonVisaUsedCredit"
+    // Keep the existing per-card selection when upgrading from Advanzia-only builds.
+    static let usedCreditAccountsKey = "advanziaUsedCreditAccountIDs"
     static let headerBankNameKey = "booking.header.showBankName"
     static let headerAccountIdentifierKey = "booking.header.showAccountIdentifier"
     static let headerAccountHolderKey = "booking.header.showAccountHolder"
@@ -52,6 +81,26 @@ enum ViewLayout {
     #endif
     static let sectionPadding: CGFloat = 8
     static let sectionSpacing: CGFloat = 4
+    /// Card-less lists under a band (planned, mandates): the text of rows and headings sits on the edges
+    /// of the band title and amount. A row pads its own content by `listRowPadding`.
+    static let listRowPadding: CGFloat = 14
+    /// Row names and their amounts, and the sidebar's navigation entries: the Mac knows two weights only.
+    #if os(macOS)
+    static let rowTitleWeight: Font.Weight = .semibold
+    static let navigationWeight: Font.Weight = .regular
+    #else
+    static let rowTitleWeight: Font.Weight = .medium
+    static let navigationWeight: Font.Weight = .medium
+    #endif
+    #if os(macOS)
+    static let controlInset: CGFloat = sectionInset
+    static let listInset: CGFloat = sectionInset - listRowPadding
+    static let listHeadingPadding: CGFloat = listRowPadding
+    #else
+    static let controlInset: CGFloat = 20
+    static let listInset: CGFloat = 20
+    static let listHeadingPadding: CGFloat = 16
+    #endif
     /// Shared card spacing so the three cards above the list line up (GitHub #603).
     static let cardPadding: CGFloat = 12
     static let cardSpacing: CGFloat = 8
@@ -74,7 +123,7 @@ enum ViewLayout {
         (!compact && !chartCollapsed, !compact, statistics && !compact)
     }
 
-    /// Budgets show until switched off (Ansicht › Budgets anzeigen).
+    /// Budgets show until switched off („Budgets anzeigen“).
     static func showsBudgets(_ defaults: UserDefaults = AppDefaults.store) -> Bool {
         defaults.object(forKey: budgetsKey) as? Bool ?? true
     }
@@ -82,7 +131,7 @@ enum ViewLayout {
     /// Which cards go above the list where analyses show (overview, or an
     /// account with „Auswertungen“ opened): cashflow follows the statistics
     /// switch, budgets their own (GitHub #1760).
-    static func cards(statistics: Bool, budgets: Bool) -> (cashflow: Bool, budgets: Bool, any: Bool) {
+    static func cards(statistics: Bool, budgets: Bool) -> (cashflow: Bool, budgets: Bool, `any`: Bool) {
         (statistics, budgets, statistics || budgets)
     }
 
@@ -107,12 +156,23 @@ enum ViewLayout {
         Set(raw.split(separator: ",").compactMap { Int64($0) })
     }
 
-    /// Einstellungen › Darstellung › Kategorie in Buchungen anzeigen: off hides the category chip
+    /// „Ansicht anpassen“ › „Kategorie in Buchungen“: off hides the category chip
     /// in every booking row; the booking's details still show the category.
     static let categoryChipsKey = "showCategoryChips"
 
     /// A booking row shows its category chip unless the setting is off or its account hides it.
     static func showsCategoryChip(enabled: Bool, hiddenAccounts: Set<Int64>, accountID: Int64) -> Bool {
         enabled && !hiddenAccounts.contains(accountID)
+    }
+}
+
+extension Text {
+    /// Semibold on the Mac, like the names and amounts of booking rows; iOS keeps its plain list style.
+    func macRowTitle() -> Text {
+        #if os(macOS)
+        fontWeight(.semibold)
+        #else
+        self
+        #endif
     }
 }

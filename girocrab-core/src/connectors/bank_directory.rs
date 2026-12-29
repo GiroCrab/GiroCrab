@@ -14,7 +14,7 @@
 //! The curated PSD2 names are best effort: at connect time the connector asks
 //! the live ASPSP list for the exact spelling (`pick_aspsp_name`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::enable_banking::{EnableBankingConnector, parse_aspsps};
@@ -152,6 +152,39 @@ fn psd2_directory() -> &'static [(&'static str, &'static str)] {
     })
 }
 
+/// A row of the shipped PSD2 directory as the search needs it.
+struct Psd2DirectoryRow {
+    country: &'static str,
+    aspsp: &'static str,
+    /// `fold(aspsp)`: a directory bank's name is its ASPSP name.
+    folded: String,
+    key: Psd2Key,
+}
+
+/// What makes two PSD2 entries the same bank: country and ASPSP name, case ignored.
+type Psd2Key = (String, String);
+
+fn psd2_key(country: &str, aspsp: &str) -> Psd2Key {
+    (country.to_uppercase(), aspsp.to_lowercase())
+}
+
+/// The directory with folded names and keys, built once: the search runs on every
+/// keystroke of the bank picker.
+fn psd2_directory_rows() -> &'static [Psd2DirectoryRow] {
+    static ROWS: OnceLock<Vec<Psd2DirectoryRow>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        psd2_directory()
+            .iter()
+            .map(|&(country, aspsp)| Psd2DirectoryRow {
+                country,
+                aspsp,
+                folded: fold(aspsp),
+                key: psd2_key(country, aspsp),
+            })
+            .collect()
+    })
+}
+
 /// Countries of the PSD2 directory: (ISO code, German and English name,
 /// folded as by `fold`).
 const PSD2_COUNTRIES: &[(&str, &str)] = &[
@@ -240,7 +273,7 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             ConnectorKind::Advanzia,
             "Advanzia Bank",
             "advanzia",
-            "mein.advanzia.com mastercard kreditkarte tagesgeld advanziakonto savings",
+            "mein.advanzia.com mein.gebuhrenfrei.com gebuehrenfrei mastercard kreditkarte tagesgeld advanziakonto savings",
         ),
         (ConnectorKind::Comdirect, "comdirect", "comdirect", ""),
         (
@@ -310,6 +343,13 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "BHW (Bausparen)",
             "bhw, mybhw",
             "bausparvertrag bausparen baufinanzierung darlehen",
+        ),
+        // the other Landesbausparkassen have portals of their own: no bare "lbs"
+        (
+            ConnectorKind::LbsSued,
+            "LBS Süd (Bausparen)",
+            "lbs sud, lbs baden wurttemberg, lbs bayern, lbs rheinland pfalz, lbs sudwest",
+            "bausparvertrag bausparen bauspardarlehen",
         ),
         (
             ConnectorKind::Kontist,
@@ -410,6 +450,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "mitarbeiteraktien aktienprogramme rsu sap",
         ),
         (
+            ConnectorKind::Dab,
+            "DAB BNP Paribas",
+            "dab, dab bnp paribas, smartbroker, dabbdemmxxx",
+            "tradingcenter 70120400",
+        ),
+        (
             ConnectorKind::Quirion,
             "quirion",
             "quirion",
@@ -466,6 +512,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "amazon kundenkonto bestellungen einkäufe shop",
         ),
     ]
+    .into_iter()
+    .filter(|(kind, ..)| *kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE)
+    // The Windows app has no API-key setup yet: its sync flow would refuse every Stripe
+    // connection before reaching the core, so the directory does not offer it there.
+    .filter(|(kind, ..)| *kind != ConnectorKind::Stripe || !cfg!(target_os = "windows"))
+    .collect()
 }
 
 /// Display name of a bank with its own API.
@@ -572,6 +624,7 @@ const EASYBANK_DE_BLZ: &str = "20130600";
 /// FinTS: the bank search offers that login, the MoneyMoney import sets it up.
 pub(crate) fn own_login_for_blz(blz: &str) -> Option<ConnectorKind> {
     Some(match blz {
+        "70120400" if crate::connectors::dab::AVAILABLE => ConnectorKind::Dab,
         "10110600" => ConnectorKind::Quirion,
         "70013000" => ConnectorKind::Fnz,
         EASYBANK_DE_BLZ => ConnectorKind::Easybank,
@@ -617,17 +670,25 @@ fn psd2_result(b: Psd2Bank) -> BankSearchResult {
 /// Static catalog merged with the live list. Live entries win on
 /// (country, ASPSP) clashes because their spelling is authoritative.
 fn merged_psd2(live: Vec<Psd2Bank>) -> Vec<Psd2Bank> {
-    let key = |b: &Psd2Bank| (b.country.to_uppercase(), b.aspsp.to_lowercase());
-    let mut out: Vec<Psd2Bank> = Vec::new();
+    let key = |b: &Psd2Bank| psd2_key(&b.country, &b.aspsp);
+    // The live list has some 2,500 banks: by key, not by comparing each with each.
+    let mut first_live: HashMap<Psd2Key, usize> = HashMap::with_capacity(live.len());
+    for (i, l) in live.iter().enumerate() {
+        first_live.entry(key(l)).or_insert(i);
+    }
+    let mut out: Vec<Psd2Bank> = Vec::with_capacity(live.len());
+    let mut seen: HashSet<Psd2Key> = HashSet::with_capacity(live.len());
     for mut b in psd2_catalog() {
-        if let Some(l) = live.iter().find(|l| key(l) == key(&b)) {
+        let k = key(&b);
+        if let Some(&i) = first_live.get(&k) {
             b.live = true;
-            b.aspsp = l.aspsp.clone();
+            b.aspsp = live[i].aspsp.clone();
         }
+        seen.insert(k);
         out.push(b);
     }
     for l in live {
-        if !out.iter().any(|b| key(b) == key(&l)) {
+        if seen.insert(key(&l)) {
             out.push(l);
         }
     }
@@ -656,6 +717,9 @@ pub fn search(
             out.extend(fints_directory::lookup(&blz).map(fints_result));
             out.push(own_result(ConnectorKind::Comdirect, "comdirect"));
         } else if let Some(kind) = own_login_for_blz(&blz) {
+            if kind == ConnectorKind::Dab {
+                out.extend(fints_directory::lookup(&blz).map(fints_result));
+            }
             // ahead of the FinTS directory: the login that delivers statements
             out.push(own_result(kind, own_name(kind)));
         } else if let Some(b) = fints_directory::lookup(&blz) {
@@ -666,6 +730,20 @@ pub fn search(
 
     // BIC ("DEUTDEFFXXX"): the FinTS banks that use it
     let by_bic = fints_directory::search_by_bic(query, per_group_limit);
+    if crate::connectors::dab::AVAILABLE
+        && matches!(
+            query
+                .split_whitespace()
+                .collect::<String>()
+                .to_ascii_lowercase()
+                .as_str(),
+            "dabbdemm" | "dabbdemmxxx"
+        )
+    {
+        out.extend(by_bic.into_iter().map(fints_result));
+        out.push(own_result(ConnectorKind::Dab, "DAB BNP Paribas"));
+        return out;
+    }
     if !by_bic.is_empty() {
         return by_bic.into_iter().map(fints_result).collect();
     }
@@ -708,33 +786,49 @@ pub fn search(
     // gap when the query names a country or nothing else matched (#2337), so
     // banks with their own login are not listed again for every country.
     let merged = merged_psd2(live_psd2);
-    let key = |country: &str, aspsp: &str| (country.to_uppercase(), aspsp.to_lowercase());
-    let seen: HashSet<_> = merged.iter().map(|b| key(&b.country, &b.aspsp)).collect();
-    let directory: Vec<Psd2Bank> = psd2_directory()
+    // folded once per search: every pass below matches against these
+    let merged_folded: Vec<(String, String)> = merged
         .iter()
-        .filter(|(c, a)| !seen.contains(&key(c, a)))
-        .map(|(c, a)| psd2(a, c, a, None))
+        .map(|b| (fold(&b.name), fold(&b.aspsp)))
         .collect();
+    let seen: HashSet<Psd2Key> = merged
+        .iter()
+        .map(|b| psd2_key(&b.country, &b.aspsp))
+        .collect();
+    let directory = psd2_directory_rows();
     let pick = |country: Option<&str>, words: &[&str]| -> Vec<Psd2Bank> {
-        let matches = |b: &Psd2Bank| {
-            country.is_none_or(|c| b.country.eq_ignore_ascii_case(c))
-                && matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), words)
+        let in_country = |c: &str| country.is_none_or(|cc| c.eq_ignore_ascii_case(cc));
+        // a word has no blank, so it is in "name aspsp" when it is in one of the two
+        let hit = |i: &usize| {
+            let (name, aspsp) = &merged_folded[*i];
+            in_country(&merged[*i].country)
+                && words.iter().all(|w| name.contains(w) || aspsp.contains(w))
         };
-        let offline = country.is_some() || (out.is_empty() && !merged.iter().any(matches));
-        merged
-            .iter()
-            .chain(directory.iter().filter(|_| offline))
-            .filter(|b| matches(b))
+        let offline = country.is_some() || (out.is_empty() && !(0..merged.len()).any(|i| hit(&i)));
+        let mut hits: Vec<Psd2Bank> = (0..merged.len())
+            .filter(hit)
             .take(per_group_limit)
-            .cloned()
-            .collect()
+            .map(|i| merged[i].clone())
+            .collect();
+        if offline {
+            hits.extend(
+                directory
+                    .iter()
+                    .filter(|d| {
+                        in_country(d.country)
+                            && words.iter().all(|w| d.folded.contains(w))
+                            && !seen.contains(&d.key)
+                    })
+                    .take(per_group_limit - hits.len())
+                    .map(|d| psd2(d.aspsp, d.country, d.aspsp, None)),
+            );
+        }
+        hits
     };
     // a query that is exactly a bank's name ("bank austria") is that bank, not
     // a country filter plus "bank"
-    let exact_name = merged
-        .iter()
-        .chain(directory.iter())
-        .any(|b| fold(&b.name) == q || fold(&b.aspsp) == q);
+    let exact_name = merged_folded.iter().any(|(n, a)| *n == q || *a == q)
+        || directory.iter().any(|d| d.folded == q);
     let readings = if exact_name {
         Vec::new()
     } else {
@@ -1346,6 +1440,51 @@ mod tests {
     }
 
     #[test]
+    fn dab_search() {
+        for name in ["DAB", "DAB BNP Paribas", "Smartbroker"] {
+            assert_eq!(
+                own_login_for_name(name) == Some(ConnectorKind::Dab),
+                crate::connectors::dab::AVAILABLE
+            );
+        }
+        assert_ne!(own_login_for_name("DABei"), Some(ConnectorKind::Dab));
+        for q in [
+            "70120400",
+            "DABBDEMM",
+            "DABB DEMM",
+            "dabb demm xxx",
+            "DABBDEMMXXX",
+        ] {
+            let hits = search(q, vec![], 12);
+            assert!(
+                hits.iter()
+                    .any(|r| r.mode == BankAccessMode::FinTs && r.blz == "70120400"),
+                "{q}"
+            );
+            assert_eq!(
+                hits.iter().any(|r| r.connector == Some(ConnectorKind::Dab)),
+                crate::connectors::dab::AVAILABLE,
+                "{q}"
+            );
+        }
+        for q in [
+            "dab",
+            "DAB BNP Paribas",
+            "70120400",
+            "DABBDEMMXXX",
+            "smartbroker",
+        ] {
+            assert_eq!(
+                search(q, vec![], 12)
+                    .iter()
+                    .any(|r| r.connector == Some(ConnectorKind::Dab)),
+                crate::connectors::dab::AVAILABLE,
+                "{q}"
+            );
+        }
+    }
+
+    #[test]
     fn quirion_routes_names_blz_and_iban_to_browser() {
         for query in [
             "quirion",
@@ -1439,6 +1578,129 @@ mod tests {
         assert_eq!(de.len(), 1);
         assert_eq!(de[0].aspsp, "n26"); // live spelling wins
         let _ = live;
+    }
+
+    /// The live list can name a bank twice (also in another spelling): it is offered
+    /// once, with the first spelling, and new banks keep the list's order.
+    #[test]
+    fn a_bank_the_live_list_names_twice_is_offered_once() {
+        let bank = |aspsp: &str, country: &str| Psd2Bank {
+            name: aspsp.into(),
+            country: country.into(),
+            aspsp: aspsp.into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        };
+        let live = vec![
+            bank("Zweimalbank B", "NO"),
+            bank("Zweimalbank A", "NO"),
+            bank("ZWEIMALBANK B", "no"),
+            bank("Zweimalbank A", "SE"),
+            bank("n26", "DE"),
+            bank("N26", "DE"),
+        ];
+        let r = search("zweimalbank", live.clone(), 10);
+        assert_eq!(
+            ids(&r),
+            vec![
+                "psd2:NO:Zweimalbank B",
+                "psd2:NO:Zweimalbank A",
+                "psd2:SE:Zweimalbank A"
+            ]
+        );
+        let r = search("n26", live, 10);
+        let de: Vec<_> = r
+            .iter()
+            .filter(|b| b.mode == BankAccessMode::Psd2 && b.country == "DE")
+            .collect();
+        assert_eq!(de.len(), 1, "{:?}", ids(&r));
+        assert_eq!(de[0].aspsp, "n26", "the first live spelling");
+    }
+
+    /// Country and ASPSP name are compared as two values: a live list whose entries
+    /// differ only in where one ends and the other begins names two banks.
+    #[test]
+    fn two_live_banks_are_not_one_because_their_parts_join_alike() {
+        let bank = |name: &str, aspsp: &str, country: &str| Psd2Bank {
+            name: name.into(),
+            country: country.into(),
+            aspsp: aspsp.into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        };
+        let live = vec![
+            bank("Erste Trennbank", "z", "X\u{1f}1"),
+            bank("Zweite Trennbank", "1\u{1f}z", "X"),
+        ];
+        assert_eq!(search("trennbank", live, 12).len(), 2);
+    }
+
+    /// The shipped directory only fills what the catalog and the live list left of
+    /// the limit: a group never grows beyond it.
+    #[test]
+    fn the_directory_fills_a_group_only_up_to_the_limit() {
+        let psd2 =
+            |r: &[BankSearchResult]| r.iter().filter(|b| b.mode == BankAccessMode::Psd2).count();
+        // "at" reads as the country Austria: catalog banks first, then the directory
+        let from_catalog = psd2(&search("at", Vec::new(), 1000))
+            - psd2_directory()
+                .iter()
+                .filter(|(c, a)| {
+                    *c == "AT"
+                        && !psd2_catalog()
+                            .iter()
+                            .any(|b| b.country == "AT" && b.aspsp.eq_ignore_ascii_case(a))
+                })
+                .count();
+        assert!(from_catalog > 0, "no Austrian bank in the catalog any more");
+        // two more than the catalog has: the directory adds exactly the two
+        let limit = from_catalog + 2;
+        let r = search("at", Vec::new(), limit);
+        assert_eq!(psd2(&r), limit, "{:?}", ids(&r));
+        // and nothing when the catalog alone reaches the limit
+        assert_eq!(psd2(&search("at", Vec::new(), 1)), 1);
+    }
+
+    /// A query that is exactly the name of a directory bank is that bank in every
+    /// country that has it, not a country filter plus the rest.
+    #[test]
+    fn an_exact_directory_name_is_not_read_as_a_country() {
+        let name = "Banque de Luxembourg";
+        let listed: Vec<&str> = psd2_directory()
+            .iter()
+            .filter(|(_, a)| *a == name)
+            .map(|(c, _)| *c)
+            .collect();
+        assert!(
+            listed.contains(&"BE") && listed.contains(&"LU"),
+            "the directory changed: pick another bank it lists in a country its name \
+             does not end with (now: {listed:?})"
+        );
+        // read as "Banque de" in Luxembourg, the Belgian row would be missing
+        let r = search(name, Vec::new(), 10);
+        assert!(
+            ids(&r).contains(&format!("psd2:BE:{name}")),
+            "{:?}",
+            ids(&r)
+        );
+    }
+
+    /// A word may be in the bank's ASPSP name alone: the provider's name for a bank
+    /// can differ from the one shown.
+    #[test]
+    fn a_word_only_in_the_aspsp_name_finds_the_bank() {
+        let live = vec![Psd2Bank {
+            name: "Anzeigename Eins".into(),
+            country: "DE".into(),
+            aspsp: "Lieferantenname Zwei".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("lieferantenname", live, 10);
+        assert_eq!(ids(&r), vec!["psd2:DE:Lieferantenname Zwei"]);
     }
 
     #[test]
@@ -1579,6 +1841,17 @@ mod tests {
         }];
         let r = search("rumänien transilvania", live, 10);
         assert_eq!(psd2_ids(&r), vec!["psd2:RO:Banca Transilvania"]);
+    }
+
+    #[test]
+    fn stripe_is_offered_where_the_app_can_set_it_up() {
+        let results = search("stripe", vec![], 10);
+        assert_eq!(
+            results
+                .iter()
+                .any(|r| r.connector == Some(ConnectorKind::Stripe)),
+            !cfg!(target_os = "windows")
+        );
     }
 
     #[test]

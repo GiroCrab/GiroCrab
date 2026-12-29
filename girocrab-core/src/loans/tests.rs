@@ -989,3 +989,157 @@ fn one_link_map_keeps_whole_and_part_entries_apart() {
     assert!(!linked(rewe, ""));
     assert!(linked(rewe, &p1));
 }
+
+#[test]
+fn removing_a_split_works_when_an_offline_loan_matches_the_booking() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let id = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rates[0], vec![part(-200_00), part(-100_00)])
+        .unwrap();
+    v.set_loan_match_expr(id, "Kreditvertrag".into()).unwrap();
+    v.replace_split_with_category(rates[0], None).unwrap();
+}
+
+#[test]
+fn the_preview_skips_a_payment_a_bank_loan_matches_as_well() {
+    // like `match_rule::tests::a_payment_several_loans_match_stays_open` (#3662): the rates hold
+    // "Kreditvertrag" and "Autobank"; saving links them to neither loan, the preview must agree
+    let (v, _d) = temp_vault();
+    seed(&v);
+    let s = setup("2026-07-01", 8_400_00, None, "Kreditvertrag");
+    let manual = v.create_manual_loan(s.clone()).unwrap();
+    assert_eq!(
+        v.preview_manual_loan(Some(manual), s.clone(), 10)
+            .unwrap()
+            .match_count,
+        3
+    );
+    let offline = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    v.set_loan_match_expr(offline, "Autobank".into()).unwrap();
+    let preview = v.preview_manual_loan(Some(manual), s.clone(), 10).unwrap();
+    // saving re-derives the links: they stay open
+    v.update_manual_loan(manual, s).unwrap();
+    assert_eq!(balance(&v, manual).0, -8_400_00);
+    assert_eq!(preview.match_count, 0);
+    assert!(preview.matches.is_empty());
+    assert_eq!(preview.status.remaining_cents, 8_400_00);
+}
+
+#[test]
+fn the_preview_skips_a_payment_another_manual_loan_matches_as_well() {
+    let (v, _d) = temp_vault();
+    seed(&v);
+    let s = setup("2026-07-01", 8_400_00, None, "Kreditvertrag");
+    let first = v.create_manual_loan(s.clone()).unwrap();
+    let other = setup("2026-07-01", 8_400_00, None, "Autobank");
+    v.create_manual_loan(other).unwrap();
+    let preview = v.preview_manual_loan(Some(first), s.clone(), 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+    assert_eq!(preview.status.remaining_cents, 8_400_00);
+    v.update_manual_loan(first, s.clone()).unwrap();
+    assert_eq!(balance(&v, first).0, -8_400_00);
+    // the payments are open now: a third loan would not get them either
+    let preview = v.preview_manual_loan(None, s, 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+}
+
+#[test]
+fn an_archived_loan_keeps_its_payments_until_saved_while_active() {
+    let (v, _d) = temp_vault();
+    let (_, rates, rewe) = seed(&v);
+    let mut s = setup("2026-07-01", 8_400_00, None, "Autobank");
+    let loan = v.create_manual_loan(s.clone()).unwrap();
+    v.set_booking_loan(rewe, Some(loan)).unwrap();
+    v.set_account_archived(loan, true).unwrap();
+    let count = || v.list_loan_links().unwrap().len();
+    // renamed, then with an expression that no longer matches the rates
+    s.name = "Alter Kredit".into();
+    for expr in ["Autobank", "Hausbank"] {
+        s.match_expr = expr.into();
+        let preview = v.preview_manual_loan(Some(loan), s.clone(), 10).unwrap();
+        assert_eq!(preview.match_count, 4);
+        assert_eq!(preview.status.remaining_cents, 7_450_00);
+        v.update_manual_loan(loan, s.clone()).unwrap();
+        assert_eq!(count(), 4);
+        assert_eq!(balance(&v, loan).0, -7_450_00);
+    }
+    v.set_loan_anchor(loan, "2026-08-15".into(), 8_000_00)
+        .unwrap();
+    assert_eq!(balance(&v, loan).0, -7_350_00);
+
+    // active again, the links stay until the next save
+    v.set_account_archived(loan, false).unwrap();
+    v.apply_rules(false).unwrap();
+    assert_eq!(count(), 4);
+    v.update_manual_loan(loan, s).unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(balance(&v, loan).0, -8_350_00);
+
+    // a bank or offline loan alike
+    let offline = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    v.set_loan_match_expr(offline, "Autobank".into()).unwrap();
+    v.set_account_archived(offline, true).unwrap();
+    v.set_loan_match_expr(offline, "Hausbank".into()).unwrap();
+    assert_eq!(count(), 1 + rates.len());
+    v.set_account_archived(offline, false).unwrap();
+    v.set_loan_match_expr(offline, "Hausbank".into()).unwrap();
+    assert_eq!(count(), 1);
+}
+
+/// #4049: a loan or refund link added to a part changes the state an open edit is based on.
+#[test]
+fn links_of_a_part_belong_to_the_state_of_its_split() {
+    let (v, _p) = temp_vault();
+    let (_, _, rewe) = seed(&v);
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rewe, vec![part(-30_00), part(-20_00)])
+        .unwrap();
+    let uuid = v.list_transaction_splits(rewe).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
+        .unwrap();
+    let state = || v.split_editor_state(rewe).unwrap().split_state;
+
+    let unlinked = state();
+    v.set_split_part_loan(rewe, uuid.clone(), Some(loan))
+        .unwrap();
+    let with_loan = state();
+    assert_ne!(with_loan, unlinked);
+
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO refund_links(refund_id, original_id, original_part, refund_cents,
+                                      original_cents, created_ms, changed_ms)
+             SELECT id, ?1, ?2, 100, -3000, 1, 1 FROM transactions WHERE id != ?1 LIMIT 1",
+            rusqlite::params![rewe, uuid],
+        )
+        .unwrap();
+    let with_refund = state();
+    assert_ne!(with_refund, with_loan);
+
+    // unlinked and linked again: the same link, but later in the order of allocation
+    v.db()
+        .unwrap()
+        .execute("UPDATE refund_links SET created_ms = 2, changed_ms = 2", [])
+        .unwrap();
+    assert_ne!(state(), with_refund);
+}

@@ -8,6 +8,23 @@ import SwiftUI
 
 /// Anpassbare rechte Seitenleiste (#448): order, hiding and the stored form of `InspectorLayout`.
 final class InspectorLayoutTests: XCTestCase {
+    func testDocumentPreviewDoesNotSelectTheFirstAttachment() {
+        var selection = InspectorDocumentSelection()
+        XCTAssertNil(selection.previewID(first: nil))
+        XCTAssertEqual(selection.previewID(first: 7), 7)
+        XCTAssertNil(selection.selectedID)
+        selection.toggle(7)
+        XCTAssertEqual(selection.selectedID, 7)
+        // A linked receipt has a negative ID. Selecting it must not fall back to the first file.
+        let linkedID: Int64 = -9
+        selection.toggle(linkedID)
+        XCTAssertEqual(selection.selectedID, linkedID)
+        XCTAssertEqual(selection.previewID(first: 7), linkedID)
+        selection.toggle(linkedID)
+        XCTAssertNil(selection.selectedID)
+        XCTAssertEqual(selection.previewID(first: 7), 7)
+    }
+
     func testStandardShowsEverySectionInDefaultOrder() {
         let layout = InspectorLayout(storageValue: "")
         XCTAssertEqual(layout, .standard)
@@ -146,16 +163,39 @@ final class InspectorLayoutTests: XCTestCase {
         }
     }
 
+    /// The booking card grows with a long purpose instead of scrolling inside the sidebar (#4156).
+    @MainActor
+    func testLongPurposeGrowsStandardReceiptCard() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var short = try XCTUnwrap(model.bookings.first { !$0.counterpartyIban.isEmpty })
+        short.cleanPurpose = "Miete"
+        var long = short
+        long.cleanPurpose = String(repeating: "Miete und Nebenkosten für die Wohnung im 3. Obergeschoss. ", count: 8)
+
+        for scale: CGFloat in [1, 1.3] {
+            func height(_ view: some View) -> CGFloat {
+                NSHostingView(rootView: view.environment(model).environment(\.textScale, scale)
+                    .frame(width: InspectorWidth.minimum * scale)).fittingSize.height
+            }
+            func card(_ booking: Booking) -> CGFloat {
+                height(InspectorSectionCard(section: .receipt, booking: booking, standardLayout: true))
+            }
+            func content(_ booking: Booking) -> CGFloat {
+                height(ReceiptCard(booking: booking).fixedSize(horizontal: false, vertical: true))
+            }
+            XCTAssertGreaterThanOrEqual(card(long) + 0.5, content(long), "scale \(scale): nothing is cut off")
+            XCTAssertGreaterThan(card(long), card(short) + 20, "scale \(scale)")
+        }
+    }
+
     @MainActor
     func testSwitchingDemoBookingsKeepsTagAndCategoryPositions() async throws {
         try await assertTagAndCategoryPositionsStay(scale: 1)
     }
 
-    /// Its own test, not a second pass of the one above: right after the text size changed in
-    /// the same process, the tag card's text field (AppKit) could still measure at the old size
-    /// on a busy machine, and CI saw the category card 3 pt off (530 instead of 533) for the
-    /// first bookings at 1.3. The app never changes the text size while switching bookings;
-    /// CI runs each test in a process of its own, so this one starts at 1.3.
+    /// Usually runs in the same process as the test above (one process per class). After a 13 pt
+    /// text field was measured, a new 17 pt one could now and then get the 13 pt height, which moved
+    /// the category card by 1 pt (#4046); `PillSearchField` no longer takes its height from the field.
     @MainActor
     func testSwitchingDemoBookingsKeepsTagAndCategoryPositionsAtLargerText() async throws {
         try await assertTagAndCategoryPositionsStay(scale: 1.3)
@@ -168,6 +208,8 @@ final class InspectorLayoutTests: XCTestCase {
         let supermarket = try XCTUnwrap(model.bookings.first { $0.merchant.name == "REWE" })
         let security = try XCTUnwrap(model.bookings.first { !$0.merchant.isin.isEmpty && $0.tags.isEmpty })
         XCTAssertFalse(supermarket.tags.isEmpty)
+        // a SEPA booking has a counter account on top of the purpose (#4156)
+        let rent = try XCTUnwrap(model.bookings.first { $0.counterparty.hasPrefix("Hausverwaltung Nord") && !$0.counterpartyIban.isEmpty })
 
         // Measure the real standard cards above each control, at a fixed inspector width.
         func top(of section: InspectorSection, booking: Booking) -> CGFloat {
@@ -183,7 +225,7 @@ final class InspectorLayoutTests: XCTestCase {
         }
 
         var reference: [CGFloat]?
-        for booking in [bakery, supermarket, security, bakery] {
+        for booking in [bakery, supermarket, security, rent, bakery] {
             model.selectBooking(booking.id)
             let selected = try XCTUnwrap(model.selectedBooking)
             XCTAssertEqual(selected.id, booking.id)

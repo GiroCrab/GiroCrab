@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Wallet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -77,7 +80,9 @@ import de.girocrab.app.model.AccountGroup
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.manualBookingAccounts
@@ -191,6 +196,59 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     )
 }
 
+/** Pure partition of non-hidden accounts for the Konten screen, kept out of Compose for testability. */
+data class AccountsListPartition(
+    val groups: List<Pair<AccountGroup, List<Account>>>,
+    val orphans: List<Account>,
+    val archivedCount: Int,
+)
+
+/**
+ * Filters non-hidden accounts for display in the Konten screen:
+ * - Always excludes `hidden` accounts.
+ * - Excludes `archived` accounts unless [showArchived] is true.
+ * - Omits groups that contain no visible accounts after filtering (e.g. archive-only groups while hidden).
+ */
+fun partitionVisibleAccounts(
+    accounts: List<Account>,
+    groups: List<AccountGroup>,
+    showArchived: Boolean,
+): AccountsListPartition {
+    val nonHidden = accounts.filterNot { it.hidden }
+    val archivedCount = nonHidden.count { it.archived }
+    val visible = if (showArchived) nonHidden else nonHidden.filterNot { it.archived }
+    val grouped = groups.mapNotNull { g ->
+        val accs = visible.filter { it.groupId == g.id }
+        if (accs.isEmpty()) null else g to accs
+    }
+    val groupIds = groups.map { it.id }.toSet()
+    val orphans = visible.filter { it.groupId !in groupIds }
+    return AccountsListPartition(
+        groups = grouped,
+        orphans = orphans,
+        archivedCount = archivedCount,
+    )
+}
+
+/** Group header balance total: archived accounts never contribute (matching iOS). */
+fun groupBalanceCents(accounts: List<Account>): Long =
+    accounts.filterNot { it.archived }.sumOf { it.balanceCents }
+
+/** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
+fun groupBalanceCurrency(accounts: List<Account>): String? {
+    val currencies = accounts.filterNot { it.archived }
+        .map { it.currency.trim().uppercase().ifBlank { "EUR" } }
+    val currency = currencies.firstOrNull() ?: return null
+    return if (currencies.all { it == currency }) currency else null
+}
+
+/** Whether the per-account Sync action is available for [account] in [group]. */
+fun canSyncAccount(account: Account, group: AccountGroup?): Boolean =
+    !account.archived &&
+        group != null &&
+        group.connector != ConnectorKind.Manual &&
+        group.connector != ConnectorKind.Import
+
 @Composable
 fun AccountsAndWealthScreen(
     state: AppUiState,
@@ -202,13 +260,19 @@ fun AccountsAndWealthScreen(
     onNewManualBooking: (String?) -> Unit = {},
     onOpenWealth: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
+    onImportFile: () -> Unit = {},
+    onNewOfflineAccount: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val collapsed = remember { mutableStateOf(setOf<String>()) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     val offlineAccounts = remember(state.data.accounts, state.offlineAccountIds) {
         manualBookingAccounts(state.data, state.offlineAccountIds)
+    }
+    val partition = remember(state.data.accounts, state.data.groups, showArchived) {
+        partitionVisibleAccounts(state.data.accounts, state.data.groups, showArchived)
     }
 
     LazyColumn(
@@ -257,7 +321,64 @@ fun AccountsAndWealthScreen(
             }
         }
 
+        if (!state.demoActive) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onImportFile).padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Buchungen aus Datei importieren", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "CSV, XML, CAMT oder MT940",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
         item { SectionTitle("Konten") }
+        // Wie iOS `OfflineAccountsUI.swift`: Offline-Konten gehören in den eigenen Tresor.
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
+            item {
+                val iconTint = if (masked) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !masked, onClick = onNewOfflineAccount)
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = iconTint)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Neues Offline-Konto",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = if (masked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            if (masked) "Im Datenschutzmodus nicht verfügbar" else "Bargeld oder Konto ohne Bankzugang anlegen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!masked) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
         // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.
         if (offlineAccounts.isNotEmpty()) {
             item {
@@ -284,32 +405,60 @@ fun AccountsAndWealthScreen(
                 }
             }
         }
-        val visibleAccounts = state.data.accounts.filterNot { it.hidden }
-        val groups = state.data.groups
-        items(groups, key = { it.id }) { g ->
-            val accs = visibleAccounts.filter { it.groupId == g.id }
-            if (accs.isNotEmpty()) {
-                AccountGroupSection(
-                    group = g,
-                    accounts = accs,
-                    open = g.id !in collapsed.value,
-                    badges = badges,
-                    masked = masked,
-                    onToggle = {
-                        collapsed.value = if (g.id in collapsed.value) collapsed.value - g.id else collapsed.value + g.id
-                    },
-                    onSelectGroup = { onSelectGroup(g.id) },
-                    onSelectAccount = onSelectAccount,
-                    onSync = onSync,
-                    onEditAccount = onEditAccount,
-                )
-            }
+        items(partition.groups, key = { it.first.id }) { (g, accs) ->
+            AccountGroupSection(
+                group = g,
+                accounts = accs,
+                open = g.id !in collapsed.value,
+                badges = badges,
+                masked = masked,
+                onToggle = {
+                    collapsed.value = if (g.id in collapsed.value) collapsed.value - g.id else collapsed.value + g.id
+                },
+                onSelectGroup = { onSelectGroup(g.id) },
+                onSelectAccount = onSelectAccount,
+                onSync = onSync,
+                onEditAccount = onEditAccount,
+            )
         }
         // Accounts whose group is unknown must never disappear.
-        val orphans = visibleAccounts.filter { a -> groups.none { it.id == a.groupId } }
-        if (orphans.isNotEmpty()) {
-            items(orphans, key = { "orphan-${it.id}" }) { a ->
+        if (partition.orphans.isNotEmpty()) {
+            items(partition.orphans, key = { "orphan-${it.id}" }) { a ->
                 AccountRow(a, null, badges, masked, { onSelectAccount(a.id) }, { onSync(a) }, { onEditAccount(a) })
+            }
+        }
+        if (partition.archivedCount > 0) {
+            item(key = "archived-toggle") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { showArchived = !showArchived }
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Archive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        text = if (showArchived) {
+                            "Archivierte Konten ausblenden"
+                        } else {
+                            "Archivierte Konten anzeigen (${partition.archivedCount})"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        if (showArchived) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -344,8 +493,11 @@ private fun AccountGroupSection(
                 Spacer(Modifier.size(8.dp))
                 Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).clickable(onClick = onSelectGroup), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(formatMoney(accounts.sumOf { it.balanceCents }, masked = masked),
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val totalCurrency = groupBalanceCurrency(accounts)
+                if (totalCurrency != null) {
+                    Text(formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (open) "Gruppe einklappen" else "Gruppe ausklappen")
             }
@@ -371,44 +523,64 @@ private fun AccountRow(
     onEdit: () -> Unit,
 ) {
     // Die Konto-Marke trägt die gespeicherte Kontofarbe; die Gruppe behält ihre eigene Farbe.
+    val isArchived = account.archived
+    val mutedAlpha = if (isArchived) 0.6f else 1f
     val tint = Color(account.colorHex)
     val unread = badges.unreadByAccount[account.id] ?: 0
     val docs = badges.documentsByAccount[account.id] ?: 0
     // Subtitle `Kind · Bank · Holder` (#587); holder falls back to the group name.
     val subtitle = listOfNotNull(
+        if (isArchived) "Archiviert" else null,
         accountKindLabel(account.kind),
         account.bankName.takeIf { it.isNotBlank() },
         account.holder.takeIf { it.isNotBlank() } ?: group?.name?.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
-    val canSync = group != null && group.connector != ConnectorKind.Manual && group.connector != ConnectorKind.Import
+    val canSync = canSyncAccount(account, group)
 
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BadgedBox(badge = { if (unread > 0) Badge { Text(unread.toString()) } }) {
+        BadgedBox(
+            badge = { if (unread > 0) Badge { Text(unread.toString()) } },
+            modifier = Modifier.alpha(mutedAlpha),
+        ) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center) {
                 Icon(accountKindIcon(account.kind), contentDescription = null, tint = tint)
             }
         }
         Spacer(Modifier.size(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(account.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (masked) "••••" else subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).alpha(mutedAlpha)) {
+            Text(
+                account.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (isArchived) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (masked) (if (isArchived) "Archiviert" else "••••") else subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         if (docs > 0) {
             Icon(Icons.Default.Description, contentDescription = "$docs Belege", modifier = Modifier.size(16.dp).alpha(0.6f))
             Text(docs.toString(), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 2.dp, end = 8.dp))
         }
-        val negative = account.balanceCents < 0
-        Text(
-            formatMoney(account.balanceCents, account.currency, masked),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-        )
+        // Archived accounts show no balance (matching iOS SidebarView.swift #667).
+        if (!isArchived) {
+            val negative = account.balanceCents < 0
+            Text(
+                formatMoney(account.balanceCents, account.currency, masked),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+        }
         if (canSync) {
             IconButton(onClick = onSync) { Icon(Icons.Default.Sync, contentDescription = "Abrufen") }
         }
@@ -437,7 +609,7 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
         ), w.currency)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
             Triple("Kredite", w.loans, GiroColors.Liabilities),
-            Triple("Kreditkarten", w.creditCards, Color(0xFFEF6C00)),
+            Triple("Kreditkarten", w.creditCards, GiroColors.WealthCreditCard),
         ), w.currency)
         // Silently dropping money in another currency would look like a complete total.
         if (w.foreignCurrencies.isNotEmpty() && !masked) {
@@ -502,45 +674,67 @@ private fun CompositionBar(
 }
 
 
-// ---- Depot value history (#578 / #761 / #829) ----------------------------------------------
+// ---- Echter Depot-Wertverlauf (#3927; Ersatz für die erfundene Einstands-Kurve) --------------
 
-private val DepotGreen = Color(0xFF34C759)
-private val DepotTeal = Color(0xFF30B0C7)
-private val DepotRanges = listOf("1M" to 30, "6M" to 180, "1J" to 365, "Max" to 730)
+internal val DepotRanges = listOf("1M" to 30, "6M" to 180, "1J" to 365, "Max" to 0)
 
-/**
- * Value curve ending at [endCents]. The snapshot holds no price history, so the curve is
- * interpolated from the cost basis (scaled by the range) with a stable wobble per [seed].
- */
-private fun valueCurve(endCents: Long, costCents: Long, days: Int, seed: Int): List<Double> {
-    val n = 32
-    val gain = (endCents - costCents).toDouble() * (days.coerceAtMost(730) / 730.0)
-    val start = endCents - gain
-    val amp = abs(endCents.toDouble()) * 0.015
-    return List(n) { i ->
-        val t = i / (n - 1.0)
-        val wobble = if (i == n - 1) 0.0 else kotlin.math.sin(i * 1.7 + seed) * amp * (1 - t)
-        start + gain * t + wobble
+/** Filtert die vollständige Kern-Historie auf den Zeitraum; `rangeDays <= 0` behält alles. */
+fun depotHistoryWindow(
+    points: List<DepotValuePoint>,
+    rangeDays: Int,
+    today: LocalDate = LocalDate.now(),
+): List<DepotValuePoint> = if (rangeDays <= 0) points
+else points.filter { runCatching { LocalDate.parse(it.date) >= today.minusDays(rangeDays.toLong()) }.getOrDefault(true) }
+
+@Composable
+private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = Modifier) {
+    if (points.size < 2) return
+    val up = points.last().valueCents >= points.first().valueCents
+    val line = if (up) GiroColors.WealthDepot else MaterialTheme.colorScheme.error
+    Canvas(modifier.fillMaxWidth().height(120.dp)) {
+        val lo = points.minOf { it.valueCents }.toDouble()
+        val hi = points.maxOf { it.valueCents }.toDouble()
+        val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+        fun pt(i: Int) = Offset(
+            size.width * i / (points.size - 1),
+            (size.height * (1 - (points[i].valueCents - lo) / span)).toFloat().coerceIn(4f, size.height - 4f),
+        )
+        fun segment(from: Int, to: Int) {
+            if (to <= from) return
+            val path = Path().apply { moveTo(pt(from).x, pt(from).y); for (i in from + 1..to) lineTo(pt(i).x, pt(i).y) }
+            val fill = Path().apply { addPath(path); lineTo(pt(to).x, size.height); lineTo(pt(from).x, size.height); close() }
+            drawPath(fill, line.copy(alpha = 0.15f))
+            drawPath(path, line, style = Stroke(width = 4f))
+        }
+        // Ein Abdeckungswechsel bedeutet: hinter den beiden Nachbartagen stehen verschiedene Depots.
+        var start = 0
+        for (i in 1 until points.size) {
+            if (points[i].coverageChanged) {
+                segment(start, i - 1)
+                start = i
+            }
+        }
+        segment(start, points.size - 1)
     }
 }
 
-@Composable
-private fun ValueChart(values: List<Double>, modifier: Modifier = Modifier) {
-    if (values.size < 2) return
-    val up = values.last() >= values.first()
-    val line = if (up) DepotGreen else DepotTeal
-    Canvas(modifier.fillMaxWidth().height(120.dp)) {
-        val lo = values.min(); val hi = values.max()
-        val span = (hi - lo).takeIf { it > 0 } ?: 1.0
-        fun pt(i: Int) = Offset(
-            size.width * i / (values.size - 1),
-            (size.height * (1 - (values[i] - lo) / span)).toFloat().coerceIn(4f, size.height - 4f),
-        )
-        val path = Path().apply { moveTo(pt(0).x, pt(0).y); for (i in 1 until values.size) lineTo(pt(i).x, pt(i).y) }
-        val fill = Path().apply { addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-        drawPath(fill, line.copy(alpha = 0.15f))
-        drawPath(path, line, style = Stroke(width = 4f))
+/** Währung der ausgewählten Depots: genau ein Depot behält seine Währung, sonst EUR. */
+fun depotHistoryCurrency(d: VaultSnapshot, scope: Scope): String {
+    val depotIds = when (scope) {
+        Scope.All -> return "EUR"
+        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId && it.kind == AccountKind.Depot }
+            .mapNotNull { it.id.toLongOrNull() }.toSet()
+        is Scope.OneAccount -> setOfNotNull(scope.accountId.toLongOrNull())
     }
+    if (depotIds.size != 1) return "EUR"
+    return d.accounts.firstOrNull { it.id.toLongOrNull() in depotIds }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
+}
+
+/** Letzter zusammenhängender Abschnitt ohne Abdeckungswechsel: nur darin ist die Veränderung eine Performance. */
+fun finalCoverageSegment(points: List<DepotValuePoint>): List<DepotValuePoint> {
+    if (points.isEmpty()) return points
+    val start = points.indexOfLast { it.coverageChanged }.let { if (it < 0) 0 else it }
+    return points.subList(start, points.size)
 }
 
 @Composable
@@ -553,89 +747,36 @@ private fun RangeChips(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-fun DepotSection(holdings: List<Holding>, masked: Boolean, modifier: Modifier = Modifier) {
-    var range by rememberSaveable { mutableStateOf(2) }
-    var showSold by rememberSaveable { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
-    val open = holdings.filter { it.quantity > 0 }
-    val sold = holdings.filter { it.quantity <= 0 }
-    val value = open.sumOf { it.valueCents }
-    val cost = open.sumOf { it.costBasisCents }
-    val gain = value - cost
-    val pct = if (cost > 0) gain * 100.0 / cost else 0.0
-    val days = DepotRanges[range].second
-    val gainColor = if (gain >= 0) DepotGreen else MaterialTheme.colorScheme.error
-
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+fun DepotValueHistoryCard(
+    history: List<DepotValuePoint>,
+    masked: Boolean,
+    range: Int,
+    onRange: (Int) -> Unit,
+    currency: String = "EUR",
+    modifier: Modifier = Modifier,
+) {
+    val shown = remember(history, range) { depotHistoryWindow(history, DepotRanges[range].second) }
+    val latest = (shown.lastOrNull() ?: history.lastOrNull())?.valueCents
+    val segment = remember(shown) { finalCoverageSegment(shown) }
+    val change = if (segment.size >= 2) segment.last().valueCents - segment.first().valueCents else null
+    val changeColor = if ((change ?: 0L) >= 0) GiroColors.WealthDepot else MaterialTheme.colorScheme.error
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("Depot-Wertverlauf")
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(1.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    DepotMetric("Gesamtwert", formatMoney(value, masked = masked), MaterialTheme.colorScheme.onSurface)
-                    DepotMetric("Kaufwert", formatMoney(cost, masked = masked), MaterialTheme.colorScheme.onSurface)
-                    DepotMetric("GuV", if (masked) "••••" else
-                        "${formatMoney(gain)} (%+.1f %%)".format(Locale.GERMANY, pct), gainColor)
+                    DepotMetric("Letzter Stand", latest?.let { formatMoney(it, currency, masked) } ?: "—",
+                        MaterialTheme.colorScheme.onSurface)
+                    DepotMetric("Veränderung",
+                        if (masked || change == null) "••••" else formatMoney(change, currency), changeColor)
                 }
-                if (!masked) ValueChart(valueCurve(value, cost, days, 7))
-                RangeChips(range) { range = it }
-            }
-        }
-        open.forEach { h ->
-            val isOpen = h.id in expanded
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(1.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(h.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${h.isin.ifBlank { h.wkn }} · ${if (masked) "••" else "%.4g".format(Locale.GERMANY, h.quantity)} Stk. · " +
-                                formatMoney(h.priceCents, h.quoteCurrency, masked),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(formatMoney(h.valueCents, masked = masked), fontWeight = FontWeight.Medium)
-                            val c = if (h.gainCents >= 0) DepotGreen else MaterialTheme.colorScheme.error
-                            Text(if (masked) "••••" else "%+.1f %%".format(Locale.GERMANY, h.gainPct),
-                                style = MaterialTheme.typography.labelSmall, color = c,
-                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.copy(alpha = 0.12f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
-                        IconButton(onClick = { expanded = if (isOpen) expanded - h.id else expanded + h.id }) {
-                            Icon(Icons.Default.ShowChart, contentDescription = "Verlauf anzeigen",
-                                tint = if (isOpen) DepotGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    AnimatedVisibility(isOpen && !masked) {
-                        Column(Modifier.padding(top = 8.dp)) {
-                            ValueChart(valueCurve(h.valueCents, h.costBasisCents, days, h.id.hashCode()))
-                            RangeChips(range) { range = it }
-                        }
-                    }
+                if (!masked) {
+                    if (shown.size >= 2) DepotValueChart(shown)
+                    else Text("Keine Daten", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-        }
-        // #829: closed positions.
-        Row(Modifier.fillMaxWidth().clickable { showSold = !showSold }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("Verkaufte Positionen (${sold.size})", style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Icon(if (showSold) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-        }
-        AnimatedVisibility(showSold) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (sold.isEmpty()) Text("Keine verkauften Positionen", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                sold.forEach { h ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(h.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(h.isin.ifBlank { h.wkn }, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(formatMoney(h.costBasisCents, masked = masked), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                RangeChips(range, onRange)
             }
         }
     }

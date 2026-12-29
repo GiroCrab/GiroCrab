@@ -52,4 +52,29 @@ class TabBackStackTest {
         val history = listOf(MainTab.Bookings)
         assertEquals(history, TabBackStack.push(history, from = MainTab.Accounts, to = MainTab.Accounts))
     }
+
+    @Test
+    fun scopedBookingsBackPopReturnsToAccountsWithoutPushingBookingsBack() {
+        // Bookings -> Accounts -> tap account -> Bookings (scoped)
+        var history = emptyList<MainTab>()
+        var current = MainTab.Bookings
+
+        history = TabBackStack.push(history, from = current, to = MainTab.Accounts)
+        current = MainTab.Accounts
+
+        history = TabBackStack.push(history, from = current, to = MainTab.Bookings)
+        current = MainTab.Bookings
+        assertEquals(listOf(MainTab.Bookings, MainTab.Accounts), history)
+
+        // Tapping the scoped back arrow pops via TabBackStack.pop instead of pushing Accounts.
+        val arrowPop = TabBackStack.pop(history, current)!!
+        assertEquals(MainTab.Accounts, arrowPop.first)
+        assertEquals(listOf(MainTab.Bookings), arrowPop.second)
+
+        // System Back from Accounts now returns to Bookings and then exits cleanly.
+        val nextPop = TabBackStack.pop(arrowPop.second, arrowPop.first)!!
+        assertEquals(MainTab.Bookings, nextPop.first)
+        assertEquals(emptyList<MainTab>(), nextPop.second)
+        assertNull(TabBackStack.pop(nextPop.second, nextPop.first))
+    }
 }

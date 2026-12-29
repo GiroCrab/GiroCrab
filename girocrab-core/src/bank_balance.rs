@@ -24,14 +24,14 @@ pub(crate) const REPORTED_CARD_ZERO: &str = "EXISTS (
        AND a.balance_derived = 0 AND a.card_balance_derived = 0
        AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency))";
 
-pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
+pub(crate) fn record(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
-         SELECT id, ?2, balance_date, balance_cents, currency FROM accounts WHERE id = ?1
-         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = max(fetched_ms + 1, excluded.fetched_ms),
+         SELECT id, next_version_stamp(0), balance_date, balance_cents, currency FROM accounts WHERE id = ?1
+         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = next_version_stamp(fetched_ms),
              balance_date = excluded.balance_date, balance_cents = excluded.balance_cents,
              currency = excluded.currency",
-        params![id, ms],
+        [id],
     )?;
     Ok(())
 }
@@ -48,6 +48,22 @@ pub(crate) fn matches_stored(conn: &Connection, id: i64) -> CoreResult<bool> {
         [id],
         |r| r.get(0),
     )?)
+}
+
+/// Day (YYYY-MM-DD, UTC) of each account's last fetch that was stored, by
+/// external ref. An account that is switched off or archived keeps its old day
+/// while the login's sync time goes on.
+pub(crate) fn last_fetch_days(
+    conn: &Connection,
+    connection_id: i64,
+) -> CoreResult<HashMap<String, String>> {
+    let mut st = conn.prepare(
+        "SELECT a.external_ref, date(b.fetched_ms / 1000, 'unixepoch')
+           FROM bank_balance_observations b JOIN accounts a ON a.id = b.account_id
+          WHERE a.connection_id = ?1",
+    )?;
+    let rows = st.query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> CoreResult<u32> {

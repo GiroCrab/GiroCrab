@@ -116,9 +116,13 @@ public final class CloudSyncManager {
     @ObservationIgnored private var containerLookup: Task<URL?, Never>?
 
     #if os(macOS)
+    /// Tests: stands in for iCloud Drive. Does not lift the guard below.
+    @ObservationIgnored var cloudDocsForTesting: URL?
+
     private var defaultMacICloudURL: URL? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let cloudDocs = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        // `resolve` creates or migrates the folder: in a test run that is the developer's own (#4117).
+        guard !AppModel.runningUnitTests else { return nil }
+        let cloudDocs = cloudDocsForTesting ?? Self.cloudDocsURL
         guard FileManager.default.fileExists(atPath: cloudDocs.path) else { return nil }
         // Only reached once sync is enabled (init / isEnabled / sync call it gated).
         let r = ICloudFolderMigration.resolve(cloudDocs: cloudDocs, migratedByThisApp: defaults.object(forKey: K.migrated) != nil)
@@ -235,19 +239,32 @@ public final class CloudSyncManager {
         defer { isSyncing = false }
         onStart?()
         do {
-            let (dir, release) = try await syncDirectory()
+            let dir: URL
+            let release: () -> Void
+            do {
+                (dir, release) = try await syncDirectory()
+            } catch {
+                await Self.recordFolderFailure(error)
+                throw error
+            }
             defer { release() }
             let folder = SyncFolder(dir: dir, deviceID: deviceID)
             let legacyKeyFile = dir.appendingPathComponent(legacyKeyFileName)
             let seen = self.seen
             let (result, written) = try await Task.detached { () throws -> (SyncMergeResult, SyncWrite) in
                 // Security: never leave the raw vault key next to the vault in iCloud Drive.
-                if let e = folder.accessError() { throw Self.folderAccessError(dir, e) }
+                if let e = folder.accessError() {
+                    AppLog.recordSyncFailure(.openFolder, e)
+                    throw Self.folderAccessError(dir, e)
+                }
                 Self.removeLegacyKeyFile(legacyKeyFile)
                 // Someone is waiting for this sync: give iCloud time to download.
                 folder.waitForDownloads(timeout: 30)
                 let r = folder.merge(vault: vault, peers: folder.peers(), remoteKey: remoteKey)
-                let w = mergeOnly ? SyncWrite() : try folder.write(vault: vault, merged: seen.merging(r.seen) { $1 })
+                for failure in r.failures { AppLog.shared.record(event: failure) }
+                let w = mergeOnly ? SyncWrite() : try AppLog.recordingSyncFailure(of: .writeSnapshot) {
+                    try folder.write(vault: vault, merged: seen.merging(r.seen) { $1 })
+                }
                 return (r, w)
             }.value
             record(result, written)
@@ -541,6 +558,7 @@ public final class CloudSyncManager {
                 pickedFolderError = message
                 let denied = Self.isFolderAccessError(error)
                 if folderAccessDenied != denied { folderAccessDenied = denied }
+                await Self.recordFolderFailure(error)
             }
             return
         }
@@ -548,7 +566,12 @@ public final class CloudSyncManager {
         defer { autoBusy = false; release() }
         let folder = SyncFolder(dir: dir, deviceID: deviceID)
         let tracked = pickedFolderError
-        if let e = await Task.detached(operation: { folder.accessError() }).value {
+        let unreadable = await Task.detached { () -> Error? in
+            let e = folder.accessError()
+            if let e { AppLog.recordSyncFailure(.openFolder, e) }
+            return e
+        }.value
+        if let e = unreadable {
             let message = Self.folderAccessError(dir, e).localizedDescription
             if lastError != message { lastError = message }
             if !folderAccessDenied { folderAccessDenied = true }
@@ -571,12 +594,20 @@ public final class CloudSyncManager {
             var written = SyncWrite()
             var error: String?
             if write {
-                do { written = try folder.write(vault: vault, merged: seen) } catch let e { error = e.localizedDescription }
+                do {
+                    written = try AppLog.recordingSyncFailure(of: .writeSnapshot) {
+                        try folder.write(vault: vault, merged: seen)
+                    }
+                } catch let e { error = e.localizedDescription }
             }
             var merge: SyncMergeResult?
             if poll {
                 let changed = folder.changedPeers(seen: skip)
-                if !changed.isEmpty { merge = folder.merge(vault: vault, peers: changed, remoteKey: nil) }
+                if !changed.isEmpty {
+                    let r = folder.merge(vault: vault, peers: changed, remoteKey: nil)
+                    for failure in r.failures { AppLog.shared.record(event: failure) }
+                    merge = r
+                }
             }
             return (written, merge, error)
         }.value
@@ -632,6 +663,11 @@ public final class CloudSyncManager {
         for url in [keyFile, placeholder] where fm.fileExists(atPath: url.path) {
             try? fm.removeItem(at: url)
         }
+    }
+
+    /// The sync folder could not be looked up (`syncDirectory`): into the app log.
+    nonisolated private static func recordFolderFailure(_ error: Error) async {
+        AppLog.recordSyncFailure(.openFolder, error)
     }
 
     /// The sync folder can't be read. On macOS that usually means access to

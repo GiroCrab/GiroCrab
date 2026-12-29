@@ -41,7 +41,7 @@ Der Schalter hängt nicht an der Händlererkennung: Auch bei ausgeschalteter Erk
 Immer über eine stabile Kennung, nie über den Namen, den der Nutzer sieht. In dieser Reihenfolge (Kern,
 `institution_domain`):
 
-1. **Konnektor des Kontos** (Broker, Direktbanken, Bausparkassen, Zahlungsdienste). Eine Kartenanmeldung zählt nur für
+1. **Konnektor des Kontos** (Broker, Direktbanken, Bausparkassen, Zahlungsdienste; Bitcoin-Wallets bekommen das Logo von bitcoin.org). Eine Kartenanmeldung zählt nur für
    Karten; PayPal und Amazon hinter einem fremden Login werden bei Zahlungsdiensten über den genauen Bankname erkannt.
 2. **BIC-Institutscode:** Aus der BIC, die zur IBAN des Kontos gehört (nachgeschlagen im Bundesbank-Verzeichnis), zählen die ersten vier Zeichen der BIC. Das gilt nur für Institute, deren Code ihnen allein gehört.
 3. **Marke einer Gruppe**, wenn die Bank im Bundesbank-Verzeichnis „Sparkasse“ oder „Volksbank“ / „Raiffeisenbank“ /
@@ -70,6 +70,9 @@ dasselbe Verzeichnis wie die Händler (`merchants.tsv`). Reihenfolge:
 3. **Name der Position**, wie ein Buchungstext verglichen: „iShares Core MSCI World UCITS ETF (Acc)“ trifft die ETF-Zeile,
    „Xtrackers MSCI World Swap UCITS ETF 1C“ den Emittenten. Eine genauere ETF-Zeile steht vor ihrem Emittenten. Suchwörter
    gelten ab dem Wortanfang; Emittentenzeilen tragen deshalb nur lange, eindeutige Namen, keine kurzen Kürzel.
+   Die Kurzformen, in denen Banken ETF-Namen liefern (`ISHSIII-…`, `X(IE)-…`, `VANG.FTSE…`), stehen in
+   `SECURITY_NAME_PREFIXES` (`merchants.rs`): Sie zählen nur am Anfang eines Positionsnamens, nie in einem Buchungstext, und
+   gehen den Suchwörtern vor.
 4. Sonst **kein Logo**. Es wird nicht geraten, ein falsches Logo ist schlimmer als das Klassensymbol.
 
 Aus dem Händlerverzeichnis zählen nur ETF-, Emittenten- und Aktienzeilen; die Marke eines Händlers (Amazon, Netflix) leiht einer Position kein Logo.

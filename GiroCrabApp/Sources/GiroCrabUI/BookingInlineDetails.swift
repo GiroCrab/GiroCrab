@@ -64,8 +64,7 @@ struct BookingInlineDetails: View {
             add("category", String(localized: "Kategorie"),
                 category.isEmpty && includesUncategorized ? String(localized: "Ohne Kategorie") : category, hides: .labels)
         }
-        // tag names often name people: hidden like personal data (#228)
-        add("tags", String(localized: "Tags"), booking.tags.map(\.name).joined(separator: ", "))
+        add("tags", String(localized: "Tags"), booking.tags.map(\.name).joined(separator: ", "), hides: .tagNames)
         add("note", String(localized: "Notiz"), booking.note)
         let transactionType = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
         if !typeInSummary { add("type", String(localized: "Umsatzart"), transactionType) }

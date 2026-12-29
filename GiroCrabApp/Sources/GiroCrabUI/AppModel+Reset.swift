@@ -23,18 +23,24 @@ extension AppModel {
         releaseVaultState()
         allAccountsCollapsed = false
         expandedCategories = []
+        let logProblem: String?
         do {
-            try AppReset.perform(resources ?? .current())
+            logProblem = try AppReset.perform(resources ?? .current())
         } catch {
             toast = String(localized: "Zurücksetzen fehlgeschlagen: \(error.localizedDescription)")
             vaultState = Self.vaultMayHoldRealData ? .locked : .starting
             if vaultState == .starting { restartAfterReset() }
             return
         }
+        #if os(macOS)
+        ViewSets().startSimple()
+        prepareViewSets()
+        #endif
         demoDismissedLock = false
         lockPreview = false
         restartAfterReset()
-        toast = String(localized: "GiroCrab wurde zurückgesetzt")
+        showToast([String(localized: "GiroCrab wurde zurückgesetzt"), logProblem]
+            .compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func restartAfterReset() {

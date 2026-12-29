@@ -27,8 +27,7 @@ final class VaultBackupTests: XCTestCase {
 
     /// A backup of a vault with demo accounts (another device), and its account count.
     private func demoBackup() throws -> (URL, UInt32) {
-        let other = try Vault.open(path: temp("other").path, key: Data(repeating: 9, count: 32))
-        _ = try other.seedDemoData()
+        let other = try AppModel.openSeededDemoVault(at: temp("other"), key: Data(repeating: 9, count: 32))
         let url = temp("backup")
         try other.writeBackup(destPath: url.path, password: password)
         return (url, try other.accountCount())
@@ -51,6 +50,23 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertFalse(ok)
         XCTAssertNotNil(model.toast)
         XCTAssertEqual(model.allAccounts.count, before)
+    }
+
+    func testLockingDuringARestoreStaysLocked() async throws {
+        let (url, _) = try demoBackup()
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: password)
+        }
+        // same actor: once this goes on, the restore holds the vault and works in the background
+        while !started { await Task.yield() }
+        model.lock()
+        let restored = await restore.value
+        XCTAssertTrue(restored, "the restore itself went through")
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertTrue(model.allAccounts.isEmpty)
     }
 
     func testOwnBackupOpensOnAnotherDevice() async throws {

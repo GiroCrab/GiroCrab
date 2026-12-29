@@ -173,10 +173,9 @@ fn bookings(t: &Value) -> CoreResult<Vec<RemoteTransaction>> {
         return Ok(Vec::new());
     }
     let day = local_day(t["created"].as_i64().ok_or_else(incomplete)?).ok_or_else(incomplete)?;
-    let value_day = t["available_on"]
-        .as_i64()
-        .and_then(local_day)
-        .unwrap_or_else(|| day.clone());
+    // Stripe states it for every balance transaction; a guessed value date is not booked.
+    let value_day =
+        local_day(t["available_on"].as_i64().ok_or_else(incomplete)?).ok_or_else(incomplete)?;
     let kind = text(&t["type"]);
     let booking_text = label(kind);
     let source = &t["source"];
@@ -555,7 +554,7 @@ mod tests {
     #[test]
     fn what_does_not_add_up_or_is_another_balance_is_not_booked() {
         let base = json!({"id": "txn_9", "amount": 5_000, "fee": 175, "net": 4_825, "currency": "eur",
-                          "created": 1_797_000_000, "type": "charge"});
+                          "created": 1_797_000_000, "available_on": 1_797_000_000, "type": "charge"});
         assert_eq!(bookings(&base).unwrap().len(), 2);
         let mut wrong_net = base.clone();
         wrong_net["net"] = json!(5_000);
@@ -587,7 +586,7 @@ mod tests {
         // two lists that each fit do not have to fit together
         let half = json!([{"amount": 9_000_000_000_000_000_000i64, "currency": "eur"}]);
         assert!(balances(&json!({"available": half, "pending": half})).is_err());
-        let odd_fee = json!({"id": "txn_9", "amount": -1, "fee": i64::MIN, "net": i64::MAX, "currency": "eur", "created": 1_797_000_000, "type": "charge"});
+        let odd_fee = json!({"id": "txn_9", "amount": -1, "fee": i64::MIN, "net": i64::MAX, "currency": "eur", "created": 1_797_000_000, "available_on": 1_797_000_000, "type": "charge"});
         assert!(bookings(&odd_fee).is_err());
         assert!(is_live(&json!({"livemode": true})));
         assert!(!is_live(&json!({"livemode": "false"})));
@@ -597,9 +596,17 @@ mod tests {
     #[test]
     fn a_transaction_lacking_one_required_field_rejects_the_fetch() {
         // without a fee, so that a missing one would add up if it counted as 0
-        let whole = json!({"id": "txn_3", "amount": 5_000, "fee": 0, "net": 5_000, "currency": "eur", "created": 1_797_000_000, "type": "charge"});
+        let whole = json!({"id": "txn_3", "amount": 5_000, "fee": 0, "net": 5_000, "currency": "eur", "created": 1_797_000_000, "available_on": 1_797_000_000, "type": "charge"});
         assert_eq!(bookings(&whole).unwrap().len(), 1);
-        for field in ["id", "amount", "fee", "net", "currency", "created"] {
+        for field in [
+            "id",
+            "amount",
+            "fee",
+            "net",
+            "currency",
+            "created",
+            "available_on",
+        ] {
             for damaged in [json!(null), json!(""), json!("x5")] {
                 if damaged == "x5" && matches!(field, "id" | "currency") {
                     continue; // any text is an id

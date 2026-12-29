@@ -12,7 +12,6 @@ struct DepotHistoryCoverageSheet: View {
     /// The depots to show (empty: all).
     let accountIds: [Int64]
     @State private var coverage = DepotHistoryCoverageModel()
-    @State private var demoBackfilled = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -34,12 +33,6 @@ struct DepotHistoryCoverageSheet: View {
         #endif
         .task(id: "\(accountIds)-\(model.vaultRevision)") {
             await coverage.reload(model: model, accountIds: accountIds)
-            // (developer) `--demo-sheet datenlage-nachgeladen`: reloads the gaps of the crypto depot once
-            if model.options.demoSheetName == "datenlage-nachgeladen", !demoBackfilled,
-               case .loaded(let depots) = coverage.load, let crypto = depots.first(where: \.crypto) {
-                demoBackfilled = true
-                await backfill(crypto.accountId)
-            }
         }
     }
 
@@ -73,18 +66,12 @@ struct DepotHistoryCoverageSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 if let axis { axisLabels(axis) }
                 ForEach(depots, id: \.accountId) { depot in
-                    DepotCoverageSection(depot: depot, axis: axis, startsExpanded: depots.count == 1, onBackfill: backfill)
+                    DepotCoverageSection(depot: depot, axis: axis, startsExpanded: depots.count == 1)
                 }
                 legend
             }
             .padding(.trailing, 6)
         }
-    }
-
-    /// Estimates the gaps of a crypto depot from daily prices, then shows the new data in place.
-    private func backfill(_ accountId: Int64) async {
-        _ = await model.backfillCryptoHistory(accountId: accountId)
-        await coverage.reload(model: model, accountIds: accountIds, showsProgress: false)
     }
 
     private func axisLabels(_ axis: CoverageAxis) -> some View {
@@ -121,14 +108,11 @@ struct DepotHistoryCoverageSheet: View {
 struct DepotCoverageSection: View {
     let depot: DepotCoverage
     let axis: CoverageAxis?
-    let onBackfill: (Int64) async -> Void
     @State private var expanded: Bool
-    @State private var backfilling = false
 
-    init(depot: DepotCoverage, axis: CoverageAxis?, startsExpanded: Bool, onBackfill: @escaping (Int64) async -> Void) {
+    init(depot: DepotCoverage, axis: CoverageAxis?, startsExpanded: Bool) {
         self.depot = depot
         self.axis = axis
-        self.onBackfill = onBackfill
         _expanded = State(initialValue: startsExpanded)
     }
 
@@ -147,7 +131,6 @@ struct DepotCoverageSection: View {
                 if !held.isEmpty { positions(String(localized: "Positionen im Bestand"), held) }
                 if !depot.heldWithoutHistory.isEmpty { withoutHistory }
                 if !ended.isEmpty { endedPositions }
-                if depot.crypto && !depot.gaps.isEmpty { backfillAction }
             }
             .padding(.top, 8)
         } label: {
@@ -182,24 +165,6 @@ struct DepotCoverageSection: View {
                 }
                 if !depot.gaps.isEmpty { gapList }
             }
-        }
-    }
-
-    private var backfillAction: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                Task {
-                    backfilling = true
-                    await onBackfill(depot.accountId)
-                    backfilling = false
-                }
-            } label: {
-                Label("Fehlende Kurse nachladen", systemImage: "arrow.down.circle")
-            }
-            .disabled(backfilling)
-            Text("Lädt die Tageskurse der fehlenden Tage nach. Der Depotwert dieser Tage ergibt sich aus Kurs und heutiger Menge; hat sich der Bestand geändert, ist er nur ein Näherungswert. Abgerufene und importierte Werte bleiben unverändert.")
-                .appFont(.caption).foregroundStyle(Theme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -246,7 +211,7 @@ struct DepotCoverageSection: View {
 
     private var withoutHistory: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Im Bestand ohne Verlauf (\(depot.heldWithoutHistory.count))")
+            Text("Im Bestand ohne Wertverlauf (\(depot.heldWithoutHistory.count))")
                 .appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary)
             ForEach(Array(depot.heldWithoutHistory.enumerated()), id: \.offset) { _, h in
                 Text(h.name.isEmpty ? h.isin : h.name).sensitive().appFont(.caption).lineLimit(1)
@@ -256,7 +221,7 @@ struct DepotCoverageSection: View {
 
     private var endedPositions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Verlauf ohne Bestand (\(ended.count))")
+            Text("Wertverlauf ohne Bestand (\(ended.count))")
                 .appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary)
             ForEach(ended, id: \.position) { p in
                 timelineRow(title: "", detail: "\(DepotCoverageText.ended(p)) · \(DepotCoverageText.position(p))",

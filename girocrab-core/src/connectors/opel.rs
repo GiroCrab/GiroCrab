@@ -1038,6 +1038,7 @@ impl OpelDirektbankConnector {
                 bytes,
                 source_url: format!("opeldirektbank:postbox:{}", row.key()),
                 date: row.date.clone(),
+                delivered: String::new(),
             });
         }
         if p.incomplete {

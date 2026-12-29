@@ -144,7 +144,8 @@ fn a_payment_several_loans_match_stays_open() {
     let id = offline(&v);
     // the manual loan took them first: a new expression leaves its links
     v.set_loan_match_expr(id, "Autobank".into()).unwrap();
-    assert!(links(&v).iter().all(|l| l.1 == manual));
+    let manual_links: Vec<_> = rates.iter().map(|r| (*r, manual, true)).collect();
+    assert_eq!(links(&v), manual_links);
 
     // re-derived, they match both and stay open, also for the manual loan
     v.update_manual_loan(manual, setup("2026-07-01", 8_400_00, None, "Kreditvertrag"))
@@ -154,4 +155,122 @@ fn a_payment_several_loans_match_stays_open() {
     // the user decides by hand
     v.set_booking_loan(rates[0], Some(id)).unwrap();
     assert_eq!(links(&v), vec![(rates[0], id, false)]);
+}
+
+fn manual(v: &Vault, expr: &str) -> i64 {
+    v.create_manual_loan(setup("2026-07-01", 8_400_00, None, expr))
+        .unwrap()
+}
+
+fn save(v: &Vault, id: i64, expr: &str) {
+    v.update_manual_loan(id, setup("2026-07-01", 8_400_00, None, expr))
+        .unwrap();
+}
+
+fn loan_of(v: &Vault, booking: i64) -> Option<i64> {
+    let l = links(v).into_iter().find(|l| l.0 == booking);
+    l.map(|l| l.1)
+}
+
+#[test]
+fn a_payment_two_manual_loans_match_stays_open() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let a = manual(&v, "Kreditvertrag");
+    let b = manual(&v, "Autobank");
+    // existing links stay until their loan is saved
+    let of_a: Vec<_> = rates.iter().map(|r| (*r, a, true)).collect();
+    assert_eq!(links(&v), of_a);
+    save(&v, a, "Kreditvertrag");
+    assert!(links(&v).is_empty());
+    assert_eq!(balance(&v, a).0, -8_400_00);
+    assert_eq!(balance(&v, b).0, -8_400_00);
+
+    // a link by hand survives saving either loan
+    v.set_booking_loan(rates[0], Some(b)).unwrap();
+    save(&v, a, "Kreditvertrag");
+    save(&v, b, "Autobank");
+    assert_eq!(links(&v), vec![(rates[0], b, false)]);
+    assert_eq!(balance(&v, a).0, -8_400_00);
+    assert_eq!(balance(&v, b).0, -8_100_00);
+
+    // once only one loan matches, it gets the open payments
+    save(&v, b, "Hausbank");
+    assert_eq!(links(&v), vec![(rates[0], b, false), of_a[1], of_a[2]]);
+}
+
+#[test]
+fn a_payment_unlinked_from_one_of_several_matching_loans_stays_open() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let a = manual(&v, "Kreditvertrag");
+    let b = manual(&v, "Autobank");
+    v.set_booking_loan(rates[0], None).unwrap();
+    assert_eq!(loan_of(&v, rates[0]), None);
+    v.apply_rules(false).unwrap();
+    save(&v, b, "Autobank");
+    assert_eq!(loan_of(&v, rates[0]), None);
+    assert_eq!(balance(&v, b).0, -8_400_00);
+    let s = setup("2026-07-01", 8_400_00, None, "Autobank");
+    let preview = v.preview_manual_loan(Some(b), s, 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+
+    // the user can still link it by hand, and take that back
+    v.set_booking_loan(rates[0], Some(b)).unwrap();
+    v.apply_rules(false).unwrap();
+    assert_eq!(loan_of(&v, rates[0]), Some(b));
+    v.set_booking_loan(rates[0], None).unwrap();
+    assert_eq!(loan_of(&v, rates[0]), None);
+
+    // unlinked from a loan that does not match, it goes to the only one that does
+    save(&v, b, "Hausbank");
+    v.set_booking_loan(rates[0], Some(b)).unwrap();
+    v.set_booking_loan(rates[0], None).unwrap();
+    assert_eq!(loan_of(&v, rates[0]), Some(a));
+}
+
+#[test]
+fn an_unlinked_payment_stays_open_between_a_manual_and_an_offline_loan() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let a = manual(&v, "Kreditvertrag");
+    let id = offline(&v);
+    v.set_loan_match_expr(id, "Autobank".into()).unwrap();
+    for (rate, loan) in [(rates[0], a), (rates[1], id)] {
+        v.set_booking_loan(rate, Some(loan)).unwrap();
+        v.set_booking_loan(rate, None).unwrap();
+        v.apply_rules(false).unwrap();
+        assert_eq!(loan_of(&v, rate), None);
+    }
+}
+
+#[test]
+fn an_archived_loan_keeps_only_payments_unlinked_from_it_open() {
+    for archive_first in [true, false] {
+        let (v, _d) = temp_vault();
+        let (_, rates, _) = seed(&v);
+        let a = manual(&v, "Kreditvertrag");
+        let b = manual(&v, "Autobank");
+        if archive_first {
+            v.set_account_archived(a, true).unwrap();
+        }
+        v.set_booking_loan(rates[0], None).unwrap();
+        v.set_account_archived(a, true).unwrap();
+        v.apply_rules(false).unwrap();
+        assert_eq!(loan_of(&v, rates[0]), None);
+        save(&v, a, "Hausbank");
+        assert_eq!(loan_of(&v, rates[0]), Some(b));
+    }
+
+    // any other payment goes to the only active loan that matches
+    let (v, _d) = temp_vault();
+    let a = manual(&v, "Kreditvertrag");
+    v.set_account_archived(a, true).unwrap();
+    let (_, rates, _) = seed(&v);
+    let s = setup("2026-07-01", 8_400_00, None, "Autobank");
+    let preview = v.preview_manual_loan(None, s, 10).unwrap();
+    assert_eq!(preview.match_count, 3);
+    let b = manual(&v, "Autobank");
+    let of_b: Vec<_> = rates.iter().map(|r| (*r, b, true)).collect();
+    assert_eq!(links(&v), of_b);
 }

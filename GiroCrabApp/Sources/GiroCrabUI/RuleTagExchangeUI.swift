@@ -190,7 +190,7 @@ struct RuleExchangeSelectionSheet: View {
                         }
                         if !rule.tags.isEmpty {
                             Text(rule.tags.map { "#" + $0 }.joined(separator: " ")).appFont(.caption)
-                                .foregroundStyle(Theme.secondary).sensitive()
+                                .foregroundStyle(Theme.secondary).sensitive(.tagNames)
                         }
                         if let problem = rule.problem {
                             Text(String(localized: "Wird übersprungen: \(problem)")).appFont(.caption)
@@ -220,8 +220,7 @@ struct RuleExchangeSelectionSheet: View {
                     set: { if $0 { tags.insert(tag.name) } else { tags.remove(tag.name) } }
                 )) {
                     VStack(alignment: .leading, spacing: 1) {
-                        // tag names are always covered in a report (#228)
-                        Text("#" + tag.name).appFont(.body).sensitive()
+                        Text("#" + tag.name).appFont(.body).sensitive(.tagNames)
                         if let problem = tag.problem {
                             Text(String(localized: "Wird übersprungen: \(problem)")).appFont(.caption)
                                 .foregroundStyle(Theme.warning)

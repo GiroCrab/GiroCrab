@@ -8,9 +8,9 @@ extension AppModel {
     }
 
     /// What the band says for the shown selection; nil while there is no figure to show.
-    var bookingBandFigure: BandFigure? { bookingBandFigure(showUsedCredit: false) }
+    var bookingBandFigure: BandFigure? { bookingBandFigure(showUsedCredit: []) }
 
-    func bookingBandFigure(showUsedCredit: Bool) -> BandFigure? {
+    func bookingBandFigure(showUsedCredit: Set<Int64>) -> BandFigure? {
         if shownSelection == .newBookings {
             guard selectionSettled, let page else { return nil }
             return BandFigure(value: "\(page.totalCount)", caption: String(localized: "neue Umsätze"), extra: newBookingsFlowText)
@@ -30,14 +30,15 @@ extension AppModel {
                let used = a.usedCreditForDisplay(enabled: showUsedCredit) {
                 return BandFigure(value: Money.format(used, currency: a.currency), caption: String(localized: "Verbraucht"))
             }
-            return BandFigure(value: Money.format(balance.cents, currency: balanceCurrency), caption: balance.label)
+            let currency = isOrderSelection ? orderSelectionCurrency ?? balanceCurrency : balanceCurrency
+            return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
     }
 
     /// A group, „Alle Konten“ or a category narrowed to single accounts (#357, #406): the total of
     /// exactly those, in the primary currency only (#569).
-    private func filteredAccountsBandFigure(showUsedCredit: Bool) -> BandFigure? {
+    private func filteredAccountsBandFigure(showUsedCredit: Set<Int64>) -> BandFigure? {
         let chosen = Set(categoryAccountIDs)
         guard !chosen.isEmpty else { return nil }
         let cents: Int64
@@ -53,7 +54,7 @@ extension AppModel {
             let query = CategorySumQuery(from: from, to: to, filter: filter)
             guard categoriesRequest?.perCategory[id] == query else { return nil }
             cents = category.totalCents
-        case .group, .bank, .userGroup, .allAccounts:
+        case .group, .bank, .userGroup, .accounts, .allAccounts:
             let accounts = allAccounts.filter { chosen.contains($0.id) && $0.currency == balanceCurrency }
             let booked = accounts.reduce(Int64(0)) { $0 + $1.balanceCents }
             cents = UsedCreditDisplay.adjust(booked, currency: balanceCurrency, accounts: accounts, enabled: showUsedCredit)
