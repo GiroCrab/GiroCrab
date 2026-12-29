@@ -41,7 +41,10 @@ const OTHER: [(&str, &str); 14] = [
     ("merchant_domain_overrides", "1"),
     ("merchant_switches", "enabled = 0"),
     ("recurring_series", "1"),
-    ("security_classifications", "1"),
+    (
+        "security_classifications",
+        "asset_class_override IS NOT NULL OR instrument_override IS NOT NULL",
+    ),
     ("security_prices", "price_micros > 0"), // `preview` looks at what a removal left
     ("security_symbols", "symbol <> ''"),
     // subscriptions entered by hand and contract details of the apps, unless emptied again

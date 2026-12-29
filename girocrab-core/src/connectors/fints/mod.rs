@@ -30,8 +30,9 @@
 //!      for the order: HKVPP goes in front of the order; the bank answers with
 //!      HIVPP (VOP-ID + result, possibly after polling). A match continues to
 //!      the approval (HKVPA is sent with the TAN). Anything else is shown to
-//!      the user; on confirmation, HKVPA + order + HKTAN is sent again. Cancel
-//!      ends the dialog without HKVPA, so the order is never approved.
+//!      the user; on confirmation, HKVPA + order + HKTAN is sent again, unless
+//!      the bank already holds the order for its approval: then that goes on.
+//!      Cancel ends the dialog without HKVPA, so the order is never approved.
 //!
 //! The registration-bound product ID is never hardcoded; it comes from
 //! Settings (`fints.product_id`).
@@ -539,16 +540,23 @@ pub struct FinTsConnector {
     order_seg_no: u32,
     /// VOP-ID from HIVPP, sent back with HKVPA.
     vop_id: Option<Vec<u8>>,
-    /// Name matched: send HKVPA along with the TAN.
+    /// Name matched or confirmed for an order the bank holds: send HKVPA along with the TAN.
     vop_with_tan: bool,
     /// Name-check result shown to the user, awaiting confirmation.
     vop_pending: Option<PayeeMatch>,
-    /// The bank answered the order with 3091 ("VOP-Ausführungsauftrag nicht
-    /// benötigt"): it has accepted the order already and issued its challenge
-    /// (the flag says whether that approval is a pending decoupled one). After
-    /// the user's confirmation this challenge continues; HKVPA and the order
-    /// are not sent again, a second order in the same dialog is rejected.
+    /// The bank holds the order already and issued its challenge, without asking
+    /// for the name to be confirmed first (3945); the flag says whether that
+    /// approval is a pending decoupled one. After the user's confirmation this
+    /// challenge continues; the order is not sent again, a second order in the
+    /// same dialog is rejected.
     vop_resume: Option<(Challenge, bool)>,
+    /// An answer during the name check left it possible that the bank has the order (what it said):
+    /// it must not be sent again.
+    vop_held: Option<String>,
+    /// ... and only because its approval was open, which 3945 can still void.
+    vop_open: bool,
+    /// The bank needs no HKVPA (3091).
+    vop_unneeded: bool,
     /// The last dialog init was rejected because the bank code does not
     /// belong to this login (9210, see [`blz_mismatch`]).
     blz_rejected: bool,
@@ -638,6 +646,9 @@ impl FinTsConnector {
             vop_with_tan: false,
             vop_pending: None,
             vop_resume: None,
+            vop_held: None,
+            vop_open: false,
+            vop_unneeded: false,
             blz_rejected: false,
         }
     }
@@ -874,7 +885,7 @@ impl BankConnector for FinTsConnector {
             .clone()
             .ok_or_else(|| CoreError::protocol("no pending TAN task"))?;
         let sec = self.sec();
-        // Name matched: HKVPA (VOP-ID) goes along with the approval.
+        // Name matched or confirmed: HKVPA (VOP-ID) goes along with the approval.
         let mut payload = Vec::new();
         // Only with the first step after the name check, not with the
         // following decoupled status polls.
@@ -1848,6 +1859,9 @@ mod tests;
 
 #[cfg(test)]
 mod mailbox_tests;
+
+#[cfg(test)]
+mod order_status_tests;
 
 #[cfg(test)]
 mod sca_seen_tests {

@@ -147,22 +147,57 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertEqual(DistributionTableLayout.filled([10, 40, 10], to: 150), [50, 50, 50])
     }
 
-    func testAMonthHasItsSumAndThatOfTheYearBefore() {
-        let months = DistributionYearMonth.make(data([("2026-02", "S1", 5), ("2026-02", "S2", 40), ("2025-02", "S3", 30)]), year: 2026)
-        XCTAssertEqual(months.map(\.month), Array(1...12))
-        XCTAssertEqual(months[1], .init(month: 2, cents: 45, before: 30))
-        XCTAssertEqual(months[0], .init(month: 1, cents: 0, before: 0))
+    func testAMonthIsStackedByTheSecuritiesThatPaidMostOverAllYears() {
+        let cells = (1...6).map { ("2024-05", "S\($0)", Int64($0) * 100) }
+        let d = data(cells + [("2026-02", "S1", 5), ("2026-02", "S6", 40), ("2026-02", "S2", 9), ("2025-02", "S3", 30)])
+        XCTAssertEqual(DistributionYearMonth.named(d), ["S6", "S5", "S4", "S3", "S2"], "whatever year is shown")
+        let months = DistributionYearMonth.make(d, year: 2026, split: true)
+        XCTAssertEqual(months.count, 12)
+        XCTAssertEqual(months[1].parts, [.init(id: "S6", cents: 40), .init(id: "S2", cents: 9), .init(id: DistributionYearMonth.restKey, cents: 5)])
+        XCTAssertEqual(months[1].cents, 54)
+        XCTAssertEqual(months[1].before, 30)
+        XCTAssertEqual(months[0].parts, [])
+        let plain = DistributionYearMonth.make(d, year: 2026, split: false)
+        XCTAssertEqual(plain[1].parts, [.init(id: DistributionYearMonth.wholeKey, cents: 54)], "one bar of the same height")
+        XCTAssertEqual(plain.map(\.cents), months.map(\.cents))
+        XCTAssertEqual(plain.map(\.before), months.map(\.before))
+        XCTAssertEqual(plain[0].parts, [])
     }
 
     @MainActor
-    func testTheHintNamesTheChangeOnlyOfAFinishedMonth() {
+    func testTheHintNamesTheSecuritiesOnlyWhenSplitAndTheChangeOnlyOfAFinishedMonth() {
         let d = data([("2025-02", "S1", 100), ("2026-02", "S1", 150), ("2025-06", "S1", 100), ("2026-06", "S1", 50)])
-        func labels(_ month: Int) -> [String] {
-            let chart = DistributionYearMonthsChart(data: d, year: 2026, today: day("2026-06-15"), compares: true, wide: true, picked: nil) { _ in }
-            return chart.hint(DistributionYearMonth.make(d, year: 2026)[month - 1]).lines.map(\.label)
+        func labels(_ month: Int, split: Bool) -> [String] {
+            let chart = DistributionYearMonthsChart(data: d, year: 2026, today: day("2026-06-15"), compares: true, split: split, wide: true, picked: nil) { _ in }
+            return chart.hint(DistributionYearMonth.make(d, year: 2026, split: split)[month - 1], named: ["S1"]).lines.map(\.label)
         }
-        XCTAssertEqual(labels(2), ["2026", "2025", String(localized: "Veränderung")])
-        XCTAssertEqual(labels(6), ["2026", "2025"], "June is not over")
+        XCTAssertEqual(labels(2, split: false), ["2026", "2025", String(localized: "Veränderung")])
+        XCTAssertEqual(labels(6, split: false), ["2026", "2025"], "June is not over")
+        XCTAssertEqual(labels(2, split: true), ["2026", d.name("S1"), "2025"])
+    }
+
+    func testPaymentsOfASecurityInAMonthAreOneLineAcrossDepotsAndDays() {
+        var other = dividend(3, "2026-05-02", value: 300)
+        other.accountId = 2
+        let lines = DistributionMonthLine.make([
+            dividend(1, "2026-05-20", value: 1_000, taxes: 100), dividend(2, "2026-05-06", value: -200), other,
+            dividend(4, "2026-05-07", isin: "DE2", value: 5_000), dividend(5, "2026-05-08", value: 9_000, currency: "USD"),
+        ])
+        XCTAssertEqual(lines.map(\.id), ["EUR|DE2", "EUR|DE1", "USD|DE1"], "euro first, then by amount")
+        XCTAssertEqual(lines[1].payments.map(\.id), [3, 2, 1], "by day")
+        XCTAssertEqual(lines[1].cents, 1_000, "added up with their signs, net")
+    }
+
+    func testAMonthCardHasALimitAndSaysWhatIsLeft() {
+        let lines = DistributionMonthLine.make((1...7).map { dividend(Int64($0), "2026-05-02", isin: "DE\($0)", value: Int64($0) * 100) })
+        func capped(_ n: Int) -> [Int] {
+            let (shown, more) = DistributionMonthLine.capped(Array(lines.prefix(n)), most: 5)
+            return [shown.count, more]
+        }
+        XCTAssertEqual(capped(0), [0, 0])
+        XCTAssertEqual(capped(5), [5, 0], "a full card needs no way to the rest")
+        XCTAssertEqual(capped(6), [4, 2], "the last line is the button")
+        XCTAssertEqual(capped(7), [4, 3])
     }
 
     func testAClickedMonthIsThatOfTheBarElseOfTheNewestYearThatPaid() {
