@@ -659,15 +659,7 @@ struct SidebarView: View {
     /// Leading offset of the „no accounts“ hint of an empty group: on the accounts' indent, like the rows it stands for.
     private var emptyHintInset: CGFloat { accountInset + 4 }
 
-    /// Compact Mac rows carry no symbol: they start on the icon axis of their header, so that the list
-    /// has two leading edges instead of three. Rows with a symbol sit one step in.
-    private var accountInset: CGFloat {
-        #if os(macOS)
-        density == .compact ? DisclosureChevron.iconInset : DisclosureChevron.accountInset
-        #else
-        DisclosureChevron.accountInset
-        #endif
-    }
+    private var accountInset: CGFloat { density.accountInset(logos: model.sidebarShowsLogos) }
 
     /// The account a confirmation dialog is about: its row stays highlighted (#668).
     private var dialogAccountID: Int64? {
@@ -1482,15 +1474,7 @@ struct AccountRow: View {
         return base + SidebarIconColumn.titleInset(textScale: textScale)
     }
     private var detailIndent: CGFloat { namesOnly ? 0 : signetSize * textScale + signetGap }
-    /// Compact Mac rows start with the name (Golden Gate, #1866). While bank logos are on, the slot
-    /// stays, so that names with and without a logo share one axis.
-    private var namesOnly: Bool {
-        #if os(macOS)
-        density == .compact && !(model.accountLogos && model.accountView != .byBank)
-        #else
-        false
-        #endif
-    }
+    private var namesOnly: Bool { !density.showsAccountIcons(logos: model.sidebarShowsLogos) }
 
     var body: some View {
         let line2 = secondLine
@@ -1571,9 +1555,6 @@ struct AccountRow: View {
         Group {
             if let domain = model.sidebarLogoDomain(account) {
                 InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
-            } else if density == .compact {
-                // no logo for this bank: the empty slot keeps the name beside the others
-                Color.clear.frame(height: 1).accessibilityHidden(true)
             } else {
                 accountSymbol
             }

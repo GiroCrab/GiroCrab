@@ -3,6 +3,21 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GiroCrabCore
 
+/// What the inspector shows of the bookings at one merchant, each sum with its currency.
+struct MerchantFigures {
+    /// Over all accounts, in euros; nil when there is only the account's own history in another currency.
+    let all: MerchantStats?
+    /// Of the booking's account; nil when it says the same as `all` or, in another currency, has no bookings.
+    let account: MerchantStats?
+    let accountCurrency: String
+
+    /// The one figure for a single line: the account's own when it is in another currency.
+    var short: (stats: MerchantStats, currency: String)? {
+        if let account, accountCurrency != "EUR" { return (account, accountCurrency) }
+        return all.map { ($0, "EUR") }
+    }
+}
+
 enum SidebarItem: Hashable {
     case allAccounts
     case group(Int64)
@@ -1296,4 +1311,14 @@ struct BandFigure: Equatable {
     var value: String
     var caption: String
     var extra: String?
+}
+
+/// What a sync was asked for besides (or instead of) the login's bookings. Every request carries
+/// its own: the one in the model belongs to the sync that runs, or to its prompt or retry.
+struct SyncTargets {
+    var statementsAccountID: Int64?
+    var statementsCountBefore = 0
+    var postboxConnectionID: Int64?
+    var syncAccountID: Int64?
+    var strictConnectionID: Int64?
 }

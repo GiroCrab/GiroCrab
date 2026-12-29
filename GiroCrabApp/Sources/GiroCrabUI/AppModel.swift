@@ -29,6 +29,7 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -335,7 +336,10 @@ public final class AppModel {
     /// and other window-level views read this instead of the selection: assigning an equal
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
-    private(set) var mainColumn: MainColumn = .bookings
+    private(set) var mainColumn: MainColumn = .bookings {
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
+        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+    }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
     private(set) var showsOverview = true
@@ -876,7 +880,9 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
+    var showCollectionSheet = false {
+        didSet { if showCollectionSheet != oldValue { cancelOrderStart() }; if !showCollectionSheet { resumePaymentLink() } }
+    }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
@@ -1187,7 +1193,7 @@ public final class AppModel {
     @ObservationIgnored var accountsLoaded = false
     /// A transfer form is being swapped for the batch form or back: closing the one must not let a
     /// waiting link take the form before the other opens (`switchToBatchTransfer`, `switchToSingleTransfer`).
-    @ObservationIgnored var transferKindSwitching = false
+    var transferKindSwitching = false
     /// Opt-in clipboard check (#663): pasteboard `changeCount` last looked at, so the same
     /// content is offered once. Never the content itself; in memory only.
     var clipboardChangeCountHandled: Int?
@@ -1230,6 +1236,8 @@ public final class AppModel {
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
+    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets = SyncTargets()
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1243,6 +1251,8 @@ public final class AppModel {
     @ObservationIgnored var syncGeneration = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
@@ -2442,9 +2452,10 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
             await MenuBarTracking.closeOpenMenu()
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false

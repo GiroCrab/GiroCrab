@@ -170,12 +170,20 @@ impl ConnectorKind {
             ConnectorKind::Ethereum => "ethereum",
         }
     }
+    /// Connector key of an Advanzia login at mein.gebuhrenfrei.com. Its own key keeps it
+    /// apart from a mein.advanzia.com login with the same user name (setup, deduplication,
+    /// device merge), and versions that do not know the portal ignore the login instead
+    /// of opening the other bank site for it.
+    pub const ADVANZIA_GEBUHRENFREI: &'static str = "advanzia:gebuhrenfrei";
     pub fn from_str(s: &str) -> Option<Self> {
         if let Some(k) = Self::all().into_iter().find(|k| k.as_str() == s) {
             return Some(k);
         }
         if Self::fints_blz(s).is_some() {
             return Some(ConnectorKind::FinTsGeneric);
+        }
+        if s == Self::ADVANZIA_GEBUHRENFREI {
+            return Some(ConnectorKind::Advanzia);
         }
         Self::enable_banking_target(s).map(|_| ConnectorKind::EnableBanking)
     }

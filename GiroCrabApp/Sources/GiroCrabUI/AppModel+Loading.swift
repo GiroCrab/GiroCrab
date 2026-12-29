@@ -258,6 +258,19 @@ extension AppModel {
         }
     }
 
+    /// The loaded history at the merchant of `booking`, nil until it is there. `all` counts euros only (#569): for an
+    /// account in another currency its own figures lead when there are none in euros.
+    func merchantFigures(for booking: Booking) -> MerchantFigures? {
+        guard let all = merchantStats, all.key == booking.merchant.key else { return nil }
+        let own = merchantAccountStats.flatMap { $0.accountId == booking.accountId && $0.stats.key == all.key ? $0.stats : nil }
+        let currency = sumCurrency(forAccounts: [booking.accountId])
+        guard currency != "EUR" else {
+            return MerchantFigures(all: all, account: own.flatMap { $0.count < all.count ? $0 : nil }, accountCurrency: currency)
+        }
+        guard let own else { return nil }
+        return MerchantFigures(all: all.count > 0 || own.count == 0 ? all : nil, account: own.count > 0 ? own : nil, accountCurrency: currency)
+    }
+
     /// Category suggestion from the history (#664) for the selected booking; the
     /// core decides which bookings get one (as in "Ohne Kategorie"). It keeps the
     /// history until the data changes; the first call after a change scans it, so
