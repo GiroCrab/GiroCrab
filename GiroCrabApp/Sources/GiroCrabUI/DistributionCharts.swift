@@ -82,9 +82,11 @@ struct DistributionHintLines: View {
                     GridRow {
                         HStack(spacing: 5) {
                             if let color = line.color { Circle().fill(color).frame(width: 7, height: 7) }
-                            Text(line.label).sensitive(line.kind).lineLimit(card ? 2 : 1)
-                                .frame(maxWidth: card ? Self.longestLabel * textScale : nil, alignment: .leading)
-                                .fixedSize(horizontal: card, vertical: card)
+                            if card {
+                                WidthLimit(width: Self.longestLabel * textScale) { Text(line.label).lineLimit(3) }.sensitive(line.kind)
+                            } else {
+                                Text(line.label).sensitive(line.kind).lineLimit(1)
+                            }
                         }
                         Text(line.value).sensitive(.amounts).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
                     }

@@ -165,12 +165,14 @@ struct DepotPlansChart: View {
         .sensitive(.amounts)
     }
 
-    /// Funds the app knows only by their issuer all have its name: then the ISIN tells them apart.
+    /// Funds the app knows only by their issuer, or as one fund in two share classes, have the same name: then the key tells them
+    /// apart, "security:<ISIN>" or, where the bank gives none, its own name in lower case. `merchant.isin` belongs to the app's name.
     static func names(_ plans: [SavingsPlan]) -> [String] {
         let count = Dictionary(plans.map { ($0.merchant.name, 1) }, uniquingKeysWith: +)
         return plans.map { plan in
-            let m = plan.merchant
-            return count[m.name, default: 0] > 1 && !m.isin.isEmpty ? "\(m.name) \(m.isin)" : m.name
+            let name = plan.merchant.name, security = plan.merchant.key.replacingOccurrences(of: "security:", with: "")
+            guard count[name, default: 0] > 1, !security.isEmpty else { return name }
+            return security.contains(where: \.isLowercase) ? security.capitalized : "\(name) \(security)"
         }
     }
 

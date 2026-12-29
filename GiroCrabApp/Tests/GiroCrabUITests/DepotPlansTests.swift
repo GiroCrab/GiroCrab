@@ -115,13 +115,34 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertNotEqual(DepotPlans.key(("2026-01-01", nil)), DepotPlans.key((nil, "2026-01-01")))
     }
 
+    /// A long name wraps beside its amount, so that the amount stays on an iPhone's screen, and pushes the next line down.
+    func testALongNameWrapsBesideItsAmount() throws {
+        let card = { (name: String) in
+            try DrawnContent(DistributionHintCard(hint: .init(title: "August", lines: [
+                .init(label: name, value: "12.345,67 €", color: .red), .init(label: "Next", value: "1,00 €", color: .blue),
+            ])).fixedSize())
+        }
+        let short = try card("World"), long = try card("Emerging Markets World Climate Paris Aligned UCITS ETF USD (Acc)")
+        XCTAssertLessThan(long.size.width, 340)
+        XCTAssertGreaterThan(long.size.height, short.size.height + 10)
+        for text in ["12.345,67 €", "Next", "1,00 €", "(Acc)"] { XCTAssertTrue(long.contains(text), "\(text): \(long.text)") }
+    }
+
     func testPlansOfOneNameAreToldApart() throws {
         var d = try plans()
         XCTAssertEqual(DepotPlansChart.names(d.plans), d.plans.map(\.merchant.name), "different names stay as they are")
-        d.plans[1].merchant.name = d.plans[0].merchant.name
-        let names = DepotPlansChart.names(d.plans)
-        XCTAssertNotEqual(names[0], names[1])
-        for (name, plan) in zip(names, d.plans) { XCTAssertTrue(name.hasSuffix(plan.merchant.isin), name) }
+        // both known as the same fund, or only by their issuer: the ISIN of that entry says nothing about them
+        for known in ["IE00BK5BQT80", ""] {
+            for (i, key) in ["security:IE00BK5BQT80", "security:IE00B3RBWM25"].enumerated() {
+                d.plans[i].merchant.name = "Vanguard"
+                d.plans[i].merchant.isin = known
+                d.plans[i].merchant.key = key
+            }
+            XCTAssertEqual(DepotPlansChart.names(d.plans), ["Vanguard IE00BK5BQT80", "Vanguard IE00B3RBWM25"])
+        }
+        // the bank gave no ISIN
+        d.plans[1].merchant.key = "security:vanguard ftse japan"
+        XCTAssertEqual(DepotPlansChart.names(d.plans)[1], "Vanguard Ftse Japan")
     }
 
     /// Which plan paid how much stands nowhere else in the chart.
@@ -135,11 +156,6 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertEqual(both.lines.prefix(2).map(\.label), d.plans.map(\.merchant.name))
         XCTAssertEqual(DepotPlansChart.hint(d, month: other, currency: "USD")?.lines.count, 1, "one plan needs no sum")
         XCTAssertNil(DepotPlansChart.hint(d, month: "1999-01", currency: "USD"), "nothing paid, no card")
-        // a long name wraps, the amount stays on an iPhone's screen
-        let long = DistributionHintCard(hint: .init(title: "", lines: [.init(label: "Emerging Markets World Climate Paris Aligned UCITS ETF USD (Acc)", value: "12.345,67 €", color: .red)]))
-        let drawn = try DrawnContent(long.fixedSize())
-        XCTAssertLessThan(drawn.size.width, 340)
-        XCTAssertTrue(drawn.contains("12.345,67 €"), drawn.text)
         let hidden = try DrawnContent(DistributionHintCard(hint: both).environment(\.reportRedaction, .labels))
         for plan in d.plans { XCTAssertFalse(hidden.contains(plan.merchant.name), hidden.text) }
     }
