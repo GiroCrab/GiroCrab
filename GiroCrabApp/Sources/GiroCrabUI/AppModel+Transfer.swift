@@ -108,12 +108,11 @@ extension AppModel {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
     }
 
-    /// The collection form is on screen. It belongs to the page „Lastschriften“ (the other forms to the window):
-    /// on another page it waits, unseen, for the way back.
-    var showsCollectionSheet: Bool { showCollectionSheet && mainColumn == .directDebits }
-
-    /// The form of an order is on screen, in any step.
-    var showsOrderSheet: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showsCollectionSheet }
+    /// The form of an order is up, in any step. The collection form belongs to the page „Lastschriften“ (the others
+    /// to the window): on another page it waits, unseen, for the way back.
+    var showsOrderSheet: Bool {
+        showTransferSheet || showBatchSheet || showStandingSheet || (showCollectionSheet && mainColumn == .directDebits)
+    }
 
     /// A new form may open: never over another one, it would empty the order on its review step. Nor while the form
     /// changes its kind: neither sheet is up for a moment then.
@@ -264,13 +263,14 @@ extension AppModel {
 
     /// Start of an order: the click waits here for the banking policy, busy and one at a time. `action`
     /// must hold copies of what was approved, never the model's drafts. `approving` reads what else may change
-    /// under the click: a change of it ends the click.
+    /// under the click: a change of it ends the click. `error` is where the form of this click shows its errors.
     /// The view of an order sheet owes this, which no test sees:
     /// - Back and whatever else leaves the approving step call `cancelOrderStart()`;
     /// - approve button and PIN field are `.disabled(model.transferBusy)`, the sheet `.interactiveDismissDisabled`;
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
-    /// - its flag is in the condition of the overlay in `RootView`.
-    func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
+    /// - its flag is in `showsOrderSheet`, which the overlay and the alert in `RootView` read.
+    func startOrder(errorIn error: ReferenceWritableKeyPath<AppModel, String?>, approving shown: () -> Void = {},
+                    _ action: @escaping @MainActor () -> Void) {
         guard waitingOrderStart == nil, activeTransfer == nil, !orderEnding else { return }
         // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
         // This click is told so here instead of sending; a later one sends.
@@ -278,7 +278,7 @@ extension AppModel {
         if let notice = transferCancelNotice {
             transferCancelNotice = nil
             noticeToldAt = now
-            if showsCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
+            self[keyPath: error] = notice.formMessage
             return
         }
         // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
@@ -310,7 +310,7 @@ extension AppModel {
 
     func startTransfer() {
         let draft = transferDraft
-        startOrder { [self] in
+        startOrder(errorIn: \.transferError) { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return

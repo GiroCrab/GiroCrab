@@ -498,6 +498,22 @@ final class OrderStartTests: XCTestCase {
         XCTAssertFalse(model.transferBusy)
     }
 
+    /// The collection form goes off the screen with its page: what it approved is not sent unseen.
+    func testLeavingThePageEndsAWaitingCollection() async throws {
+        model.sidebarSelection = .directDebits
+        try await waitUntil("the page") { model.mainColumn == .directDebits }
+        let due = try await prepareCollection()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        model.sidebarSelection = .documents
+        try await waitUntil("the other page") { model.mainColumn == .documents }
+        XCTAssertFalse(model.transferBusy)
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertFalse(model.collectionFiles.isEmpty, "the prepared files stay")
+    }
+
     /// Another vault is shown during the wait (demo ↔ own, a lock and an unlock): the click does
     /// not count there, although its account ids may exist in both.
     func testAStartNeverRunsInAVaultSwitchedToMeanwhile() async throws {
@@ -537,7 +553,7 @@ final class OrderStartTests: XCTestCase {
         var kept: Kept? = Kept()
         var ran = false
         let order = WeakReference(kept), vault = WeakReference(model.vault)
-        model.startOrder { [kept] in _ = kept; ran = true }  // what a start hands over: the values of the click
+        model.startOrder(errorIn: \.transferError) { [kept] in _ = kept; ran = true }  // what a start hands over: the values of the click
         kept = nil
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         XCTAssertNotNil(order.object, "control: kept while the click waits")
@@ -557,7 +573,7 @@ final class OrderStartTests: XCTestCase {
         var kept: Kept? = Kept()
         var ran = false
         let order = WeakReference(kept)
-        model.startOrder { [kept] in _ = kept; ran = true }
+        model.startOrder(errorIn: \.transferError) { [kept] in _ = kept; ran = true }
         kept = nil
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         XCTAssertNotNil(order.object, "control: kept while the click waits")

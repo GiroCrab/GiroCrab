@@ -330,6 +330,17 @@ final class OneOrderAtATimeTests: XCTestCase {
         XCTAssertEqual(sessions.count, 1, "nothing goes out")
         XCTAssertTrue((model.transferError ?? "").contains("Ausgang unklar"), "told in the form on screen: \(told)")
         XCTAssertNil(model.mandateError, "not in the one nobody sees")
+
+        // back on the page, both flags set: the clicked form is the one that tells it
+        clearMessages()
+        model.transferCancelNotice = UnconfirmedTransferCancel(outcome: .cancellationUnknown(reason: "Ausgang unklar"))
+        model.sidebarSelection = .directDebits
+        try await waitUntil("the page again") { model.mainColumn == .directDebits }
+        clock += 2
+        approve(.transfer)
+        try await settle()
+        XCTAssertEqual(sessions.count, 1, "nothing goes out")
+        XCTAssertTrue(model.transferError != nil && model.mandateError == nil, "\(told)")
     }
 
     /// An unclear single or batch transfer: the notice names the reference and the booking „Status unklar“, whichever

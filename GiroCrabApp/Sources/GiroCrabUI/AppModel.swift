@@ -336,8 +336,13 @@ public final class AppModel {
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
     private(set) var mainColumn: MainColumn = .bookings {
-        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
-        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`), and with it what a
+        // click there approved
+        didSet {
+            guard oldValue == .directDebits, mainColumn != oldValue else { return }
+            cancelOrderStart()
+            resumePaymentLink()
+        }
     }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
