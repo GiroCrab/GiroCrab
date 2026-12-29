@@ -1033,6 +1033,7 @@ pub struct BookingFilter {
     pub cursor: Option<BookingCursor>,
     /// Several categories at once: entries in any of them or in `category_id`, with
     /// `include_subcategories` also below them. A parent next to its child counts once.
+    /// Empty: no such filter. `uncategorized_only` wins over both.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub category_ids: Vec<i64>,
@@ -1077,11 +1078,16 @@ pub struct BookingPage {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub next_cursor: Option<BookingCursor>,
-    /// Net sum of every matching booking, transfers included: what the sidebar shows for a
-    /// category, for any selection.
+    /// Net sum of the matching bookings, transfers included: what the sidebar shows for a
+    /// category, for any selection. Counts the bookings the other sums count: EUR only unless
+    /// one account is chosen, the totals set with `respect_in_total`, and none before `cursor`.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_cents: i64,
+    /// The same for each currency `net_cents` leaves out (#569), sorted by currency.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_other_currencies: Vec<CurrencyAmount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]

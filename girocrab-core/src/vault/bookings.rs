@@ -2167,6 +2167,8 @@ struct PageSums {
     consumption: i64,
     investment: i64,
     net: i64,
+    /// Net sum per currency the other sums leave out (#569).
+    net_others: std::collections::BTreeMap<String, i64>,
     flow: SelectionFlow,
 }
 
@@ -2188,6 +2190,10 @@ impl PageSums {
         self.flow.add(flow, share);
     }
 
+    fn add_other_currency(&mut self, currency: &str, share: i64) {
+        *self.net_others.entry(currency.to_uppercase()).or_default() += share;
+    }
+
     fn page(self, transactions: Vec<Booking>, total_count: u32) -> BookingPage {
         BookingPage {
             transactions,
@@ -2197,6 +2203,11 @@ impl PageSums {
             consumption_cents: self.consumption,
             investment_cents: self.investment,
             net_cents: self.net,
+            net_other_currencies: self
+                .net_others
+                .into_iter()
+                .map(|(currency, cents)| CurrencyAmount { currency, cents })
+                .collect(),
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
@@ -2635,6 +2646,8 @@ impl Vault {
                     kept_cents += share;
                     if counts {
                         sums.add(flow, share);
+                    } else if scope.has(account_id) {
+                        sums.add_other_currency(&currency, share);
                     }
                 }
             }) {
@@ -2727,6 +2740,10 @@ impl Vault {
             if scope.counts(t.account_id, &t.currency) {
                 for e in parts {
                     sums.add(e.flow, e.share);
+                }
+            } else if scope.has(t.account_id) {
+                for e in parts {
+                    sums.add_other_currency(&t.currency, e.share);
                 }
             }
             // Only the page is kept. `whole_days` adds the rest of its last day:
@@ -4564,6 +4581,16 @@ mod own_transfer_tests {
             (filtered_b[0].income_cents, filtered_b[0].expense_cents),
             (0, -100_00)
         );
+        for (picked, expense) in [(vec![cat_b], -100_00), (vec![cat_a, cat_b], -150_00)] {
+            let several = BookingFilter {
+                category_ids: picked,
+                ..Default::default()
+            };
+            let shares = v
+                .booking_kpi_shares_for_filter(vec![ids[0]], several)
+                .unwrap();
+            assert_eq!(shares[0].expense_cents, expense);
+        }
 
         // Loan view (#2345): linking part A to a manual loan narrows the loan account's
         // KPI share to part A only (-50_00, not whole -150_00 including part B).
@@ -5312,6 +5339,12 @@ mod list_cache_tests {
             "{filter:?}"
         );
         assert_eq!(light.investment_cents, full.investment_cents, "{filter:?}");
+        let net = |p: &BookingPage| {
+            let others = p.net_other_currencies.iter();
+            let others: Vec<_> = others.map(|c| (c.currency.clone(), c.cents)).collect();
+            (p.net_cents, others)
+        };
+        assert_eq!(net(&light), net(&full), "{filter:?}");
         let flows = |p: &BookingPage| p.transactions.iter().map(|b| b.flow).collect::<Vec<_>>();
         assert_eq!(flows(&light), flows(&full), "{filter:?}");
         let shown = |p: &BookingPage| {
@@ -6200,6 +6233,19 @@ mod list_cache_tests {
         assert_eq!(v.count_transactions(mismatch_filter.clone()).unwrap(), 0);
         assert!(
             v.set_checked_for_filter(mismatch_filter.clone(), !b.checked)
+                .unwrap()
+                .is_empty()
+        );
+        // the same with `category_ids`
+        let several = BookingFilter {
+            category_id: None,
+            category_ids: vec![neutral],
+            ..mismatch_filter.clone()
+        };
+        same(&v, several.clone());
+        assert_eq!(v.count_transactions(several.clone()).unwrap(), 0);
+        assert!(
+            v.set_checked_for_filter(several, !b.checked)
                 .unwrap()
                 .is_empty()
         );

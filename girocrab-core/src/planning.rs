@@ -1683,6 +1683,52 @@ mod tests {
         assert_eq!(sums(None, vec![car, parking], false), (2, -15_00));
         assert_eq!(sums(Some(car), vec![trip], true), (5, -101_00));
         assert_eq!(sums(None, vec![], true), (5, -101_00));
+
+        // the CSV writes only the parts in the picked categories
+        let csv = |category_ids| {
+            let request = crate::export::BookingCsvRequest {
+                filter: BookingFilter {
+                    category_ids,
+                    ..Default::default()
+                },
+                booking_ids: Some(vec![split]),
+                ..Default::default()
+            };
+            v.export_booking_csv(request).unwrap().text.lines().count() - 1
+        };
+        assert_eq!((csv(vec![parking]), csv(vec![parking, trip])), (1, 2));
+
+        // other currencies stand beside the sum, on the whole filter and with any page size
+        tx(&v, "6", "2025-03-10", -30_00, Some(trip));
+        tx(&v, "7", "2025-03-11", 1_00, Some(fuel));
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = 'usd' WHERE external_id IN ('6', '7')",
+                [],
+            )
+            .unwrap();
+        for limit in [0, 1] {
+            let net = |category_ids, account_ids| {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        category_ids,
+                        account_ids,
+                        limit,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let others: Vec<_> = page
+                    .net_other_currencies
+                    .into_iter()
+                    .map(|c| (c.currency, c.cents))
+                    .collect();
+                (page.net_cents, others)
+            };
+            let usd = |cents| vec![("USD".to_string(), cents)];
+            assert_eq!(net(vec![trip, fuel], vec![]), (-86_00, usd(-29_00)));
+            assert_eq!(net(vec![car], vec![]), (-7_00, vec![]));
+        }
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
     }
