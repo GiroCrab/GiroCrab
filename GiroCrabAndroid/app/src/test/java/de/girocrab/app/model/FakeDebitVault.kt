@@ -141,9 +141,27 @@ internal open class FakeDebitVault(
     override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun = unused("beginQuietSync")
     override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun = unused("beginAccountSync")
     override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
-    override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
-    override fun getSetting(key: String): String? = null
-    override fun setSetting(key: String, value: String) = Unit
+    val settings = mutableMapOf<String, String>()
+
+    override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> =
+        settings.map { (key, value) ->
+            uniffi.girocrab_core.SettingEntry(
+                key = key,
+                label = key,
+                help = "",
+                group = "test",
+                groupTitle = "Test",
+                value = value,
+                isSecret = false,
+                hasValue = value.isNotEmpty(),
+            )
+        }
+
+    override fun getSetting(key: String): String? = settings[key]
+
+    override fun setSetting(key: String, value: String) {
+        if (value.isEmpty()) settings.remove(key) else settings[key] = value
+    }
     override fun fintsProductIdMode(): String = ""
     override fun setFintsProductIdMode(mode: String) = Unit
     override fun fintsProductIdSource(): String = ""

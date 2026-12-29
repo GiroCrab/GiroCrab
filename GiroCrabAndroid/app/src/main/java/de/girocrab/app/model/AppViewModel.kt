@@ -683,6 +683,9 @@ fun formatMergeStats(stats: CoreMergeStats): String {
 /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
 private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
 
+internal fun collectionUncertainKey(accountId: String): String =
+    AppViewModel.COLLECTION_UNCERTAIN_PREFIX + accountId
+
 class AppViewModel(
     private val core: CoreBridge = DefaultCoreBridge(),
     /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
@@ -6218,6 +6221,11 @@ class AppViewModel(
             }
             collectionGen
         }
+        ownVault?.let { vault ->
+            viewModelScope.launch(ioDispatcher) {
+                runCatching { vault.setSetting(collectionUncertainKey(accountId), "") }
+            }
+        }
         // The generation bump discards the creditor-ID read started by `openCollection`; restart it
         // under the new generation so acknowledging does not leave `creditorId` null.
         accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
@@ -6671,6 +6679,8 @@ class AppViewModel(
         } else null
         val expired = e is DebitApprovalExpired
         val cancelOutcome = (e as? DebitApprovalExpired)?.cancelOutcome
+        // Keep an earlier file's failed record when this terminal path clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
         // `Cancelled` confirms that no order was sent, for any `done` value (#4098 review).
         val nothingSent = expired && cancelOutcome is TransferCancel.Cancelled
         // A bank refusal that may still have been accepted is uncertain like an expired approval:
@@ -6734,7 +6744,7 @@ class AppViewModel(
         reloadDebitMandates(
             vault,
             accountId,
-            saveWarning = (expired && cancelOutcome == null) ||
+            saveWarning = runSaveFailed || (expired && cancelOutcome == null) ||
                 debitMarkerSaveFailed(message, cancelOutcomeReason(cancelOutcome)),
             expectedUnclear = expectedUnclear,
         )
@@ -6781,7 +6791,12 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        reloadDebitMandates(vault, accountId, saveWarning = debitMarkerSaveFailed(cancelOutcomeReason(outcome)))
+        val runSaveFailed = debitRun?.saveFailed == true
+        reloadDebitMandates(
+            vault,
+            accountId,
+            saveWarning = runSaveFailed || debitMarkerSaveFailed(cancelOutcomeReason(outcome)),
+        )
     }
 
     /**
@@ -6795,22 +6810,22 @@ class AppViewModel(
         saveWarning: Boolean = false,
         expectedUnclear: Pair<LocalDate, Set<Long>>? = null,
     ) {
-        val gen = collectionGen
         val outcome = runWrite("Lastschriften laden", vault) { }
         val reloadFailed = outcome == WriteOutcome.Failed || outcome == WriteOutcome.WrittenStaleSnapshot
         if (accountId == null) return
         // A stale reload from a replaced vault must neither read the new vault's snapshot
         // nor write the old account lock into the new vault's state (#4098 review). Holding
         // `recipientLock` across the ownership check and `_state.update` keeps an adoption
-        // from intervening in between.
+        // from intervening in between. Sheet invalidation (collectionGen) must not drop the
+        // account safeguard: reopening the sheet while the reload runs still locks the account.
+        var locked = false
         synchronized(recipientLock) {
-            if (cleared || ownVault !== vault || collectionGen != gen ||
-                _state.value.vaultState != VaultState.Own
-            ) return
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return
             val markerLost = expectedUnclear != null && ownSnapshot?.let {
                 debitUnclearMarkerMissing(it, expectedUnclear.first, expectedUnclear.second)
             } == true
             if (saveWarning || reloadFailed || markerLost) {
+                locked = true
                 _state.update {
                     it.copy(
                         collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
@@ -6821,6 +6836,11 @@ class AppViewModel(
                     )
                 }
             }
+        }
+        // Survive a process restart: the in-memory lock alone is gone if Android kills the app
+        // before the core could store `unclear_due` (hacktron GCI-FD-8 on #4098).
+        if (locked) withContext(Dispatchers.IO) {
+            runCatching { vault.setSetting(collectionUncertainKey(accountId), "1") }
         }
     }
 
@@ -9353,8 +9373,16 @@ class AppViewModel(
                 return@launch
             }
             if (ownVault === vault) {
+                val persistedLocks = rows.first
+                    .filter { it.key.startsWith(COLLECTION_UNCERTAIN_PREFIX) && it.value.isNotEmpty() }
+                    .map { it.key.removePrefix(COLLECTION_UNCERTAIN_PREFIX) }
+                    .toSet()
                 _state.update {
-                    it.copy(settings = rows.first, useOwnFintsId = rows.second == FINTS_MODE_OWN)
+                    it.copy(
+                        settings = rows.first,
+                        useOwnFintsId = rows.second == FINTS_MODE_OWN,
+                        collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
+                    )
                 }
             }
         }
@@ -9512,6 +9540,7 @@ class AppViewModel(
 
         /** Kern-Schlüssel des Online-Logo-Anbieters; `off` schaltet auch den Sitzungs-Cache ab. */
         private const val MERCHANT_ONLINE_LOGOS_KEY = "merchants.online_logos"
+        const val COLLECTION_UNCERTAIN_PREFIX = "collection.uncertain."
 
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"

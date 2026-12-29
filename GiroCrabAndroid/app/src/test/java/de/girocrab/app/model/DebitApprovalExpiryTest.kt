@@ -443,10 +443,12 @@ class DebitApprovalExpiryTest {
         val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
         vm.adoptOwnVault(oldVault.current, oldVault)
 
+        var cancelJob: kotlinx.coroutines.Job? = null
         val worker = Thread {
             submit(vm, oldVault)
             awaitUntil { vm.state.value.transferChallenge != null }
             vm.cancelTransfer()
+            cancelJob = vm.lastTransfer
         }
         worker.start()
         try {
@@ -457,13 +459,34 @@ class DebitApprovalExpiryTest {
             releaseSnapshot.countDown()
         }
         worker.join(3_000)
-        assertFalse("old reload finished", worker.isAlive)
+        assertFalse("cancel thread finished", worker.isAlive)
+        kotlinx.coroutines.runBlocking { cancelJob?.join() }
 
         val st = vm.state.value
         assertTrue("replacement snapshot intact", st.data === replacementSnapshot)
         assertTrue("no old account lock: ${st.collectionUncertainAccountIds}",
             st.collectionUncertainAccountIds.isEmpty())
         assertNull("no old collection error: ${st.collectionError}", st.collectionError)
+    }
+
+    @Test
+    fun uncertainAccountLockSurvivesProcessRestart() {
+        val vault = FakeDebitVault(
+            current = snapshot(),
+            buildResult = listOf(file),
+            startStep = { push(expiresInSeconds = 0) },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelError = IllegalStateException("cancel() timed out"),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(snapshot(), vault)
+        submit(vm, vault)
+        awaitUntil(10_000) { "1" in vm.state.value.collectionUncertainAccountIds }
+        awaitUntil(10_000) { vault.settings[collectionUncertainKey("1")] == "1" }
+
+        val next = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        next.adoptOwnVault(vault.current, vault)
+        awaitUntil(10_000) { "1" in next.state.value.collectionUncertainAccountIds }
     }
 
     @Test
