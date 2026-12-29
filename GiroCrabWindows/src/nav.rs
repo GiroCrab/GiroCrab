@@ -482,7 +482,7 @@ fn build_with(
     } else {
         money(total, "EUR")
     };
-    wealth.amount = hide(total_text);
+    wealth.amount = hide(total_text.clone());
     wealth.icon = "pie".into();
     rows.push(wealth);
 
