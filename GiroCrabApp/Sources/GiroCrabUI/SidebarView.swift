@@ -394,6 +394,20 @@ struct SidebarView: View {
                 }
             }
             }
+
+            if model.showsInSidebar(.tags), !model.tags.isEmpty {
+                TagsHeader()
+                if !model.tagsCollapsed {
+                    ForEach(model.tags, id: \.id) { tag in
+                        SidebarTagRow(tag: tag)
+                            .listRowInsets(Self.rowInsets)
+                            .sidebarItem(.tag(tag.id))
+                            .contextMenu {
+                                Button("Tags verwalten …", systemImage: "tag") { model.showTagManager = true }
+                            }
+                    }
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
@@ -1062,7 +1076,9 @@ private struct SidebarSelectionList<Content: View>: View {
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
                          sectionWidths.max() ?? 0,
-                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree))
+                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree),
+                         model.tagsCollapsed || !model.showsInSidebar(.tags) ? 0
+                             : model.tagSums.values.map { amountWidth($0.sumCents, currency: model.tagSumCurrency) }.max() ?? 0)
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
@@ -2132,6 +2148,94 @@ private struct SidebarCaption: View {
 private struct SidebarLeadingSlot: View {
     var body: some View {
         Color.clear.frame(width: DisclosureChevron.leadingSlotWidth, height: 18).accessibilityHidden(true)
+    }
+}
+
+/// A tag in the sidebar: its colour and name, and the sum of its bookings.
+private struct SidebarTagRow: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @Environment(\.selectedSidebarPalette) private var selection
+    let tag: GiroCrabCore.Tag
+
+    var body: some View {
+        let sum = model.tagSums[tag.id]?.sumCents ?? 0
+        HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
+            SidebarLeadingSlot()
+            HStack(alignment: .sidebarTreeTitle, spacing: CategoryRow.symbolGap) {
+                Image(systemName: "tag.fill")
+                    .foregroundStyle(tag.colorHex.isEmpty ? AnyShapeStyle(SidebarInk.secondary)
+                                     : AnyShapeStyle(selection?.readable(hex: tag.colorHex)
+                                                     ?? Color.readable(hex: tag.colorHex).opacity(0.85)))
+                    .modifier(SidebarIconColumn())
+                #if os(macOS)
+                if sum != 0 {
+                    SidebarValueRow(reservesCount: false) { name } amount: { amount(sum) }
+                } else {
+                    name.frame(maxWidth: .infinity, alignment: .leading)
+                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                }
+                #else
+                name
+                Spacer(minLength: 4)
+                if sum != 0 { amount(sum) }
+                #endif
+            }
+        }
+    }
+
+    private var name: some View {
+        Text(tag.name)
+            #if os(macOS)
+            .lineLimit(density.nameLineLimit)
+            .fixedSize(horizontal: false, vertical: true)
+            #else
+            .lineLimit(1)
+            #endif
+            .appDefaultFont().sensitive(.tagNames)
+    }
+
+    private func amount(_ cents: Int64) -> some View {
+        Text(Money.format(cents, currency: model.tagSumCurrency))
+            .sensitive(.amounts)
+            .appFont(.caption, monospacedDigit: true)
+            .fixedSize()
+            .foregroundStyle(SidebarInk.secondary)
+    }
+}
+
+/// Like `CategoriesHeader`.
+private struct TagsHeader: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let open = !model.tagsCollapsed
+        let toggle = {
+            withAnimation(Motion.animation(.easeInOut(duration: 0.15))) { model.tagsCollapsed.toggle() }
+        }
+        HStack(spacing: DisclosureChevron.gap) {
+            Button(action: toggle) { DisclosureChevron(open: open) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(open ? "Tags einklappen" : "Tags ausklappen")
+                .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
+            Text("Tags").lineLimit(1)
+                .paneCaption()
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button { model.showTagManager = true } label: {
+                Image(systemName: "slider.horizontal.3").frame(width: 24, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Tags verwalten …")
+            .accessibilityLabel("Tags verwalten")
+        }
+        .foregroundStyle(Theme.secondary)
+        .padding(.top, 10)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
+        .listRowInsets(SidebarView.captionInsets)
+        .selectionDisabled()
     }
 }
 

@@ -33,6 +33,7 @@ extension AppModel {
         case .account(let id): account(for: id) != nil
         case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
+        case .tag(let id): tags.contains { $0.id == id }
         case .group(let id): !(groups.first { $0.id == id }?.accounts.isEmpty ?? true)
         case .bank(let key): bankGroup(for: key) != nil
         case .userGroup(let uuid): userGroups.contains { $0.uuid == uuid }
@@ -72,7 +73,7 @@ extension AppModel {
     }
 
     /// The view shows a chart or diagram that „Diagramm ausblenden“ can hide (`docs/KOPFBAND_UI.md`).
-    /// Without one the switch is greyed out: new and uncategorized bookings, search results, order accounts,
+    /// Without one the switch is greyed out: new and uncategorized bookings, those of a tag, search results, order accounts,
     /// a depot's activities, the distributions and the lists (documents, planned, debits, subscriptions).
     var hasDiagram: Bool {
         guard isUnlocked else { return false }
@@ -85,8 +86,10 @@ extension AppModel {
             case .securities: return depotTab != .activities && depotTab != .distributions
             case .tangible: return true
             case .bookings:
-                return (demoActive || !allAccounts.isEmpty) && shownSelection != .newBookings
-                    && shownSelection != .uncategorized && !isOrderSelection && searchText.isEmpty
+                switch shownSelection {
+                case .newBookings, .uncategorized, .tag: return false // the balance chart would not be theirs
+                default: return (demoActive || !allAccounts.isEmpty) && !isOrderSelection && searchText.isEmpty
+                }
             }
         }
     }

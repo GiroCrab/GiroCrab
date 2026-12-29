@@ -15,7 +15,7 @@ import Foundation
 ///                         "Portal-Struktur prüfen"; also GIROCRAB_DEVELOPER=1
 ///  --try-add-bank <name>  (developer, with --fresh-vault) add a bank on start,
 ///                         e.g. 1822direkt, to see the setup form
-///  --select <text>        (demo) preselect the account (or user group) whose name contains <text>
+///  --select <text>        (demo) preselect the account (or user group) whose name contains <text>, or `tag:<name>`
 ///  --pick <text|pending|split>  (demo) select the first booking whose merchant or counterparty contains <text>,
 ///                         or the first pending / split booking
 ///  --demo-inspector-edit (demo) open the right-hand inspector in its edit mode (#448)

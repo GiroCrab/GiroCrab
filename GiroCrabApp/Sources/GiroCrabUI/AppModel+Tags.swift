@@ -15,6 +15,47 @@ extension AppModel {
         // a deleted or merged tag leaves the list filter
         let live = tagFilter.tagIDs.intersection(tags.map(\.id))
         if live != tagFilter.tagIDs { tagFilter.tagIDs = live }
+        // and the sidebar's selection
+        if case .tag(let id) = sidebarSelection, !tags.contains(where: { $0.id == id }) { sidebarSelection = .allAccounts }
+    }
+
+    // MARK: - Tags in the sidebar
+
+    /// nil: neither the sidebar nor the header shows a tag's sum.
+    var tagSumsRequest: TagSumsRequest? {
+        var isTagShown = false
+        if case .tag = sidebarSelection { isTagShown = true }
+        guard isUnlocked, !tags.isEmpty, isTagShown || !tagsCollapsed && showsInSidebar(.tags) else { return nil }
+        let query = tagSumsQuery
+        let filter = BookingFilter(
+            accountIds: query.filter.accounts, categoryId: nil, includeSubcategories: true, uncategorizedOnly: false,
+            search: nil, dateFrom: query.from, dateTo: query.to, limit: 0, offset: 0, scope: scope,
+            merchantKey: nil, direction: query.filter.direction, checked: query.filter.checked, wholeDays: false,
+            amountMinCents: query.filter.amount.minCents, amountMaxCents: query.filter.amount.maxCents)
+        return TagSumsRequest(filter: filter, tags: tags, revision: refundRevision, vaultRevision: vaultRevision,
+                              totalsVersion: totalsVersion)
+    }
+
+    /// Reads the sums off the main thread (one pass over the bookings); the old ones stay until then.
+    func loadTagSums() async {
+        guard let request = tagSumsRequest, request != tagSumsLoaded else { return }
+        guard let rows = try? await vaultOffMain({ try $0.tagTotals(filter: request.filter) }),
+              !Task.isCancelled, request == tagSumsRequest else { return }
+        tagSumsLoaded = request
+        let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
+        if sums != tagSums { tagSums = sums }
+    }
+
+    /// The sum of a tag for the header; nil while it loads, while the tag filter narrows the list further, and without
+    /// an amount in the shown currency (the sums leave the others out, #569).
+    func shownTagSum(_ id: Int64) -> Int64? {
+        guard !tagFilter.isActive, tagSumsLoaded == tagSumsRequest, let sum = tagSums[id]?.sumCents, sum != 0 else { return nil }
+        return sum
+    }
+
+    /// The list of a tag holds other bookings after the tags of one changed.
+    private func reloadListOfTag() {
+        if case .tag = sidebarSelection { reloadListInBackground() }
     }
 
     // MARK: - Tag filter of the booking list (#228, part 3)
@@ -235,6 +276,7 @@ extension AppModel {
         // a tag the change created is in the list before the rows show it
         reloadTags()
         showTag(tagID, on: Set(changed), adding: adding)
+        reloadListOfTag()
         if let um = windowUndoManager {
             um.registerUndo(withTarget: self) { m in m.changeTag(tagID, on: changed, adding: !adding) }
             um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
@@ -302,6 +344,7 @@ extension AppModel {
         }
         showPartTags(tagIDs, part: uuid, of: bookingID)
         reloadTags()
+        reloadListOfTag()
         if let um = windowUndoManager {
             um.registerUndo(withTarget: self) { m in m.changePartTag(tagID, part: uuid, of: bookingID, adding: !adding) }
             um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))

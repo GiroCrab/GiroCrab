@@ -30,6 +30,8 @@ enum SidebarItem: Hashable {
     case accounts([Int64])
     case category(Int64)
     case uncategorized
+    /// Bookings that carry the tag.
+    case tag(Int64)
     /// "Belege & Postbox"
     case documents
     /// „Neue Umsätze“ (GitHub #352): unreviewed bookings of all accounts.
@@ -70,7 +72,7 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .accounts, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .uncategorized, .tag, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
@@ -1236,6 +1238,13 @@ extension CategoryReplacement {
         (refunds ? [String(localized: "Erstattungszuordnungen")] : [])
             + (loans ? [String(localized: "Darlehenszuordnungen")] : [])
     }
+}
+
+/// What the sums of the sidebar's tags were read for.
+struct TagSumsRequest: Equatable {
+    let filter: BookingFilter
+    let tags: [GiroCrabCore.Tag]
+    let revision, vaultRevision, totalsVersion: Int
 }
 
 extension Vault {

@@ -241,7 +241,7 @@ struct StreamHeaderCard: View {
     @ViewBuilder
     var accountTitle: some View {
         let title = Text(model.bookingBandTitle)
-            .sensitive(account == nil ? .labels : .personal)
+            .sensitive(account == nil ? model.titlePrivacy : .personal)
             .foregroundStyle(Theme.text)
             .contentShape(Rectangle())
         accountCopyTarget(account) { title }

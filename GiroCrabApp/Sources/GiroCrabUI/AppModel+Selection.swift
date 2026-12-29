@@ -540,7 +540,7 @@ extension AppModel {
     func selectScope(_ newScope: BookingScope) {
         guard newScope != scope else { return }
         switch sidebarSelection {
-        case .category, .uncategorized: interactiveSidebarSelection = .allAccounts
+        case .category, .uncategorized, .tag: interactiveSidebarSelection = .allAccounts
         default: break
         }
         scope = newScope
