@@ -179,6 +179,7 @@ impl Vault {
             let has_notes =
                 crate::schema::has_column(&o, "main", "accounts", "note").unwrap_or(true);
             Self::migrate(&mut o)?;
+            crate::connectors::advanzia::rekey_gebuhrenfrei(&o)?;
             crate::sync_merge::fill_missing_uuids(&o)?;
             if !has_notes {
                 crate::user_groups::mark_old_build_notes(&o)?;

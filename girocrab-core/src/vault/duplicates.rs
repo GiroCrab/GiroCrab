@@ -386,7 +386,9 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
                             CASE WHEN MAX(transactions.checked, ?6, b.checked_ms, transactions.checked_ms) = 0 THEN 0
                                  ELSE next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)) END,
                             next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
-                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms)) END
+                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
+                                COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                           WHERE h.transaction_id IN (?1, ?8)), 0))) END
                        FROM transactions b WHERE b.id = ?8)
           WHERE id = ?1",
         params![
@@ -411,10 +413,14 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;
-    // the merge stamp for the tags too, unless the rules stamped them already
+    // the merge stamp for the tags too, unless the rules stamped them already; in any case later
+    // than what either booking only remembers (#3974)
     tx.execute(
-        "UPDATE transactions SET tags_ms = next_version_stamp(tags_ms) WHERE id = ?1 AND tags_ms = 0",
-        [imported_id],
+        "UPDATE transactions SET tags_ms = next_version_stamp(h.ms)
+           FROM (SELECT COALESCE(MAX(tags_ms), 0) AS ms FROM hidden_part_tags
+                  WHERE transaction_id IN (?1, ?2)) AS h
+          WHERE transactions.id = ?1 AND transactions.tags_ms <= h.ms",
+        [imported_id, bank_id],
     )?;
     tx.commit()?;
     Ok(())

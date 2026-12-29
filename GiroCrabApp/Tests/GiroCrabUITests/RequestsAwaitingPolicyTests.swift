@@ -1,0 +1,440 @@
+import CryptoKit
+import XCTest
+import GiroCrabCore
+@testable import GiroCrabUI
+
+/// What the user asks for waits a moment while the banking policy is downloaded. A scheduled fetch
+/// due in that moment lets it go first, or "Alle Konten abrufen" would not start at all. Neither it
+/// nor a second click changes what was asked for (statements, Postbox, one account).
+@MainActor
+final class RequestsAwaitingPolicyTests: XCTestCase {
+    private var model: AppModel!
+    private var folder: URL!
+    private var fetcher: HeldFetcher?
+    private var scheduled: BankConnection!
+    private var login: BankConnection!
+    private var postboxLogin: BankConnection!
+    private var account: Account!
+    private let key = Curve25519.Signing.PrivateKey()
+
+    override func setUp() async throws {
+        model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let vault = try Vault.open(path: folder.appendingPathComponent("test.girocrab").path,
+                                   key: Data(repeating: 0x54, count: 32))
+        // The demo login routes each to the simulated connector, also outside the demo vault.
+        let ids = try [
+            vault.addBankConnection(connector: .hanseaticBank, displayName: "", loginName: "demo"),
+            vault.addBankConnection(connector: .ffb, displayName: "", loginName: "demo"),
+            vault.addFintsConnection(blz: "50010517", url: "https://bank.invalid/fints", displayName: "",
+                                     loginName: "demo", tanMedium: ""),
+        ]
+        for id in ids { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(id)) }
+        model.useVault(vault, demo: true)
+        // Allow a manual tick without starting the periodic task or marking this as a personal vault.
+        model.demoActive = false
+        for id in ids { XCTAssertTrue(model.setConnectionPin(id, "12345")) }
+        // only the first login is due
+        for (id, hours) in zip(ids, [1, 0, 0]) { XCTAssertTrue(model.setSyncSchedule(id, hours)) }
+        model.setComdirectPostbox(ids[2], true)
+        let logins = try ids.map { id in try XCTUnwrap(model.connections.first { $0.id == id }) }
+        (scheduled, login, postboxLogin) = (logins[0], logins[1], logins[2])
+
+        // a first fetch brings the accounts of `login`
+        model.requestFullSync(login)
+        try await waitUntil("accounts") {
+            model.syncingConnectionID == nil && model.accountsByID.values.contains { $0.connectionId == login.id }
+        }
+        account = try XCTUnwrap(model.accountsByID.values.filter { $0.connectionId == login.id }.min { $0.id < $1.id })
+    }
+
+    override func tearDown() async throws {
+        fetcher?.release()
+        model.cancelAllSync()
+        model.releaseVaultState()
+        for c in [scheduled, login, postboxLogin] { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(c!.id)) }
+        try? FileManager.default.removeItem(at: folder)
+        model = nil
+    }
+
+    private func waitUntil(_ what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(5)
+        while !condition() {
+            if Date() > end { XCTFail("Timed out waiting for \(what)", line: line); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// What a fetch that runs was asked for.
+    private struct Fetch: Hashable {
+        var login: Int64
+        var account: Int64?
+        var statements = false
+        var postbox = false
+    }
+
+    private var runningFetch: Fetch? {
+        model.syncingConnectionID.map {
+            Fetch(login: $0, account: model.syncingAccountID, statements: model.statementsAccountID != nil,
+                  postbox: model.postboxConnectionID != nil)
+        }
+    }
+
+    private typealias Click = (what: String, click: @MainActor () -> Void, fetch: Fetch)
+
+    /// Everything that asks for something other than a fetch of the whole login.
+    private var clicks: [Click] {
+        [("statements", { [self] in model.fetchStatements(for: account) },
+          Fetch(login: login.id, account: account.id, statements: true)),
+         ("Postbox", { [self] in model.fetchComdirectPostbox(postboxLogin) },
+          Fetch(login: postboxLogin.id, account: nil, postbox: true)),
+         ("one account", { [self] in model.requestSyncAccount(account) },
+          Fetch(login: login.id, account: account.id))]
+    }
+
+    /// Runs `actions` one after the other while the policy is downloaded. Which of them goes on
+    /// first afterwards is not defined, so the tests try every order.
+    private func whileThePolicyIsChecked(_ actions: [@MainActor () -> Void]) async throws {
+        let held = try holdThePolicy()
+        for action in actions {
+            action()
+            try await waitUntil("policy download") { held.calls == 1 }
+        }
+        XCTAssertNil(model.syncingConnectionID)
+        held.release()
+        try await waitUntil("a fetch") { model.syncingConnectionID != nil }
+    }
+
+    /// The next request downloads the policy, which ends only with `release()`.
+    private func holdThePolicy(rules: String = "[]") throws -> HeldFetcher {
+        let openPolicy = Data(#"{"schema":1,"sequence":1,"rules":\#(rules)}"#.utf8)
+        let held = HeldFetcher(.success((openPolicy, try key.signature(for: openPolicy))))
+        fetcher = held
+        model.bankingPolicy = BankingPolicy(publicKeys: [key.publicKey.rawRepresentation.base64EncodedString()],
+                                            store: MemoryBankingPolicyStore(), fetcher: held, bundled: nil,
+                                            distribution: .developerID, bundleVersion: "0.7.1")
+        return held
+    }
+
+    /// Ends the fetch of the click; the scheduled one is still due and comes with the next tick.
+    private func nextTickFetchesTheScheduledLogin(_ what: String) async throws {
+        model.cancelAllSync()
+        try await waitUntil("cancelled (\(what))") { model.syncingConnectionID == nil }
+        model.syncRun = nil
+        model.autoSyncTick()
+        try await waitUntil("scheduled fetch (\(what))") { model.syncingConnectionID != nil }
+        XCTAssertEqual(model.quietSyncConnectionID, scheduled.id, what)
+        model.cancelAllSync()
+        AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(scheduled.id))
+    }
+
+    func testAClickIsFetchedBeforeTheScheduledLogin() async throws {
+        let tick: @MainActor () -> Void = { [self] in model.autoSyncTick() }
+        for (name, click, fetch) in clicks {
+            for tickFirst in [true, false] {
+                let what = "\(name), tick first: \(tickFirst)"
+                try await whileThePolicyIsChecked(tickFirst ? [tick, click] : [click, tick])
+                XCTAssertNil(model.quietSyncConnectionID, what)
+                XCTAssertEqual(runningFetch, fetch, what)
+                try await nextTickFetchesTheScheduledLogin(what)
+            }
+        }
+    }
+
+    #if os(macOS)
+    /// The menu command for the selected account, which is off while the policy is downloaded.
+    func testTheSelectedAccountIsFetchedBeforeTheScheduledLogin() async throws {
+        model.sidebarSelection = .account(account.id)
+        await model.selectedAccountEligibilityTask?.value
+        XCTAssertEqual(model.selectedAccountForSync?.id, account.id)
+        try await whileThePolicyIsChecked([{ [self] in model.requestSelectedAccountSync() },
+                                           { [self] in model.autoSyncTick() }])
+        XCTAssertNil(model.quietSyncConnectionID)
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+        try await nextTickFetchesTheScheduledLogin("selected account")
+    }
+    #endif
+
+    func testAllAccountsAreFetchedInsteadOfOnlyTheScheduledLogin() async throws {
+        // a second login in the run, not due
+        XCTAssertTrue(model.setSyncSchedule(login.id, 24))
+        for tickFirst in [true, false] {
+            let tick: @MainActor () -> Void = { [self] in model.autoSyncTick() }
+            let click: @MainActor () -> Void = { [self] in model.requestSyncAll() }
+            try await whileThePolicyIsChecked(tickFirst ? [tick, click] : [click, tick])
+            let what = "tick first: \(tickFirst)"
+            XCTAssertNil(model.quietSyncConnectionID, what)
+            XCTAssertNotNil(model.syncRun?.status(of: scheduled.id), what)
+            XCTAssertNotNil(model.syncRun?.status(of: login.id), what)
+            try await nextTickFetchesTheScheduledLogin(what)
+        }
+    }
+
+    /// Two clicks in that moment: one is fetched after the other, each what it asked for.
+    func testTwoClicksBothFetchWhatTheyAskedFor() async throws {
+        let whole: [Click] = [login, scheduled].map { c in
+            ("whole login \(c!.id)", { [self] in model.requestFullSync(c!) }, Fetch(login: c!.id, account: nil))
+        }
+        for first in clicks + whole {
+            for second in clicks + whole {
+                let what = "\(first.what), then \(second.what)"
+                try await whileThePolicyIsChecked([first.click, second.click])
+                var fetches: [Fetch?] = [runningFetch]
+                let generation = model.syncGeneration
+                end()
+                try await waitUntil("second fetch (\(what))") {
+                    model.syncGeneration != generation && model.syncingConnectionID != nil
+                }
+                fetches.append(runningFetch)
+                XCTAssertEqual(Set(fetches), [first.fetch, second.fetch], what)
+                model.cancelAllSync()
+                XCTAssertNil(model.syncingConnectionID, what)
+            }
+        }
+    }
+
+    /// Another vault was shown while a click waited, for the policy or behind another fetch: its
+    /// account may be another one there. The click is gone, also back in its own vault.
+    func testAWaitingClickEndsWithItsVault() async throws {
+        let own = try XCTUnwrap(model.vault)
+        let other = try Vault.open(path: folder.appendingPathComponent("other.girocrab").path,
+                                   key: Data(repeating: 0x55, count: 32))
+        for (name, click, _) in clicks {
+            let fetcher = try holdThePolicy()
+            click()
+            try await waitUntil("policy download") { fetcher.calls == 1 }
+            model.useVault(other, demo: true)
+            model.useVault(own, demo: true)
+            model.demoActive = false
+            fetcher.release()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertNil(model.syncingConnectionID, name)
+            XCTAssertNil(model.statementsAccountID, "the button is on again (\(name))")
+        }
+
+        try await whileThePolicyIsChecked([clicks[0].click, clicks[1].click])
+        XCTAssertEqual(model.syncQueue.count, 1)
+        let running = runningFetch
+        model.useVault(other, demo: true)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertEqual(runningFetch, running, "still needs it for its result")
+    }
+
+    /// An open PIN prompt or browser login keeps to its account, also when the vault is replaced (a
+    /// restored backup).
+    func testAPromptKeepsItsAccountInAReplacedVault() throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, nil))
+        for browser in [false, true] {
+            model.requestSyncAccount(account)
+            XCTAssertNotNil(model.pendingLogin)
+            if browser { (model.pendingLogin, model.webLoginConnection) = (nil, login) }
+            model.useVault(try XCTUnwrap(model.vault), demo: true)
+            model.demoActive = false
+            model.webLoginConnection = nil
+            model.startSync(login, secret: "12345")  // what the prompt does
+            XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id), "browser: \(browser)")
+            model.cancelAllSync()
+        }
+    }
+
+    /// The first of two clicks fails: the second is fetched once its alert or prompt is closed, or
+    /// after the first was tried again.
+    func testAClickIsFetchedAfterTheOneBeforeItFailed() async throws {
+        // the buttons of the alert (`ModelErrorAlert`)
+        let ok: @MainActor () -> Void = { [self] in model.errorMessage = nil }
+        let retry: @MainActor () -> Void = { [self] in
+            let again = model.errorRetry
+            model.errorOnClose = nil
+            model.errorMessage = nil
+            again?()
+        }
+        let endings: [(what: String, error: CoreError, close: @MainActor () -> Void)] = [
+            ("OK", .Network(message: "offline"), ok),
+            ("retry", .Network(message: "offline"), retry),
+            ("no FinTS registration", .MissingSetting(key: "fints.product_id"), ok),
+            ("setup form", .MissingSetting(key: "test"), { [self] in model.cancelSetupRequest() }),
+            ("browser login", .BrowserLoginRequired(message: ""), { [self] in model.cancelWebLogin() }),
+        ]
+        let (first, second) = (clicks[0], clicks[1])
+        for (what, error, close) in endings {
+            try await whileThePolicyIsChecked([first.click, second.click])
+            let failed = try XCTUnwrap(runningFetch)
+            let waiting = failed == first.fetch ? second.fetch : first.fetch
+            model.finishSync(error: error)
+            XCTAssertNil(model.syncingConnectionID, "not behind the alert or prompt (\(what))")
+            close()
+            if what == "retry" {
+                try await waitUntil(what) { model.syncingConnectionID == failed.login }
+                end()
+            }
+            try await waitUntil("second click (\(what))") { model.syncingConnectionID == waiting.login }
+            XCTAssertEqual(runningFetch, waiting, what)
+            model.cancelAllSync()
+        }
+    }
+
+    /// The security lock stops one login: a click that waits for another one is still fetched, and
+    /// keeps its target while it runs.
+    func testALockOfOneLoginLeavesAWaitingClickForAnother() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addFintsConnection(blz: "50010517", url: "https://bank.invalid/fints", displayName: "",
+                                              loginName: "test", tanMedium: "")
+        model.useVault(vault, demo: true)
+        model.demoActive = false
+        let locked = try XCTUnwrap(model.connections.first { $0.id == id })
+        let rule = #"[{"distribution":["developer-id"],"minimumVersion":"0.7.2","connectors":["fints"]}]"#
+        try holdThePolicy(rules: rule).release()
+        (model.syncQueue, model.queuedSyncTargets) = ([login], SyncTargets(statementsAccountID: account.id))
+        model.requestFullSync(locked)
+        try await waitUntil("lock") { model.errorMessage != nil }
+        XCTAssertNil(model.syncingConnectionID)
+        model.errorMessage = nil
+        let statements = Fetch(login: login.id, account: account.id, statements: true)
+        try await waitUntil("waiting click") { model.syncingConnectionID != nil && model.activeSession != nil }
+        XCTAssertEqual(runningFetch, statements)
+        model.requestFullSync(locked)
+        try await waitUntil("lock") { model.errorMessage != nil }
+        XCTAssertTrue(runningFetch == nil || runningFetch == statements)  // it may have ended by itself
+    }
+
+    /// Another fetch began while the click waited and is at the bank already: the click waits for its
+    /// end, and only then asks for the PIN.
+    func testAClickWaitsForAFetchThatBeganMeanwhile() async throws {
+        XCTAssertTrue(model.setConnectionPin(login.id, nil))
+        let fetcher = try holdThePolicy()
+        model.requestSyncAccount(account)
+        try await waitUntil("policy download") { fetcher.calls == 1 }
+        model.startSync(scheduled, secret: "12345")
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        fetcher.release()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(model.pendingLogin)
+        XCTAssertEqual(model.syncQueue.map(\.id), [login.id])
+
+        end()
+        try await waitUntil("PIN prompt") { model.pendingLogin?.connection.id == login.id }
+        model.startSync(login, secret: "12345")
+        XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id))
+    }
+
+    /// "Alle Konten abrufen" began while the click waited and fetches the same login: whole, and it
+    /// goes on to its end. Also when it still asks for the PIN.
+    func testARunIsNotChangedByAClickThatWaited() async throws {
+        for c in [login!, postboxLogin!] { XCTAssertTrue(model.setSyncSchedule(c.id, 24)) }
+        XCTAssertTrue(model.setSyncAllIncludes(scheduled.id, false))
+        let noPolicy = model.bankingPolicy
+        for (click, pin) in [(clicks[0], "12345"), (clicks[2], "12345"), (clicks[0], nil), (clicks[2], nil)] {
+            let what = "\(click.what), \(pin == nil ? "PIN prompt" : "PIN stored")"
+            XCTAssertTrue(model.setConnectionPin(login.id, pin))
+            let fetcher = try holdThePolicy()
+            click.click()
+            try await waitUntil("policy download") { fetcher.calls == 1 }
+            model.bankingPolicy = noPolicy  // the run does not wait
+            model.requestSyncAll()
+            if pin != nil { try await waitUntil("bank dialog (\(what))") { model.activeSession != nil } }
+            let prompt = model.pendingLogin?.id
+            XCTAssertEqual(prompt == nil, pin != nil, what)
+            fetcher.release()
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(model.pendingLogin?.id, prompt, what)
+            if pin == nil { model.startSync(login, secret: "12345") }
+            XCTAssertEqual(runningFetch, Fetch(login: login.id, account: nil), what)
+            try await waitUntil("bank dialog (\(what))") { model.activeSession != nil }
+
+            end()
+            try await waitUntil("next login (\(what))") {
+                model.syncingConnectionID == postboxLogin.id && model.activeSession != nil
+            }
+            end()
+            XCTAssertEqual(model.syncRun?.isFinished, true, what)
+            model.cancelAllSync()
+            model.syncRun = nil
+        }
+    }
+
+    /// A backup is restored while the next login of a run waits for the policy: the run goes on.
+    func testARunGoesOnInAReplacedVault() async throws {
+        for c in [login!, postboxLogin!] { XCTAssertTrue(model.setSyncSchedule(c.id, 24)) }
+        XCTAssertTrue(model.setSyncAllIncludes(scheduled.id, false))
+        model.requestSyncAll()
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        let fetcher = try holdThePolicy()
+        end()
+        try await waitUntil("policy download") { fetcher.calls == 1 }
+        model.useVault(try XCTUnwrap(model.vault), demo: true)
+        model.demoActive = false
+        fetcher.release()
+        try await waitUntil("next login") { model.syncingConnectionID == postboxLogin.id }
+    }
+
+    /// "Jetzt abrufen" in the settings is on while a fetch runs. Its PIN prompt does not take what
+    /// the running fetch was asked for: that one still reports its statements. On iOS the click
+    /// closes the settings first.
+    func testAPromptLeavesTheRunningFetchItsTarget() async throws {
+        XCTAssertTrue(model.setConnectionPin(scheduled.id, nil))
+        model.fetchStatements(for: account)
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        for iOS in [false, true] {
+            model.showSettings = iOS
+            model.requestFullSync(scheduled)
+            if iOS { model.settingsDismissed() }
+            XCTAssertEqual(model.pendingLogin?.connection.id, scheduled.id, "iOS: \(iOS)")
+            XCTAssertEqual(runningFetch, Fetch(login: login.id, account: account.id, statements: true), "iOS: \(iOS)")
+            model.pendingLogin = nil
+        }
+    }
+
+    /// That prompt is cancelled: the running fetch keeps its target, and a click still waits for its end.
+    func testACancelledPromptStartsNoSecondFetch() async throws {
+        XCTAssertTrue(model.setConnectionPin(scheduled.id, nil))
+        let noPolicy = model.bankingPolicy
+        try await whileThePolicyIsChecked([clicks[0].click, clicks[1].click])
+        model.bankingPolicy = noPolicy  // nothing below waits
+        try await waitUntil("bank dialog") { model.activeSession != nil }
+        let running = runningFetch, waiting = model.syncQueue.map(\.id)
+        XCTAssertEqual(waiting.count, 1)
+        model.requestFullSync(scheduled)
+        XCTAssertNotNil(model.pendingLogin)
+        model.cancelPendingLogin()
+        XCTAssertEqual(runningFetch, running)
+        XCTAssertEqual(model.syncQueue.map(\.id), waiting)
+
+        end()
+        XCTAssertEqual(model.syncingConnectionID, waiting[0])
+    }
+
+    /// "Erneut versuchen" in the window of a finished run fetches the whole login, also after one of
+    /// its accounts had waited behind another fetch.
+    func testARetryInTheWindowFetchesTheWholeLogin() async throws {
+        try await whileThePolicyIsChecked([clicks[2].click, clicks[1].click])
+        end()
+        try await waitUntil("second fetch") { model.syncQueue.isEmpty && model.syncingConnectionID != nil }
+        end()
+        XCTAssertNil(model.syncingConnectionID)
+        var run = SyncRun(logins: [(login.id, ""), (postboxLogin.id, "")])
+        run.fail(login.id, message: "")
+        run.fail(postboxLogin.id, message: "")
+        model.syncRun = run
+        for c in [login!, postboxLogin!] { model.retryInSyncRun(c.id) }
+        for c in [login!, postboxLogin!] {
+            try await waitUntil("retry") { model.syncingConnectionID == c.id }
+            XCTAssertEqual(runningFetch, Fetch(login: c.id, account: nil))
+            end()
+        }
+    }
+
+    /// Ends the running fetch as the bank would.
+    private func end() {
+        guard let connection = model.connections.first(where: { $0.id == model.syncingConnectionID }) else {
+            return XCTFail("nothing runs")
+        }
+        model.handle(.finished(summary: SyncSummary(accountsUpdated: 1, transactionsImported: 0,
+                                                    transactionsCategorized: 0, transactionsSkippedArchived: 0,
+                                                    newAccounts: [], revokedAccounts: [], postboxDocuments: nil,
+                                                    warnings: [], hints: [])), connection: connection)
+    }
+}
