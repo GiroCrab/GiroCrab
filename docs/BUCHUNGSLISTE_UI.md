@@ -103,6 +103,7 @@ drei Dichten gleich:
 - Unter dem Betrag steht „Vorgemerkt“ mit einer Uhr in der Warnfarbe (`PendingLabel`). Der Schleier spart diese Stelle aus.
   Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt. Auf iPhone und iPad zeigt eine zu lange Kategorie dann
   nur ihr Symbol.
+  In gestapelten Zeilen (iPhone, Bedienungshilfen-Schriftgrößen) bleibt der Name stehen und wird notfalls gekürzt.
 - Die ausgewählte Zeile hat keinen Schleier und sieht aus wie jede ausgewählte Zeile.
 
 Eine Farbe in der Buchungszeile, die nicht aus `RowText` kommt, braucht deshalb `RowTint`, sonst bleibt sie in vorgemerkten
