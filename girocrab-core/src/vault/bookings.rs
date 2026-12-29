@@ -2206,6 +2206,7 @@ impl PageSums {
             net_other_currencies: self
                 .net_others
                 .into_iter()
+                .filter(|(_, cents)| *cents != 0)
                 .map(|(currency, cents)| CurrencyAmount { currency, cents })
                 .collect(),
             flow: self.flow,
