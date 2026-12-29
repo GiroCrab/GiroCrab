@@ -132,8 +132,8 @@ enum CardAvailabilityPlacement: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .belowBalance: String(localized: "Unter dem Kontostand")
-        case .trailing: String(localized: "Rechts beim Kontostand")
+        case .belowBalance: String(localized: "Unter dem Kopfband")
+        case .trailing: String(localized: "Im Kopfband")
         }
     }
 }

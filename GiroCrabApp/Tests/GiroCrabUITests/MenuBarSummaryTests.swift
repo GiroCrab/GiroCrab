@@ -105,28 +105,6 @@ final class MenuBarSummaryTests: XCTestCase {
         XCTAssertEqual(MenuBarSummary.BarDisplay.allCases.first, .amount, "default: icon and amount")
     }
 
-    func testUpdatedTextShowsOnlyTheTimeForToday() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        let locale = Locale(identifier: "de_DE")
-        let now = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15 08:00 UTC
-        let today = MenuBarSummary.updatedText(now.addingTimeInterval(-3600), now: now, calendar: calendar, locale: locale)
-        XCTAssertEqual(today, "07:00")
-        let earlier = MenuBarSummary.updatedText(now.addingTimeInterval(-86_400 * 2), now: now, calendar: calendar, locale: locale)
-        XCTAssertTrue(earlier.contains("08:00"))
-        XCTAssertGreaterThan(earlier.count, today.count, "an earlier day carries its date")
-    }
-
-    func testLastUpdateIsTheNewestFetchOfTheShownAccounts() {
-        let withLogin = accounts.filter { $0.connectionId != nil }
-        XCTAssertFalse(withLogin.isEmpty)
-        let latest = MenuBarSummary.lastUpdate(of: withLogin, connections: model.connections)
-        let expected = model.connections.filter { c in withLogin.contains { $0.connectionId == c.id } }
-            .compactMap(\.lastSyncUnix).max()
-        XCTAssertEqual(latest.map { Int64($0.timeIntervalSince1970) }, expected)
-        XCTAssertNil(MenuBarSummary.lastUpdate(of: [], connections: model.connections))
-    }
-
     func testNegativeBalancesAreFlagged() {
         for account in accounts {
             XCTAssertEqual(MenuBarSummary.isNegative(account), account.balanceCents < 0)

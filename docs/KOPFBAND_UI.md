@@ -5,7 +5,7 @@ Jede Hauptansicht und jede Sicht hat ein gemeinsames Kopfband (`ViewBand.swift`)
 ## Inhalt
 
 - links der Name der Ansicht,
-- rechts eine Hauptzahl mit Beschriftung und höchstens eine Zusatzzeile,
+- rechts eine Hauptzahl mit Beschriftung und höchstens eine Zusatzzeile, an deren Ende die Abrufzeit steht (abschaltbar),
 - auf dem Mac eine mit der Schrift skalierende Mindesthöhe (`ViewLayout.bandHeight`). Auf iPhone und iPad wächst das Band bei großen Bedienungshilfenschriften und stellt die Zahl dann unter den Titel.
 
 Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins Band. Die Sicht-Umschalter bleiben in der Symbolleiste beziehungsweise in der Ansicht. Beträge und Stückzahlen sind `.sensitive(.amounts)`.
@@ -19,7 +19,8 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Neue Umsätze | Anzahl | Eingänge · Ausgänge (Euro, erst wenn alle geladen sind) |
 | Ohne Kategorie | Anzahl | – |
 | Sparpläne & Investitionen | monatlich investiert | aktive Sparpläne |
-| Depot, Sachwerte-Konto | Wert | unrealisierter Gewinn bzw. Anzahl Positionen |
+| Depot | Wert | Bankname · Depotnummer · Kontoinhaber · Zahl der Positionen, in allen Reitern gleich |
+| Sachwerte-Konto | Wert | Anzahl Positionen |
 | Vermögen – Alles, Cash, Wertpapiere, Sachwerte | Nettovermögen bzw. Wert des Reiters | Werte · Schulden, unrealisierter Gewinn bzw. Positionen |
 | Vermögen – Ausschüttungen | Netto im gewählten Jahr bzw. über alle Jahre | – |
 | Geplant | abgehend im Zeitraum | eingehend |
@@ -29,11 +30,29 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 
 Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band.
 
-Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern) einzeilig; was nicht passt, entfällt von rechts. Auf dem iPhone bricht sie bei kompakter Breite auf so viele Zeilen um wie nötig, auch bei sehr großer Schrift (#3939).
+**Abrufzeit** steht überall am selben Platz: rechts, am Ende der Zusatzzeile, mit einem Punkt angehängt (`ViewBand(fetch:)`, `BandFetch`). Ist die Zeile sonst leer, steht sie dort allein. Unter das Band rückt sie nie. Auf Mac und iPad wird das Band durch sie nicht höher. Eine Uhr mit Datum und Uhrzeit nennt den letzten Abruf, bei mehreren Bankzugängen die Spanne vom ältesten bis zum neuesten. Ein Einzelabruf zählt mit. Ist der Kontofilter aktiv, zählen nur die gewählten Konten. Blendet der Privatmodus persönliche Angaben aus, fehlt die Zeit, auch im Fenster der Menüleiste. Konten ohne Bankzugang haben keine Abrufzeit. Ein Depot nennt keinen Bewertungstag; er steht unter „Datenlage …“ (Mac) und im Wertverlauf.
+
+Reicht der Platz auf Mac oder iPad nicht, entfällt die Abrufzeit als Erstes, bevor Angaben oder der Name gekürzt werden. Auf dem Mac nennt dann der Tooltip der Zusatzzeile den Abruf.
+
+Ein Schalter gilt für alle Konten, Depots und Gruppen, ab Werk an: Mac **Ansicht anpassen › Kopfleiste › Kontoinformationen** (für „Einfach“ und „Erweitert“ getrennt), iPhone und iPad **⋯ › Ansicht anpassen › Kontokopf** (je Gerät). Wer ihn ausgeschaltet hat, behält das; „Auf Standard zurücksetzen“ schaltet ihn ein. Konten und Depots lassen sich nicht getrennt einstellen.
+
+| Stelle | Folgt „Abrufzeit“ |
+| --- | --- |
+| Konten, Kreditkarten, Darlehen, Bestellkonten, Depots mit allen Reitern | ja |
+| Alle Konten, Gruppen, Banken, Kategorien | ja |
+| Einzelnes Konto im Fenster der Menüleiste | ja |
+| Seitenleiste unten | nein: Status des ganzen Tresors |
+| Sachwerte („Bewertung vom“, „Metallkurs vom“, „Kurs vom“), „Stand“ in der Übersicht mehrerer Depots | nein: Datum des Werts, nicht des Abrufs |
+| Einstellungen › Banken, iCloud, Updates | nein: Status des Zugangs oder Dienstes |
+| Fehler, Freigaben, unvollständige Historie | nein: Hinweise, die man sehen muss |
+
+Bankname, Nummer und Kontoinhaber folgen bei Konto und Depot denselben Schaltern (`AccountIdentity`). Ein Depot zeigt auf dem Mac seine Depotnummer, wenn die Bank eine liefert, wie beim Konto ohne IBAN; Kontonotiz und Kartenbetrag gibt es dort nicht. Bei wenig Platz entfallen nacheinander Abrufzeit, Zahl der Positionen, Inhaber, Nummer, Bankname. Hinweise wie „Positionen: … Differenz“ stehen unter dem Band.
+
+Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern) einzeilig; was nicht passt, entfällt von rechts. Auf dem iPhone bricht sie bei kompakter Breite auf so viele Zeilen um wie nötig, auch bei sehr großer Schrift (#3939). Auch die Abrufzeit bekommt auf dem iPhone bei Bedarf eine weitere Zeile, denn dort gibt es keinen Tooltip.
 
 ## Darunter
 
-Unter dem Band folgen gegebenenfalls Sicht-Umschalter, zuletzt abgerufene Daten oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
+Unter dem Band folgen gegebenenfalls Sicht-Umschalter oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
 
 In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Direktbesitz in der Filterzeile. Die Zusammensetzung steht über den Filtern. Hinweise zum Stichtag und zu ausgeblendeten Immobilien folgen darunter.
 

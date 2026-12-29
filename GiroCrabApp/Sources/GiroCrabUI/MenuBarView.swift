@@ -238,6 +238,9 @@ public struct MenuBarPopover: View {
     @AppStorage(MenuBarSummary.privateKey) private var privateMode = false
     @AppStorage(MenuBarSummary.accountsKey) private var accountsRaw = ""
     @AppStorage(MenuBarSummary.focusKey) private var focus = MenuBarSummary.totalFocus
+    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = true
+    @AppStorage(PrivacyMode.enabledKey) private var globalPrivacy = false
+    @AppStorage(PrivacyMode.scopeKey) private var globalPrivacyScope = PrivacyMode.defaultScope
     /// The list of all chosen accounts with their balances is unfolded.
     @State private var showList = false
 
@@ -368,7 +371,9 @@ public struct MenuBarPopover: View {
     private func current(_ selected: [Account]) -> some View {
         let account = MenuBarSummary.focusedAccount(in: selected, focus: focus)
         // the fetch time belongs to one account; the sum shows none
-        let updated = account.flatMap { MenuBarSummary.lastUpdate(of: [$0], connections: model.connections) }
+        // and is personal, as in the main window: the app's privacy mode hides it also without the switch of this window
+        let hidden = PrivacyMode.redaction(enabled: globalPrivacy, scope: globalPrivacyScope).union(model.options.redaction)
+        let fetch = account.flatMap { showLastFetch && !hidden.contains(.personal) ? BandFetch(model.lastFetchText(for: $0, absolute: true)) : nil }
         HStack(spacing: 6) {
             Button { focus = MenuBarSummary.cycle(focus: focus, selected: selected, step: -1) } label: {
                 Image(systemName: "chevron.left").appFont(.callout, weight: .semibold)
@@ -405,12 +410,17 @@ public struct MenuBarPopover: View {
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { openInGiroCrab(account) }
             .help("Doppelklick öffnet dieses Konto in GiroCrab")
-        // One caption slot: the sum names itself, an account shows its fetch time.
+        // One caption slot: the sum names itself, an account shows its fetch time („Abrufzeit“).
         // Always one line high, so the popover keeps its size while switching.
-        let caption = account == nil ? String(localized: "Summe der gewählten Konten")
-            : updated.map { String(localized: "Aktualisiert \(MenuBarSummary.updatedText($0))") } ?? " "
-        Text(caption).appFont(.caption).foregroundStyle(.secondary)
-            .accessibilityHidden(caption == " ")
+        Group {
+            if let fetch {
+                FetchTimeLabel(fetch: fetch)
+            } else {
+                Text(account == nil ? String(localized: "Summe der gewählten Konten") : " ").appFont(.caption)
+                    .accessibilityHidden(account != nil)
+            }
+        }
+        .foregroundStyle(.secondary)
     }
 }
 

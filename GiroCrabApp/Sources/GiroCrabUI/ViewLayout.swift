@@ -58,7 +58,7 @@ enum ViewLayout {
     /// „Nach Wertpapier aufteilen“ over the months of a year in the distributions; off by default.
     static let distributionsBySecurityKey = "distributionsBySecurity"
     static func wealthCompositionKey(_ scope: WealthScope) -> String { "wealth.\(scope)CompositionExpanded" }
-    /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
+    /// „Abrufzeit“ in the head of accounts, depots and groups and in the menu bar window; on by default (#815).
     static let lastFetchKey = "showLastFetch"
     static let legacyAmazonVisaUsedCreditKey = "amazonVisaUsedCredit"
     // Keep the existing per-card selection when upgrading from Advanzia-only builds.
