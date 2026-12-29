@@ -384,6 +384,10 @@ data class AppUiState(
     val depotHistoryScopeKey: String? = null,
     /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
     val depotHistoryCurrency: String = "EUR",
+    /** 4.7: crypto positions loaded from the core's crypto accounts. */
+    val cryptoPositions: List<CryptoPositionRow> = emptyList(),
+    val cryptoLoading: Boolean = false,
+    val cryptoError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -866,6 +870,7 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
+    @Volatile private var cryptoPositionsGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -3979,6 +3984,80 @@ class AppViewModel(
             }
         }
         if (changed && days != null) loadDepotHistory()
+    }
+
+    /** 4.7: loads all crypto positions from the core's crypto accounts. */
+    fun loadCryptoPositions() {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        val gen = synchronized(recipientLock) {
+            ++cryptoPositionsGen
+            cryptoPositionsGen
+        }
+        if (vault == null) {
+            _state.update { it.copy(cryptoPositions = emptyList(), cryptoLoading = false, cryptoError = null) }
+            return
+        }
+        _state.update { it.copy(cryptoLoading = true, cryptoError = null) }
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching {
+                vault.listCryptoAccountIds().flatMap { vault.listCryptoPositions(it) }
+            }
+            synchronized(recipientLock) {
+                if (cleared || gen != cryptoPositionsGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { rows ->
+                        _state.update { it.copy(cryptoPositions = rows, cryptoLoading = false) }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                cryptoPositions = emptyList(),
+                                cryptoLoading = false,
+                                cryptoError = errorText("Krypto-Positionen", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7: creates or updates a crypto position, creating a crypto account if needed. */
+    fun saveCryptoPosition(
+        initial: CryptoPositionRow?,
+        symbol: String,
+        quantity: Double,
+        purchasePriceEur: Double?,
+    ) {
+        val cleanSymbol = symbol.trim().uppercase()
+        if (cleanSymbol.isEmpty() || quantity <= 0.0) {
+            _state.update { it.copy(error = "Krypto-Position braucht Symbol und Menge größer 0.") }
+            return
+        }
+        writeThrough(
+            "Krypto-Position speichern",
+            { it },
+            onResult = { if (it) loadCryptoPositions() },
+        ) { v ->
+            val accountId = initial?.accountId?.toLongOrNull()
+                ?: v.listCryptoAccountIds().firstOrNull()
+                ?: v.createCryptoAccount("Krypto")
+            v.saveCryptoPosition(accountId, initial?.symbol, cleanSymbol, quantity, purchasePriceEur)
+        }
+    }
+
+    /** 4.7: deletes one crypto position from its crypto account. */
+    fun deleteCryptoPosition(position: CryptoPositionRow) {
+        val accountId = position.accountId.toLongOrNull() ?: return
+        writeThrough(
+            "Krypto-Position löschen",
+            { it },
+            onResult = { if (it) loadCryptoPositions() },
+        ) { v -> v.deleteCryptoPosition(accountId, position.symbol) }
     }
 
     /**

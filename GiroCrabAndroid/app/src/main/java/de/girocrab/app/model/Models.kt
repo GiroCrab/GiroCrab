@@ -789,6 +789,16 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** 4.7: one crypto position of a crypto account (`Vault::list_crypto_positions`). */
+data class CryptoPositionRow(
+    val accountId: String,
+    val symbol: String,
+    val quantity: Double,
+    val purchasePriceEur: Double?,
+    val priceEur: Double?,
+    val valueCents: Long,
+)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,

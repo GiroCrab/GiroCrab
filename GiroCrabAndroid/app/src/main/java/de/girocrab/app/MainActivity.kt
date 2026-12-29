@@ -1061,6 +1061,9 @@ fun GiroCrabRoot(
                             onDeleteAsset = vm::deleteAsset,
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                             onDepotHistoryDays = vm::setDepotHistoryDays,
+                            onLoadCrypto = vm::loadCryptoPositions,
+                            onSaveCrypto = vm::saveCryptoPosition,
+                            onDeleteCrypto = vm::deleteCryptoPosition,
                           )
                         }
                         MainTab.More -> if (showDocuments) {
