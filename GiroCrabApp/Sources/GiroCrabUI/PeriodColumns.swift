@@ -58,7 +58,7 @@ struct PeriodColumns: View {
         let named = ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key)
         let hasRoomBelow = size.height >= ColumnChart.leastHeight(textScale)
         let sumSides: CGFloat = columns.contains { $0.cents < 0 } ? 2 : 1
-        let showsSums = size.height >= ColumnChart.leastHeight(textScale) + (sumSides - 1) * ColumnChart.sumRoom * textScale
+        let showsSums = ColumnChart.hasRoomForSums(height: size.height, sides: sumSides, textScale: textScale)
             && ColumnChart.showsSums(columns.map(\.cents), currency: currency,
                                       room: lanes == 1 ? slot : slot * ColumnChart.widthRatio / CGFloat(lanes), textScale: textScale)
         let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
@@ -106,7 +106,7 @@ struct PeriodColumns: View {
         }
         .accessibilityChildren {
             ForEach(periods, id: \.key) { period in
-                Text(verbatim: period.isRunning ? "\(period.title), \(String(localized: "bis heute"))" : period.title)
+                Text(verbatim: spokenName(period))
                     .accessibilityValue(spoken(period.key))
             }
         }
@@ -116,8 +116,12 @@ struct PeriodColumns: View {
         .onDisappear { pointer.move(to: nil) }
     }
 
+    func spokenName(_ period: Period) -> String {
+        period.isRunning ? "\(period.title), \(String(localized: "bis heute"))" : period.title
+    }
+
     /// „Konsum 120,00 € und Investiert 50,00 €“
-    private func spoken(_ period: String) -> String {
+    func spoken(_ period: String) -> String {
         let amount = { (cents: Int64) in redaction.masking(Money.format(cents, currency: currency), .amounts) }
         let shown = pieces.filter { $0.period == period }.map { "\($0.name) \(amount($0.cents))" }
         return shown.isEmpty ? amount(0) : shown.formatted(.list(type: .and, width: .narrow))
