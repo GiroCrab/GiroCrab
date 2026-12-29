@@ -7,6 +7,7 @@ use super::transfer::{
     OrderReply, classify_approval_reply, classify_approval_reply_for, classify_submit_reply,
 };
 use super::{FinTsConnector, Phase, sepa};
+use crate::connectors::tests::direct_debit_unclear::unclear;
 use crate::connectors::{
     BankConnector, CancelOutcome, ChallengeKind, ChallengeResponse, TransferResult,
     TransferSession, TransferStep,
@@ -37,6 +38,8 @@ enum Status {
     /// The approval is still open.
     Waiting,
     Refused,
+    /// A refused direct debit that the bank may have taken all the same: the mandate remembers it.
+    MaybeTaken,
     Unclear,
 }
 use Status::*;
@@ -229,6 +232,9 @@ async fn status(order: Order, answers: &[&str]) -> Status {
             assert!(!reason.is_empty(), "{case}");
             Unclear
         }
+        Err(CoreError::Bank { message, .. }) if message.contains("trotzdem angenommen") => {
+            MaybeTaken
+        }
         Ok(TransferStep::InstantDeclined { .. }) | Err(CoreError::Bank { .. }) => Refused,
         other => panic!("{other:?}"),
     };
@@ -238,7 +244,12 @@ async fn status(order: Order, answers: &[&str]) -> Status {
         Accepted => assert!(new.0 >= 1 && new.1 == 0, "{case}: {new:?}"),
         Unclear if matches!(order, Standing | Debit) => assert_eq!(new, (0, 0), "{case}"),
         Unclear => assert_eq!(new, (1, 1), "{case}"),
-        Waiting | Refused => assert_eq!(new, (0, 0), "{case}"),
+        Waiting | Refused | MaybeTaken => assert_eq!(new, (0, 0), "{case}"),
+    }
+    if matches!(status, Refused | MaybeTaken) {
+        let mandate = v.list_mandates(None).unwrap().remove(0).reference;
+        let marked = unclear(&v, &mandate).is_some();
+        assert_eq!(marked, status == MaybeTaken, "{case}");
     }
     if status == Unclear {
         // the session is over: no further step reaches the bank, no cancel claims to have worked
@@ -395,7 +406,7 @@ async fn a_refusal_after_the_approval_leaves_the_order_unclear() {
         for answer in [REFUSED, not_found] {
             for order in ALL {
                 // the run of a direct debit keeps its files
-                let want = if order == Debit { Refused } else { Unclear };
+                let want = if order == Debit { MaybeTaken } else { Unclear };
                 let got = status(order, &[before, &[answer]].concat()).await;
                 assert_eq!(got, want, "{order:?} {before:?} {answer}");
             }
@@ -414,7 +425,7 @@ async fn a_duplicate_is_unclear_and_never_a_plain_refusal() {
     for order in [Transfer, Instant, Batch, Standing] {
         assert_eq!(status(order, &[DUPLICATE]).await, Unclear, "{order:?}");
     }
-    assert_eq!(status(Debit, &[DUPLICATE]).await, Refused);
+    assert_eq!(status(Debit, &[DUPLICATE]).await, MaybeTaken);
     // next to a refused TAN as well
     for instant in [false, true] {
         let answer =
@@ -915,7 +926,12 @@ fn an_approval_executed_and_refused_at_once_is_unclear() {
         bank.sent = [(3, "HKVPA".to_string()), (4, "HKTAN".to_string())].into();
         for instant in [true, false] {
             let got = classify_approval_reply(&bank, instant);
-            assert!(matches!(got, OrderReply::Unknown(_)), "{refusal} {got:?}");
+            let OrderReply::Unknown(why) = got else {
+                panic!("{refusal} {got:?}")
+            };
+            // never "refused" next to "executed"
+            let warns = why.contains("schon ausgeführt") && !why.contains("wurde abgelehnt");
+            assert_eq!(warns, refusal.starts_with("9210"), "{why}");
         }
         // control: the refusal alone
         bank.codes.retain(|c| c.0 != "0020");

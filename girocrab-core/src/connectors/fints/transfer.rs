@@ -297,8 +297,13 @@ pub(super) fn classify_approval_reply_for(
         .codes
         .iter()
         .any(|c| is_executed(&c.0, instant) && !c.1.is_some_and(signature));
+    // the usual text of 9210 says "refused"
+    let reason = reason_text_with(reply, |e| match e.0.as_str() {
+        "9210" => explain_code(e, tr(AFTER_APPROVAL)),
+        _ => explain_transfer_code(e),
+    });
     if executed || reply.has(STATUS_INDIFFERENT) || reply.has(DUPLICATE) {
-        return OrderReply::Unknown(reason_text(reply));
+        return OrderReply::Unknown(reason);
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
         return OrderReply::Rejected;
@@ -307,11 +312,6 @@ pub(super) fn classify_approval_reply_for(
     let clear = !reply.has("9800")
         && !specific.is_empty()
         && specific.iter().all(|e| is_clear_rejection(&e.0, debit));
-    // the usual text of 9210 says "refused"
-    let reason = reason_text_with(reply, |e| match e.0.as_str() {
-        "9210" => explain_code(e, tr(AFTER_APPROVAL)),
-        _ => explain_transfer_code(e),
-    });
     match (clear, instant) {
         (true, true) => OrderReply::InstantDeclined(reason),
         (true, false) => OrderReply::Rejected,
@@ -1382,6 +1382,12 @@ impl FinTsConnector {
                 self.result = TransferResult::Executed { instant };
             }
             OrderReply::Rejected => {
+                // as in `reject_or_stop`: the mandates remember that the bank may have the order
+                self.refused_debit_may_be_open = debit
+                    && matches!(
+                        classify_approval_reply_for(&reply, instant, false),
+                        OrderReply::Unknown(_)
+                    );
                 self.rejected(&reply)?;
                 unreachable!("Rejected implies errors")
             }
