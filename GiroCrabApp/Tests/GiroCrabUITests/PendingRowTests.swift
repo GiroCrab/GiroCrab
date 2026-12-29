@@ -116,7 +116,7 @@ final class PendingRowTests: XCTestCase {
             let veil = PendingRow.veil(dark: dark, highContrast: increased)
             XCTAssertGreaterThan(veil, 0.25, "the row is clearly dimmed, \(ink.name)")
             for shade in PendingRow.grounds {
-                let ground = dark ? shade.dark : shade.light
+                let ground = shade.variants[index].hex
                 func seen(_ hex: String) -> String { ReadableColor.mix(hex, ground, veil) }
                 let tile = seen(ReadableColor.mix(ground, Theme.neutralTintHex, Theme.neutralTintShare))
                 XCTAssertGreaterThanOrEqual(ReadableColor.contrast(seen(ink.hex), tile), increased ? 7 : 4.5, "\(ink.name) \(ground)")

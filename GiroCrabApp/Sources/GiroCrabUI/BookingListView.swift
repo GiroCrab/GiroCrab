@@ -1112,7 +1112,7 @@ struct BookingRow: View {
     }
 
     @Environment(\.roomyBookingRows) private var roomy
-    /// „Mehr Abstand zwischen den Zeilen“: inside the row, so that selection, stripes and hatching fill it.
+    /// „Mehr Abstand zwischen den Zeilen“: inside the row, so that selection, stripes and the veil fill it.
     private var extraPadding: CGFloat { roomy ? 4 * textScale : 0 }
     private var effectiveDensity: BookingDensity { showsDetails ? .spacious : density }
     /// The two-line Mac layout also supplies the summary above expanded details.
@@ -2331,6 +2331,11 @@ private struct BookingActionsMenu: View {
 /// Category of a booking as in the sidebar: its icon and colour
 /// ("Ohne Kategorie" like the sidebar entry, in the warning colour).
 struct BookingCategoryLabel: View {
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// In a stacked row "Vorgemerkt" stands below, so the category has the whole width.
+    private var isStacked: Bool { ViewLayout.stacksBookingRow(phone: ViewLayout.isPhone, typeSize: typeSize) }
+    #endif
     let booking: Booking
     var showsPath = false
     /// Booking rows on the Mac: a quiet rounded pill (`tag(none:)`) instead of the inline label.
@@ -2383,7 +2388,7 @@ struct BookingCategoryLabel: View {
             .onChange(of: booking.id) { showsPicker = false }
             #else
             Group {
-                if booking.isPending, !showsPath {
+                if booking.isPending, !showsPath, !isStacked {
                     // "Vorgemerkt" narrows this line: the symbol alone rather than a cut name
                     ViewThatFits(in: .horizontal) {
                         label(none: none)
@@ -3409,7 +3414,7 @@ struct SplitPartList: View {
             : "questionmark.folder")
             .appFont(.caption)
             .frame(width: iconWidth)
-            .foregroundStyle(ink)
+            .foregroundStyle(RowTint(ink))
         Group {
             if named {
                 Text(part.categoryName).sensitive(.categoryNames)

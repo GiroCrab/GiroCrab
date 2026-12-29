@@ -42,7 +42,7 @@ struct PendingRow: ViewModifier {
         AppSurfaceStyle.allCases.map(Theme.surfaces).flatMap { [$0.row, $0.rowAlternate] }
         #else
         // the system background, also the raised one of an iPad sheet
-        [ThemeShade(light: "#FFFFFF", dark: "#000000"), ThemeShade(light: "#FFFFFF", dark: "#1C1C1E")]
+        [ThemeShade(light: "#FFFFFF", dark: "#000000"), ThemeShade(light: "#FFFFFF", dark: "#1C1C1E", darkHighContrast: "#242426")]
         #endif
     }()
 
@@ -53,7 +53,7 @@ struct PendingRow: ViewModifier {
     private static let veils: [Double] = Theme.textSpec.variants.enumerated().map { index, ink in
         stride(from: 0.9, to: 0, by: -0.005).first { opacity in
             grounds.allSatisfy { shade in
-                let ground = index % 2 == 1 ? shade.dark : shade.light
+                let ground = shade.variants[index].hex
                 func seen(_ hex: String) -> String { ReadableColor.mix(hex, ground, opacity) }
                 let tile = ReadableColor.mix(ground, Theme.neutralTintHex, Theme.neutralTintShare)
                 return ReadableColor.contrast(seen(ink.hex), seen(tile)) >= (index > 1 ? 7 : 4.5)
