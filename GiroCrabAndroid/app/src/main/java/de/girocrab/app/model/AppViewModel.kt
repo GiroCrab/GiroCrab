@@ -7609,6 +7609,18 @@ class AppViewModel(
      * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
      * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
      */
+    /** Enables/disables automatic document fetching for one bank connection. */
+    fun setBankDocumentsFetch(connectionId: Long, enabled: Boolean) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Dokumente abrufen", vault) { it.setDocumentsFetch(connectionId, enabled) }
+        }
+    }
+
     fun openTanChoice(conn: BankConnection) {
         val vault = bankVault()
         if (vault == null) {
@@ -7787,14 +7799,26 @@ class AppViewModel(
      * überschreiben. Veröffentlicht wird nur in den eigenen Modus: der Demo-Modus darf keine
      * echten Zugänge zeigen, auch wenn das Lesen vor dem Umschalten begann.
      */
+    /** Reads bank connections plus each connection's document-fetch support/preference. */
+    private fun mapBankConnections(vault: OwnVault): List<BankConnection> =
+        vault.listBankConnections().map { row ->
+            val base = VaultSnapshotMapper.bankConnection(row)
+            base.copy(
+                documentsFetchSupported = runCatching {
+                    vault.documentsFetchSupported(row.id)
+                }.getOrDefault(false),
+                documentsFetchEnabled = runCatching {
+                    vault.documentsFetchEnabled(row.id)
+                }.getOrDefault(true),
+            )
+        }
+
     private fun reloadBankConnections(vault: OwnVault) {
         banksLoad = viewModelScope.launch {
             writeLock.withLock {
                 val rows = withContext(Dispatchers.IO) {
                     try {
-                        Result.success(
-                            vault.listBankConnections().map(VaultSnapshotMapper::bankConnection),
-                        )
+                        Result.success(mapBankConnections(vault))
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -7895,8 +7919,7 @@ class AppViewModel(
                     Result.success(
                         BankLists(
                             snapshot = vault.snapshot(),
-                            connections = vault.listBankConnections()
-                                .map(VaultSnapshotMapper::bankConnection),
+                            connections = mapBankConnections(vault),
                         ),
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {

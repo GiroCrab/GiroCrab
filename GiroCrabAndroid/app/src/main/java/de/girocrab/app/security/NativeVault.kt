@@ -506,6 +506,18 @@ interface OwnVault : AutoCloseable {
     fun connectionStatus(connectionId: Long): ConnectionStatus =
         throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
 
+    /** Whether this connection supports automatic document/statement fetching. */
+    fun documentsFetchSupported(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchSupported läuft hier nicht über den Kern")
+
+    /** Whether document fetching is enabled for this connection (default true). */
+    fun documentsFetchEnabled(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchEnabled läuft hier nicht über den Kern")
+
+    /** Enables/disables document fetching for this connection (`set_documents_fetch`). */
+    fun setDocumentsFetch(connectionId: Long, enabled: Boolean): Unit =
+        throw UnsupportedOperationException("setDocumentsFetch läuft hier nicht über den Kern")
+
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
      * `fints_tan_functions`); leer vor dem ersten Abruf. Die Wahl ist die Einstellung
@@ -1725,6 +1737,16 @@ class NativeVaultOpener {
                 sessionSavedUnix = value.sessionSavedUnix,
                 consentValidUntil = value.consentValidUntil,
             )
+        }
+
+        override fun documentsFetchSupported(connectionId: Long): Boolean =
+            callWith("documentsFetchSupported", connectionId) as? Boolean ?: false
+
+        override fun documentsFetchEnabled(connectionId: Long): Boolean =
+            callWith("documentsFetchEnabled", connectionId) as? Boolean ?: true
+
+        override fun setDocumentsFetch(connectionId: Long, enabled: Boolean) {
+            callWith("setDocumentsFetch", connectionId, enabled)
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
