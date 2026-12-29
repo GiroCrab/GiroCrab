@@ -346,8 +346,10 @@ extension AppModel {
         return .rename(name)
     }
 
-    /// Tags without bookings („Ungenutzte entfernen“).
-    var unusedTags: [GiroCrabCore.Tag] { tags.filter { $0.bookingCount == 0 } }
+    /// Tags without bookings that no rule adds („Ungenutzte entfernen“, #4049).
+    var unusedTags: [GiroCrabCore.Tag] {
+        tags.filter { $0.bookingCount == 0 && rules(addingTag: $0.id).isEmpty }
+    }
 
     /// A new tag from the window; nil when the name is empty or taken (the sheet says so first).
     @discardableResult
@@ -495,8 +497,13 @@ extension AppModel {
         afterTagEdit()
     }
 
-    func removeUnusedTags() {
-        deleteTags(Set(unusedTags.map(\.id)))
+    /// Deletes the tags the dialog showed, except those in use by now (#4049); returns these.
+    func removeUnusedTags(_ shown: [Int64]) -> Set<Int64> {
+        guard let vault, !shown.isEmpty else { return [] }
+        var kept: Set<Int64> = []
+        runCore { kept = Set(try vault.deleteUnusedTags(ids: shown)) }
+        afterTagEdit()
+        return kept
     }
 
     /// Names, colours and order show in the rows and the inspector: reload them (`reloadBookings`

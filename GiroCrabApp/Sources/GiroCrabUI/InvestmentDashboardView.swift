@@ -170,6 +170,7 @@ struct InvestmentFlowChart: View {
                 categoryTitle: String(localized: "Monat"),
                 categories: dashboard.monthly.map { DateText.monthLabel($0.month) },
                 valueTitle: String(localized: "Betrag"),
+                currency: "EUR", // the dashboard sums EUR only
                 series: [
                     .init(name: consumption, values: dashboard.monthly.map { Double($0.consumptionCents) / 100 }),
                     .init(name: invested, values: dashboard.monthly.map { Double($0.investmentCents) / 100 }),

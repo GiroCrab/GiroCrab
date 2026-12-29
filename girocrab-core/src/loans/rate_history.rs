@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::SAME_CURRENCY_SQL;
 use super::conditions::require_loan;
-use crate::dates::{add_days, now_ms, parse_iso};
+use crate::dates::{add_days, next_version_stamp, parse_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::schema::has_table;
@@ -148,7 +148,7 @@ fn parse_extras(s: &str) -> Vec<LoanExtraPayment> {
         .collect()
 }
 
-fn extras_stored(
+pub(super) fn extras_stored(
     conn: &Connection,
     account_id: i64,
 ) -> CoreResult<Option<(Vec<LoanExtraPayment>, i64)>> {
@@ -648,7 +648,7 @@ impl Vault {
             .iter()
             .map(|e| format!("{}={}", e.date, e.amount_cents))
             .collect();
-        let stamp = old.map_or(0, |o| o.1 + 1).max(now_ms());
+        let stamp = next_version_stamp(old.map_or(0, |o| o.1));
         tx.execute(
             "INSERT INTO loan_extra_repayments(account_id, entries, updated_ms) VALUES (?1, ?2, ?3)
              ON CONFLICT(account_id) DO UPDATE SET entries = ?2, updated_ms = ?3",

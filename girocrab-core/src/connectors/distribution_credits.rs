@@ -535,19 +535,19 @@ fn complete(
     breakdown: Option<(i64, i64)>,
     bookings: &[Booking],
 ) -> CoreResult<()> {
-    let now = crate::dates::now_ms();
     if row.isin.is_empty() && !isin.is_empty() {
         conn.execute(
-            "UPDATE security_transactions SET isin = ?2, changed_ms = ?3 WHERE id = ?1",
-            params![row.id, isin, now],
+            "UPDATE security_transactions SET isin = ?2, changed_ms = next_version_stamp(changed_ms) WHERE id = ?1",
+            params![row.id, isin],
         )?;
     }
     if let (true, Some((gross, tax))) = (row.net_only, breakdown) {
         conn.execute(
             "UPDATE security_transactions
-                SET value_cents = ?2, taxes_cents = ?3, booking_text = ?4, changed_ms = ?5
+                SET value_cents = ?2, taxes_cents = ?3, booking_text = ?4,
+                    changed_ms = next_version_stamp(changed_ms)
               WHERE id = ?1",
-            params![row.id, gross, tax, "Erträgnisgutschrift", now],
+            params![row.id, gross, tax, "Erträgnisgutschrift"],
         )?;
     }
     // a link is local to the vault: no edit, no new stamp
@@ -566,7 +566,7 @@ fn complete(
 fn remove(conn: &Connection, rows: &[Row]) -> CoreResult<()> {
     for r in rows {
         conn.execute(
-            "UPDATE security_transactions SET deleted_ms = ?2, changed_ms = ?2 WHERE id = ?1",
+            "UPDATE security_transactions SET deleted_ms = ?2, changed_ms = next_version_stamp(changed_ms) WHERE id = ?1",
             params![r.id, crate::dates::now_ms()],
         )?;
     }

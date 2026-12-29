@@ -16,11 +16,22 @@ use crate::vault::Vault;
 /// One state of the vault's data: equal stamps, equal data.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DataStamp {
+    /// Starts at random, so a stamp from before the vault was reopened never matches.
     generation: u64,
     changes: u64,
     /// `PRAGMA data_version`: moves when another connection to the same file commits, which
     /// `total_changes` of this connection never sees (CodeRabbit #1852).
     data_version: i64,
+}
+
+impl DataStamp {
+    /// The stamp as text, for a caller that hands it back to say which state it saw.
+    pub(crate) fn token(&self) -> String {
+        format!(
+            "{:x}-{:x}-{:x}",
+            self.generation, self.changes, self.data_version
+        )
+    }
 }
 
 impl Vault {
