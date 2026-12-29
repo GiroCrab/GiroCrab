@@ -260,12 +260,17 @@ extension AppModel {
         requestSync(connection, by: origin, targets: SyncTargets(syncAccountID: supportsAccountSync(connection) ? account.id : nil))
     }
 
+    /// Nothing runs or asks for input that a fetch of the selection would collide with.
+    private var canStartSelectedSync: Bool {
+        isUnlocked && syncingConnectionID == nil && syncRun == nil && !bankingPolicyChecking
+            && pendingLogin == nil && setupRequest == nil && webLoginConnection == nil
+            && activeChallenge == nil && !transferBusy && advanziaWorkflow == nil
+    }
+
     /// Both macOS entry points require a real single-account fetch. The sidebar
     /// context menu may still open a login-wide portal, as it did before.
     var selectedAccountForSync: Account? {
-        guard isUnlocked, syncingConnectionID == nil, syncRun == nil, !bankingPolicyChecking,
-              pendingLogin == nil, setupRequest == nil, webLoginConnection == nil,
-              activeChallenge == nil, !transferBusy, advanziaWorkflow == nil,
+        guard canStartSelectedSync,
               case .account(let id) = sidebarSelection, let account = account(for: id),
               !account.isArchived, !account.accessRevoked, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }),
@@ -319,6 +324,51 @@ extension AppModel {
               expectedAccountID == nil || account.id == expectedAccountID,
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
         requestSync(connection, by: .user, selectedAccountID: account.id)
+    }
+
+    /// The accounts picked together with ⌘/⇧ click (#3884); empty for any other selection.
+    private var pickedAccounts: [Account] {
+        guard case .accounts(let ids) = sidebarSelection else { return [] }
+        return ids.compactMap { account(for: $0) }
+    }
+
+    /// Whether "Ausgewählte Konten abrufen" can start. Menus read this while they render, so it
+    /// never opens the vault: a card whose route needs a lookup counts until the click.
+    var canSyncPickedAccounts: Bool {
+        guard canStartSelectedSync else { return false }
+        let ids = Self.fetchableLoginIDs(pickedAccounts)
+        return connections.contains {
+            ids.contains($0.id) && portalWithoutAppLookup($0) != true && !usesFileImport($0) && bankingGate(for: $0) == nil
+        }
+    }
+
+    /// "Ausgewählte Konten abrufen": the logins behind the picked accounts, each once, as
+    /// "Konten abrufen" of a group would. Keeps to the accounts picked at the click.
+    func requestPickedAccountsSync() {
+        guard canSyncPickedAccounts else { return }
+        let picked = pickedAccounts
+        guard !syncConnections(of: picked).isEmpty else {
+            showError(String(localized: "Für die ausgewählten Konten ist kein Abruf möglich."), "")
+            return
+        }
+        let revision = vaultRevision
+        requestSyncBatch { [self] in vaultRevision == revision ? syncConnections(of: picked) : [] }
+    }
+
+    /// ⇧⌘R and "Aktualisieren": the selected account, or all accounts picked together.
+    var canSyncSelection: Bool { selectedAccountForSync != nil || canSyncPickedAccounts }
+
+    func requestSelectionSync() {
+        if case .accounts = sidebarSelection { requestPickedAccountsSync() } else { requestSelectedAccountSync() }
+    }
+
+    private static func fetchableLoginIDs(_ accounts: [Account]) -> Set<Int64> {
+        Set(accounts.filter { !$0.isArchived && !$0.accessRevoked }.compactMap(\.connectionId))
+    }
+
+    private func syncConnections(of accounts: [Account]) -> [BankConnection] {
+        let ids = Self.fetchableLoginIDs(accounts)
+        return connections.filter { ids.contains($0.id) && !usesPortal($0) && !usesFileImport($0) }
     }
 
     /// Logins with their own flow (web portal, file import, Advanzia) fetch
