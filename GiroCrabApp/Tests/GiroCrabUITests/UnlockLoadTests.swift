@@ -143,6 +143,19 @@ final class UnlockLoadTests: XCTestCase {
         model.stopAutoSync()
         XCTAssertNil(v)
         XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertTrue(AppModel.vaultMayHoldRealData, "or a cancelled unlock and the next start would show the demo")
+    }
+
+    /// No accounts now, but there were some: a sync can bring them back right after opening.
+    func testLockWhileOpeningAnEmptyVaultThatHeldDataLocks() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        AppDefaults.store.set(true, forKey: realDataKey)
+        model.vaultState = .unlocking
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
+        let v = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
+        XCTAssertNil(v)
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isDemo)
     }
 
     /// Locked while the demo is being loaded for a vault without accounts: the lock screen stays.

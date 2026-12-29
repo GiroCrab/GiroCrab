@@ -2095,6 +2095,7 @@ public final class AppModel {
     func openOwnVault(path: String, key: Data) async throws -> Vault? {
         lockAfterOpening = false
         isOpeningOwnVault = true
+        let mayHoldRealData = Self.vaultMayHoldRealData // asked before the file exists
         onOpeningOwnVault?()
         // Opening (key derivation, migrations) and the emptiness check run off the
         // main thread: the lock screen's crab keeps moving meanwhile.
@@ -2113,8 +2114,9 @@ public final class AppModel {
         // only here, not when this returns: by then the flag can belong to the next unlock
         isOpeningOwnVault = false
         StartupClock.mark("own vault opened (background)")
-        // A first start or an empty vault (demo) has nothing to lock.
-        if lockAfterOpening, !isEmpty {
+        // A first start or a vault known to be empty (demo) has nothing to lock.
+        if lockAfterOpening, !isEmpty || mayHoldRealData {
+            if !isEmpty { AppDefaults.store.set(true, forKey: Self.realDataKey) }
             // Unlocked from the demo: that goes as well. Not otherwise, it would forget a paused sync.
             if demoActive { releaseVaultState() }
             // as after `lock()`: no automatic prompt, a waiting add or import is dropped
