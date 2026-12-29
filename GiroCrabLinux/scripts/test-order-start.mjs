@@ -182,7 +182,12 @@ test("„Zurück“, Esc and a withdrawn confirmation reach the waiting click in
     assert.match(sheets.CollectionSheet, /onB2bConfirmedChanged: AppModel\.cancelOrderStart\(\)/);
     // Esc closes the other dialogs while a click waits (closing ends it, see above), never a running order
     for (const f in sheets) {
-        assert.match(sheets[f], /closePolicy: AppModel\.orderRunning /, f);
+        const policy = sheets[f].match(/\n    closePolicy: (.+)/)[1];
+        const closes = state => vm.runInNewContext(policy, { AppModel: { orderRunning: false }, Popup: { NoAutoClose: false, CloseOnEscape: true }, suggestions: [], showsReview: false, ...state });
+        assert.equal(closes({}), true, f);
+        assert.equal(closes({ AppModel: { orderRunning: true } }), false, f + ": running order");
+        if (f === "TransferSheet" || f === "StandingOrderSheet") assert.equal(closes({ suggestions: ["Anna"] }), false, f + ": Esc closes the suggestions first");
+        if (f === "TransferSheet") assert.equal(closes({ showsReview: true }), false, f + ": Esc goes back to the form");
         assert.match(sheets[f], /onAboutToHide: AppModel\.cancelOrderStart\(\)/, f);
     }
 });
