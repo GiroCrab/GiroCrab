@@ -155,6 +155,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 - **PR size & schema splitting:** Keep each PR to one focused concern (~15–20 files max). Oversized multi-feature PRs are
   automatically put on `hold` by the review gate. If a feature needs a schema migration, land the schema step + core model
   in a small standalone PR first so parallel PRs do not collide on `STEPS` numbers.
+- **Code that moves money** (transfers, standing orders, direct debits): follow the nine rules in `CONTRIBUTING.md` ›
+  "Code, der Geld bewegt" in new code and code you change anyway; do not refactor other code for them.
 - An edit must either reload synchronously or declare what it invalidates (`rulesStale`,
   `dashboardStale`, `categoryRefreshTask`). A cancelled background load must never be the only
   thing that would have refreshed a view.

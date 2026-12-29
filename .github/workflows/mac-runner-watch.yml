@@ -1,27 +1,28 @@
 name: Mac runner watch
 
-# Moves a CI run to GitHub's runner when the own Mac does not take its Swift job
-# (scripts/ci-mac-runner/watch.sh). `workflow_run` runs in the base repository with a write
-# token, also for fork PRs. Safe here: it checks out the default branch only, never the PR.
+# Moves CI runs to GitHub's runner when the own Mac does not take their Swift job
+# (scripts/ci-mac-runner/watch.sh). One short run on a schedule, not one per CI run: a waiting
+# watcher would hold one of the few job slots. GitHub may start scheduled runs late.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [requested]
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
 
 permissions:
   actions: write # gh run cancel / rerun
   contents: read
 
+concurrency:
+  group: mac-runner-watch
+
 jobs:
   watch:
-    if: github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Watch the Swift job
+      - name: Restart runs the Mac did not take
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
         run: scripts/ci-mac-runner/watch.sh

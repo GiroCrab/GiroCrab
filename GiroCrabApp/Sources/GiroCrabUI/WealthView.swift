@@ -450,7 +450,7 @@ struct WealthView: View {
         activeSnapshot?.lacksAllGrossData(summary, assets: assets, owner: owner, scope: scope, tangibleIds: tangibleAccountIds) ?? false
     }
     @State private var coverageShown = false
-    /// Year of the distributions page (nil: every year); its own, not the depot period.
+    /// Year of the distributions page (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
 
