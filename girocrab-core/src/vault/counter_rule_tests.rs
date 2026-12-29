@@ -857,15 +857,14 @@ fn a_refund_to_the_bank_does_not_pair_with_the_purchase() {
     assert_eq!([f.cat(shop), f.cat(refund)], [None; 2]);
 }
 
-/// Paid from the balance, so nothing tells the shop from a payout: the refund pairs with it until
-/// the user files it as spending. Then it is a refund, and the purchase counts again.
+/// A purchase paid from the balance and refunded to the bank: filed as spending by hand, the refund
+/// cancels out the purchase, also when the rule already ran over both.
 #[test]
 fn a_refund_filed_by_hand_reduces_the_spending() {
     let f = fx();
     let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
     let refund = f.add(f.giro, 24, 30_00, "PayPal", "");
     f.run();
-    assert_eq!([f.cat(shop), f.cat(refund)], [Some(f.transfers); 2]);
     f.set_manual(refund, f.coffee);
     f.run();
     assert_eq!([f.cat(shop), f.cat(refund)], [None, Some(f.coffee)]);

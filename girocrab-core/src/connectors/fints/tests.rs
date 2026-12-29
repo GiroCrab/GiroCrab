@@ -2149,23 +2149,42 @@ fn approval_reply_never_treats_ambiguous_codes_as_not_executed() {
             );
         }
     }
-    // Clear order-specific rejection (9210, limit 9380) without 9800:
-    // instant -> declined (user may resend as regular), regular -> error.
-    for raw in [
-        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
-        &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+    // Clear order-specific rejection (limit 9380) without 9800: regular -> error,
+    // instant -> declined (user may resend as regular). 9210 leaves both unknown (#4252).
+    for (raw, declined) in [
+        (
+            &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
+            false,
+        ),
+        (
+            &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+            true,
+        ),
     ] {
         let r = reply(raw);
-        assert!(matches!(
-            classify_approval_reply(&r, true),
-            OrderReply::InstantDeclined(_)
-        ));
-        assert_eq!(classify_approval_reply(&r, false), OrderReply::Rejected);
+        let got = classify_approval_reply(&r, true);
+        assert_eq!(
+            matches!(got, OrderReply::InstantDeclined(_)),
+            declined,
+            "{got:?}"
+        );
+        let regular = classify_approval_reply(&r, false);
+        assert_eq!(regular == OrderReply::Rejected, declined, "{regular:?}");
+        if !declined {
+            for got in [got, regular] {
+                let OrderReply::Unknown(why) = got else {
+                    panic!("{got:?}")
+                };
+                assert!(why.contains("schon ausgeführt"), "{why}");
+                assert!(!why.contains("abgelehnt"), "{why}");
+            }
+        }
     }
     // Declined in the app, wrong TAN -> not executed.
     for raw in [
         &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'"[..],
         &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ung\xfcltig.'"[..],
+        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Abgelehnt.'HIRMS:4:2:4+9941::TAN ung\xfcltig.'"[..],
     ] {
         assert_eq!(
             classify_approval_reply(&reply(raw), true),
@@ -3678,6 +3697,85 @@ async fn unreadable_camt_of_an_empty_loan_is_still_reported_when_mt940_has_nothi
         "{:?}",
         r.warnings
     );
+}
+
+/// #3707: the user asks for a year and the bank delivers yesterday only. That is no failure (a
+/// new account looks the same), so the sync stays complete and names the dates.
+#[tokio::test]
+async fn a_full_fetch_says_from_when_on_the_bank_delivered_bookings() {
+    let entry = |day: &str| {
+        format!(
+            "<Ntry><Amt Ccy=\"EUR\">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>{day}</Dt></BookgDt></Ntry>"
+        )
+    };
+    let camt = |days: &[i64]| {
+        let entries: String = days.iter().map(|n| entry(&days_ago(*n))).collect();
+        reply_with_binary(
+            "HICAZ:3:1:3+K+F+",
+            &format!("<Document>{entries}</Document>"),
+        )
+    };
+    let german = |n: i64| {
+        let d = crate::dates::parse_iso(&days_ago(n)).unwrap();
+        format!("{:02}.{:02}.{}", d.day(), d.month(), d.year())
+    };
+    let (asked, first) = (german(365), german(1));
+    let only_new = format!("erst ab dem {first} geliefert, angefragt war ab dem {asked}");
+    let nothing = format!("ab dem {asked} keine Umsätze geliefert");
+    // reply, full fetch, expected hint
+    for (reply, full_fetch, expected) in [
+        (camt(&[1]), true, Some(only_new)),
+        (ACCEPT, true, Some(nothing)),
+        // the period is covered but for a few quiet weeks
+        (camt(&[1, 345]), true, None),
+        // an ordinary sync says nothing
+        (ACCEPT, false, None),
+    ] {
+        let (url, _) = mock_bank(vec![reply, ACCEPT]);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKCAZ"])];
+        let ctx = ConnectContext {
+            full_fetch,
+            ..from_days_ago(365)
+        };
+        let r = c.fetch(&ctx).await.unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        match expected {
+            Some(text) => {
+                assert_eq!(r.hints.len(), 1, "{:?}", r.hints);
+                assert!(r.hints[0].starts_with(IBAN_A), "{:?}", r.hints);
+                assert!(r.hints[0].contains(&text), "{:?} / {text}", r.hints);
+            }
+            None => assert!(r.hints.is_empty(), "{:?}", r.hints),
+        }
+    }
+}
+
+/// The warning about the refused camt request says enough: MT940 answering without bookings
+/// must not add the hint about the period to it.
+#[tokio::test]
+async fn a_full_fetch_with_a_statement_warning_has_no_hint_about_the_period() {
+    const REFUSED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9010::Auftrag abgelehnt.'";
+    let (url, _) = mock_bank(vec![REFUSED, ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKCAZ", "HKKAZ"],
+    )];
+    let ctx = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(365)
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert_eq!(r.mt940_accounts, [IBAN_A], "MT940 answered");
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings[0].contains("HKCAZ"), "{:?}", r.warnings);
+    assert!(r.hints.is_empty(), "{:?}", r.hints);
 }
 
 #[test]
@@ -6186,11 +6284,14 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     let day = crate::connectors::tests::direct_debit_unclear::day(10);
     let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
     let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
+    let duplicate = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9390::Doppeleinreichung.'";
     // the caller still hears a refusal (the run keeps its files)
-    assert_eq!(
-        refused_debit(open, false).await,
-        (true, false, Some(day), false)
-    );
+    for answer in [open, duplicate] {
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (true, false, Some(day.clone()), false)
+        );
+    }
     assert_eq!(refused_debit(open, true).await, (true, true, None, false));
     assert_eq!(
         refused_debit(plain, false).await,
@@ -6205,3 +6306,5 @@ async fn a_debit_whose_typed_tan_was_never_sent_is_not_unclear() {
         (false, false, None, true)
     );
 }
+
+mod balance_date;

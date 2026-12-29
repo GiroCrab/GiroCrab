@@ -289,7 +289,7 @@ struct DirectDebitsView: View {
                 .padding(.horizontal, ViewLayout.listInset)
                 .padding(.bottom, 18)
             }
-            .focusable()
+            .focusable(ViewLayout.listsTakeFocus)
             .focusEffectDisabled()
             .focused($listFocused)
             .onKeyPress(.downArrow) { model.moveMandateSelection(1); return .handled }
