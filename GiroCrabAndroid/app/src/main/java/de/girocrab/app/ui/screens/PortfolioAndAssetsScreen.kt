@@ -1,10 +1,12 @@
 package de.girocrab.app.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,6 +47,7 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.model.WealthHistoryPointRow
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -149,6 +153,16 @@ private fun DepotTab(
             )
         }
         item {
+            WealthHistoryCard(
+                points = state.wealthHistory,
+                loading = state.wealthHistoryLoading,
+                error = state.wealthHistoryError,
+                masked = m,
+                range = range,
+                onRange = { range = it },
+            )
+        }
+        item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Kpi("Depotwert", money(value, masked = m), Modifier.weight(1f))
@@ -164,6 +178,85 @@ private fun DepotTab(
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(holdings.sortedByDescending { it.valueCents }, key = { it.id }) { HoldingRow(it, m) }
+    }
+}
+
+
+@Composable
+private fun WealthHistoryCard(
+    points: List<WealthHistoryPointRow>,
+    loading: Boolean,
+    error: String?,
+    masked: Boolean,
+    range: Int,
+    onRange: (Int) -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Gesamtverlauf", style = MaterialTheme.typography.titleMedium)
+                Row {
+                    DepotRanges.forEachIndexed { index, (label, _) ->
+                        TextButton(onClick = { onRange(index) }) {
+                            Text(
+                                label,
+                                fontWeight = if (index == range) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            }
+            when {
+                loading -> Text("Gesamtverlauf wird geladen …", style = MaterialTheme.typography.bodySmall)
+                error != null -> Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                points.isEmpty() -> Text(
+                    "Kein Gesamtverlauf verfügbar.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                else -> {
+                    val first = points.first().netCents
+                    val last = points.last().netCents
+                    val diff = last - first
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(money(last, masked = masked), style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            pct(if (first != 0L) diff * 100.0 / first else 0.0, masked),
+                            color = if (diff >= 0) LocalGiroColors.current.positive else LocalGiroColors.current.negative,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    if (!masked) {
+                        val line = LocalGiroColors.current.positive
+                        Canvas(Modifier.fillMaxWidth().height(120.dp)) {
+                            val values = points.map { it.netCents }
+                            val min = values.minOrNull() ?: 0L
+                            val max = values.maxOrNull() ?: 0L
+                            val span = (max - min).coerceAtLeast(1L)
+                            val step = if (values.size > 1) size.width / (values.size - 1) else 0f
+                            values.forEachIndexed { i, value ->
+                                val x = i * step
+                                val y = size.height - ((value - min).toFloat() / span) * size.height
+                                if (i > 0) {
+                                    val prev = values[i - 1]
+                                    val px = (i - 1) * step
+                                    val py = size.height - ((prev - min).toFloat() / span) * size.height
+                                    drawLine(line, Offset(px, py), Offset(x, y), strokeWidth = 2f)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

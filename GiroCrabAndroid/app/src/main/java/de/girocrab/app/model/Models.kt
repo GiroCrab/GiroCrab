@@ -789,6 +789,13 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** 4.7 / #3927: one day of the total wealth history (`Vault::wealth_history`). */
+data class WealthHistoryPointRow(
+    val date: String,
+    val grossCents: Long,
+    val netCents: Long,
+)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,
