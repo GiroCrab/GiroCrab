@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -45,6 +46,17 @@ final class SidebarTagsTests: XCTestCase {
             XCTAssertEqual(model.bookingCountLabel, Int(row.bookingCount))
             XCTAssertEqual(model.headerBalance?.cents, row.sumCents)
         }
+    }
+
+    /// The header asks before the sum is there, and must hear of it.
+    func testTheHeaderIsToldWhenTheSumArrives() async throws {
+        let model = demo()
+        model.sidebarSelection = .tag(try tag("Urlaub", model))
+        let told = expectation(description: "the header draws again")
+        withObservationTracking { XCTAssertNil(model.headerBalance) } onChange: { told.fulfill() }
+        await model.loadTagSums()
+        await fulfillment(of: [told], timeout: 1)
+        XCTAssertNotNil(model.headerBalance)
     }
 
     func testTheTagFilterAboveTheListNarrowsFurther() throws {

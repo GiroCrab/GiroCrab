@@ -785,7 +785,8 @@ public final class AppModel {
     static func loadTagsCollapsed() -> Bool { AppDefaults.store.object(forKey: SidebarPart.tagsCollapsedKey) as? Bool ?? true }
     /// Sum per tag for the sidebar, as `loadTagSums` last read them.
     var tagSums: [Int64: TagTotal] = [:]
-    @ObservationIgnored var tagSumsLoaded: TagSumsRequest?
+    /// Observed: the header waits for it (`shownTagSum`).
+    var tagSumsLoaded: TagSumsRequest?
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
