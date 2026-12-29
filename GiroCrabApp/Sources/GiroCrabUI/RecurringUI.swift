@@ -138,8 +138,8 @@ struct RecurringCard: View {
                     .appFont(.callout)
                     .foregroundStyle(Theme.text)
                 Text(s.source == .manual
-                     ? "Manuell markiert · ca. \(Money.format(s.amountCents))"
-                     : "Automatisch erkannt aus \(s.occurrences) Buchungen · ca. \(Money.format(s.amountCents))")
+                     ? "Manuell markiert · ca. \(Money.format(s.amountCents, currency: booking.currency))"
+                     : "Automatisch erkannt aus \(s.occurrences) Buchungen · ca. \(Money.format(s.amountCents, currency: booking.currency))")
                     .sensitive(.amounts)
                     .appFont(.caption)
                     .foregroundStyle(Theme.secondary)

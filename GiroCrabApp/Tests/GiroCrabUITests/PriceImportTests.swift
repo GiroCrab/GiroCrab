@@ -10,15 +10,15 @@ final class PriceImportTests: XCTestCase {
 
     private func preview(_ csv: String) async throws -> PriceImportPreview {
         let isin = isin
-        let loaded = try await model.vaultOffMain { try $0.previewPriceImport(isin: isin, data: Data(csv.utf8), currency: nil) }
+        let loaded = try await model.vaultOffMain { try $0.previewPriceImport(key: isin, data: Data(csv.utf8), currency: nil) }
         return try XCTUnwrap(loaded)
     }
 
     private func importing(_ csv: String, replace: Bool = false) async throws -> PriceImportResult {
         let isin = isin
         let loaded = try await model.vaultOffMain {
-            let data = Data(csv.utf8), removed = try $0.previewPriceImport(isin: isin, data: data, currency: nil).notInFile
-            return try $0.importPriceData(isin: isin, data: data, currency: nil, replacing: replace ? removed : nil)
+            let data = Data(csv.utf8), removed = try $0.previewPriceImport(key: isin, data: data, currency: nil).notInFile
+            return try $0.importPriceData(key: isin, data: data, currency: nil, replacing: replace ? removed : nil)
         }
         return try XCTUnwrap(loaded)
     }
@@ -31,7 +31,7 @@ final class PriceImportTests: XCTestCase {
 
     private func summary() async throws -> String? {
         let isin = isin
-        let loaded = try await model.vaultOffMain { try $0.importedPriceCoverage(isin: isin) }
+        let loaded = try await model.vaultOffMain { try $0.importedPriceCoverage(key: isin) }
         return PriceSeries.importSummary(try XCTUnwrap(loaded))
     }
 
@@ -104,8 +104,8 @@ final class PriceImportTests: XCTestCase {
         _ = try await importing(three)
         let isin = isin
         try await model.vaultOffMain {
-            try $0.setSecurityPrice(isin: isin, date: "2023-01-03", priceMicros: 99_000_000, currency: "EUR")
-            try $0.deleteSecurityPrice(isin: isin, date: "2023-01-04")
+            try $0.setSecurityPrice(key: isin, date: "2023-01-03", priceMicros: 99_000_000, currency: "EUR")
+            try $0.deleteSecurityPrice(key: isin, date: "2023-01-04")
         }
         let prices = try await stored()
         XCTAssertEqual(prices.map(\.priceMicros), [100_000_000, 99_000_000])
@@ -194,14 +194,20 @@ final class PriceImportTests: XCTestCase {
     #endif
 
     func testThePageOfASecurityIsOfferedOnceItHasASymbol() async throws {
-        let isin = "US0378331005"
-        XCTAssertNil(SecurityPageMenuItem.url(isin: isin, model: model))
-        XCTAssertNil(SecurityPageMenuItem.url(isin: "", model: model))
-        try await model.vaultOffMain { _ = try $0.setSecuritySymbol(isin: isin, symbol: "AAPL") }
-        model.reloadSecuritySymbols()
-        XCTAssertEqual(SecurityPageMenuItem.url(isin: isin, model: model)?.absoluteString, "https://finance.yahoo.com/quote/AAPL/")
-        XCTAssertEqual(SecurityPageMenuItem.url(isin: self.isin, model: model)?.absoluteString, "https://finance.yahoo.com/quote/SAP.DE/",
+        let assets = try await model.vaultOffMain { vault in try vault.listAccounts().flatMap { try vault.classifiedAssets(accountId: $0.id) } }
+        let positions = DepotPosition.make(try XCTUnwrap(assets))
+        let sap = try XCTUnwrap(positions.first { $0.holding.isin == isin })
+        XCTAssertEqual(SecurityPageMenuItem.url(sap, model: model)?.absoluteString, "https://finance.yahoo.com/quote/SAP.DE/",
                        "the demo has one to try")
+        let other = try XCTUnwrap(positions.first { !$0.holding.isin.isEmpty && model.ticker(for: $0.holding.isin) == nil })
+        XCTAssertNil(SecurityPageMenuItem.url(other, model: model))
+        let otherIsin = other.holding.isin
+        try await model.vaultOffMain { _ = try $0.setSecuritySymbol(isin: otherIsin, symbol: "AAPL") }
+        model.reloadSecuritySymbols()
+        XCTAssertEqual(SecurityPageMenuItem.url(other, model: model)?.absoluteString, "https://finance.yahoo.com/quote/AAPL/")
+        // a coin has no ISIN: its ticker is enough
+        let bitcoin = try XCTUnwrap(positions.first { $0.asset.classification.securityKey == "crypto:BTC" })
+        XCTAssertEqual(SecurityPageMenuItem.url(bitcoin, model: model)?.absoluteString, "https://finance.yahoo.com/quote/BTC-EUR/")
     }
 
     func testThePricePageCoversThePositionWithTheShortestRange() async throws {
@@ -239,9 +245,9 @@ final class PriceImportTests: XCTestCase {
         _ = try await importing(three)
         let isin = isin
         let days = try await model.vaultOffMain {
-            try $0.setSecurityPrice(isin: isin, date: "2023-01-03", priceMicros: 99_000_000, currency: "EUR")
-            let before = try $0.importedPriceDays(isin: isin)
-            return try (before.count, $0.deleteImportedPrices(isin: isin, confirmed: before), $0.importedPriceDays(isin: isin).count)
+            try $0.setSecurityPrice(key: isin, date: "2023-01-03", priceMicros: 99_000_000, currency: "EUR")
+            let before = try $0.importedPriceDays(key: isin)
+            return try (before.count, $0.deleteImportedPrices(key: isin, confirmed: before), $0.importedPriceDays(key: isin).count)
         }
         XCTAssertEqual(days?.0, 3, "the day under the typed-in price counts")
         XCTAssertEqual(days?.1, 3)
@@ -320,7 +326,7 @@ final class PriceImportTests: XCTestCase {
         let positions = DepotPosition.make(try XCTUnwrap(assets))
         XCTAssertTrue(positions.contains { $0.holding.isin.isEmpty && !$0.isOwnItem }, "the demo holds crypto without an ISIN")
         for p in positions {
-            XCTAssertEqual(PriceHistoryRequest(position: p) == nil, p.isOwnItem, p.displayName)
+            XCTAssertEqual(PriceHistoryRequest(position: p, accounts: []) == nil, p.isOwnItem, p.displayName)
         }
     }
 }

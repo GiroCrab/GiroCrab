@@ -5,7 +5,7 @@
 | Reiter | Einstellungen |
 | --- | --- |
 | Allgemein | Sprache, Buchungsverhalten, Auswertungen und Überweisungen. Auf dem Mac stehen hier auch Dock und Menüleiste, auf iPhone und iPad die Projektmitteilungen. |
-| Darstellung | Erscheinungsbild, Buchungs- und Seitenleistenlayout, Übersicht, Saldoverlauf, Logos und Privatmodus. |
+| Darstellung | Zugang zu [Ansicht anpassen](ANSICHTEN_UI.md), Erscheinungsbild, Saldoverlauf, Logos und Privatmodus. |
 | Banken | Bankzugänge, Zeitraum für den ersten Abruf und FinTS-Registrierung. |
 | Händler | Händlererkennung und die Regeln für eigene und eingebaute Händler. |
 | Sicherheit | Tresor, Sicherung und Synchronisierung. |
@@ -38,6 +38,27 @@ Unter **Einstellungen › Allgemein › Dock & Menüleiste** lassen sich die bei
 | An | An | GiroCrab bleibt im Dock und in der Menüleiste. |
 
 Über **Rechtsklick auf das Menüleistensymbol › GiroCrab beenden** lässt sich GiroCrab auch bei geschlossenem Fenster beenden.
+
+## Seitenleiste auf dem Mac
+
+Was die Seitenleiste zeigt, steht im Fenster [Ansicht anpassen](ANSICHTEN_UI.md) im Reiter **Seitenleiste** (`SidebarParts.swift`): sechs Häkchen, die Kontenansicht, die Dichte (Kompakt oder Großzügig) und „Archivierte Konten anzeigen“. In „Erweitert“ sind zu Beginn alle Häkchen an, in „Einfach“ fehlen Zahlungen, Dokumente und die Knöpfe bei „Konten“. Die Konten selbst bleiben immer sichtbar.
+
+| Häkchen | Blendet aus |
+| --- | --- |
+| Neue Umsätze | „Neue Umsätze“ samt Zähler. Die Zähler an den Konten und am Dock-Symbol bleiben. |
+| Vermögen | „Vermögen“ |
+| Knöpfe und Suche bei „Konten“ | Kontenansicht, Archiv, „Neue Gruppe“, „Gruppen bearbeiten“ und das Suchfeld |
+| Zahlungen | „Geplant“, „Lastschriften“, „Abos & Verträge“ |
+| Dokumente | „Belege & Postbox“ |
+| Kategorien | „Ohne Kategorie“ und alle Kategorien |
+
+Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) bietet **Ansicht anpassen …** an und öffnet denselben Reiter.
+
+Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
+
+### Seitenleiste auf iPhone und iPad
+
+Auf iPhone und iPad sitzt der Knopf **Seitenleiste anpassen** rechts in der Fußzeile. Er öffnet [Ansicht anpassen](ANSICHTEN_UI.md#iphone-und-ipad) › **Seitenleiste** mit denselben sechs Schaltern, der Kontenansicht, der Dichte und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. War die Seitenleiste als Blatt offen, steht sie nach „Fertig“ wieder da. Fehlt die Zeile einer Seite, bietet das Menü ⋯ der Seitenleiste **Ausgeblendete Seite öffnen** an, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
 
 ## Bankabruf und Dokumente
 

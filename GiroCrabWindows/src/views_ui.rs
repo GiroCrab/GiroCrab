@@ -45,7 +45,8 @@ const MODE_DOCUMENTS: i32 = 5;
 enum Loaded {
     /// The depot and its value history; the history is published only when the load is accepted.
     Depot(Box<DepotData>, Vec<depot_chart::Point>),
-    Wealth(WealthData),
+    /// The Vermögen data and its history; the history is published only when the load is accepted.
+    Wealth(WealthData, wealth_chart::History),
     Planned(Vec<RecurringSeries>),
     Mandates(Vec<Mandate>),
     Documents(Vec<DocumentInfo>),
@@ -396,7 +397,10 @@ pub fn apply_view(win: &MainWindow, vault: &Arc<Vault>) {
                             depot_chart::store(d.account.id, history);
                             u.depot = Some(*d);
                         }
-                        Loaded::Wealth(w) => u.wealth = Some(w),
+                        Loaded::Wealth(w, history) => {
+                            wealth_chart::store(history);
+                            u.wealth = Some(w);
+                        }
                         Loaded::Planned(s) => u.series = s,
                         Loaded::Mandates(m) => u.mandates = m,
                         Loaded::Documents(d) => u.docs = d,
@@ -418,6 +422,7 @@ pub fn apply_view(win: &MainWindow, vault: &Arc<Vault>) {
 }
 
 mod depot_chart;
+mod wealth_chart;
 
 fn depot_data(
     vault: &Vault,
@@ -473,6 +478,60 @@ fn depot_data(
     ))
 }
 
+/// Value history of all EUR accounts with `in_history`, archived ones included (the core cuts
+/// them at the archive day, #2781); other currencies are never summed in (#569) but listed
+/// separately. The core sorts the accounts into its classes. A failing history leaves the chart
+/// empty, not the view.
+fn wealth_history(vault: &Vault, accounts: &[Account], tangible: &[i64]) -> wealth_chart::History {
+    let items = vault.list_all_asset_items().unwrap_or_default();
+    // (cash, liabilities, depots, items) of the accounts with `in_history` of EUR or of the
+    // other currencies; the same rules for both, nothing is summed across currencies (#569).
+    let lists = |eur: bool| {
+        let own: Vec<&Account> = accounts
+            .iter()
+            .filter(|a| a.in_history && (a.currency == "EUR") == eur)
+            .collect();
+        let ids = |keep: &dyn Fn(&Account) -> bool| -> Vec<i64> {
+            own.iter().filter(|a| keep(a)).map(|a| a.id).collect()
+        };
+        let is_debt = |a: &Account| matches!(a.kind, AccountKind::Loan | AccountKind::CreditCard);
+        let held = |a: &Account| tangible.contains(&a.id);
+        (
+            ids(&|a| a.kind != AccountKind::Brokerage && !is_debt(a) && !held(a)),
+            ids(&|a| is_debt(a)),
+            ids(&|a| a.kind == AccountKind::Brokerage && !held(a)),
+            items
+                .iter()
+                .filter(|i| own.iter().any(|a| a.id == i.account_id))
+                .map(|i| i.id)
+                .collect::<Vec<i64>>(),
+        )
+    };
+    let days = depot_chart::MAX_DAYS;
+    let (cash, liabilities, depots, items) = lists(true);
+    let all = vault
+        .wealth_history(
+            cash.clone(),
+            depots.clone(),
+            items.clone(),
+            liabilities,
+            days,
+        )
+        .unwrap_or_default();
+    let cash_series = vault
+        .balance_history_aggregate(cash, days)
+        .unwrap_or_default();
+    let securities = vault
+        .depot_value_history_aggregate(depots, days)
+        .unwrap_or_default();
+    let tangibles = vault.asset_items_history(items, days).unwrap_or_default();
+    let (cash, liabilities, depots, items) = lists(false);
+    let other = vault
+        .wealth_history_other_currencies(cash, depots, items, liabilities, days)
+        .unwrap_or_default();
+    wealth_chart::History::from_core(all, cash_series, securities, tangibles, other)
+}
+
 fn load(
     vault: &Vault,
     target: Target,
@@ -507,11 +566,15 @@ fn load(
                     ));
                 }
             }
-            Ok(Loaded::Wealth(WealthData {
-                accounts: accounts.to_vec(),
-                tangible_account_ids: tangible.to_vec(),
-                positions,
-            }))
+            let history = wealth_history(vault, accounts, tangible);
+            Ok(Loaded::Wealth(
+                WealthData {
+                    accounts: accounts.to_vec(),
+                    tangible_account_ids: tangible.to_vec(),
+                    positions,
+                },
+                history,
+            ))
         }
         Target::Planned | Target::Subscriptions => vault
             .list_recurring(Vec::new())
@@ -663,7 +726,11 @@ pub fn render_view(win: &MainWindow) {
                 return;
             };
             let tab = WealthTab::from_index(win.get_wealth_tab());
-            let view = portfolio::wealth_view(&data, tab, &eur);
+            let series = win.get_wealth_series();
+            // A selected class of the chart shows only its rows, like the composition does.
+            let view =
+                portfolio::wealth_view(&data, wealth_chart::effective_tab(tab, series), &eur);
+            wealth_chart::render(win, tab, series, &eur, &date, privacy);
             win.set_view_title("Vermögen".into());
             win.set_view_total(view.net_worth.clone().into());
             win.set_view_note(view.note.clone().into());
@@ -906,6 +973,7 @@ pub fn on_lock(win: &MainWindow) {
     clear_table(win, "");
     // Drops the cached value series and empties the chart properties.
     depot_chart::reset(win);
+    wealth_chart::reset(win);
 }
 
 // ------------------------------------------------------------------------------ documents
@@ -1414,7 +1482,7 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                 category_index: win.get_rule_category(),
                 field_index: win.get_rule_field(),
                 kind_index: win.get_rule_kind(),
-                enabled: true,
+                enabled: win.get_rule_enabled(),
                 case_sensitive: win.get_rule_case(),
                 min_amount: win.get_rule_min().to_string(),
                 max_amount: win.get_rule_max().to_string(),
@@ -1434,9 +1502,49 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                     return;
                 }
             };
-            // the core picks the category per booking and has to own the assignment (#3510)
+            // A counter-booking apply must run the saved rule through the core so it can
+            // choose the category per booking (#3510). Never save form edits here, and never
+            // re-enable or duplicate a rule: require a selected, enabled, unmodified rule.
             if apply && rule.match_kind == MatchKind::CounterBooking {
-                win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                let selected = usize::try_from(win.get_rule_selected())
+                    .ok()
+                    .and_then(|i| with_ui(|u| u.rules.get(i).cloned()));
+                let Some(saved) = selected.filter(|r| r.match_kind == MatchKind::CounterBooking)
+                else {
+                    win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                    return;
+                };
+                if !saved.enabled {
+                    win.set_rule_status(lists::COUNTER_RULE_DISABLED_HINT.into());
+                    return;
+                }
+                if with_ui(|u| lists::form_differs_from_rule(&form, &saved, &u.rule_categories)) {
+                    win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                    return;
+                }
+                if win.get_category_busy() || !win.get_replace_category().is_empty() {
+                    return;
+                }
+                win.set_category_busy(true);
+                win.set_rule_status("Wird angewendet …".into());
+                let weak = win.as_weak();
+                std::thread::spawn(move || {
+                    let result = v.apply_rule(saved.id, true).map_err(|e| e.to_string());
+                    let _ = weak.upgrade_in_event_loop(move |win| {
+                        if !crate::is_current(&v) { return; }
+                        win.set_category_busy(false);
+                        crate::reload(&win, v);
+                        match result {
+                            Ok(count) => {
+                                win.set_rule_status(SharedString::new());
+                                win.set_rule_preview(format!(
+                                    "{count} unkategorisierte Buchung(en) nach Umbuchungsregel zugeordnet."
+                                ).into());
+                            }
+                            Err(e) => win.set_rule_status(e.into()),
+                        }
+                    });
+                });
                 return;
             }
             if apply {
@@ -1644,7 +1752,7 @@ mod tests {
         // Documents without a ticket from the UI thread is refused, not loaded unguarded.
         assert!(load(&vault, Target::Documents, &accounts, &tangible, None).is_err());
         match load(&vault, Target::Wealth, &accounts, &tangible, None).unwrap() {
-            Loaded::Wealth(w) => {
+            Loaded::Wealth(w, _) => {
                 let v = portfolio::wealth_view(&w, WealthTab::All, &eur);
                 assert!(!v.net_worth.is_empty());
                 assert!(!v.rows.is_empty());

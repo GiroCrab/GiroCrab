@@ -88,13 +88,61 @@ final class TransferDraftTests: XCTestCase {
         model.transferDraft.ownTransfer = true
         model.transferDraft.name = "Erika Mustermann"
         model.transferDraft.iban = "DE89 3704 0044 0532 0130 00"
-        model.fillTransferDraft(ParsedPayment(name: "Fremd GmbH", iban: "DE02120300000000202051",
-                                              amountText: "12,50", purpose: "Rechnung"))
+        XCTAssertTrue(model.fillTransferDraft(ParsedPayment(name: "Fremd GmbH", iban: "DE02120300000000202051",
+                                                            amountText: "12,50", purpose: "Rechnung")),
+                      "amount and purpose were taken: the sheet may say it filled")
         XCTAssertTrue(model.transferDraft.ownTransfer)
         XCTAssertEqual(model.transferDraft.name, "Erika Mustermann")
         XCTAssertEqual(model.transferDraft.iban, "DE89 3704 0044 0532 0130 00")
         XCTAssertEqual(model.transferDraft.amountText, "12,50")
         XCTAssertEqual(model.transferDraft.purpose, "Rechnung")
+    }
+
+    /// On a savings account name and IBAN are ignored: with no amount or purpose nothing is
+    /// applied, so the sheet must not say that fields were filled.
+    func testPasteFromSavingsWithoutAmountOrPurposeReportsNothingFilled() throws {
+        model.openTransfer()
+        let savings = try XCTUnwrap(model.savingsTransferSources.first)
+        model.transferDraft.accountID = savings.id
+        model.transferDraft.ownTransfer = true
+        model.transferDraft.name = "Erika Mustermann"
+        model.transferDraft.iban = "DE89 3704 0044 0532 0130 00"
+        XCTAssertFalse(model.fillTransferDraft(ParsedPayment(name: "Fremd GmbH", iban: "DE02120300000000202051")))
+        XCTAssertEqual(model.transferDraft.name, "Erika Mustermann")
+        XCTAssertEqual(model.transferDraft.iban, "DE89 3704 0044 0532 0130 00")
+    }
+
+    /// `onlyEmpty` on a savings account must also report false when both fields are already filled.
+    func testPasteFromSavingsOnlyEmptySkipsBothAndReportsNothingFilled() throws {
+        model.openTransfer()
+        let savings = try XCTUnwrap(model.savingsTransferSources.first)
+        model.transferDraft.accountID = savings.id
+        model.transferDraft.amountText = "12,50"
+        model.transferDraft.purpose = "Rechnung"
+        XCTAssertFalse(model.fillTransferDraft(
+            ParsedPayment(amountText: "99,00", purpose: "Andere Rechnung"), onlyEmpty: true))
+        XCTAssertEqual(model.transferDraft.amountText, "12,50")
+        XCTAssertEqual(model.transferDraft.purpose, "Rechnung")
+    }
+
+    /// One of the two applicable fields is enough to report that the form was filled.
+    func testPasteFromSavingsWithOnlyAmountReportsFilled() throws {
+        model.openTransfer()
+        let savings = try XCTUnwrap(model.savingsTransferSources.first)
+        model.transferDraft.accountID = savings.id
+        XCTAssertTrue(model.fillTransferDraft(ParsedPayment(name: "Fremd GmbH", amountText: "12,50")))
+        XCTAssertEqual(model.transferDraft.amountText, "12,50")
+    }
+
+    /// The normal form likewise reports false when `onlyEmpty` skips every field.
+    func testOnlyEmptyWithAllFieldsFilledReportsNothingFilled() {
+        model.openTransfer()
+        fillDraft()
+        XCTAssertFalse(model.fillTransferDraft(
+            ParsedPayment(name: "Fremd GmbH", iban: "DE02120300000000202051", amountText: "99,00"),
+            onlyEmpty: true))
+        XCTAssertEqual(model.transferDraft.name, "Stadtwerke München")
+        XCTAssertEqual(model.transferDraft.amountText, "85,00")
     }
 
     /// Back from Umbuchung to Überweisung: the own account is not kept as recipient.

@@ -122,7 +122,7 @@ fn require_crypto(conn: &Connection, account_id: i64) -> CoreResult<()> {
 }
 
 /// `BTC`, `eth ` → `ETH`; letters and digits only, at most 10.
-fn normalize_symbol(symbol: &str) -> CoreResult<String> {
+pub(crate) fn normalize_symbol(symbol: &str) -> CoreResult<String> {
     let s = symbol.trim().to_ascii_uppercase();
     if s.is_empty() || s.len() > 10 || !s.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(CoreError::invalid(tr(
@@ -335,7 +335,7 @@ pub(crate) fn materialize(
         [account_id],
         |r| r.get(0),
     )?;
-    let observed = now_ms().max(last.map_or(0, |l| l + 1));
+    let observed = crate::dates::next_version_stamp(last.unwrap_or(0));
     crate::depot_values::record_fetch(
         conn,
         account_id,
@@ -565,17 +565,17 @@ impl Vault {
         match previous {
             Some(id) => tx.execute(
                 "UPDATE crypto_positions SET symbol = ?1, quantity = ?2, purchase_price_eur = ?3,
-                        changed_ms = MAX(?4, changed_ms + 1,
-                            (SELECT IFNULL(MAX(o.changed_ms), 0) + 1 FROM crypto_positions o
-                              WHERE o.account_id = crypto_positions.account_id AND o.symbol = ?1))
-                  WHERE id = ?5",
-                params![symbol, quantity, purchase_price_eur, now_ms(), id],
+                        changed_ms = next_version_stamp(MAX(changed_ms,
+                            (SELECT IFNULL(MAX(o.changed_ms), 0) FROM crypto_positions o
+                              WHERE o.account_id = crypto_positions.account_id AND o.symbol = ?1)))
+                  WHERE id = ?4",
+                params![symbol, quantity, purchase_price_eur, id],
             )?,
             None => tx.execute(
                 "INSERT INTO crypto_positions(uuid, account_id, symbol, quantity, purchase_price_eur, changed_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, MAX(?6, (SELECT IFNULL(MAX(changed_ms), 0) + 1
+                 VALUES (?1, ?2, ?3, ?4, ?5, next_version_stamp((SELECT IFNULL(MAX(changed_ms), 0)
                      FROM crypto_positions WHERE account_id = ?2 AND symbol = ?3)))",
-                params![uuid::Uuid::new_v4().to_string(), account_id, symbol, quantity, purchase_price_eur, now_ms()],
+                params![uuid::Uuid::new_v4().to_string(), account_id, symbol, quantity, purchase_price_eur],
             )?,
         };
         materialize(&tx, account_id, None)?;
@@ -592,7 +592,7 @@ impl Vault {
         let id = position_id(&tx, account_id, &symbol)?;
         retire_twins(&tx, id)?;
         tx.execute(
-            "UPDATE crypto_positions SET deleted_ms = ?1, changed_ms = MAX(?1, changed_ms + 1) WHERE id = ?2",
+            "UPDATE crypto_positions SET deleted_ms = ?1, changed_ms = next_version_stamp(changed_ms) WHERE id = ?2",
             params![now_ms(), id],
         )?;
         materialize(&tx, account_id, None)?;

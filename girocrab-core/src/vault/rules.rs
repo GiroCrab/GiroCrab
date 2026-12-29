@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use super::counter_rule::RuleScope;
 use super::{LIVE_BOOKINGS_SQL, Vault};
@@ -164,6 +164,44 @@ impl Vault {
         Ok((changed, tagged))
     }
 
+    /// The rules after a fetch (#2957): they categorise and tag the bookings in `new`, and the
+    /// loans' expressions link only those. A booking stored before changes only when a
+    /// counter-booking rule pairs it or takes its pair back (#3510): the other side of a transfer
+    /// may arrive days later. It is then filed as a full run would. Returns the number of
+    /// bookings whose category changed.
+    pub(crate) fn apply_rules_to_new(conn: &Connection, new: &HashSet<i64>) -> CoreResult<u32> {
+        let set = Self::rule_set(conn, RuleScope::new(true, None))?;
+        let mut ids = new.clone();
+        ids.extend(set.counter_bookings());
+        let changed = Self::categorise_by_rules(conn, &set, true, Some(&ids))?;
+        let to_tag = new.union(&changed).copied().collect();
+        crate::tags::tag_by_rules(conn, &set, false, Some(&to_tag))?;
+        crate::loans::apply_loan_rules_to(conn, new)?;
+        // balance = opening + bookings since, also when bookings only went (#212)
+        crate::opening_balance::refresh_all(conn)?;
+        Ok(changed.len() as u32)
+    }
+
+    /// The category the rules would give booking `id`, for a split preview; writes nothing. `None`
+    /// also on an archived account. The caller checks that it has no category and no split.
+    pub(crate) fn split_rule_category(conn: &Connection, id: i64) -> CoreResult<Option<i64>> {
+        let ids = HashSet::from([id]);
+        let set = Self::rule_set(conn, RuleScope::new(true, Some(&ids)))?;
+        let row = conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM transactions t JOIN accounts a ON a.id=t.account_id
+                     WHERE {LIVE_BOOKINGS_SQL} AND a.archived_unix IS NULL AND t.id=?1 AND {}",
+                    RuleRow::COLUMNS,
+                    crate::connectors::advanzia::matches::CAN_CATEGORIZE
+                ),
+                [id],
+                RuleRow::read,
+            )
+            .optional()?;
+        Ok(row.and_then(|r| set.categorise(&r.input()).map(|(_, category)| category)))
+    }
+
     /// Runs the rules over the uncategorised bookings in `ids`; their tags as on a fetch.
     pub(crate) fn apply_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
         let set = Self::rule_set(conn, RuleScope::new(true, Some(ids)))?;
@@ -183,12 +221,13 @@ impl Vault {
         Ok(changed.len() as u32)
     }
 
-    /// Re-evaluates automatic assignments previously made by the edited rule.
+    /// Re-evaluates automatic assignments previously made by the edited rule. `stamp`: as an
+    /// edit of the bookings; a schema step leaves their stamps alone.
     pub(crate) fn refresh_rule_categories(
         conn: &Connection,
         rules: &[Rule],
         rule_id: i64,
-        category_ms: i64,
+        stamp: bool,
     ) -> CoreResult<HashSet<i64>> {
         let owned: HashSet<i64> = conn
             .prepare(&format!(
@@ -212,20 +251,20 @@ impl Vault {
         )?;
         let changed = Self::categorise_by_rules(conn, &category_rules, false, Some(&owned))?;
         // An explicit application supersedes older manual edits during sync.
-        if !changed.is_empty() {
+        if stamp && !changed.is_empty() {
             conn.execute(
-                "UPDATE transactions SET category_ms = MAX(category_ms, ?1)
-                 WHERE id IN (SELECT value FROM json_each(?2))",
-                params![category_ms, serde_json::to_string(&changed)?],
+                "UPDATE transactions SET category_ms = next_version_stamp(category_ms)
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+                [serde_json::to_string(&changed)?],
             )?;
         }
         Ok(changed)
     }
 
     /// `only`: restricts the run to these bookings. Returns the bookings whose
-    /// category changed. A run over all bookings raises the stamp of a rule result it replaces
-    /// or removes by one: that outranks the copy on the other devices, but no category set
-    /// there by hand (#2957). `refresh_rule_categories` leaves the stamp to its caller.
+    /// category changed. The stamp of a rule result it replaces or removes goes up by one: that
+    /// outranks the copy on the other devices, but no category set there by hand (#2957).
+    /// `refresh_rule_categories` (rule results of given bookings) leaves the stamp to its caller.
     fn categorise_by_rules(
         conn: &Connection,
         set: &RuleSet,
@@ -276,7 +315,7 @@ impl Vault {
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
             .collect::<Result<_, _>>()?;
-        let bump = i64::from(only.is_none());
+        let bump = i64::from(only_uncategorised || only.is_none());
         let mut upd_rule = conn.prepare("UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule', category_ms = category_ms + ?4 * (category_source = 'rule') WHERE id = ?3")?;
         let mut upd_none = conn.prepare("UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none', category_ms = category_ms + ?2 WHERE id = ?1")?;
         for row in rows {
@@ -378,10 +417,11 @@ impl Vault {
         } else {
             tx.execute(
                 "UPDATE rules SET name=?1, category_id=?2, field=?3, match_kind=?4, pattern=?5, case_sensitive=?6, min_amount_cents=?7,
-                        max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11, updated_ms=?13, tag_uuids=?14 WHERE id=?12",
+                        max_amount_cents=?8, account_id=?9, priority=?10, enabled=?11,
+                        updated_ms=next_version_stamp(updated_ms), tag_uuids=?13 WHERE id=?12",
                 params![rule.name, category, rule.field.as_str(), kind, rule.pattern, rule.case_sensitive as i64,
                         rule.min_amount_cents, rule.max_amount_cents, rule.account_ids.iter().min(), rule.priority, rule.enabled as i64, rule.id,
-                        crate::dates::now_ms(), tag_uuids],
+                        tag_uuids],
             )?;
             crate::rules::store_rule_accounts(&tx, rule.id, &rule.account_ids)?;
             rule.id
@@ -505,11 +545,10 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let rules = Self::load_rules(&tx)?;
-        let now = crate::dates::now_ms();
         let mut changed = if only_uncategorized {
             HashSet::new()
         } else {
-            Self::refresh_rule_categories(&tx, &rules, rule_id, now)?
+            Self::refresh_rule_categories(&tx, &rules, rule_id, true)?
         };
         let Some(index) = rules
             .iter()
@@ -578,10 +617,10 @@ impl Vault {
             }
             let mut update = tx.prepare(
                 "UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule',
-                 category_ms = MAX(category_ms, ?3) WHERE id = ?4",
+                 category_ms = next_version_stamp(category_ms) WHERE id = ?3",
             )?;
             for (id, category) in matching {
-                update.execute(params![category, rule_id, now, id])?;
+                update.execute(params![category, rule_id, id])?;
                 changed.insert(id);
             }
         }
@@ -1294,12 +1333,14 @@ mod apply_rule_tests {
             refresh_stamp > 250,
             "supersedes an older manual edit from another device"
         );
-        assert_eq!(stamp("fallback"), refresh_stamp);
+        // each booking its own stamp: the clock may move on between two of them
+        let fallback_stamp = stamp("fallback");
+        assert!(fallback_stamp > 250);
         assert_eq!(stamp("manual"), 200);
         assert_eq!(stamp("unrelated"), 200);
         assert_eq!(stamp("new-match"), new_match_stamp);
         assert_eq!(vault.apply_rule(1, false).unwrap(), 0);
-        assert_eq!(stamp("fallback"), refresh_stamp);
+        assert_eq!(stamp("fallback"), fallback_stamp);
         assert_eq!(stamp("new-match"), new_match_stamp);
 
         rule.enabled = false;

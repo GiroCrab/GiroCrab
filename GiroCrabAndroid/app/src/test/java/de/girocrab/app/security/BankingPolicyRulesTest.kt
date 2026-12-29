@@ -84,4 +84,24 @@ class BankingPolicyRulesTest {
         assertFalse(BankingPolicyRules.isFresh(nowMs = 10_000 + quarter, lastMs = 10_000, windowMs = quarter))
         assertFalse(BankingPolicyRules.isFresh(nowMs = 10_000, lastMs = 86_400_000, windowMs = quarter))
     }
+
+    @Test
+    fun aClockRollbackNeverExtendsTheGrace() {
+        val now = 1_800_000_000L
+        val grace = BankingPolicyRules.GRACE_SECONDS
+        val oldBuild = now - grace * 3
+        val open = Block()
+        // A build or check timestamp in the future (clock set back) is not within grace.
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(open, null, now + 1, now))
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(open, null, now + grace * 2, now))
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(open, now + 1, oldBuild, now))
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(open, now + grace * 2, oldBuild, now))
+        // A partial block must still stop the banks it names when the clock was rolled back.
+        val some = Block(connectorIds = listOf("fints"))
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(some, null, now + grace * 2, now))
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(some, now + grace * 2, oldBuild, now))
+        // A valid (past) build or check within grace still opens.
+        assertEquals(Verdict.OPEN, BankingPolicyRules.verdict(open, null, now - grace + 1, now))
+        assertEquals(Verdict.OPEN, BankingPolicyRules.verdict(open, now - grace + 1, oldBuild, now))
+    }
 }

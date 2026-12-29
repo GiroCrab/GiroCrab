@@ -16,4 +16,18 @@ class AccountEditErrorTest {
         assertFalse(masked.contains("Max Mustermann"))
         assertTrue(masked.isNotBlank())
     }
+
+    @Test
+    fun privacyModeMasksAndLocksIbanAndNoteEvenWhenIbanIsEditable() {
+        val iban = "DE89370400440532013000"
+        val note = "Privater Verwendungszweck"
+        assertEquals(iban, accountEditDisplay(iban, privacyMode = false))
+        assertEquals(note, accountEditDisplay(note, privacyMode = false))
+        assertEquals("••••••", accountEditDisplay(iban, privacyMode = true))
+        assertEquals("••••••", accountEditDisplay(note, privacyMode = true))
+        assertFalse(accountEditReadOnly(privacyMode = false, editable = true))
+        assertTrue(accountEditReadOnly(privacyMode = false, editable = false))
+        assertTrue(accountEditReadOnly(privacyMode = true, editable = true))
+        assertTrue(accountEditReadOnly(privacyMode = true, editable = false))
+    }
 }

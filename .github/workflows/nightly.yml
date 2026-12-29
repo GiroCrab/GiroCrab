@@ -8,7 +8,10 @@ name: Nightly
 # pre-release vX.Y.Z-nightly.YYYYMMDD with the installer attached, never a rolling tag. X.Y.Z = last stable/beta
 # tag + 1 patch: newer than that baseline for the updater, older than the next beta/stable of X.Y.Z.
 # The Android alpha APK built from main is attached to that same pre-release as
-# GiroCrab-Android-nightly.apk (debug-signed, manual download only — no Android updater reads it).
+# GiroCrab-Android-nightly.apk: signed with a dedicated nightly key from repository secrets, so
+# Obtainium can update nightly -> nightly in place. The key differs from the stable alpha key held
+# locally by the maintainer (#3174), so switching between nightly and a release still needs an
+# uninstall (vault export first).
 # Builds and publishing are separate jobs: `publish` creates the release once the Windows build
 # succeeded, so the Windows assets of a tag come from one commit and its guard compares against that
 # commit. The APK is attached only when its own build succeeded: the Windows nightly is the updater's
@@ -27,6 +30,8 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
+  # Public SHA-256 of the nightly signing certificate (#4109), as apksigner prints it. Not a secret.
+  NIGHTLY_SIGNER_SHA256: 1e151c4e501a72d45ecb84d9c5341e97cb8bea9a89f6a9a3b7339de089e1166f
 
 permissions:
   contents: read
@@ -174,7 +179,7 @@ jobs:
         run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: GiroCrabAndroid/scripts/install-cargo-ndk.sh
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -201,9 +206,43 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      # Obtainium updates require one stable signing certificate across all nightlies. CI has no
+      # access to the maintainer's local alpha key (#3174), so a dedicated nightly key is kept in
+      # repository secrets; missing secrets fail the job instead of publishing an APK with a new
+      # runner-generated debug key that users could not update in place.
+      - name: Prepare nightly signing key
+        shell: bash
+        env:
+          NIGHTLY_KEYSTORE_BASE64: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_BASE64 }}
+          NIGHTLY_KEYSTORE_PASSWORD: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NIGHTLY_KEYSTORE_BASE64" ] || [ -z "$NIGHTLY_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Nightly-Signaturschlüssel fehlt (GIROCRAB_NIGHTLY_KEYSTORE_BASE64 / _PASSWORD): ohne festen Key kann Obtainium die Nightly-APK nicht aktualisieren." >&2
+            exit 1
+          fi
+          echo "::add-mask::$NIGHTLY_KEYSTORE_PASSWORD"
+          keyfile="$RUNNER_TEMP/girocrab-nightly.jks"
+          printf '%s' "$NIGHTLY_KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          chmod 600 "$keyfile"
+          echo "GIROCRAB_ANDROID_KEYSTORE=$keyfile" >> "$GITHUB_ENV"
+
       - name: Build Debug APK
         working-directory: GiroCrabAndroid
+        env:
+          GIROCRAB_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.GIROCRAB_NIGHTLY_KEYSTORE_PASSWORD }}
         run: gradle assembleDebug --console=plain --stacktrace
+
+      - name: Verify nightly APK signer
+        run: |
+          apk=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          actual=$("$apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print $NF}' | sort -u)
+          if [ "$actual" != "$NIGHTLY_SIGNER_SHA256" ]; then
+            echo "::error::APK wurde nicht mit dem festen Nightly-Schlüssel signiert (erwartet $NIGHTLY_SIGNER_SHA256, gelesen $actual)." >&2
+            exit 1
+          fi
+          echo "APK signer verified: $actual"
 
       - name: Verify native libraries in APK
         working-directory: GiroCrabAndroid
@@ -266,6 +305,12 @@ jobs:
         with:
           name: girocrab-android-nightly
           path: dist
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
       - name: Publish versioned nightly pre-release
         shell: bash
         env:
@@ -280,6 +325,18 @@ jobs:
           # The artifact carries the Gradle file name; the asset name is what users look for. Without
           # an APK (Android build failed) the Windows packages are published alone, and the release
           # notes say so instead of promising an Android build that does not exist.
+          # Verify the v2 signing certificate of any APK this release serves, whether
+          # freshly built or retained from an earlier same-day run. Never claim the
+          # dedicated nightly signer in the notes without checking the actual asset.
+          verify_signer() {
+            local apk="$1" actual apksigner
+            apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+            actual="$("$apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print $NF}' | sort -u)" || return 1
+            if [ "$actual" != "$NIGHTLY_SIGNER_SHA256" ]; then
+              echo "::error::APK $apk hat nicht den Nightly-Signaturfingerprint (erwartet $NIGHTLY_SIGNER_SHA256, gelesen $actual): nichts veröffentlicht." >&2
+              return 1
+            fi
+          }
           apks=()
           while IFS= read -r -d '' f; do apks+=("$f"); done < <(find dist -maxdepth 1 -name '*.apk' -print0)
           if [ "${#apks[@]}" -gt 1 ]; then
@@ -288,6 +345,7 @@ jobs:
           fi
           APK_INCLUDED=0
           if [ "${#apks[@]}" -eq 1 ]; then
+            verify_signer "${apks[0]}"
             mv "${apks[0]}" dist/GiroCrab-Android-nightly.apk
             (cd dist && sha256sum GiroCrab-Android-nightly.apk > SHA256SUMS-android.txt)
             FILES+=(dist/GiroCrab-Android-nightly.apk dist/SHA256SUMS-android.txt)
@@ -305,7 +363,7 @@ jobs:
           release_notes() {
             local android
             if [ "$1" = "1" ]; then
-              android="Android: GiroCrab-Android-nightly.apk, debug-signiert — ersetzt kein Update einer installierten Version und wird von keiner Release-APK aktualisiert: vorher den Tresor als Sicherung exportieren und die App deinstallieren. Prüfsumme: SHA256SUMS-android.txt."
+              android="Android: GiroCrab-Android-nightly.apk, mit festem Nightly-Signaturschlüssel signiert (Signatur geprüft) — Obtainium aktualisiert Nightly zu Nightly; ersetzt keine installierte Release-/Alpha-APK und keine ältere Nightly mit zufälligem Debug-Schlüssel (anderer Schlüssel): vorher eine brauchbare Tresor-Sicherung exportieren, die App deinstallieren, neu installieren und den Tresor wiederherstellen. Prüfsumme: SHA256SUMS-android.txt."
             else
               android="Android: kein APK in diesem Lauf — der Android-Build ist fehlgeschlagen (siehe Actions-Lauf); die Windows-Pakete sind davon unberührt."
             fi
@@ -378,6 +436,10 @@ jobs:
               }
               if printf '%s\n' "$assets" | grep -qx 'GiroCrab-Android-nightly.apk'; then
                 HAS_APK=1
+                mkdir -p "$RUNNER_TEMP/retained"
+                gh release download "$TAG_NAME" --pattern 'GiroCrab-Android-nightly.apk' \
+                  --dir "$RUNNER_TEMP/retained" --repo "$REPO"
+                verify_signer "$RUNNER_TEMP/retained/GiroCrab-Android-nightly.apk"
               fi
             fi
             gh release edit "$TAG_NAME" --draft=true --repo "$REPO"

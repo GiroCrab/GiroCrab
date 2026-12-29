@@ -26,6 +26,21 @@ pub(crate) const IN_TOTAL_SQL: &str =
 pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
 
 impl Vault {
+    /// Adds a browser-store identifier to the removal list, without duplicates.
+    /// Caller holds the database lock (and transaction): purge and app queueing
+    /// both use this, so neither overwrites the other's entry (#3001, #3805).
+    pub(crate) fn add_portal_store_removal(db: &Connection, store_id: &str) -> CoreResult<()> {
+        let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        if !removed.lines().any(|l| l == store_id) {
+            if !removed.is_empty() {
+                removed.push('\n');
+            }
+            removed.push_str(store_id);
+            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+        }
+        Ok(())
+    }
+
     /// Fills `initial_balance_cents` from the largest historical absolute
     /// balance, reconstructed backwards from the current balance over the
     /// account's own bookings. Never overwrites an existing value, nor an
@@ -112,6 +127,12 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> CoreResult<(i64, bool)> {
+        if connector == ConnectorKind::Dab
+            && !crate::connectors::dab::AVAILABLE
+            && !crate::demo::is_magic_demo_login(&login_name)
+        {
+            return Err(crate::connectors::dab::unavailable());
+        }
         let info = crate::connectors::descriptor(connector);
         let login_name = super::connections::normalize_login(connector, &login_name);
         // Same provider + same login: update instead of creating a duplicate.
@@ -198,6 +219,10 @@ impl Vault {
                 format!("fints.tan_function.{connection_id}")
             ],
         )?;
+        db.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [crate::connectors::fints::customer_id_key(connection_id)],
+        )?;
         // portal session cookies the Linux front end keeps per login; dropped here
         // so cleanup does not depend on which UI path deleted the login
         db.execute(
@@ -208,12 +233,7 @@ impl Vault {
         // moves to the list of stores the app still has to remove
         let store_key = format!("web.portal_store.{connection_id}");
         if let Some(store) = Self::setting_inner(db, &store_key)? {
-            let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-            if !removed.lines().any(|l| l == store) {
-                removed.push('\n');
-                removed.push_str(&store);
-            }
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+            Self::add_portal_store_removal(db, &store)?;
             db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
         }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
@@ -279,11 +299,11 @@ impl Vault {
         let n = match stamp {
             None => tx.execute(
                 "UPDATE accounts SET group_id = ?2, kind = ?1,
-                        kind_ms = CASE WHEN kind IS ?1 THEN kind_ms ELSE max(kind_ms + 1, ?4) END,
+                        kind_ms = CASE WHEN kind IS ?1 THEN kind_ms ELSE next_version_stamp(kind_ms) END,
                         include_in_total = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 THEN 0 ELSE include_in_total END,
-                        total_ms = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN MAX(?4, total_ms + 1) ELSE total_ms END
+                        total_ms = CASE WHEN ?1 = 'order' AND kind <> 'order' AND total_ms = 0 AND include_in_total <> 0 THEN next_version_stamp(total_ms) ELSE total_ms END
                   WHERE id = ?3",
-                params![kind.as_str(), gid, account_id, crate::dates::now_ms()],
+                params![kind.as_str(), gid, account_id],
             )?,
             Some(ms) => tx.execute(
                 "UPDATE accounts SET kind = ?1, group_id = ?2, kind_ms = ?4 WHERE id = ?3",
@@ -356,6 +376,120 @@ impl Vault {
         Ok(out)
     }
 
+    /// Queues a browser data store for removal by the app (#3001) in one
+    /// transaction, so a deletion that purges its login meanwhile cannot lose
+    /// this or its own identifier.
+    pub fn queue_portal_store_removal(&self, store_id: String) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        Self::add_portal_store_removal(&tx, &store_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes the store identifiers the app removed off the list in one transaction;
+    /// identifiers queued meanwhile stay listed.
+    pub fn forget_portal_store_removals(&self, store_ids: Vec<String>) -> Result<(), CoreError> {
+        if store_ids.is_empty() {
+            return Ok(());
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let removed = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let kept: Vec<&str> = removed
+            .lines()
+            .filter(|line| !store_ids.iter().any(|id| id.as_str() == *line))
+            .collect();
+        Self::set_setting_inner(&tx, PORTAL_STORES_REMOVED, &kept.join("\n"))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Claims the browser data store of portal login `connection_id` (#3001) in one
+    /// transaction: an existing valid UUID is returned while the login exists; otherwise
+    /// `candidate` is stored. A deleted login never gets a store: an existing UUID is
+    /// queued for removal and its mapping cleared. `None` means no store can be bound.
+    pub fn claim_portal_store(
+        &self,
+        connection_id: i64,
+        candidate: String,
+    ) -> Result<Option<String>, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let alive: bool = tx
+            .query_row(
+                "SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let store_key = format!("web.portal_store.{connection_id}");
+        let stored = Self::setting_inner(&tx, &store_key)?;
+        if let Some(store) = stored
+            .as_deref()
+            .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+        {
+            if alive {
+                tx.commit()?;
+                return Ok(Some(store.to_string()));
+            }
+            Self::add_portal_store_removal(&tx, store)?;
+            Self::set_setting_inner(&tx, &store_key, "")?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        if !alive {
+            if stored.is_some() {
+                Self::set_setting_inner(&tx, &store_key, "")?;
+            }
+            tx.commit()?;
+            return Ok(None);
+        }
+        Self::set_setting_inner(&tx, &store_key, &candidate)?;
+        tx.commit()?;
+        Ok(Some(candidate))
+    }
+
+    /// Confirms that portal login `connection_id` still exists and its browser store
+    /// mapping still names `store_id` (#3001). Otherwise `store_id` is queued for
+    /// removal and a mapping that still names it is cleared. Liveness and mapping live
+    /// in one transaction, so a restored login's new mapping is never retired by an
+    /// older allocator.
+    pub fn confirm_portal_store(
+        &self,
+        connection_id: i64,
+        store_id: String,
+    ) -> Result<bool, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let alive: bool = tx
+            .query_row(
+                "SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let store_key = format!("web.portal_store.{connection_id}");
+        let current = Self::setting_inner(&tx, &store_key)?;
+        if alive && current.as_deref() == Some(store_id.as_str()) {
+            tx.commit()?;
+            return Ok(true);
+        }
+        if !alive {
+            if let Some(current_store) = current.as_deref() {
+                Self::add_portal_store_removal(&tx, current_store)?;
+            }
+            if current.is_some() {
+                Self::set_setting_inner(&tx, &store_key, "")?;
+            }
+        }
+        Self::add_portal_store_removal(&tx, &store_id)?;
+        tx.commit()?;
+        Ok(false)
+    }
+
     /// Connector key of a bank login (`fints:<BLZ>`,
     /// `enablebanking:<country>:<bank>`, `comdirect`, …) – what the banking
     /// policy's connector IDs are matched against.
@@ -387,6 +521,11 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> Result<i64, CoreError> {
+        // A DAB access uses its own connector key and catalog bank code, not
+        // the generic FinTS key (the same BLZ also belongs to Consorsbank).
+        if connector == ConnectorKind::Dab {
+            return self.add_bank_connection(connector, display_name, login_name);
+        }
         if !crate::demo::is_magic_demo_login(&login_name) {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
@@ -423,11 +562,18 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        // the login and its full fetch together: a retry finds the login and marks nothing
+        // The DAB login name is a display label, not a bank principal. A new
+        // access must not silently open another live access with that label.
         let tx = db.unchecked_transaction()?;
+        let dab_browser =
+            connector == ConnectorKind::Dab && !crate::demo::is_magic_demo_login(&login_name);
+        if dab_browser {
+            crate::connectors::dab::check_access_label(&tx, &login_name, None)?;
+        }
+        // Other connectors and simulated DAB logins keep the normal history request.
         let (id, created) =
             Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
-        if created {
+        if created && !dab_browser {
             crate::connectors::history::request_default(&tx, id)?;
         }
         tx.commit()?;
@@ -543,7 +689,8 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         Self::purge_connection(&tx, connection_id)?;
         tx.commit()?;
-        drop(db);
+        // Clear the queue under the same vault lock as deletion. A revived
+        // connection may reuse the ID but cannot queue a capture until we unlock.
         self.pending_account_fetches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1413,18 +1560,26 @@ impl Vault {
         aggregate: bool,
         skip_uncovered: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
-        let single = account_ids.len() == 1;
-        let ids: Vec<i64> = accounts
+        // Only depots take part in a depot history: a non-depot account in the
+        // same group (e.g. a cash account) must not make a lone USD depot look
+        // like a multi-currency selection (#3996).
+        let has_scope = !account_ids.is_empty();
+        let selected: std::collections::HashSet<i64> = account_ids.into_iter().collect();
+        let depots: Vec<_> = accounts
             .iter()
             .filter(|a| {
                 a.kind == AccountKind::Brokerage
-                    && (single || a.currency == currency)
-                    && if account_ids.is_empty() {
-                        a.in_history
+                    && if has_scope {
+                        selected.contains(&a.id)
                     } else {
-                        account_ids.contains(&a.id)
+                        a.in_history
                     }
             })
+            .collect();
+        let single = has_scope && depots.len() == 1;
+        let ids: Vec<i64> = depots
+            .iter()
+            .filter(|a| single || a.currency == currency)
             .map(|a| a.id)
             .collect();
         let today = crate::dates::today();
@@ -1473,8 +1628,8 @@ impl Vault {
 impl Vault {
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
         let n = self.db()?.execute(
-            "UPDATE accounts SET name = ?1, name_ms = ?3 WHERE id = ?2",
-            params![name, account_id, crate::dates::now_ms()],
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+            params![name, account_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -1608,9 +1763,9 @@ impl Vault {
     pub fn set_account_owner(&self, account_id: i64, owner: String) -> Result<(), CoreError> {
         let db = self.db()?;
         db.execute(
-            "UPDATE accounts SET owner = ?1, owner_ms = max(owner_ms + 1, ?3)
+            "UPDATE accounts SET owner = ?1, owner_ms = next_version_stamp(owner_ms)
               WHERE id = ?2 AND owner IS NOT ?1",
-            params![owner.trim(), account_id, crate::dates::now_ms()],
+            params![owner.trim(), account_id],
         )?;
         let exists: bool = db.query_row(
             "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
@@ -1671,9 +1826,9 @@ impl Vault {
                     )));
                 }
                 db.execute(
-                    "UPDATE accounts SET iban = ?1, iban_ms = max(iban_ms + 1, ?3)
+                    "UPDATE accounts SET iban = ?1, iban_ms = next_version_stamp(iban_ms)
                       WHERE id = ?2 AND IFNULL(iban, '') IS NOT ?1",
-                    params![iban, account_id, crate::dates::now_ms()],
+                    params![iban, account_id],
                 )?;
                 Ok(())
             }
@@ -1687,9 +1842,9 @@ impl Vault {
     pub fn set_account_note(&self, account_id: i64, note: String) -> Result<(), CoreError> {
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE accounts SET note = ?1, note_ms = max(note_ms + 1, ?3)
+            "UPDATE accounts SET note = ?1, note_ms = next_version_stamp(note_ms)
              WHERE id = ?2 AND note IS NOT ?1",
-            params![note.trim(), account_id, crate::dates::now_ms()],
+            params![note.trim(), account_id],
         )?;
         if n > 0 {
             db.execute(
@@ -1723,9 +1878,9 @@ impl Vault {
         let db = self.db()?;
         db.execute(
             "UPDATE accounts SET initial_balance_cents = ?1,
-                    initial_balance_ms = max(initial_balance_ms + 1, ?3)
+                    initial_balance_ms = next_version_stamp(initial_balance_ms)
               WHERE id = ?2 AND initial_balance_cents IS NOT ?1",
-            params![cents, account_id, crate::dates::now_ms()],
+            params![cents, account_id],
         )?;
         let exists: bool = db.query_row(
             "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
@@ -1764,7 +1919,7 @@ impl Vault {
         if current == label {
             return Ok(());
         }
-        let now = crate::dates::now_ms().max(stamp + 1);
+        let now = crate::dates::next_version_stamp(stamp);
         db.execute(
             "UPDATE accounts SET bank_label = ?2, bank_label_ms = ?3 WHERE id = ?1",
             params![account_id, label, now],
@@ -1798,7 +1953,7 @@ impl Vault {
             return Ok(()); // no change, no new stamp (sync keeps its win)
         }
         // strictly above the stored stamp, so a merge can order every edit
-        let now = crate::dates::now_ms().max(stamp + 1);
+        let now = crate::dates::next_version_stamp(stamp);
         db.execute(
             "UPDATE accounts SET include_in_total = ?2, total_ms = ?3 WHERE id = ?1",
             params![account_id, include_in_total, now],

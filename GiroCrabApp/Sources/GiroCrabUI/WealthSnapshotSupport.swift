@@ -84,8 +84,15 @@ struct WealthSnapshotViewData {
         var noPrice: [Int64: Set<String>] = [:]
         var unvalued = Set<Int64>()
 
-        for live in liveAccounts {
-            guard let snap = byId[live.id] else { continue }
+        for account in liveAccounts {
+            guard let snap = byId[account.id] else { continue }
+            // The core lists an archived account only on days it still counted (#3835): on the
+            // Stichtag it is an account like any other for the totals, lists and notices.
+            var live = account
+            if live.archivedUnix != nil && live.inHistory {
+                live.archivedUnix = nil
+                live.inTotal = true
+            }
             guard snap.hasData else {
                 missing.append(live)
                 continue
@@ -137,6 +144,15 @@ struct WealthSnapshotViewData {
         unknownQuantityKeys = noQty
         unknownPriceKeys = noPrice
         unvaluedTangibleItemIds = unvalued
+    }
+
+    /// Every account of the day, with or without data.
+    var listedAccounts: [Account] { accounts + missingAccounts }
+
+    /// Securities depots of the day that are archived in `live` by now: today's loads leave them out.
+    func archivedDepots(live: [Account], tangibleIds: Set<Int64>) -> [Account] {
+        let archived = Set(live.filter(\.isArchived).map(\.id))
+        return listedAccounts.filter { $0.kind == .brokerage && !tangibleIds.contains($0.id) && archived.contains($0.id) }
     }
 
     /// Whether the holding of this account was observed without a quantity / price.
@@ -216,6 +232,7 @@ struct WealthSnapshotViewData {
         let openingBalanceCents: Int64?
         let openingBalanceDate: String
         let inTotal: Bool
+        let inHistory: Bool
         let archivedUnix: Int64?
         let kind: AccountKind
         let userGroupUuid: String?
@@ -231,6 +248,7 @@ struct WealthSnapshotViewData {
             openingBalanceCents = account.openingBalanceCents
             openingBalanceDate = account.openingBalanceDate
             inTotal = account.inTotal
+            inHistory = account.inHistory
             archivedUnix = account.archivedUnix
             kind = account.kind
             userGroupUuid = account.userGroupUuid
@@ -321,6 +339,25 @@ struct WealthSnapshotViewData {
             try vault.wealthSnapshotOn(date: date, accountIds: [])
         }
         return loaded.map { Self(snapshot: $0, liveAccounts: model.allAccounts) }
+    }
+}
+
+/// Transactions of the depots a Stichtag shows that are archived by now. Loaded apart from today's
+/// data: a failed read leaves that untouched, and what is not loaded is unknown, not "no payments".
+struct ArchivedDepotTransactions {
+    /// Only depots whose transactions were read.
+    var byDepot: [Int64: [SecurityTransaction]] = [:]
+
+    /// Today's transactions followed by those of the `archived` depots. `live` can still hold rows of
+    /// a depot archived a moment ago: they are left out, so nothing counts twice.
+    func feed(_ live: [SecurityTransaction], archived: [Int64]) -> [SecurityTransaction] {
+        guard !archived.isEmpty else { return live }
+        let ids = Set(archived)
+        return live.filter { !ids.contains($0.accountId) } + archived.flatMap { byDepot[$0] ?? [] }
+    }
+    /// Whether the transactions of every `archived` depot among `shown` are known.
+    func covers(_ shown: Set<Int64>, archived: [Int64]) -> Bool {
+        archived.allSatisfy { !shown.contains($0) || byDepot[$0] != nil }
     }
 }
 

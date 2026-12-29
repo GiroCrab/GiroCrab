@@ -115,6 +115,10 @@ struct CompositionRing: View {
                 .opacity(active == nil || active == s.id ? 1 : 0.3)
         }
         .chartLegend(.hidden)
+        #if os(iOS)
+        // animating the sectors to another Stichtag traps inside Swift Charts (NaN to Int, #4038)
+        .transaction { $0.animation = nil }
+        #endif
         .pieHover(parts: slices.map { ($0.id, $0.cents) }, innerRatio: 0.66, hovered: $hovered, spot: $spot) { id in
             if let select, let s = slices.first(where: { $0.id == id }) { select(s) }
         }

@@ -11,6 +11,8 @@
 //!     GET  /api/banking/v1/accounts/{accountId}/transactions
 //!     GET  /api/brokerage/clients/user/v3/depots (+ positions)
 
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{Value, json};
@@ -37,6 +39,12 @@ pub struct ComdirectConnector {
     challenge_id: String,
     challenge_link: Option<String>,
     challenge: Option<Challenge>,
+    /// Keys of stored PostBox documents of this login: no repeated download
+    /// when one failed download keeps the time window open.
+    postbox_known: HashSet<String>,
+    /// Stored PDF bytes of those without an account yet, for identifying their
+    /// account without downloading them again.
+    postbox_bytes: HashMap<String, Vec<u8>>,
 }
 
 impl ComdirectConnector {
@@ -49,7 +57,27 @@ impl ComdirectConnector {
             challenge_id: String::new(),
             challenge_link: None,
             challenge: None,
+            postbox_known: HashSet::new(),
+            postbox_bytes: HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_postbox_known(
+        mut self,
+        known: HashSet<String>,
+        bytes: HashMap<String, Vec<u8>>,
+    ) -> Self {
+        self.postbox_known = known;
+        self.postbox_bytes = bytes;
+        self
+    }
+
+    pub(crate) fn knows_postbox(&self, source_url: &str) -> bool {
+        self.postbox_known.contains(source_url)
+    }
+
+    pub(crate) fn postbox_bytes(&self, source_url: &str) -> Option<&[u8]> {
+        self.postbox_bytes.get(source_url).map(Vec::as_slice)
     }
 
     fn client(&mut self) -> CoreResult<reqwest::Client> {

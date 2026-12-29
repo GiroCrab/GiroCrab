@@ -310,6 +310,49 @@ impl Vault {
         )
     }
 
+    /// Signed sum of the entries without a category, with the same filters as
+    /// `list_categories_filtered_amount` (accounts, date range, checked, direction, amount range
+    /// and the independent tag filter `tag_ids` / `untagged_only`). An unsplit booking without a
+    /// category and every split part without one count; refunds and own-account transfers follow
+    /// the same effective rows as the category amounts.
+    ///
+    /// `list_categories_filtered_amount` groups these amounts under `category_id = NULL` but only
+    /// constructs rows for stored categories, so it never exposes this total (GitHub #4102 review).
+    #[allow(clippy::too_many_arguments)]
+    pub fn uncategorized_filtered_amount(
+        &self,
+        date_from: Option<String>,
+        date_to: Option<String>,
+        account_ids: Vec<i64>,
+        checked: Option<bool>,
+        direction: BookingDirection,
+        amount_min_cents: Option<i64>,
+        amount_max_cents: Option<i64>,
+        tag_ids: Vec<i64>,
+        untagged_only: bool,
+    ) -> Result<i64, CoreError> {
+        let db = self.db()?;
+        let filters = Self::category_condition(
+            &account_ids,
+            direction,
+            amount_min_cents,
+            amount_max_cents,
+            &tag_ids,
+            untagged_only,
+        );
+        let currency = crate::planning::sums_condition(account_ids.len());
+        let condition = format!("{filters}{currency} AND (?3 IS NULL OR (t.checked != 0) = ?3)");
+        let sql = format!(
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM {}
+             WHERE category_id IS NULL
+               AND (?1 IS NULL OR booking_date >= ?1) AND (?2 IS NULL OR booking_date <= ?2)",
+            self.effective_sql(&db, "", &condition, &account_ids)?
+        );
+        let checked = checked.map(i64::from);
+        let sum = db.query_row(&sql, params![date_from, date_to, checked], |r| r.get(0))?;
+        Ok(sum)
+    }
+
     /// Monthly sums of one category including its subcategories (GitHub #502), for the
     /// chart above a category's bookings. Splits count with their split amounts; empty
     /// `account_ids` = all accounts. Months without bookings inside the range count as 0.
@@ -646,14 +689,13 @@ impl Vault {
             _ => name,
         };
         // only fields that really change get a stamp (newest edit wins per field)
-        let now = crate::dates::now_ms();
         let (old_name, old_parent, old_symbol, old_color, _) = stored.unwrap_or_default();
         db.execute(
             "UPDATE categories SET name = ?1, parent_id = ?2, sf_symbol = ?3, color_hex = ?4,
-                    name_ms = CASE WHEN ?6 THEN ?10 ELSE name_ms END,
-                    parent_ms = CASE WHEN ?7 THEN ?10 ELSE parent_ms END,
-                    symbol_ms = CASE WHEN ?8 THEN ?10 ELSE symbol_ms END,
-                    color_ms = CASE WHEN ?9 THEN ?10 ELSE color_ms END
+                    name_ms = CASE WHEN ?6 THEN next_version_stamp(name_ms) ELSE name_ms END,
+                    parent_ms = CASE WHEN ?7 THEN next_version_stamp(parent_ms) ELSE parent_ms END,
+                    symbol_ms = CASE WHEN ?8 THEN next_version_stamp(symbol_ms) ELSE symbol_ms END,
+                    color_ms = CASE WHEN ?9 THEN next_version_stamp(color_ms) ELSE color_ms END
              WHERE id = ?5",
             params![
                 name,
@@ -664,8 +706,7 @@ impl Vault {
                 name != old_name,
                 parent_id != old_parent,
                 sf_symbol != old_symbol,
-                color_hex != old_color,
-                now
+                color_hex != old_color
             ],
         )?;
         Ok(())
@@ -696,7 +737,6 @@ impl Vault {
                 )));
             }
         }
-        let now = crate::dates::now_ms();
         let mut seen = std::collections::HashSet::new();
         let mut order = 0;
         for id in ids {
@@ -718,16 +758,15 @@ impl Vault {
             }
             tx.execute(
                 "UPDATE categories SET parent_id = ?2, sort_order = ?3,
-                        parent_ms = CASE WHEN ?4 THEN ?6 ELSE parent_ms END,
-                        order_ms = CASE WHEN ?5 THEN ?6 ELSE order_ms END
+                        parent_ms = CASE WHEN ?4 THEN next_version_stamp(parent_ms) ELSE parent_ms END,
+                        order_ms = CASE WHEN ?5 THEN next_version_stamp(order_ms) ELSE order_ms END
                  WHERE id = ?1",
                 params![
                     id,
                     parent_id,
                     order,
                     old_parent != parent_id,
-                    old_order != order,
-                    now
+                    old_order != order
                 ],
             )?;
             order += 1;
@@ -754,11 +793,11 @@ impl Vault {
             .get(&category_id)
             .map_or(0, |e| e.1);
         let n = tx.execute(
-            "UPDATE categories SET role = ?1, role_ms = MAX(?3, role_ms + 1) WHERE id = ?2 AND deleted_ms IS NULL",
+            "UPDATE categories SET role = ?1, role_ms = next_version_stamp(MAX(?3, role_ms)) WHERE id = ?2 AND deleted_ms IS NULL",
             params![
                 role.map(CategoryRole::as_str),
                 category_id,
-                crate::dates::now_ms().max(decided_ms + 1)
+                decided_ms
             ],
         )?;
         if n == 0 {

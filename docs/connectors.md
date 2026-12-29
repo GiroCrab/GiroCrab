@@ -2,6 +2,9 @@
 
 GiroCrab talks to banks, brokers and card providers through **five distinct access types**. The two **generic standards** (FinTS 3.0 and PSD2) cover thousands of institutions without needing a dedicated connector per bank; for providers without a usable standard, GiroCrab ships **dedicated connectors**.
 
+
+[Bankpatenschaften / Bank Community](bank-community.md) · [Community Coverage](bank-coverage.md). Betreuung und technische Verifikation sind getrennt.
+
 ## Access types & trade-offs
 
 | Access type | Official? | How it works | Typical features | Strengths | Shortcomings |
@@ -53,6 +56,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | comdirect | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
 | [Consorsbank (Online-Archiv, inoffiziell)](consorsbank-connector.md) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | ✅ Verifiziert |
+| [DAB BNP Paribas](dab-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
 | [easybank (ehem. Barclays)](easybank-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | Edenred | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [EquatePlus](equateplus-connector.md) | Browser-Portal (inoffiziell) | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
@@ -65,6 +69,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [Go & Grow](goandgrow-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | Hanseatic Bank | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
+| [ING (Post-Box, inoffiziell)](ing-postbox.md) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | 🧪 Test gesucht [#1465](https://github.com/GiroCrab/GiroCrab/issues/1465) |
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
 | [Kontist](kontist-connector.md) | Offizielle API | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -123,6 +128,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | comdirect | Official API | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
 | [Consorsbank](consorsbank-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |
 | [Consorsbank (Online-Archiv, unofficial)](consorsbank-connector.md) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | ✅ Verified |
+| [DAB BNP Paribas](dab-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
 | [easybank (ehem. Barclays)](easybank-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | Edenred | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [EquatePlus](equateplus-connector.md) | Browser portal (unofficial) | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
@@ -135,6 +141,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [Go & Grow](goandgrow-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | Hanseatic Bank | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
+| [ING (Post-Box, unofficial)](ing-postbox.md) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | 🧪 Testing wanted [#1465](https://github.com/GiroCrab/GiroCrab/issues/1465) |
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Official API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
 | [Kontist](kontist-connector.md) | Official API | ✓ | ✓ | – | – | – | – | – | ✅ Verified |

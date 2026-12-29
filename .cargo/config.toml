@@ -1,9 +1,12 @@
 
 # SQLite ohne globale Speicherstatistik (von SQLite empfohlen): sonst wartet jede Allokation aller
 # Verbindungen auf denselben Mutex, und parallele Tests stehen sich gegenseitig im Weg (~4x langsamer).
+# SQLITE_EXTRA_INIT_MUTEXED (von SQLCipher empfohlen): richtet die Verschlüsselung ein, bevor SQLite
+# als bereit gilt. Sonst scheitert das Öffnen gelegentlich, wenn mehrere Threads die ersten
+# Datenbanken eines Prozesses gleichzeitig öffnen (girocrab-core/tests/first_open.rs).
 # Wird von libsqlite3-sys beim Bauen von SQLCipher gelesen; eine gesetzte Umgebungsvariable hat Vorrang.
 [env]
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init"
 
 # Verhindert 40+ GB große target/-Ordner durch riesige Debug-Symbole in hunderten Test-Binaries:
 [profile.dev]

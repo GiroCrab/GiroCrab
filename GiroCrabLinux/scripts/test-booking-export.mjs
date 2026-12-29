@@ -175,14 +175,22 @@ test("archived accounts are grouped under Archiviert, masked with Sensitive, and
     // Evaluate Sensitive.qml's actual `visible:` expression for default `Sensitive {}` on an archived row.
     const visMatch = sensitiveQml.match(/visible:\s*([^\n]+(?:\n\s+&&[^\n]+)*)/);
     assert.ok(visMatch, "Sensitive.qml visible binding");
-    const evalSensitive = (effectiveRedaction) => vm.runInContext(`(${visMatch[1]})`, vm.createContext({
-        when: true,
-        labels: false,
-        amounts: false,
-        tagName: false,
-        parent: { paintedWidth: 80 },
-        AppModel: { effectiveRedaction, redactPersonal: 1, redactAmounts: 2, redactLabels: 4 },
-    }));
+    const mask = sensitiveQml.match(/property int mask: ([\s\S]*?)\n    \/\/\//)[1];
+    const evalSensitive = (effectiveRedaction) => {
+        const context = {
+            when: true,
+            labels: false,
+            amounts: false,
+            tagName: false,
+            categoryName: false,
+            groupName: false,
+            securityName: false,
+            parent: { paintedWidth: 80 },
+            AppModel: { effectiveRedaction, redactPersonal: 1, redactAmounts: 2, redactLabels: 4 },
+        };
+        context.root = { mask: vm.runInNewContext(mask, context) };
+        return vm.runInNewContext(visMatch[1], context);
+    };
     assert.equal(evalSensitive(0), false);
     assert.equal(evalSensitive(1), true);
     assert.equal(evalSensitive(1 | 2), true);

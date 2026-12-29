@@ -83,6 +83,7 @@ NAMES = {
         "American Express (Web-Portal)": "American Express (web portal)",
         "Consorsbank (Online-Archiv, inoffiziell)": "Consorsbank (Online-Archiv, unofficial)",
         "norisbank (Postfach, inoffiziell)": "norisbank (post box, unofficial)",
+        "ING (Post-Box, inoffiziell)": "ING (Post-Box, unofficial)",
     },
 }
 
@@ -161,6 +162,7 @@ CONNECTOR_DOCS = {
     "bitpanda": ("Bitpanda", "Bitpanda"),
     "bwbank": ("BW-Bank Kreditkarte (Kartenservice online)", "BW-Bank"),
     "consorsbank": ("Consorsbank", "Consorsbank"),
+    "dab": ("DAB BNP Paribas", "DAB BNP Paribas"),
     "easybank": ("easybank (ehem. Barclays)", "easybank"),
     "equateplus": ("EquatePlus", "EquatePlus"),
     "ethereum": ("Ethereum-Adressen", "Ethereum"),
@@ -204,6 +206,7 @@ CAPABILITY_NOTES = {
 # Extra doc links for matrix rows that share or use a non-*-connector.md doc (filename inside docs/).
 EXTRA_DOC_LINKS = {
     "Amazon Visa (Web-Portal)": "amazon-visa-connector.md",
+    "ING (Post-Box, inoffiziell)": "ing-postbox.md",
     "norisbank": "norisbank-postfach.md",
     "norisbank (Postfach, inoffiziell)": "norisbank-postfach.md",
 }

@@ -115,31 +115,25 @@ const copyAllCases = [
         },
     },
     {
-        file: "WealthView.qml",
+        file: "WealthSecuritiesTable.qml",
         index: 0,
         expected: "MSCI World\nBundesanleihe",
         setup(AppModel) {
             return {
                 AppModel,
-                wv: {
-                    securitiesPositions: [{ holding: "MSCI World" }, { holding: "Bundesanleihe" }],
-                    tangibleTablePositions: [{ holding: "Oldtimer" }],
-                },
+                ws: { positions: [{ holding: "MSCI World" }, { holding: "Bundesanleihe" }] },
                 DepotMetrics: { clipboardLine: h => h },
             };
         },
     },
     {
         file: "WealthView.qml",
-        index: 1,
+        index: 0,
         expected: "Oldtimer",
         setup(AppModel) {
             return {
                 AppModel,
-                wv: {
-                    securitiesPositions: [{ holding: "MSCI World" }],
-                    tangibleTablePositions: [{ holding: "Oldtimer" }],
-                },
+                wv: { tangibleTablePositions: [{ holding: "Oldtimer" }] },
                 DepotMetrics: { clipboardLine: h => h },
             };
         },

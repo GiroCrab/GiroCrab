@@ -1,15 +1,16 @@
 name: macOS-Rust-Cache
 
-# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework and the compiled
-# Rust dependencies. PRs only see caches of `main`, and there the `swift` job rarely gets to
-# save one: the next merge cancels it (26 of 30 runs, December 2026). So this small job does it
-# on its own and is never cancelled. While it runs, GitHub keeps only the newest waiting push,
-# which is the one PRs need.
+# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework, the compiled
+# Rust dependencies and the build folder of the Swift app. PRs only see caches of `main`, and
+# there the `swift` job rarely gets to save one: the next merge cancels it (26 of 30 runs,
+# December 2026). So this small job does it on its own and is never cancelled. While it runs,
+# GitHub keeps only the newest waiting push, which is the one PRs need.
 on:
   push:
     branches: [main]
     # The inputs of the XCFramework cache key below.
     paths:
+      - .cargo/config.toml
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -40,7 +41,7 @@ jobs:
     # Caches of other branches would be invisible to PRs.
     if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,7 +54,7 @@ jobs:
           path: |
             generated/GiroCrabCorePackage
             generated/.stamp
-          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         id: rust-cache
@@ -62,3 +63,49 @@ jobs:
       - name: Build Rust core + UniFFI bindings (macOS only)
         if: steps.xcf-cache.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
         run: ./build-xcframework.sh --macos-only
+      # The Swift build does not follow every Swift change on main: a PR then compiles a few files
+      # more. Always built from scratch, so nothing left over from an old build gets passed on.
+      # If it fails, the caches above are still saved (their actions save only after a success);
+      # the `swift` job of ci.yml reports the error.
+      - name: Name of the Swift build cache
+        id: swift-build
+        run: echo "key=swift-build-$RUNNER_ARCH-$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
+      - name: Set file times from the content, build SwiftUI app and tests
+        id: build
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          python3 -I scripts/stamp-swift-sources.py
+          cd GiroCrabApp
+          swift build --build-tests
+      - name: Save Swift build
+        if: steps.build.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: GiroCrabApp/.build
+          key: ${{ steps.swift-build.outputs.key }}-${{ github.run_id }}
+
+  # About 440 MB each, and the cache of the repository is always full: keep only the newest.
+  # A job of its own, so the build above gets no token that may delete anything.
+  drop-old:
+    needs: fill
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # gh cache delete
+    steps:
+      # The run id at the end of the key only grows: if an old run is started again, its build
+      # goes, not the newer one.
+      - name: Delete older Swift builds of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref refs/heads/main --key swift-build- --limit 100 --json id,key --jq '
+              map(. + {run: (.key | split("-") | last | tonumber)}) | sort_by(.run) | .[:-1][] | "\(.id) \(.key)"' > old
+          failed=0
+          while read -r id key; do
+            echo "Deleting $key"
+            gh cache delete "$id" || failed=1
+          done < old
+          exit "$failed"

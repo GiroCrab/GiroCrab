@@ -112,6 +112,7 @@ pub enum ConnectorKind {
     LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
+    Dab,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
@@ -135,6 +136,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders => "amazon-orders",
             ConnectorKind::Fnz => "fnz",
             ConnectorKind::Ibkr => "ibkr",
+            ConnectorKind::Dab => "dab",
             ConnectorKind::Quirion => "quirion",
             ConnectorKind::Sharinbox => "sharinbox",
             ConnectorKind::AxaShareplan => "axashareplan",
@@ -215,6 +217,7 @@ impl ConnectorKind {
             ConnectorKind::AmazonOrders,
             ConnectorKind::Fnz,
             ConnectorKind::Ibkr,
+            ConnectorKind::Dab,
             ConnectorKind::Quirion,
             ConnectorKind::Sharinbox,
             ConnectorKind::AxaShareplan,
@@ -956,6 +959,15 @@ pub enum BookingDirection {
     Expense,
 }
 
+/// Keyset position in the `booking_date DESC, id DESC` order of `BookingPage` (#1431, 3.3).
+/// Passed back as `BookingFilter::cursor` to read the next page without an `OFFSET` scan.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingCursor {
+    pub booking_date: String,
+    pub id: i64,
+}
+
 #[derive(Debug, Clone, Default, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BookingFilter {
@@ -1014,6 +1026,11 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
+    /// Keyset position of the last row of the previous page (`BookingPage::next_cursor`).
+    /// Mutually exclusive with `offset > 0`; `offset` must be 0 when a cursor is set.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cursor: Option<BookingCursor>,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1050,6 +1067,11 @@ pub struct BookingPage {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub day_balances: Vec<DailyBalance>,
+    /// Position of the last row of this page, for `BookingFilter::cursor` to read the next
+    /// one; `None` when no further rows follow (#1431, 3.3).
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub next_cursor: Option<BookingCursor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1268,6 +1290,14 @@ pub struct WealthHistoryPoint {
     pub covered_depots: u32,
     pub total_depots: u32,
     pub coverage_changed: bool,
+}
+
+/// The wealth history of one currency other than EUR (`Vault::wealth_history_other_currencies`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CurrencyWealthHistory {
+    pub currency: String,
+    pub points: Vec<WealthHistoryPoint>,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
@@ -1649,6 +1679,27 @@ pub struct TransactionSplitInput {
     /// All parts must add up to the parent booking.
     pub amount_cents: i64,
     pub note: String,
+}
+
+/// A draft row. Unedited tags follow the usual UUID/inheritance rules.
+/// An explicit empty list removes all tags from this part.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TaggedSplitInput {
+    pub part: TransactionSplitInput,
+    pub tag_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitEditorState {
+    /// Exact booking amount the parts must add up to.
+    pub amount_cents: i64,
+    pub parts: Vec<TransactionSplit>,
+    pub tags_by_uuid: std::collections::HashMap<String, Vec<i64>>,
+    pub common_tag_ids: Vec<i64>,
+    /// Opaque; pass it to `save_tagged_splits`. Empty while the booking has no parts.
+    pub split_state: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

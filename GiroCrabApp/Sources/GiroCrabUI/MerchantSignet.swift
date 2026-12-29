@@ -60,7 +60,7 @@ struct MerchantSignet: View {
                 // private person: calm circular initials
                 Circle().fill(RowTint(Theme.personFill, pending: PendingRow.tile))
                 Text(merchant.monogram)
-                    .font(.system(size: size * 0.36, weight: .semibold, design: .rounded))
+                    .font(.system(size: size * 0.36, weight: .semibold))
                     .foregroundStyle(RowTint(Theme.personText))
                     .sensitive() // a person's initials
             } else if let img = sharpLogo {
@@ -93,7 +93,7 @@ struct MerchantSignet: View {
             } else {
                 shape.fill(tile(0.10))
                 Text(merchant.monogram)
-                    .font(.system(size: size * (merchant.monogram.count > 2 ? 0.30 : 0.40), weight: .bold, design: .rounded))
+                    .font(.system(size: size * (merchant.monogram.count > 2 ? 0.30 : 0.40), weight: .bold))
                     .foregroundStyle(RowTint(brandInk))
                     .minimumScaleFactor(0.6)
                     .sensitive(merchant.known ? [] : .personal) // initials of an unknown counterparty

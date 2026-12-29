@@ -201,7 +201,7 @@ fn demo_orders(conn: &Connection, card: i64, today: Date) -> CoreResult<u32> {
         params![cid,group,format!("amazon-orders-{cid}"),crate::dates::iso(today)])?;
     let account = conn.last_insert_rowid();
     let (uuid, _) = crate::user_groups::find_or_create(conn, "Bestellungen", "shippingbox", None)?;
-    crate::user_groups::assign(conn, account, Some(&uuid), 0)?;
+    crate::user_groups::assign(conn, account, Some(&uuid), false)?;
     for (days, code, cents, item) in [
         (3, "302-1234567-8901234", -3999, "USB-Kabel"),
         (18, "302-2345678-9012345", -2490, "Buch"),
@@ -511,6 +511,7 @@ fn demo_tags(conn: &Connection) -> CoreResult<()> {
     // split demo bookings carry them on their parts (#2773)
     crate::tags::normalize_part_tags(conn, None)?;
     conn.execute(
+        // stamp: new demo bookings, nothing is replaced
         "UPDATE transactions SET tags_ms = ?1
           WHERE id IN (SELECT transaction_id FROM transaction_tags)",
         [now],
@@ -2579,7 +2580,8 @@ impl Vault {
         //   and an older stretch from an import; the fetched values win where both exist.
         {
             use crate::depot_values::observations::{
-                KIND_POSITION, KIND_TOTAL, ObservedValue, SOURCE_FETCH, SOURCE_IMPORT, record_as,
+                KIND_POSITION, KIND_TOTAL, ObservedValue, SOURCE_FETCH, SOURCE_IMPORT,
+                position_key, record_as,
             };
             // each day of the history and its noon, when the observations are taken
             let days: Vec<(String, i64)> = (0..=depots::HISTORY_DAYS as i64)
@@ -2652,6 +2654,9 @@ impl Vault {
                             continue;
                         }
                         let p = &depots::POSITIONS[i];
+                        let Some(position) = position_key(p.isin, p.name) else {
+                            continue;
+                        };
                         // a position sold on the day reports a 0, ending its history
                         let v = (shares * prices[i][ago as usize]).round() as i64;
                         // the total covers everything held, itemized or not
@@ -2663,10 +2668,8 @@ impl Vault {
                         {
                             continue;
                         }
-                        if key != "demo-krypto" {
-                            shares_held.push((p.code(), ago, shares));
-                            out.push(value(KIND_POSITION, p.code(), p.name, ago, v));
-                        }
+                        shares_held.push((position.clone(), ago, shares));
+                        out.push(value(KIND_POSITION, &position, p.name, ago, v));
                     }
                     if ago == 0 {
                         // today: the balance, also of what is not itemized
@@ -2697,7 +2700,9 @@ impl Vault {
                     let overlap: Vec<ObservedValue> = (190..=200_i64)
                         .filter_map(|ago| {
                             let v = value(KIND_TOTAL, "", "", ago, 0);
-                            let f = fetched.iter().find(|f| f.value_date == v.value_date)?;
+                            let f = fetched
+                                .iter()
+                                .find(|f| f.kind == KIND_TOTAL && f.value_date == v.value_date)?;
                             let value_cents = (f.value_cents as f64 * 1.02).round() as i64;
                             Some(ObservedValue { value_cents, ..v })
                         })
@@ -2708,11 +2713,11 @@ impl Vault {
                 {
                     // a fetch also reports the quantity: that makes it a price of the security
                     let mut set = tx.prepare(SET_OBSERVED_QUANTITY)?;
-                    for (code, ago, shares) in shares_held {
+                    for (position, ago, shares) in shares_held {
                         set.execute(params![
                             shares,
                             id,
-                            code,
+                            position,
                             days[ago as usize].0,
                             SOURCE_FETCH
                         ])?;
@@ -2770,7 +2775,7 @@ impl Vault {
             let (uuid, _) =
                 crate::user_groups::find_or_create(&tx, crate::i18n::tr(name), sym, None)?;
             for r in refs {
-                crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), 0)?;
+                crate::user_groups::assign(&tx, acc_ids[r], Some(&uuid), false)?;
             }
         }
         let mut n = 0u32;
@@ -2956,7 +2961,7 @@ impl Vault {
         crate::opening_balance::refresh(&tx, cash)?;
         let (everyday, _) =
             crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person", None)?;
-        crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
+        crate::user_groups::assign(&tx, cash, Some(&everyday), false)?;
         // Offline savings account with automatic interest (#1785): the terms are seeded
         // here, the credit that fell due is booked after the commit like on a real start.
         let savings =
@@ -2975,7 +2980,7 @@ impl Vault {
             "chart.pie",
             None,
         )?;
-        crate::user_groups::assign(&tx, savings, Some(&savings_group), 0)?;
+        crate::user_groups::assign(&tx, savings, Some(&savings_group), false)?;
         crate::opening_balance::refresh(&tx, savings)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;
@@ -2992,6 +2997,37 @@ impl Vault {
         // The started account books its due credit like every later app start would.
         let credits = self.book_savings_interest(None)?;
         Ok(n + credits)
+    }
+}
+
+/// The daily prices of the coins in the demo's Krypto-Depot, the ones its trades and values rest on.
+pub(crate) struct CoinPrices(Vec<(&'static str, Vec<f64>)>);
+
+impl CoinPrices {
+    /// `None` in a vault without the demo depot.
+    pub(crate) fn of(conn: &rusqlite::Connection) -> CoreResult<Option<Self>> {
+        let demo: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE external_ref = 'demo-krypto')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(demo.then(|| {
+            let paths = demo_depot_paths(crate::dates::today());
+            let coins = depots::POSITIONS.iter().filter(|p| p.isin.is_empty());
+            Self(
+                coins
+                    .map(|p| (p.wkn, p.series(&paths[p.account])))
+                    .collect(),
+            )
+        }))
+    }
+
+    /// EUR per unit on `day` (today's when `None`), within the demo's history.
+    pub(crate) fn price(&self, symbol: &str, day: Option<Date>) -> Option<f64> {
+        let today = crate::dates::today();
+        let ago = day.map_or(0, |d| crate::dates::days_between(d, today));
+        let (_, cents) = self.0.iter().find(|(wkn, _)| *wkn == symbol)?;
+        Some(cents.get(usize::try_from(ago).ok()?)? / 100.0)
     }
 }
 
@@ -3844,6 +3880,17 @@ mod tests {
             "gaps in the fetched stretch: {fetched}"
         );
         assert!(imported > 100, "an imported stretch exists: {imported}");
+        // where both know the total, the import states 2 % more
+        let (pairs, right): (i64, i64) = db
+            .query_row(
+                "SELECT count(*), sum(abs(i.value_cents - f.value_cents * 1.02) <= 1)
+                 FROM depot_observations i JOIN depot_observations f USING (account_id, kind, value_date)
+                 WHERE i.account_id = ?1 AND i.kind = 'total' AND i.source = 'import' AND f.source = 'fetch'",
+                [krypto],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(pairs > 0 && pairs == right, "{right} of {pairs}");
     }
 
     #[test]

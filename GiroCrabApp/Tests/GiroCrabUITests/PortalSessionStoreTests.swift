@@ -165,4 +165,35 @@ final class PortalSessionStoreTests: XCTestCase {
         XCTAssertFalse(store.isPersistent, "never the shared store")
         XCTAssertNil(store.identifier)
     }
+
+    /// A store identifier captured while the vault is open clears the store even if
+    /// the vault locks before the asynchronous cleanup runs.
+    func testForgettingWithCapturedStoreIDSurvivesVaultLock() async throws {
+        let a = model.connections[0]
+        let store = try await store(a)
+        let storeID = try XCTUnwrap(model.portalStoreID(a.id))
+        try await signIn(store)
+
+        model.releaseVaultState()
+        await model.forgetPortalSession(a, storeID: storeID)
+
+        let left = await store.httpCookieStore.allCookies()
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    /// A connection deleted before its first store was allocated never gets a persistent
+    /// store or a leftover identifier.
+    func testDeletedPortalLoginGetsNoPersistentStore() async throws {
+        clearBankingBlock() // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .americanExpress, displayName: "Amex", loginName: "test@example.com")
+        let connection = try XCTUnwrap(vault.listBankConnections().first { $0.id == id })
+        try vault.deleteBankConnection(connectionId: id)
+
+        let store = await model.portalDataStore(connection)
+
+        XCTAssertFalse(store.isPersistent)
+        XCTAssertTrue(model.revealSetting(AppModel.portalStoreKey(id)).isEmpty)
+    }
 }

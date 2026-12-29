@@ -141,6 +141,18 @@ class AppViewModelUserGroupTest {
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
 
+        override fun uncategorizedFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): Long = notWired()
+
         override fun listUserGroups(): List<UserGroup> = stored.userGroups
 
         override fun createUserGroupIn(name: String, sfSymbol: String, parentUuid: String?): String {

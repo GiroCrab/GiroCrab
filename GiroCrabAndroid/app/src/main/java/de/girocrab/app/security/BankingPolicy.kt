@@ -71,7 +71,7 @@ internal object BankingPolicyRules {
     }
 
     private fun withinGrace(sinceUnix: Long?, nowUnix: Long): Boolean =
-        sinceUnix != null && nowUnix - sinceUnix < GRACE_SECONDS
+        sinceUnix != null && (nowUnix - sinceUnix) in 0 until GRACE_SECONDS
 
     /**
      * `block` is what the newest verified policy says (null: none verifies, fail closed). Without

@@ -74,8 +74,10 @@ enum EquatePlusScripts {
         return allowed() && location.pathname.startsWith(prefix) && !document.querySelector('#loginForm') && !!csrf;
       };
       const ready = () => canRequest() && authenticated;
+      // Errors of a holdings fetch carry a fixed code; `collect` hands over nothing else.
+      const failure = code => Object.assign(new Error(code), {failure:code});
       const get = async (path, body) => {
-        if (!canRequest()) throw new Error('EquatePlus: Bitte vollständig anmelden.');
+        if (!canRequest()) throw failure('signed-out');
         const url = new URL(prefix + 'services/' + path, location.origin);
         url.searchParams.set('csrfpId',csrf);
         if (clientId) url.searchParams.set('_cId',clientId);
@@ -90,13 +92,13 @@ enum EquatePlusScripts {
             headers,signal:controller.signal,...(body === undefined ? {} : {body:JSON.stringify(body)})});
           if (!response.ok) {
             if ([401,403].includes(response.status)) authenticated = false;
-            const error = new Error('EquatePlus: Abruf fehlgeschlagen (HTTP ' + response.status + '). Bitte erneut anmelden.');
+            const error = failure('http-' + response.status);
             error.status = response.status;
             throw error;
           }
           const data = await response.json();
           if (!data || typeof data !== 'object' || /Error$/.test(data.$type || ''))
-            throw new Error('EquatePlus: Keine gültigen Bestandsdaten erhalten.');
+            throw failure('response');
           if (typeof data.csrfpId === 'string' && data.csrfpId) csrf = data.csrfpId;
           return data;
         } finally { clearTimeout(timeout); }
@@ -104,10 +106,16 @@ enum EquatePlusScripts {
       const keys = ['totals','type','quantity','value','vehicle','productType','archived','entries','name','displayValue','canTrade','marketPrice','amount','unit','code','currency',
         'VEHICLE','VEHICLE_DESCRIPTION','SECURITY','VEHICLE_NAME','QUANTITY','AVAIL_QTY','AVAILABLE_UNITS',
         'LOCKED_QTY','LOCKED_PERF_QTY','TOTAL_UNITS','NET_UNITS','UNITS','SELL_PURCHASE_PRICE','COST_BASIS','PURCHASE_PRICE'];
-      const clean = value => {
-        if (Array.isArray(value)) return value.map(clean);
-        if (value && typeof value === 'object') return Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k,clean(value[k])]));
-        return value;
+      // GIROCRAB_DEPOT_DEBUG=1 only: a row's field names ('?' = not in `keys`) with every value blanked.
+      const blank = v => Array.isArray(v) ? [] : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k,x]) =>
+            [(keys.includes(k) ? '' : '?') + (/^[A-Za-z_]{1,39}[0-9]?$/.test(k) ? k : '<id>'), blank(x)]))
+        : {number:0,string:'',boolean:false}[typeof v] ?? null;
+      const clean = (value, debug) => {
+        if (Array.isArray(value)) return value.map(v => clean(v,debug));
+        if (!value || typeof value !== 'object') return value;
+        const known = Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k,clean(value[k],debug && k === 'entries')]));
+        return debug ? {...known,shape:blank(value)} : known;
       };
       // The portal can bootstrap its user in the HTML instead of issuing an
       // observable user/get request. Verify that session explicitly; passive
@@ -182,7 +190,8 @@ enum EquatePlusScripts {
         },
         pdf: download,
         lastAttempts: () => String(stats.attempts),
-        collect: async () => {
+        collect: debug => window.__gcEquatePlus.snapshot(debug === true).catch(error => 'failure:' + (error?.failure || 'unknown')),
+        snapshot: async debug => {
           const user = await get('user/get');
           let summary;
           try { summary = await get('planSummary/get',{$type:'Object'}); }
@@ -192,19 +201,19 @@ enum EquatePlusScripts {
           }
           if (!Array.isArray(summary.entries) || !summary.entries.length) summary = await get('planSummary/get');
           if (!Array.isArray(summary.entries) || !summary.entries.length || summary.entries.length > 500)
-            throw new Error('EquatePlus: Keine vollständige Programmübersicht erhalten.');
+            throw failure('summary');
           const plans = [], seen = new Set();
           for (const plan of summary.entries) {
             if (!['string','number'].includes(typeof plan.id) || !String(plan.id) || seen.has(String(plan.id)))
-              throw new Error('EquatePlus: Programm ohne eindeutige Kennung.');
+              throw failure('plan-id');
             seen.add(String(plan.id));
             const details = await get('planDetails/get',{$type:'EntityIdentifier',id:plan.id});
-            if (!Array.isArray(details.entries)) throw new Error('EquatePlus: Unvollständige Programmdetails.');
+            if (!Array.isArray(details.entries)) throw failure('details');
             const module = plan.planModuleId;
             if (!['string','number'].includes(typeof module) || !String(module).trim() ||
                 !['string','number'].includes(typeof details.planModuleId) || String(module) !== String(details.planModuleId))
-              throw new Error('EquatePlus: Programm ohne bestätigte dauerhafte Kennung.');
-            plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details)});
+              throw failure('plan-id');
+            plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details,debug)});
           }
           const now = new Date();
           return JSON.stringify({version:2,date:new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10),
@@ -280,31 +289,33 @@ struct EquatePlusWebSheet: View {
             guard let pin = model.pinVault() else { running = false; return }
             let connectionId = connection.id
             var stage = "portal"
+            var failure: String?
             do {
                 try Task.checkCancellation()
                 let result = try await browser.webView.callAsyncJavaScript(
-                    "if (!window.__gcEquatePlus?.ready()) throw new Error('EquatePlus: Bitte erneut anmelden.'); return await window.__gcEquatePlus.collect();",
-                    arguments: [:], in: nil, contentWorld: .page)
+                    "if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect(debug);",
+                    arguments: ["debug": AppModel.debugLogEnabled], in: nil, contentWorld: .page)
                 try Task.checkCancellation()
-                guard let snapshot = result as? String else { throw EquatePlusError.unreadable }
+                guard let snapshot = result as? String, !snapshot.hasPrefix("failure:") else {
+                    failure = result as? String
+                    throw EquatePlusError.unreadable
+                }
                 stage = "import"
                 let summary = try await pin.run { try $0.importEquateplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 model.toast = String(localized: "EquatePlus: \(summary.accountsUpdated) Programme aktualisiert.")
                 close()
             } catch is CancellationError {
             } catch {
-                // Never expose WebKit's raw error: it can include token-bearing URLs.
-                let native = error as NSError
-                let exception = native.userInfo["WKJavaScriptExceptionMessage"] as? String ?? ""
-                let status = exception.range(of: "HTTP [0-9]{3}", options: .regularExpression).map { String(exception[$0]) }
-                if stage == "import",
-                   case .Bank("EQUATEPLUS_PROGRAM_MAPPING", let message)? = error as? CoreError {
+                if stage == "import" {
+                    notice = EquatePlusFetchFailure.importNotice(error)
+                    // the core logged its reason itself
+                    model.syncLogVersion &+= 1
+                } else if !Task.isCancelled {
+                    let message = EquatePlusFetchFailure.portalNotice(failure)
                     notice = message
-                } else {
-                    notice = stage == "import"
-                        ? String(localized: "EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
-                        : String(localized: "EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.")
-                    if let status { notice = (notice ?? "") + " (" + status + ")" }
+                    if model.isCurrent(pin) {
+                        model.logSync(connectionID: connectionId, source: .manual, outcome: .error, message: message)
+                    }
                 }
             }
             await pin.checkpoint()
@@ -405,6 +416,30 @@ struct EquatePlusWebSheet: View {
 }
 
 private enum EquatePlusError: Error { case unreadable }
+
+/// What the sheet says about a failed fetch of the holdings.
+enum EquatePlusFetchFailure {
+    /// The core's own text for a turned-down snapshot, else a general one.
+    static func importNotice(_ error: Error) -> String {
+        if case .Bank(let code, let message)? = error as? CoreError, code.hasPrefix("EQUATEPLUS_") { return message }
+        return String(localized: "EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
+    }
+
+    /// `failure` is the page script's code ("failure:http-500"). Anything else gets the general
+    /// text; exception texts are never read (they can quote the response or token-bearing URLs).
+    static func portalNotice(_ failure: String?) -> String {
+        let cause: String? = switch failure {
+        case "failure:signed-out": String(localized: "nicht angemeldet")
+        case "failure:summary": String(localized: "keine vollständige Programmübersicht")
+        case "failure:details": String(localized: "unvollständige Programmdetails")
+        case "failure:plan-id": String(localized: "Programm ohne eindeutige Kennung")
+        case "failure:response": String(localized: "ungültige Antwort")
+        case let code? where code.range(of: "\\Afailure:http-[0-9]{3}\\z", options: .regularExpression) != nil: "HTTP \(code.suffix(3))"
+        default: nil
+        }
+        return String(localized: "EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.") + (cause.map { " (\($0))" } ?? "")
+    }
+}
 
 /// Counts failed documents of one run. A single document that the portal cannot provide must not
 /// stop the others; only a lost session or a long run of failures in a row does.

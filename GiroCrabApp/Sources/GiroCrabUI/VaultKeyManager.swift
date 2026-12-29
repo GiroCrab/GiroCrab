@@ -117,13 +117,20 @@ public final class VaultKeyManager: @unchecked Sendable {
         !envFlag("GIROCRAB_DEMO_SEED") && shared.requireBiometrics
     }
 
+    /// Whether `unlock()` asks for Touch ID / Face ID: always, except in some bypass runs.
+    /// `requireBiometrics` does not matter here, `unlock()` authenticates before it is read.
+    static var unlockAsksForBiometry: Bool {
+        !keychainBypassed || biometricsPromptInBypass
+    }
+
     private static let devKey = Data(repeating: 0x42, count: 32)
 
     /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;
-    /// iOS always asks. The choice lives in the keychain next to the key
-    /// (`biometricsOffAccount`) and is read with it on every unlock; until the first
-    /// unlock it counts as on. Only the developer bypass, which has no key, keeps it
-    /// in the preferences (`requireBiometricsDefaultsKey`).
+    /// iOS always asks. On macOS the choice lives in the keychain next to the key
+    /// (`biometricsOffAccount`) and is read with it on every unlock (after the
+    /// owner authenticated; it also controls auto-lock); until the first unlock it
+    /// counts as on. Only the developer bypass, which has no key, keeps it in the
+    /// preferences (`requireBiometricsDefaultsKey`).
     public static let requireBiometricsDefaultsKey = "girocrab.requireBiometrics"
     public var requireBiometrics: Bool {
         #if os(macOS)
@@ -183,7 +190,9 @@ public final class VaultKeyManager: @unchecked Sendable {
         biometricsOff = off
     }
 
-    /// Switches the Touch ID prompt on unlock on or off (after authenticating as it is set now).
+    /// Saves the Touch ID choice next to the key (after authenticating as it is set now).
+    /// On macOS the key still stays in the login keychain without a biometric ACL, so
+    /// unlock always authenticates before reading it; the marker controls auto-lock.
     public func setRequireBiometrics(_ enabled: Bool) async throws {
         if Self.keychainBypassed {
             // Dev bypass: no stored key, only the preference changes.
@@ -244,18 +253,14 @@ public final class VaultKeyManager: @unchecked Sendable {
             return Self.devKey
         }
         #if os(macOS)
-        // macOS keeps the key without a biometric flag and asks by itself, so the key
-        // can be read first: the item next to it says whether to ask.
-        if var key = try read(context: context, mirroring: false) {
+        // macOS builds without a keychain entitlement keep the key in the login
+        // keychain without a biometric ACL (`store`), so the owner has to be
+        // authenticated before the key is read at all. The `biometricsOff` marker
+        // lives in that same keychain and cannot authorize a read: it is evaluated
+        // only after authentication, when the key is already in memory.
+        try await authenticate(context: context, reason: reason)
+        if let key = try read(context: context, mirroring: false) {
             biometricsOff = readBiometricsOff(key: key)
-            if !biometricsOff {
-                do {
-                    try await authenticate(context: context, reason: reason)
-                } catch {
-                    key.resetBytes(in: 0..<key.count)
-                    throw error
-                }
-            }
             // Only now, with the owner's consent: the copy for builds without the entitlement
             // (nothing happens where the login keychain has the key already).
             if !syncViaICloudKeychain { mirrorToLoginKeychainIfNeeded(key) }
@@ -264,11 +269,10 @@ public final class VaultKeyManager: @unchecked Sendable {
             lastUnlockCreatedKey = false
             return key
         }
-        #endif
-        try await authenticate(context: context, reason: reason)
-        #if os(macOS)
         // no key found: it is pasted next, without coming through here again
         AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
+        #else
+        try await authenticate(context: context, reason: reason)
         #endif
         if let key = try read(context: context) {
             lastUnlockCreatedKey = false
@@ -431,19 +435,35 @@ public final class VaultKeyManager: @unchecked Sendable {
 
     #if os(macOS)
     /// Puts the key on `pasteboard` under [`keyPasteboardType`] only, marked
-    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s.
+    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s or on quitting.
     /// Not `TransientType`: that would keep it off Universal Clipboard.
-    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general) {
+    /// False when the pasteboard did not take it; nothing of the key stays there then.
+    @discardableResult
+    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general,
+                                                      lifetime: Duration = .seconds(keyClipboardLifetime)) -> Bool {
         let custom = NSPasteboard.PasteboardType(keyPasteboardType)
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         pb.clearContents()
-        pb.declareTypes([custom, concealed], owner: nil)
-        pb.setData(Data(text.utf8), forType: custom)
-        pb.setData(Data(), forType: concealed)
-        let count = pb.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + keyClipboardLifetime) {
+        // `setData` does not change this count; macOS refuses it once another app has taken over
+        let count = pb.declareTypes([custom, concealed], owner: nil)
+        guard pb.setData(Data(text.utf8), forType: custom), pb.setData(Data(), forType: concealed) else {
+            if pb.changeCount == count { pb.clearContents() } // else another app has copied something meanwhile
+            return false
+        }
+        // the timer below dies with the app: quitting earlier removes the key as well
+        nonisolated(unsafe) let board = pb // the notification arrives on the main thread
+        let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            if board.changeCount == count { board.clearContents() }
+        }
+        // this clock runs on while the Mac sleeps, like the countdown; `DispatchTime` stands still.
+        // Set here, not in the task: one that starts late (the Mac slept) must not begin a new minute.
+        let expiry = ContinuousClock.now + lifetime
+        Task {
+            try? await Task.sleep(until: expiry, tolerance: .zero, clock: .continuous)
+            NotificationCenter.default.removeObserver(quit)
             if pb.changeCount == count { pb.clearContents() }
         }
+        return true
     }
 
     /// The key copied by [`copyKeyToPasteboard`] (here or on another device), if the
@@ -456,9 +476,12 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
     #else
     /// Not `.localOnly`: the key has to reach the Mac via Universal Clipboard (#1138).
-    @MainActor public static func copyKeyToPasteboard(_ text: String) {
+    /// Always true: UIKit does not report whether `setItems` worked.
+    @discardableResult
+    @MainActor public static func copyKeyToPasteboard(_ text: String) -> Bool {
         UIPasteboard.general.setItems([[keyPasteboardType: Data(text.utf8)]],
                                       options: [.expirationDate: Date().addingTimeInterval(keyClipboardLifetime)])
+        return true
     }
 
     /// See the macOS variant: clears the pasteboard once the key is read.

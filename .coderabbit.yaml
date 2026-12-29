@@ -5,6 +5,9 @@ early_access: false
 reviews:
   profile: "chill"
   high_level_summary: true
+  # In CodeRabbit's own comment: a summary in the PR description counts as an edit of the PR and
+  # started its four text checks again each time.
+  high_level_summary_in_walkthrough: true
   poem: false
   review_status: true
   collapse_walkthrough: false
@@ -13,7 +16,8 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    auto_incremental_review: true
+    # Saves the hourly review limit: after a push, ask for a review with `@coderabbitai review`.
+    auto_incremental_review: false
   path_instructions:
     - path: "girocrab-core/**"
       instructions: |
@@ -34,6 +38,10 @@ reviews:
       instructions: |
         - Keep QML braces balanced and avoid duplicate property assignments within the same QML block.
         - Keep translation keys in sync with `GiroCrabLinux/scripts/i18n-report.py`.
+    - path: "**/*{transfer,Transfer,standing,Standing,direct_debit,DirectDebit,mandate,Mandate,Collection,collect}*"
+      instructions: |
+        - Transfers, standing orders and direct debits: check new and changed code against the nine rules in `CONTRIBUTING.md`, section "Code, der Geld bewegt". Do not ask for refactoring of code the PR does not touch.
+        - Success and rejection only on an explicit answer from the bank; everything else is unclear. Never resend automatically. An unclear order must survive cancel, restart and device sync, so it is recorded before it is sent.
     - path: ".github/workflows/**"
       instructions: |
         - For `pull_request_target` workflows, never check out or execute untrusted PR head code with write tokens; check out the trusted base commit instead.

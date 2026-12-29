@@ -1,0 +1,70 @@
+name: Bank Community Website Sync
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/bank-community.yml'
+      - '.github/workflows/bank-community-site-sync.yml'
+      - 'scripts/bank_community.py'
+      - 'scripts/bank_site_sync.py'
+      - 'scripts/sync_docs.py'
+      - 'girocrab-core/src/connectors/catalog.rs'
+      - 'girocrab-core/src/models.rs'
+      - 'girocrab-core/data/fints_directory.tsv'
+      - 'girocrab-core/data/psd2_directory.tsv'
+  schedule:
+    - cron: '47 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Create a website draft PR (false = dry-run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bank-community-site-sync
+  queue: max
+
+jobs:
+  sync:
+    if: >-
+      github.repository == 'GiroCrab/GiroCrab' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.BANK_COMMUNITY_SITE_SYNC_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BANK_COMMUNITY_SITE_SYNC_ENABLED: ${{ vars.BANK_COMMUNITY_SITE_SYNC_ENABLED }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 scripts/bank_community.py check
+      - name: Preview only
+        if: github.event_name == 'workflow_dispatch' && !inputs.apply
+        run: python3 scripts/bank_site_sync.py
+      - name: Website App token
+        if: vars.BANK_COMMUNITY_SITE_SYNC_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply)
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.BANK_COMMUNITY_SITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BANK_COMMUNITY_SITE_APP_PRIVATE_KEY }}
+          owner: GiroCrab
+          repositories: girocrab.de
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose website update
+        if: vars.BANK_COMMUNITY_SITE_SYNC_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BANK_COMMUNITY_SOURCE_TOKEN: ${{ github.token }}
+        run: python3 scripts/bank_site_sync.py --apply
+      - name: Report disabled writes
+        if: github.event_name == 'workflow_dispatch' && inputs.apply && vars.BANK_COMMUNITY_SITE_SYNC_ENABLED != 'true'
+        run: exit 1

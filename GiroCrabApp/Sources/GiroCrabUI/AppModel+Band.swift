@@ -30,7 +30,8 @@ extension AppModel {
                let used = a.usedCreditForDisplay(enabled: showUsedCredit) {
                 return BandFigure(value: Money.format(used, currency: a.currency), caption: String(localized: "Verbraucht"))
             }
-            return BandFigure(value: Money.format(balance.cents, currency: balanceCurrency), caption: balance.label)
+            let currency = isOrderSelection ? orderSelectionCurrency ?? balanceCurrency : balanceCurrency
+            return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
     }
@@ -53,7 +54,7 @@ extension AppModel {
             let query = CategorySumQuery(from: from, to: to, filter: filter)
             guard categoriesRequest?.perCategory[id] == query else { return nil }
             cents = category.totalCents
-        case .group, .bank, .userGroup, .allAccounts:
+        case .group, .bank, .userGroup, .accounts, .allAccounts:
             let accounts = allAccounts.filter { chosen.contains($0.id) && $0.currency == balanceCurrency }
             let booked = accounts.reduce(Int64(0)) { $0 + $1.balanceCents }
             cents = UsedCreditDisplay.adjust(booked, currency: balanceCurrency, accounts: accounts, enabled: showUsedCredit)
