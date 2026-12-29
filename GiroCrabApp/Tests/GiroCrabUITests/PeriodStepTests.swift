@@ -56,4 +56,19 @@ final class PeriodStepTests: XCTestCase {
         XCTAssertFalse(model.bookings.isEmpty)
         for booking in model.bookings { XCTAssertTrue(booking.bookingDate >= (from ?? "") && booking.bookingDate <= (to ?? "9"), booking.bookingDate) }
     }
+
+    /// On iPhone and iPad the filter row with ‹ › stays on screen after a step, a new selection starts at its newest day.
+    func testOnlyANewPeriodKeepsTheFilterRow() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let category = try XCTUnwrap(model.categories.first?.id)
+        let before = model.streamTopRequest
+        model.interactivePeriod = Period.menu()[2][1]
+        await model.selectionLoadTask?.value
+        XCTAssertTrue(model.streamTopKeepsFilters)
+        XCTAssertGreaterThan(model.streamTopRequest, before)
+        // a category view brings its own period along
+        model.interactiveSidebarSelection = .category(category)
+        await model.selectionLoadTask?.value
+        XCTAssertFalse(model.streamTopKeepsFilters)
+    }
 }
