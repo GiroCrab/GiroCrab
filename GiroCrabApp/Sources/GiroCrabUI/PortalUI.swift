@@ -1291,7 +1291,7 @@ final class PortalBrowser {
     /// Runs in an isolated script world; does not submit. `onlyHost` is checked there too.
     func fillLogin(user: String, password: String, onlyHost: String? = nil,
                    usernameFirst: Bool = false, requireLoginForm: Bool = false,
-                   codeEntryURL: URL? = nil) async -> Bool {
+                   codeEntryURL: URL? = nil, signInPath: String? = nil) async -> Bool {
         guard onPortal else { return false }
         let js = Self.loginFieldsJS + """
 
@@ -1347,6 +1347,10 @@ final class PortalBrowser {
           if (texts.filter(function(i) { return i.type === 'tel'; }).length === 4) return 'code-form-not-verified';
         }
         if (requireLoginForm && !loginUser) return false;
+        // Commerzbank cards: the code of the second factor is typed on the same address, one
+        // character per password field. Checked here again, the page may have changed meanwhile.
+        if (signInPath && (location.pathname !== signInPath || allPasswords.length !== 1
+            || allPasswords[0].maxLength === 1)) return false;
         if (password && !pw && !usernameFirst) return false;
         // a username-only page (the password comes on the next one) names its
         // field e-mail — or none of it, and the field is just typed `email`.
@@ -1387,7 +1391,8 @@ final class PortalBrowser {
                                                                                 "usernameFirst": usernameFirst,
                                                                                 "requireLoginForm": requireLoginForm,
                                                                                 "codeHost": codeEntryURL?.host ?? "",
-                                                                                "codePath": codeEntryURL?.path ?? ""],
+                                                                                "codePath": codeEntryURL?.path ?? "",
+                                                                                "signInPath": signInPath ?? ""],
                                                         contentWorld: .defaultClient)
         if let status = result as? String,
            ["code-filled", "code-skipped", "code-form-not-verified", "code-account-not-recognized", "code-form-changed"].contains(status) {
@@ -2760,7 +2765,8 @@ struct PortalWebSheet: View {
                 onlyHost: onlyHost,
                 usernameFirst: connection.connector == .amazonVisa,
                 requireLoginForm: requireLoginForm,
-                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil)
+                codeEntryURL: connection.connector == .amazonVisa ? connection.connector.portalURL : nil,
+                signInPath: connection.connector == .commerzbankCards ? CommerzbankCardsScripts.loginURL.path : nil)
             if filled { AppModel.debugLog("portal: stored login autofill finished (password \(password.isEmpty ? "no" : "yes"))") }
             return filled
         }

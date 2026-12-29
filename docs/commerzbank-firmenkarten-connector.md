@@ -26,7 +26,8 @@ starts by itself, once per window. The window closes on success and stays open o
 User name and password can be stored in the vault (**Anmeldedaten im Tresor speichern** in the
 login's settings, off until they are entered). GiroCrab then types them into the sign-in form;
 the user still submits it and enters the code of the second factor. Nothing is typed while the
-page shows the code fields.
+page shows the code fields; the script that types checks this again. In privacy mode the portal
+page is hidden like other personal data, so it has to be off for the sign-in.
 
 ## What is imported
 
@@ -54,6 +55,11 @@ list (`cardId` 0, 1, …), which is not a stable id. The account key is the port
 - Cards of one billing account deliver the same list (seen with a replacement card and its
   blocked predecessor). A booking goes to the fetched card it was paid with (`cardIdValue`),
   otherwise to the card whose list delivered it first; each `transactionId` is imported once.
+  Two cards with the same last four digits each keep the bookings of their own list.
+- A booking stays in the account it was first stored in. After a card was replaced, the new
+  card's account starts with its own bookings; the history stays with the old card's account.
+- A card that cannot be read completely is left out and named in a warning; the other cards are
+  imported. Bookings paid with it that another card's list delivers wait for its next fetch.
 
 ## How it works
 
@@ -69,7 +75,8 @@ sends the portal's own requests with them:
 | `POST transaction/transactions` `{cardId, dateFrom, dateTo, pageLimit: 15, pageNumber}` | bookings, 15 a page as the portal asks, until a page is shorter |
 
 The portal itself asks for the last 30 days. The script asks for 400 days first, then 90, then
-30, and uses the first range that is answered and not empty. A search word typed into the
+30, and uses the first range that is answered and not empty. A list longer than 200 pages is an
+error. The login's settings therefore offer no period for the next fetch. A search word typed into the
 portal is not taken over. Only whitelisted booking fields and the card values (position,
 Karten-ID, last four digits, status, used limit, limit) cross the bridge to the core; cookies,
 the request headers (including the session token) and personal data (holder name, e-mail,
@@ -94,5 +101,5 @@ interface does not serve card accounts. The portal can change without notice.
 
 `cargo test -q -p girocrab-core --lib commerzbank_cards` (mapping, fees, several cards,
 idempotent import, rejection of broken answers) and
-`swift test -q --filter CommerzbankCardsTests` (page script in JavaScriptCore against a fake
+`swift test --package-path GiroCrabApp -q --filter CommerzbankCardsTests` (page script in JavaScriptCore against a fake
 portal). Fixtures contain only invented merchants, ids, card numbers and amounts.

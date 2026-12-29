@@ -71,11 +71,13 @@ function server(state) {
     if (request.path === 'login/auth/user-status') return {status: 200, body: Object.assign(cardContext(0, '0001', 'BLOCKED'),
       {userInfo: {email: 'do-not-export@example.com', cards: state.cards || [{id: 0, pan: '0001'}, {id: 1, pan: '0002'}]}})};
     if (request.path === 'card-service/card/card-context-by-id') {
-      return {status: 200, body: request.body.cardId === 1 ? cardContext(1, '0002', state.second || 'ACTIVE') : cardContext(0, '0001', 'BLOCKED')};
+      if (state.contextFails === request.body.cardId) return {status: 500, body: {}};
+      return {status: 200, body: request.body.cardId ? cardContext(request.body.cardId, '000' + (request.body.cardId + 1), state.second || 'ACTIVE') : cardContext(0, '0001', 'BLOCKED')};
     }
     if (request.path === 'transaction/transactions') {
       if (days(request.body) > (state.maxDays || 1000) + 1) return {status: 400, body: {errcode: '400'}};
       if (state.unauthorizedAtPage === request.body.pageNumber) return {status: 401, body: {}};
+      if (state.listFails?.includes(request.body.cardId)) return {status: 500, body: {}};
       if (state.broken) return {status: 200, body: {transactions: 'nein'}};
       const rows = state.emptyOver && days(request.body) > state.emptyOver ? [] : state.rows;
       const p = request.body.pageNumber, n = request.body.pageLimit;
@@ -168,6 +170,36 @@ test('one shown card needs no card switch; without an active card the blocked on
   const blocked = page(server({rows: rows(3), second: 'BLOCKED'}));
   await blocked.portalLoadsList({Authorization: TOKEN});
   assert.ok((await blocked.collect()).cards.every(c => Array.isArray(c.transactions)));
+});
+
+test('a card that fails is marked and the others are fetched', async () => {
+  const cards = [{id: 0, pan: '0001'}, {id: 1, pan: '0002'}, {id: 2, pan: '0003'}];
+  const list = page(server({rows: rows(3), cards, listFails: [2]}));
+  await list.portalLoadsList({Authorization: TOKEN});
+  const one = await list.collect();
+  assert.equal(one.cards[1].transactions.length, 3);
+  assert.equal(one.cards[2].failed, true);
+  assert.equal(one.cards[2].transactions, undefined);
+  const context = page(server({rows: rows(3), cards, contextFails: 1}));
+  await context.portalLoadsList({Authorization: TOKEN});
+  const two = await context.collect();
+  assert.deepEqual(two.cards[1], {index: 1, last4: '0002', failed: true});
+  assert.equal(two.cards[2].transactions.length, 3);
+  // no card left, or only a blocked one next to a card that was not read
+  const all = page(server({rows: rows(3), cards, listFails: [1, 2]}));
+  await all.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(all.window.__gcCobaCards.collect(), /nicht vollständig/);
+  const unknown = page(server({rows: rows(3), contextFails: 1}));
+  await unknown.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(unknown.window.__gcCobaCards.collect(), /HTTP 500/);
+});
+
+test('a list longer than the page limit is an error, not a shorter history', async () => {
+  const p = page(server({rows: rows(3001)}));
+  await p.portalLoadsList({Authorization: TOKEN});
+  p.log.length = 0;
+  await assert.rejects(p.window.__gcCobaCards.collect(), /nicht vollständig/);
+  assert.equal(lists(p).length, 200, 'no shorter range is tried');
 });
 
 test('installs nothing outside the portal', () => {

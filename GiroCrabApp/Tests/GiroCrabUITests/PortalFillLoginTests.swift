@@ -212,6 +212,22 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertEqual(pw, "fiktiv-pw")
     }
 
+    // Commerzbank cards: the code of the second factor is asked for on the sign-in address
+    func testSignInPathNeverFillsCodeFields() async throws {
+        let form = "<form><input id='user' name='username'><input id='pw' type='password'></form>"
+        let code = "<form><input name='username'>" + String(repeating: "<input type='password' maxlength='1'>", count: 6) + "</form>"
+        for (html, path, expected) in [(form, "/login-business", true), (form, "/other", false), (code, "/login-business", false),
+                                       ("<form><input name='username'><input type='password' maxlength='1'></form>", "/login-business", false)] {
+            try await withBrowser(html: html, path: path) { browser in
+                let filled = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", signInPath: "/login-business")
+                XCTAssertEqual(filled, expected, html)
+                let typed = try await browser.webView.evaluateJavaScript(
+                    "Array.from(document.querySelectorAll('input')).some(i => i.value !== '')") as? Bool
+                XCTAssertEqual(typed, expected, html)
+            }
+        }
+    }
+
     func testTypedPasswordIsNotOverwritten() async throws {
         presetPassword = "selbst-getippt"
         let (ok, user, pw) = try await fill(existingUser: "")

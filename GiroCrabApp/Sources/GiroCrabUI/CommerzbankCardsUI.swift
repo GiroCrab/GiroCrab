@@ -99,8 +99,8 @@ enum CommerzbankCardsScripts {
         fee: t?.fee?.amount ?? null, feeCurrency: t?.fee?.currency ?? null,
         transactionDate: t?.transactionDate, accountingDate: t?.accountingDate ?? null
       });
-      // All bookings of the last `days` days, or null when the portal refuses the range or the
-      // list does not end within `maxPages`.
+      // All bookings of the last `days` days, or null when the portal refuses the range. A list
+      // that does not end within `maxPages` is an error: a shorter range would hide the gap.
       const list = async (cap, cardId, days, now) => {
         const from = new Date(now.getTime());
         from.setDate(from.getDate() - days);
@@ -119,7 +119,7 @@ enum CommerzbankCardsScripts {
           if (data.transactions.length < size) return rows;
           await wait(pause);
         }
-        return null;
+        throw new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
       const history = async (cap, cardId, now) => {
         let empty = null;
@@ -136,6 +136,8 @@ enum CommerzbankCardsScripts {
         return {index: index, id: i?.panAlias, last4: i?.card?.pan, status: i?.validityStatus, currency: 'EUR',
           spent: i?.spentCard ?? null, limit: i?.usageLimit ?? null};
       };
+      // A lost session ends the run; any other failure concerns one card only.
+      const lost = error => error.status === 401 || error.status === 403;
       window.__gcCobaCards = {
         ready: () => !!captured,
         collect: async () => {
@@ -147,25 +149,41 @@ enum CommerzbankCardsScripts {
           if (!Array.isArray(listed) || !listed.length) throw new Error(prefix + 'Keine Karte erkannt.');
           const current = status?.cardContext?.cardInfo?.card?.id;
           const cards = [];
-          let switched = false;
+          let switched = false, failure = null;
           try {
             for (const c of listed) {
               if (!Number.isInteger(c?.id)) throw new Error(prefix + 'Keine Karte erkannt.');
               let context = status;
               if (c.id !== current) {
                 // the portal's own request when its holder switches to another card
-                context = await json(cap, 'POST', contextPath, {cardId: c.id});
                 switched = true;
+                try { context = await json(cap, 'POST', contextPath, {cardId: c.id}); } catch (error) {
+                  if (lost(error)) throw error;
+                  failure = error;
+                  cards.push({index: c.id, last4: c.pan ?? null, failed: true});
+                  continue;
+                }
               }
               cards.push(info(c.id, context));
             }
             // A blocked card next to an active one (a replaced card) shows the same list.
             const active = cards.filter(c => c.status === 'ACTIVE');
+            // a card that was not read may be the active one: do not take a blocked one instead
+            if (!active.length && failure) throw failure;
             const now = new Date();
+            let fetched = 0;
             for (const c of (active.length ? active : cards)) {
-              c.transactions = await history(cap, c.index, now);
-              c.currency = c.transactions.find(t => t.status === 'R' && t.currency)?.currency || 'EUR';
+              try {
+                c.transactions = await history(cap, c.index, now);
+                c.currency = c.transactions.find(t => t.status === 'R' && t.currency)?.currency || 'EUR';
+                fetched++;
+              } catch (error) {
+                if (lost(error)) throw error;
+                failure = error;
+                c.failed = true;
+              }
             }
+            if (!fetched) throw failure;
           } finally {
             // leave the portal on the card it showed
             if (switched && Number.isInteger(current)) {
@@ -234,7 +252,7 @@ struct CommerzbankCardsWebSheet: View {
                 if running || browser.loading { ProgressView().controlSize(.small) }
             }.padding(14)
             Divider()
-            PortalWebView(browser: browser).macFrame(minWidth: 760, minHeight: 620)
+            PortalWebView(browser: browser).sensitive([.personal, .amounts]).macFrame(minWidth: 760, minHeight: 620)
             Divider()
             HStack {
                 Button("Schließen", role: .cancel) { task?.cancel(); close() }.keyboardShortcut(.cancelAction)
@@ -300,7 +318,7 @@ struct CommerzbankCardsWebSheet: View {
                 let summary = try await pin.run { try $0.importCommerzbankCardsSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 guard model.isCurrent(pin) else { running = false; return }
                 let done = String(localized: "Commerzbank Firmenkartenportal: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
-                model.toast = done
+                model.toast = ([done] + summary.warnings).joined(separator: " · ")
                 // "Schließen" does not stop a running import: the sheet is gone then, and
                 // closing again would dismiss a login window opened since.
                 if !Task.isCancelled { close() }

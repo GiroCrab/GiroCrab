@@ -705,6 +705,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Commerzbank Firmenkartenportal: Keine Karte mit Umsatzliste gefunden. Bitte im Portal anmelden und die Startseite mit der Karte öffnen." => {
             "Commerzbank card portal: No card with a transaction list found. Please sign in to the portal and open the home page showing the card."
         }
+        "Commerzbank Firmenkartenportal: Die Umsätze der Karte {0} konnten nicht gelesen werden, sie wurde übersprungen." => {
+            "Commerzbank card portal: The transactions of card {0} could not be read; the card was skipped."
+        }
         "Commerzbank Firmenkarte" => "Commerzbank corporate card",
         "Auslandseinsatzentgelt zu {0}" => "Foreign transaction fee for {0}",
         "Bitte im Commerzbank-Firmenkartenportal im Browserfenster anmelden und die Umsätze abrufen." => {

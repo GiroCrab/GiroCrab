@@ -714,20 +714,23 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
-                Section {
-                    Picker("Beim nächsten Abruf", selection: $fullHistory) {
-                        Text("Ab dem neuesten Umsatz").tag("")
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
-                            Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                // the portal window always asks for the longest range the bank answers
+                if connection.connector != .commerzbankCards {
+                    Section {
+                        Picker("Beim nächsten Abruf", selection: $fullHistory) {
+                            Text("Ab dem neuesten Umsatz").tag("")
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
+                                Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                            }
                         }
+                    } header: {
+                        Text("Umsätze").appSectionHeader()
+                    } footer: {
+                        Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Umsätze").appSectionHeader()
-                } footer: {
-                    Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
                 Section {
                     // saved by the sheet's own Speichern, so there is a single place to confirm

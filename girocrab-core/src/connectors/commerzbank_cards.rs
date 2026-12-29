@@ -23,7 +23,8 @@ const BOOKED: &str = "R";
 /// A card the portal still lets its holder pay with.
 const ACTIVE: &str = "ACTIVE";
 
-/// A fetch with any broken card or booking is rejected as a whole rather than imported in part.
+/// A card with any broken booking is left out as a whole rather than imported in part; a fetch
+/// without a card that could be read is rejected.
 fn invalid() -> CoreError {
     CoreError::InvalidInput {
         message: tr("Commerzbank Firmenkartenportal: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen.").into(),
@@ -191,30 +192,91 @@ fn bookings(t: &Value, account: &RemoteAccount) -> CoreResult<Vec<RemoteTransact
     Ok(out)
 }
 
-fn snapshot(json: &str) -> CoreResult<FetchResult> {
+/// Bookings of this login that are already stored: `external_id` -> accounts holding it.
+type Stored = HashMap<String, HashSet<String>>;
+
+/// The booked rows of one card's list, each with the fetched card (index) it belongs to: the
+/// one it was paid with, else (paid with a card that is not fetched, such as the blocked
+/// predecessor) the card whose list this is. The last digits need not be unique, so a match
+/// with the list's own card comes first and several other matches count as none.
+fn booked(
+    index: usize,
+    cards: &[Card],
+    failed: &HashSet<String>,
+) -> CoreResult<Vec<(usize, Vec<RemoteTransaction>)>> {
+    let mut out = Vec::new();
+    for t in cards[index].rows {
+        // A row that is not booked yet is left out unread: the portal fills in its
+        // booking date and final amount only later.
+        if text(t, "status")? != BOOKED {
+            continue;
+        }
+        let paid_with = optional(t, "cardLast4");
+        let owner = if paid_with.is_empty() || paid_with == cards[index].last4 {
+            index
+        } else if failed.contains(paid_with) {
+            continue; // imported once that card can be read again, never into another account
+        } else {
+            let mut same = (0..cards.len()).filter(|i| cards[*i].last4 == paid_with);
+            match (same.next(), same.next()) {
+                (Some(only), None) => only,
+                _ => index,
+            }
+        };
+        out.push((owner, bookings(t, &cards[owner].account)?));
+    }
+    Ok(out)
+}
+
+fn skipped(card: &str) -> String {
+    trf(
+        "Commerzbank Firmenkartenportal: Die Umsätze der Karte {0} konnten nicht gelesen werden, sie wurde übersprungen.",
+        &[&card],
+    )
+}
+
+fn snapshot(json: &str, stored: &Stored) -> CoreResult<FetchResult> {
     let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
     if root["version"].as_i64() != Some(1) {
         return Err(invalid());
     }
     let balance_date = date(&root, "fetchedOn")?;
     let listed = root["cards"].as_array().ok_or_else(invalid)?;
+    let active = |c: &Value| optional(c, "status") == ACTIVE;
+    let mut result = FetchResult::default();
+    // A card that could not be read is left out as a whole and named in a warning; the
+    // others are imported.
+    let mut failed = HashSet::new();
     let mut cards = Vec::new();
     for c in listed {
-        if let Some(card) = card(c)? {
-            if c["status"].as_str().map(str::trim) != Some(ACTIVE)
-                && listed
-                    .iter()
-                    .any(|o| o["status"].as_str().map(str::trim) == Some(ACTIVE))
-            {
-                // a blocked card is only imported when the login has no active one
-                return Err(invalid());
+        let read = if c["failed"].as_bool() == Some(true) {
+            Err(invalid())
+        } else {
+            card(c)
+        };
+        match read {
+            Ok(Some(card)) => {
+                if !active(c) && listed.iter().any(active) {
+                    // a blocked card is only imported when the login has no active one
+                    return Err(invalid());
+                }
+                cards.push(card);
             }
-            cards.push(card);
+            Ok(None) => {} // listed, but not fetched
+            Err(_) => {
+                let digits = last4(c, "last4").unwrap_or_else(|_| "?".into());
+                result.warnings.push(skipped(&digits));
+                failed.insert(digits);
+            }
         }
     }
     if cards.is_empty() {
-        return Err(CoreError::InvalidInput {
-            message: tr("Commerzbank Firmenkartenportal: Keine Karte mit Umsatzliste gefunden. Bitte im Portal anmelden und die Startseite mit der Karte öffnen.").into(),
+        return Err(if result.warnings.is_empty() {
+            CoreError::InvalidInput {
+                message: tr("Commerzbank Firmenkartenportal: Keine Karte mit Umsatzliste gefunden. Bitte im Portal anmelden und die Startseite mit der Karte öffnen.").into(),
+            }
+        } else {
+            invalid()
         });
     }
     let mut refs = HashSet::new();
@@ -224,36 +286,44 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     {
         return Err(invalid());
     }
-    // Cards of one billing account deliver the same list (a replacement card next to its
-    // blocked predecessor, several holders of one company). A booking belongs to the fetched
-    // card it was paid with, else (paid with a card that is not fetched, such as the blocked
-    // predecessor) to the card whose list delivered it first.
-    let by_last4: HashMap<&str, usize> = cards
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.last4.as_str(), i))
+    let lists: Vec<_> = (0..cards.len())
+        .map(|index| booked(index, &cards, &failed).ok())
         .collect();
-    let mut result = FetchResult::default();
+    if lists.iter().all(Option::is_none) {
+        return Err(invalid());
+    }
+    // Cards of one billing account deliver the same list (a replacement card next to its
+    // blocked predecessor, several holders of one company): each booking is imported once.
     let mut seen = HashSet::new();
-    for (index, card) in cards.iter().enumerate() {
-        for t in card.rows {
-            // A row that is not booked yet is left out unread: the portal fills in its
-            // booking date and final amount only later.
-            if text(t, "status")? != BOOKED {
-                continue;
-            }
-            // every booked row is validated, also a repeated one
-            let owner = match optional(t, "cardLast4") {
-                "" => index,
-                paid_with => by_last4.get(paid_with).copied().unwrap_or(index),
+    for (owner, mut rows) in lists.iter().flatten().flatten().cloned() {
+        if lists[owner].is_none() {
+            continue; // its card failed
+        }
+        // A booking keeps the account it was stored in: the list of a replacement card also
+        // holds what was imported into the account of its predecessor.
+        if let Some(holders) = stored.get(&rows[0].external_id)
+            && !holders.contains(&rows[0].account_ref)
+        {
+            let Some(holder) = (0..cards.len())
+                .filter(|i| lists[*i].is_some())
+                .map(|i| &cards[i].account.external_ref)
+                .find(|r| holders.contains(*r))
+            else {
+                continue; // stored in an account that is not part of this fetch
             };
-            let rows = bookings(t, &cards[owner].account)?;
-            if seen.insert(rows[0].external_id.clone()) {
-                result.transactions.extend(rows);
+            for t in &mut rows {
+                t.account_ref.clone_from(holder);
             }
         }
+        if seen.insert(rows[0].external_id.clone()) {
+            result.transactions.extend(rows);
+        }
     }
-    for card in cards {
+    for (card, list) in cards.into_iter().zip(lists) {
+        if list.is_none() {
+            result.warnings.push(skipped(&card.last4));
+            continue;
+        }
         let mut account = card.account;
         // Used limit as the (negative) card balance. An amount that was not read is
         // reported as unknown, never as 0 (#369).
@@ -276,6 +346,21 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     Ok(result)
 }
 
+fn stored_bookings(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<Stored> {
+    let mut stmt = db.prepare(
+        "SELECT t.external_id, a.external_ref FROM transactions t
+           JOIN accounts a ON a.id = t.account_id
+          WHERE a.connection_id = ?1 AND a.deleted_ms IS NULL
+            AND t.external_id LIKE 'commerzbankcards:%'",
+    )?;
+    let mut stored = Stored::new();
+    for row in stmt.query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, account): (String, String) = row?;
+        stored.entry(id).or_default().insert(account);
+    }
+    Ok(stored)
+}
+
 #[uniffi::export]
 impl Vault {
     /// Imports the snapshot the page script collected from the signed-in portal.
@@ -290,7 +375,11 @@ impl Vault {
         }
         self.logged_import(connection_id, |run| {
             crate::banking_gate::check_connector("commerzbankcards")?;
-            run.store(ConnectorKind::CommerzbankCards, snapshot(&snapshot_json)?)
+            let stored = stored_bookings(&*self.db()?, connection_id)?;
+            run.store(
+                ConnectorKind::CommerzbankCards,
+                snapshot(&snapshot_json, &stored)?,
+            )
         })
     }
 }
@@ -339,6 +428,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn read(json: &str) -> CoreResult<FetchResult> {
+        snapshot(json, &Stored::new())
+    }
+
     /// Synthetic data only: invented merchants, ids, card numbers and amounts.
     fn tx(id: &str, amount: f64, day: &str) -> Value {
         json!({"id": id, "status": "R", "description": "Kartenzahlung", "cardLast4": "0002",
@@ -386,7 +479,7 @@ mod tests {
 
     #[test]
     fn maps_the_active_card_its_balance_and_bookings() {
-        let r = snapshot(&fixture().to_string()).unwrap();
+        let r = read(&fixture().to_string()).unwrap();
         assert_eq!(r.accounts.len(), 1, "the blocked card is not imported");
         let a = &r.accounts[0];
         assert_eq!(a.kind, AccountKind::CreditCard);
@@ -416,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_foreign_payment_names_the_original_amount_and_books_its_fee_separately() {
-        let r = snapshot(&fixture().to_string()).unwrap();
+        let r = read(&fixture().to_string()).unwrap();
         let charge = &r.transactions[1];
         assert_eq!(charge.amount_cents, -2811);
         assert!(
@@ -438,7 +531,7 @@ mod tests {
         // no fee, a fee of zero: one booking
         let mut f = fixture();
         f["cards"][1]["transactions"][1]["fee"] = json!(0);
-        assert_eq!(snapshot(&f.to_string()).unwrap().transactions.len(), 3);
+        assert_eq!(read(&f.to_string()).unwrap().transactions.len(), 3);
     }
 
     #[test]
@@ -447,7 +540,7 @@ mod tests {
         f["cards"][1]["transactions"][0]["status"] = json!("A");
         // such a row has no booking date yet
         f["cards"][1]["transactions"][0]["accountingDate"] = json!(null);
-        let r = snapshot(&f.to_string()).unwrap();
+        let r = read(&f.to_string()).unwrap();
         assert_eq!(r.transactions.len(), 3);
         assert!(
             r.transactions
@@ -457,7 +550,7 @@ mod tests {
         // booked on a later fetch: imported then
         f["cards"][1]["transactions"][0]["status"] = json!("R");
         f["cards"][1]["transactions"][0]["accountingDate"] = json!("2026-03-06");
-        assert_eq!(snapshot(&f.to_string()).unwrap().transactions.len(), 4);
+        assert_eq!(read(&f.to_string()).unwrap().transactions.len(), 4);
     }
 
     #[test]
@@ -465,11 +558,11 @@ mod tests {
         let mut f = fixture();
         f["cards"][1]["transactions"][0]["merchant"] = json!(" ");
         f["cards"][1]["transactions"][0]["description"] = json!("Jahresentgelt");
-        let r = snapshot(&f.to_string()).unwrap();
+        let r = read(&f.to_string()).unwrap();
         assert_eq!(r.transactions[0].counterparty, "Jahresentgelt");
         assert_eq!(r.transactions[0].booking_text, "Jahresentgelt");
         f["cards"][1]["transactions"][0]["description"] = json!("");
-        assert!(snapshot(&f.to_string()).is_err());
+        assert!(read(&f.to_string()).is_err());
     }
 
     #[test]
@@ -483,7 +576,7 @@ mod tests {
         }
         // a page boundary may deliver a booking twice
         rows.push(tx("100000000013", 28.11, "2026-03-04"));
-        assert_eq!(snapshot(&f.to_string()).unwrap().transactions.len(), 3);
+        assert_eq!(read(&f.to_string()).unwrap().transactions.len(), 3);
     }
 
     #[test]
@@ -497,7 +590,7 @@ mod tests {
         rows[1]["cardLast4"] = json!("0009");
         f["cards"][0]["transactions"] = rows.clone();
         f["cards"][1]["transactions"] = rows;
-        let r = snapshot(&f.to_string()).unwrap();
+        let r = read(&f.to_string()).unwrap();
         assert_eq!(r.accounts.len(), 2);
         assert_eq!(r.transactions.len(), 4);
         let of = |id: &str| {
@@ -520,7 +613,7 @@ mod tests {
         // the predecessor's bookings stay with the active replacement card
         let mut f = fixture();
         f["cards"][1]["transactions"][0]["cardLast4"] = json!("0001");
-        let r = snapshot(&f.to_string()).unwrap();
+        let r = read(&f.to_string()).unwrap();
         assert_eq!(r.accounts.len(), 1);
         assert_eq!(
             r.transactions[0].account_ref,
@@ -529,12 +622,12 @@ mod tests {
         // a blocked card with bookings next to an active one: the page script never sends that
         let mut f = fixture();
         f["cards"][0]["transactions"] = json!([]);
-        assert!(snapshot(&f.to_string()).is_err());
+        assert!(read(&f.to_string()).is_err());
         // only a blocked card: it is the account
         let mut f = fixture();
         f["cards"].as_array_mut().unwrap().remove(1);
         f["cards"][0]["transactions"] = json!([tx("100000000021", 10.0, "2026-03-04")]);
-        let r = snapshot(&f.to_string()).unwrap();
+        let r = read(&f.to_string()).unwrap();
         assert_eq!(
             r.accounts[0].external_ref,
             "commerzbankcards:9900000000000001"
@@ -543,7 +636,7 @@ mod tests {
         // no card was fetched at all
         let mut f = fixture();
         f["cards"].as_array_mut().unwrap().remove(1);
-        assert!(snapshot(&f.to_string()).is_err());
+        assert!(read(&f.to_string()).is_err());
     }
 
     #[test]
@@ -552,7 +645,7 @@ mod tests {
             let mut f = fixture();
             f["cards"][1]["spent"] = bad.clone();
             f["cards"][1]["limit"] = bad.clone();
-            let r = snapshot(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
+            let r = read(&f.to_string()).unwrap_or_else(|_| panic!("{bad}"));
             assert_eq!(
                 r.balances_unknown,
                 vec!["commerzbankcards:9900000000000002".to_owned()],
@@ -564,13 +657,13 @@ mod tests {
         }
         let mut f = fixture();
         f["cards"][1]["spent"] = json!("0,00");
-        let r = snapshot(&f.to_string()).unwrap();
+        let r = read(&f.to_string()).unwrap();
         assert_eq!(r.balances_reported.len(), 1);
         assert_eq!(r.accounts[0].balance_cents, 0);
     }
 
     #[test]
-    fn a_broken_card_or_booking_rejects_the_whole_fetch() {
+    fn a_broken_card_or_booking_rejects_the_fetch_of_an_only_card() {
         let broken: [(&str, fn(&mut Value)); 12] = [
             ("date", |f| {
                 f["cards"][1]["transactions"][1]["accountingDate"] = json!("kein Datum")
@@ -596,21 +689,124 @@ mod tests {
                 f["cards"][1]["transactions"][0]["status"] = json!(null)
             }),
             ("card id", |f| f["cards"][1]["id"] = json!("99 00")),
-            ("last4", |f| f["cards"][0]["last4"] = json!("12345")),
+            ("last4", |f| f["cards"][1]["last4"] = json!("12345")),
             ("version", |f| f["version"] = json!(2)),
             ("fetch date", |f| f["fetchedOn"] = json!("heute")),
         ];
         for (what, change) in broken {
             let mut f = fixture();
             change(&mut f);
-            assert!(snapshot(&f.to_string()).is_err(), "{what}");
+            assert!(read(&f.to_string()).is_err(), "{what}");
         }
         let mut f = fixture();
         f["cards"][0]["id"] = f["cards"][1]["id"].clone();
         f["cards"][0]["status"] = json!("ACTIVE");
         f["cards"][0]["transactions"] = json!([]);
-        assert!(snapshot(&f.to_string()).is_err(), "two cards, one id");
-        assert!(snapshot("kein json").is_err());
+        assert!(read(&f.to_string()).is_err(), "two cards, one id");
+        assert!(read("kein json").is_err());
+    }
+
+    /// Two active cards with lists of their own.
+    fn two_cards() -> Value {
+        let mut f = fixture();
+        f["cards"][0]["status"] = json!("ACTIVE");
+        let mut own = tx("100000000031", 7.0, "2026-03-04");
+        own["cardLast4"] = json!("0001");
+        f["cards"][0]["transactions"] = json!([own]);
+        f
+    }
+
+    #[test]
+    fn a_failed_card_is_left_out_and_the_others_are_imported() {
+        let failures: [(&str, fn(&mut Value)); 4] = [
+            ("booking", |f| {
+                f["cards"][0]["transactions"][0]["accountingDate"] = json!("kein Datum")
+            }),
+            ("card", |f| f["cards"][0]["currency"] = json!("")),
+            ("reported by the page script", |f| {
+                f["cards"][0]["failed"] = json!(true);
+                f["cards"][0]["transactions"] = json!(null);
+            }),
+            ("card without details", |f| {
+                f["cards"][0] = json!({"index": 0, "last4": "0001", "failed": true})
+            }),
+        ];
+        for (what, change) in failures {
+            let mut f = two_cards();
+            // the healthy card's list also holds a booking of the failed one
+            let mut shared = tx("100000000032", 8.0, "2026-03-04");
+            shared["cardLast4"] = json!("0001");
+            f["cards"][1]["transactions"]
+                .as_array_mut()
+                .unwrap()
+                .push(shared);
+            assert_eq!(read(&f.to_string()).unwrap().transactions.len(), 6);
+            change(&mut f);
+            let r = read(&f.to_string()).unwrap_or_else(|_| panic!("{what}"));
+            assert_eq!(r.accounts.len(), 1, "{what}");
+            assert_eq!(
+                r.accounts[0].external_ref,
+                "commerzbankcards:9900000000000002"
+            );
+            assert_eq!(r.transactions.len(), 4, "{what}");
+            assert_eq!(r.warnings.len(), 1, "{what}");
+            assert!(r.warnings[0].contains("0001"), "{what}");
+        }
+        let mut f = two_cards();
+        for i in 0..2 {
+            f["cards"][i]["transactions"][0]["amount"] = json!("viel");
+        }
+        assert!(read(&f.to_string()).is_err(), "no card left");
+    }
+
+    #[test]
+    fn cards_with_the_same_last_digits_keep_their_own_bookings() {
+        let mut f = two_cards();
+        f["cards"][0]["last4"] = json!("0002");
+        f["cards"][0]["transactions"][0]["cardLast4"] = json!("0002");
+        let r = read(&f.to_string()).unwrap();
+        let of = |id: &str| {
+            let id = format!("commerzbankcards:{id}");
+            &r.transactions
+                .iter()
+                .find(|t| t.external_id == id)
+                .unwrap()
+                .account_ref
+        };
+        assert_eq!(of("100000000031"), "commerzbankcards:9900000000000001");
+        assert_eq!(of("100000000001"), "commerzbankcards:9900000000000002");
+    }
+
+    #[test]
+    fn a_replacement_card_does_not_import_the_history_of_its_predecessor_again() {
+        let (_dir, vault, connection) = vault("commerzbankcards-replacement");
+        let import = |f: &Value| {
+            vault
+                .clone()
+                .import_commerzbank_cards_snapshot(connection, f.to_string())
+                .unwrap()
+                .transactions_imported
+        };
+        // the predecessor alone, then its replacement with the same list and a new booking
+        let mut before = fixture();
+        before["cards"].as_array_mut().unwrap().remove(0);
+        assert_eq!(import(&before), 4);
+        let mut after = before.clone();
+        let mut replacement = after["cards"][0].clone();
+        after["cards"][0]["status"] = json!("BLOCKED");
+        after["cards"][0]["transactions"] = json!(null);
+        replacement["id"] = json!("9900000000000003");
+        replacement["last4"] = json!("0003");
+        let mut new = tx("100000000041", 9.0, "2026-04-04");
+        new["cardLast4"] = json!("0003");
+        replacement["transactions"]
+            .as_array_mut()
+            .unwrap()
+            .push(new);
+        after["cards"].as_array_mut().unwrap().push(replacement);
+        assert_eq!(import(&after), 1);
+        assert_eq!(import(&after), 0);
+        assert_eq!(vault.list_accounts().unwrap().len(), 2);
     }
 
     #[test]
