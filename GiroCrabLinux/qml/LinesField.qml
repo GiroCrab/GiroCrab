@@ -57,7 +57,11 @@ TextArea {
         e.accepted = (takeReturn !== null && takeReturn()) || (maxLines > 0 && text.split(/\r\n|[\r\n\u2028\u2029]/).length >= maxLines)
     }
 
-    Component.onCompleted: { settled = value; text = value }
+    // without a `value` the text given at creation stays (a note)
+    Component.onCompleted: {
+        if (value !== "") text = value
+        settled = text
+    }
     onValueChanged: {
         if (oneLine(text) === value) return
         settled = value
