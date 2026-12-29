@@ -26,7 +26,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
 - `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
 - `girocrab-core/src/text.rs` – text helpers (mojibake repair etc.)
-- `girocrab-core/src/local_api.rs` + `local_api/server.rs` – read-only local interface for external analysis (#136): queries, scope/token, Unix socket server (`docs/local-api.md`)
+- `girocrab-core/src/local_api.rs` + `local_api/server.rs` – local interface for external analysis (#136), read-only unless the user allows edits to categories/tags, splits or rules: queries, scope/token, Unix socket or Windows pipe server (`docs/local-api.md`)
 - `girocrab-mcp/` – MCP stdio adapter for that socket (own crate, no core dependency outside tests; architecture, bundling, local testing: `docs/local-api-entwicklung.md`)
 - [`docs/adr/`](docs/adr/README.md) – architecture decisions. Read the relevant ADR before changing architecture.
   Follow accepted decisions and their successors. Revisit rejected or superseded options only with new evidence or arguments.
@@ -62,7 +62,7 @@ When introducing or changing a [recurring UI pattern](DESIGN.md#wiederkehrende-u
 - **Repo skills (`.claude/skills/`):** Use `girocrab-preflight` before every commit/push, `girocrab-ui-parity` when porting features across macOS/Linux/Windows/Android, and `girocrab-connector` when adding or changing bank connectors.
 
 ## Builds
-- **Swift-only change** (only `GiroCrabApp/**/*.swift`): NEVER rebuild `girocrab-core` or run `./build-xcframework.sh`. Run only `swift build -q` (in `GiroCrabApp/`) or `xcodebuild -quiet`.
+- **Swift-only change** (only `GiroCrabApp/**/*.swift`): NEVER rebuild `girocrab-core` or run `./build-xcframework.sh`, unless `./build-xcframework.sh --check` warns or the iOS simulator slice is missing. Run only `swift build -q` (in `GiroCrabApp/`) or `xcodebuild -quiet`.
 - Rust change: `cargo check -q -p girocrab-core`; rebuild the xcframework only if the UniFFI API changed.
 - Rust version: `rust-toolchain.toml` pins it for rustup, CI, release builds and `flake.nix` (not Flatpak: its manifest uses the SDK's `rust-stable`).
   Raise it only on purpose, in its own PR (then clippy + tests; `nix flake update rust-overlay` if `flake.lock` does not know the version).
@@ -70,7 +70,7 @@ When introducing or changing a [recurring UI pattern](DESIGN.md#wiederkehrende-u
 - Before every push run `cargo fmt --all`: CI fails on `cargo fmt --check` and then skips the Swift job. Enable the hook once: `git config core.hooksPath .githooks`
   (pre-push runs every cheap CI lint via `scripts/verify-fast.sh --lint-only`, ~10 s; without the flag it adds clippy and the serde check for the changed files, `--tests` the unit tests).
 - Always pass `-q`/`--quiet` to `cargo check`, `cargo test`, `xcodebuild`. If output is still long, pipe through `tail -n 40`.
-- Before pushing a PR (also Swift-only ones; CI runs these on every PR): `cargo fmt --all -- --check` and `cargo clippy -q --workspace --all-targets -- -D warnings`. After pushing, check `gh pr checks`.
+- Before pushing a PR (also Swift-only ones; CI runs these on every PR): `cargo fmt --all -- --check` and `cargo clippy -q --workspace --all-targets -- -D warnings`. After pushing, look at `gh pr checks` only on demand.
   Under clippy the root `build.rs` skips the xcframework + Swift app build (~8 s instead of ~90 s after a core
   edit); `cargo check/build --workspace` still run it, so set `GIROCRAB_SKIP_SWIFT=1` for core-only checks.
 - **CI runs the Linux jobs (`qt-minimum`, `debian`) of `ci.yml` for any change under `girocrab-core/**` (other than Markdown) or to `Localizable.xcstrings`**, not only for Linux files.
@@ -96,7 +96,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 ## Don't read into context
 - Generated bindings: `generated/**/girocrab_core.swift` (6k lines), the xcframework, `target/`, `.build/`.
 - Data/large tables: `girocrab-core/data/*.tsv` (BIC/FinTS directories, merchant dictionary; parsed by `src/data_tables.rs`), icon/merchant SVG/JSON, `feed.json`, `craft.json`, `*.log`, `agent-session.jsonl`.
-- For any file > 200 lines use `grep -n` or `Read` with `offset`/`limit`; never read it whole.
+- In files > 200 lines, find the relevant part with `grep -n` first, then read as much around it as the change needs.
 
 ## Tests
 - **Main screens** (`docs/ui-screens.tsv`, `python3 -I scripts/ui-screens.py list [--platform macos|ios|ipados] [--rank N] [--json]`): the main
@@ -152,7 +152,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   only trim the result. Never call it for a count or a sum – add a SQL aggregate.
 - **Multi-currency invariant (#569):** Never sum amounts across different currencies into one total. `EUR` is the primary
   aggregate currency; non-EUR currencies are grouped and displayed separately per currency (*„Zusätzlich: …“*).
-- **PR size & schema splitting:** Keep each PR to one focused concern (~15–20 files max). Oversized multi-feature PRs are
+- **PR size & schema splitting:** Keep each PR to one focused concern (~15 files max). Oversized multi-feature PRs are
   automatically put on `hold` by the review gate. If a feature needs a schema migration, land the schema step + core model
   in a small standalone PR first so parallel PRs do not collide on `STEPS` numbers.
 - **Code that moves money** (transfers, standing orders, direct debits): follow the nine rules in `CONTRIBUTING.md` ›
@@ -328,7 +328,7 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 `fints_directory.tsv` (FinTS endpoints), `merchants.tsv` (merchant dictionary). Never read them whole; `grep -n` a key instead.
 
 ## Bank-Konnektoren: End-to-End-Pflicht (kein reiner Core-Merge)
-- Bei neuen Konnektoren oder Änderungen an ihrem Aufbau den [Entwurf für ADR 0001](docs/adr/0001-connector-architecture.md) lesen.
+- Bei neuen Konnektoren oder Änderungen an ihrem Aufbau den [ADR 0001](docs/adr/0001-connector-architecture.md) lesen.
   Die Konnektor-Vorlage dient als Ausgangspunkt. Bestehende Konnektoren bilden auch Besonderheiten ihrer Bank ab.
 - Ein neuer Bank- oder Depot-Konnektor gilt **nicht** als fertig und darf sein Feature-Issue nicht schließen, solange er nur als Parser in `girocrab-core/src/connectors/` existiert.
 - Jeder Konnektor-PR muss zwingend alle vier Ebenen verdrahten:
@@ -336,7 +336,7 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
   2. Bankenkatalog / Preset-Registrierung
   3. FFI-Anbindung (`girocrab-core` / UniFFI)
   4. UI-Einrichtung & Tests in `GiroCrabApp`
-- Vor jedem PR `bash scripts/lint-connectors.sh` ausführen (und bei Nacharbeit an `finpension` / `paypal_nvp` deren Eintrag aus der Allowlist entfernen).
+- Vor jedem PR `bash scripts/lint-connectors.sh` ausführen.
 
 ### UI-Änderungen in Pull Requests (Pflicht: Vorher / Nachher)
 
