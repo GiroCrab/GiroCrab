@@ -269,6 +269,12 @@ fun BookingStreamScreen(
         }
         .filter { !docsOnly || it.documentCount > 0 }
     val data = state.data
+    // Nur Tags anbieten, die in der aktuell sichtbaren Liste vorkommen; der aktive
+    // Filter bleibt sichtbar, damit er auch bei leerer Treffermenge abwählbar ist.
+    val filterTags = remember(data.tags, shown, state.filter.tagId) {
+        val present = shown.flatMap { it.tagIds }.toSet()
+        data.tags.filter { it.id in present || it.id == state.filter.tagId }
+    }
     val groups = remember(shown) { groupByMonth(shown) }
     val demo = state.vaultState == VaultState.Demo
     val coreLoading = state.vaultState == VaultState.Own && state.streamCoreTotalsLoading
@@ -420,7 +426,7 @@ fun BookingStreamScreen(
                 categories = data.categories,
                 categoryId = state.filter.categoryId,
                 onCategory = { onFilter(state.filter.copy(categoryId = it)) },
-                tags = data.tags,
+                tags = filterTags,
                 tagId = state.filter.tagId,
                 onTag = { onFilter(state.filter.copy(tagId = it)) },
                 docsOnly = docsOnly,
