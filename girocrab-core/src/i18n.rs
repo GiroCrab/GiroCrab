@@ -1413,6 +1413,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
             "Login name or PIN was refused. At some banks the PIN is the online banking password (e.g. Deutsche Bank: the password of the Deutsche Bank ID). Please check before trying again: after several failed attempts the bank locks the access."
         }
+        "Anmeldename, Kunden-ID oder PIN wurden abgelehnt. Manche Banken vergeben neben dem Anmeldenamen eine eigene Kunden-ID. Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang." => {
+            "Login name, customer ID or PIN was refused. Some banks issue a customer ID of its own in addition to the login name. Please check before trying again: after several failed attempts the bank locks the access."
+        }
         "Die Bank meldet Ihren Zugang als vorläufig gesperrt. Heben Sie die PIN-Sperre im Online-Banking oder in der App Ihrer Bank auf (oder wenden Sie sich an die Bank) und rufen Sie danach erneut ab." => {
             "The bank reports your access as temporarily locked. Lift the PIN lock in your bank's online banking or app (or contact the bank), then fetch again."
         }
@@ -3280,6 +3283,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Ob die Überweisung ausgeführt wurde, ist unklar." => {
             "It is unclear whether the transfer was executed."
+        }
+        "Die Bank hat den Auftrag nicht eindeutig bestätigt." => {
+            "The bank did not clearly confirm the order."
+        }
+        "Ob die Bank den Auftrag verarbeitet hat, ist unklar." => {
+            "It is unclear whether the bank processed the order."
         }
         "bunq meldet den Status „{0}“." => "bunq reports the status \"{0}\".",
         "Das Quellkonto wurde bei bunq nicht gefunden." => {

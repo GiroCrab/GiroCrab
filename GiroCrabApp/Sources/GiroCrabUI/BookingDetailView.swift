@@ -12,9 +12,6 @@ struct InspectorView: View {
 
     /// Einfach is `SimpleInspector`; „Anpassen“ belongs to Erweitert.
     private var detail: InspectorDetail { InspectorDetail(rawValue: detailValue) ?? .advanced }
-    private var detailBinding: Binding<InspectorDetail> {
-        Binding(get: { detail }, set: { detailValue = $0.rawValue; editingLayout = false })
-    }
     private var layout: InspectorLayout { InspectorLayout(storageValue: layoutValue) }
 
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
@@ -27,8 +24,8 @@ struct InspectorView: View {
         // The bar sits above the scroll view instead of in a `safeAreaInset` or as its first row:
         // there it got no clicks, and clicks below it landed a row too low (macOS 27, #448, #492).
         VStack(spacing: 0) {
-            if showsBookingCards {
-                InspectorLayoutBar(editing: $editingLayout, detail: detailBinding, canReset: !layout.isStandard) {
+            if showsBookingCards && detail == .advanced {
+                InspectorLayoutBar(editing: $editingLayout, canReset: !layout.isStandard) {
                     updateLayout { $0 = .standard }
                 }
             }
@@ -164,7 +161,7 @@ struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let booking: Booking
-    /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
+    /// The standard Mac inspector shows `ReceiptControls` below the receipt's minimum height.
     var includesControls = true
 
     /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`
@@ -665,16 +662,16 @@ struct MerchantHistoryCard: View {
     enum Presentation { case full, summary, details }
     var presentation: Presentation = .full
 
-    private var stats: MerchantStats? {
-        guard let stats = model.merchantStats, stats.key == booking.merchant.key else { return nil }
-        return stats
-    }
+    private var figures: MerchantFigures? { model.merchantFigures(for: booking) }
+    /// Below the figures of all accounts, if there are both.
+    private var accountStats: MerchantStats? { figures?.all == nil ? nil : figures?.account }
 
-    private var accountStats: MerchantStats? {
-        guard let stats, let own = model.merchantAccountStats,
-              own.accountId == booking.accountId, own.stats.key == stats.key, own.stats.count < stats.count
-        else { return nil }
-        return own.stats
+    private var main: (stats: MerchantStats, currency: String)? {
+        figures.flatMap { f in f.all.map { ($0, "EUR") } ?? f.account.map { ($0, f.accountCurrency) } }
+    }
+    private var mainLabel: LocalizedStringKey? {
+        guard let figures, figures.account != nil else { return nil }
+        return figures.all == nil ? "Dieses Konto" : "Alle Konten"
     }
 
     private var hasSecurityDetails: Bool {
@@ -688,19 +685,19 @@ struct MerchantHistoryCard: View {
                     HStack {
                         historyLink
                         Spacer(minLength: 0)
-                        if accountStats != nil {
-                            Text("Alle Konten").appFont(.caption).foregroundStyle(Theme.secondary)
+                        if let mainLabel {
+                            Text(mainLabel).appFont(.caption).foregroundStyle(Theme.secondary)
                         }
                     }
                     // Reserve the same space before and after the merchant statistics arrive (#492).
-                    statsRows(label: nil, stats, reservesPeriod: true)
+                    statsRows(label: nil, main?.stats, currency: main?.currency ?? "EUR", reservesPeriod: true)
                 } else {
                     if presentation == .full {
                         historyLink
-                        if let stats { statsRows(label: accountStats == nil ? nil : "Alle Konten", stats) }
+                        if let main { statsRows(label: mainLabel, main.stats, currency: main.currency) }
                     }
                     if let accountStats {
-                        statsRows(label: "Dieses Konto", accountName: booking.accountName, accountStats)
+                        statsRows(label: "Dieses Konto", accountName: booking.accountName, accountStats, currency: figures?.accountCurrency ?? "EUR")
                     }
                     if hasSecurityDetails {
                         if presentation == .full || accountStats != nil { InspectorRowDivider() }
@@ -753,7 +750,7 @@ struct MerchantHistoryCard: View {
 
     /// Count, sum, average and period as label/value rows; without statistics the values read "–".
     private func statsRows(
-        label: LocalizedStringKey?, accountName: String? = nil, _ stats: MerchantStats?, reservesPeriod: Bool = false
+        label: LocalizedStringKey?, accountName: String? = nil, _ stats: MerchantStats?, currency: String, reservesPeriod: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let label {
@@ -766,9 +763,9 @@ struct MerchantHistoryCard: View {
             }
             InspectorValueRow("Buchungen") { statValue(stats.map { "\($0.count)×" } ?? "–") }
             InspectorRowDivider()
-            InspectorValueRow("Summe") { statValue(stats.map { Money.format($0.totalCents) } ?? "–", sensitive: true) }
+            InspectorValueRow("Summe") { statValue(stats.map { Money.format($0.totalCents, currency: currency) } ?? "–", sensitive: true) }
             InspectorRowDivider()
-            InspectorValueRow("Ø Betrag") { statValue(stats.map { Money.format($0.averageCents) } ?? "–", sensitive: true) }
+            InspectorValueRow("Ø Betrag") { statValue(stats.map { Money.format($0.averageCents, currency: currency) } ?? "–", sensitive: true) }
             let hasPeriod = stats.map { !$0.firstDate.isEmpty } ?? false
             if hasPeriod || reservesPeriod {
                 InspectorRowDivider()

@@ -1,5 +1,6 @@
 //! Collections of which nobody knows whether the bank accepted them: the connection dropped after
-//! sending, or the bank executed them and the vault could not store it.
+//! sending, the bank executed them and the vault could not store it, or they are in an imported file
+//! that is not due yet.
 //!
 //! Kept apart from `last_collected`, which decides the sequence type and blocks a one-off mandate:
 //! an unclear collection must change neither. One setting per mandate, `mandate.unclear.<id>`, with an
@@ -15,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
 
 use crate::connectors::DebitSubmission;
-use crate::dates::{days, iso, now_ms, today, today_iso};
+use crate::dates::{days, iso, next_version_stamp, today, today_iso};
 use crate::error::CoreResult;
 use crate::vault::Vault;
 
@@ -73,11 +74,15 @@ fn write(db: &Connection, mandate_id: i64, marker: &Marker) -> CoreResult<()> {
 
 /// A stamp newer than the stored ones, even if they came from a clock that ran ahead.
 fn next_stamp(marker: &Marker) -> i64 {
-    let newest = marker.values().map(|(stamp, _)| *stamp).max().unwrap_or(0);
-    now_ms().max(newest.saturating_add(1))
+    next_version_stamp(marker.values().map(|(stamp, _)| *stamp).max().unwrap_or(0))
 }
 
 fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
+    add_unclear(db, mandate_id, due)?;
+    forget_sending(db, mandate_id)
+}
+
+fn add_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()> {
     let mut marker = read(db, mandate_id)?;
     // What is long over needs no entry any more. Not right after the due date: the clock may be
     // days ahead, and the entry of a collection still due would be gone for good.
@@ -85,8 +90,21 @@ fn mark_unclear(db: &Connection, mandate_id: i64, due: String) -> CoreResult<()>
     marker.retain(|due, _| *due >= oldest);
     let stamp = next_stamp(&marker);
     marker.insert(due, (stamp, true));
-    write(db, mandate_id, &marker)?;
-    forget_sending(db, mandate_id)
+    write(db, mandate_id, &marker)
+}
+
+/// The mandate is in an imported file due on `due`, unless that collection is known to be certain.
+/// Another collection of the mandate may be at the bank right now: its note stays.
+pub(super) fn mark_imported(db: &Connection, mandate_id: i64, due: &str) -> CoreResult<()> {
+    let certain: bool = db.query_row(
+        "SELECT COALESCE(last_collected >= ?2, 0) FROM main.mandates WHERE id = ?1",
+        params![mandate_id, due],
+        |r| r.get(0),
+    )?;
+    if certain {
+        return Ok(());
+    }
+    add_unclear(db, mandate_id, due.into())
 }
 
 fn forget_sending(db: &Connection, mandate_id: i64) -> CoreResult<()> {

@@ -689,14 +689,13 @@ impl Vault {
             _ => name,
         };
         // only fields that really change get a stamp (newest edit wins per field)
-        let now = crate::dates::now_ms();
         let (old_name, old_parent, old_symbol, old_color, _) = stored.unwrap_or_default();
         db.execute(
             "UPDATE categories SET name = ?1, parent_id = ?2, sf_symbol = ?3, color_hex = ?4,
-                    name_ms = CASE WHEN ?6 THEN ?10 ELSE name_ms END,
-                    parent_ms = CASE WHEN ?7 THEN ?10 ELSE parent_ms END,
-                    symbol_ms = CASE WHEN ?8 THEN ?10 ELSE symbol_ms END,
-                    color_ms = CASE WHEN ?9 THEN ?10 ELSE color_ms END
+                    name_ms = CASE WHEN ?6 THEN next_version_stamp(name_ms) ELSE name_ms END,
+                    parent_ms = CASE WHEN ?7 THEN next_version_stamp(parent_ms) ELSE parent_ms END,
+                    symbol_ms = CASE WHEN ?8 THEN next_version_stamp(symbol_ms) ELSE symbol_ms END,
+                    color_ms = CASE WHEN ?9 THEN next_version_stamp(color_ms) ELSE color_ms END
              WHERE id = ?5",
             params![
                 name,
@@ -707,8 +706,7 @@ impl Vault {
                 name != old_name,
                 parent_id != old_parent,
                 sf_symbol != old_symbol,
-                color_hex != old_color,
-                now
+                color_hex != old_color
             ],
         )?;
         Ok(())
@@ -739,7 +737,6 @@ impl Vault {
                 )));
             }
         }
-        let now = crate::dates::now_ms();
         let mut seen = std::collections::HashSet::new();
         let mut order = 0;
         for id in ids {
@@ -761,16 +758,15 @@ impl Vault {
             }
             tx.execute(
                 "UPDATE categories SET parent_id = ?2, sort_order = ?3,
-                        parent_ms = CASE WHEN ?4 THEN ?6 ELSE parent_ms END,
-                        order_ms = CASE WHEN ?5 THEN ?6 ELSE order_ms END
+                        parent_ms = CASE WHEN ?4 THEN next_version_stamp(parent_ms) ELSE parent_ms END,
+                        order_ms = CASE WHEN ?5 THEN next_version_stamp(order_ms) ELSE order_ms END
                  WHERE id = ?1",
                 params![
                     id,
                     parent_id,
                     order,
                     old_parent != parent_id,
-                    old_order != order,
-                    now
+                    old_order != order
                 ],
             )?;
             order += 1;
@@ -797,11 +793,11 @@ impl Vault {
             .get(&category_id)
             .map_or(0, |e| e.1);
         let n = tx.execute(
-            "UPDATE categories SET role = ?1, role_ms = MAX(?3, role_ms + 1) WHERE id = ?2 AND deleted_ms IS NULL",
+            "UPDATE categories SET role = ?1, role_ms = next_version_stamp(MAX(?3, role_ms)) WHERE id = ?2 AND deleted_ms IS NULL",
             params![
                 role.map(CategoryRole::as_str),
                 category_id,
-                crate::dates::now_ms().max(decided_ms + 1)
+                decided_ms
             ],
         )?;
         if n == 0 {

@@ -40,6 +40,8 @@ struct TagFilterPopover: View {
     #endif
     /// nil while loading (or when the vault is locked).
     @State private var totals: [Int64?: TagTotal]?
+    /// Of `totals`, set with them.
+    @State private var currency = "EUR"
 
     var body: some View {
         #if os(macOS)
@@ -72,8 +74,9 @@ struct TagFilterPopover: View {
 
     /// On opening, and again when a sync changes the bookings while the choice is open.
     private func loadTotals() async {
+        let loadedCurrency = model.flowCurrency(forAccounts: model.currentFilter.accountIds)
         let loaded = await model.loadTagTotals()
-        if !Task.isCancelled { totals = loaded }
+        if !Task.isCancelled { (totals, currency) = (loaded, loadedCurrency) }
     }
 
     private var content: some View {
@@ -189,7 +192,7 @@ struct TagFilterPopover: View {
             let number = Text(count, format: .number)
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
-            let sum = Text(total.map { Money.format($0.sumCents) } ?? "–")
+            let sum = Text(total.map { Money.format($0.sumCents, currency: currency) } ?? "–")
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
             if stacksFigures {

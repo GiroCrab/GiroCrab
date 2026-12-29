@@ -116,9 +116,13 @@ public final class CloudSyncManager {
     @ObservationIgnored private var containerLookup: Task<URL?, Never>?
 
     #if os(macOS)
+    /// Tests: stands in for iCloud Drive. Does not lift the guard below.
+    @ObservationIgnored var cloudDocsForTesting: URL?
+
     private var defaultMacICloudURL: URL? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let cloudDocs = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        // `resolve` creates or migrates the folder: in a test run that is the developer's own (#4117).
+        guard !AppModel.runningUnitTests else { return nil }
+        let cloudDocs = cloudDocsForTesting ?? Self.cloudDocsURL
         guard FileManager.default.fileExists(atPath: cloudDocs.path) else { return nil }
         // Only reached once sync is enabled (init / isEnabled / sync call it gated).
         let r = ICloudFolderMigration.resolve(cloudDocs: cloudDocs, migratedByThisApp: defaults.object(forKey: K.migrated) != nil)

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
 use super::{MAX_RATE_PPM, is_manual_loan, load_setup};
-use crate::dates::{now_ms, parse_iso};
+use crate::dates::{next_version_stamp, parse_iso};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::schema::has_table;
@@ -187,7 +187,7 @@ impl Vault {
         {
             return Ok(());
         }
-        let stamp = old.map_or(0, |o| o.1 + 1).max(now_ms());
+        let stamp = next_version_stamp(old.map_or(0, |o| o.1));
         tx.execute(
             "INSERT INTO loan_conditions(account_id, interest_rate_ppm, repayment_rate_ppm, payment_cents, fixed_until, updated_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)

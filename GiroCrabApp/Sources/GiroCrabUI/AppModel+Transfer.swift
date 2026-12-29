@@ -111,11 +111,21 @@ extension AppModel {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
     }
 
+    /// The form of an order is up, in any step. The collection form belongs to the page „Lastschriften“ (the others
+    /// to the window): on another page it waits, unseen, for the way back.
+    var showsOrderSheet: Bool {
+        showTransferSheet || showBatchSheet || showStandingSheet || (showCollectionSheet && mainColumn == .directDebits)
+    }
+
+    /// A new form may open: never over another one, it would empty the order on its review step. Nor while the form
+    /// changes its kind: neither sheet is up for a moment then.
+    var canOpenNewTransfer: Bool { canTransfer && !showsOrderSheet && !transferKindSwitching }
+
     /// "Neue Überweisung": an empty form, only the account is kept (#881). The
     /// sheet's own reopenings (bank error, declined instant, name check) keep
     /// the draft; they set `showTransferSheet` directly.
     func openTransfer() {
-        guard canTransfer else { return }
+        guard canOpenNewTransfer else { return }
         transferDraft = TransferDraft(accountID: transferDraft.accountID)
         presentTransfer()
     }
@@ -148,7 +158,7 @@ extension AppModel {
 
     /// Context menu: new transfer pre-filled from a booking.
     func openTransfer(from b: Booking) {
-        guard canTransfer else { return }
+        guard canOpenNewTransfer else { return }
         transferDraft = TransferDraft(accountID: transferDraft.accountID)
         transferDraft.name = b.counterparty.isEmpty ? b.merchantName : b.counterparty
         transferDraft.iban = TransferSheetView.groupedIBAN(b.counterpartyIban)
@@ -182,7 +192,7 @@ extension AppModel {
         // `vaultState`, not only `vault`: the lock-screen preview keeps the demo vault loaded.
         guard let payment = pendingPaymentLink, vault != nil, vaultState == .open, accountsLoaded,
               syncingConnectionID == nil, activeTransfer == nil, !orderEnding, transferCancelNotice == nil, !transferKindSwitching,
-              !showTransferSheet, !showBatchSheet, !showStandingSheet else { return }
+              !showsOrderSheet else { return }
         pendingPaymentLink = nil
         // The link names a recipient, and a savings account books only to own accounts:
         // without a checking account to send from, the link's recipient would be lost.

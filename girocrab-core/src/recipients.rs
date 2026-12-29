@@ -251,15 +251,15 @@ impl Vault {
             db.execute(
                 "INSERT INTO hidden_recipients(iban, hidden, changed_ms) VALUES (?1, 1, ?2)
                  ON CONFLICT(iban) DO UPDATE SET hidden = 1,
-                    changed_ms = MAX(hidden_recipients.changed_ms + 1, excluded.changed_ms)
+                    changed_ms = next_version_stamp(hidden_recipients.changed_ms)
                  WHERE hidden_recipients.hidden = 0",
                 params![iban, now_ms()],
             )?;
         } else {
             db.execute(
-                "UPDATE hidden_recipients SET hidden = 0, changed_ms = MAX(changed_ms + 1, ?2)
+                "UPDATE hidden_recipients SET hidden = 0, changed_ms = next_version_stamp(changed_ms)
                  WHERE iban = ?1 AND hidden = 1",
-                params![iban, now_ms()],
+                [iban],
             )?;
         }
         Ok(())
