@@ -1015,7 +1015,7 @@ pub(crate) fn store_splits(
 }
 
 /// Drops the parts of booking `id` that no longer add up to its amount after a merge changed it.
-/// No edit, so no stamp: the parts another device holds for the new amount win the next merge.
+/// No edit, so no stamp.
 pub(crate) fn drop_unfit_parts(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
     let dropped = conn.execute(
         "DELETE FROM transaction_splits WHERE transaction_id = ?1

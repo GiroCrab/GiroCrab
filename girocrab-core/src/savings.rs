@@ -668,8 +668,8 @@ struct MergeCredit {
     key: String,
     date: Date,
     amount_cents: i64,
-    /// when the user last changed the amount or its parts (`splits_ms`)
-    ms: i64,
+    /// corrected by the user (`amount_ms`)
+    corrected: bool,
     live: bool,
 }
 
@@ -711,10 +711,10 @@ fn load_merge_sides(
         }
     }
     let mut st = conn.prepare(&format!(
-        "SELECT account_id, external_id, booking_date, amount_cents, splits_ms, deleted_ms IS NULL
+        "SELECT account_id, external_id, booking_date, amount_cents, amount_ms > 0, deleted_ms IS NULL
            FROM {schema}.transactions WHERE external_id LIKE 'savings-interest-%'"
     ))?;
-    let rows: Vec<(i64, String, String, i64, i64, bool)> = st
+    let rows: Vec<(i64, String, String, i64, bool, bool)> = st
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -726,7 +726,7 @@ fn load_merge_sides(
             ))
         })?
         .collect::<Result<_, _>>()?;
-    for (oid, key, date, amount_cents, ms, live) in rows {
+    for (oid, key, date, amount_cents, corrected, live) in rows {
         let Some(id) = map_id(oid) else { continue };
         let Some(date) = parse_iso(&date) else {
             continue;
@@ -735,7 +735,7 @@ fn load_merge_sides(
             key,
             date,
             amount_cents,
-            ms,
+            corrected,
             live,
         });
     }
@@ -821,18 +821,17 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
         } else {
             None
         };
-        // One row per account and day: differing amounts converge on the one the user changed
-        // last, then on the winning schedule's amount, or on the larger one without a winner.
+        // One row per account and day: differing amounts converge on the
+        // winning schedule's amount, or on the larger one without a winner.
+        // For one the user corrected, the booking merge has already decided.
         for l in local.credits.iter().filter(|c| c.live) {
             let Some(o) = other.credits.iter().find(|c| c.live && c.key == l.key) else {
                 continue;
             };
-            if l.amount_cents == o.amount_cents {
+            if l.amount_cents == o.amount_cents || l.corrected || o.corrected {
                 continue;
             }
             let amount = match winner_loser {
-                _ if l.ms > o.ms => l.amount_cents,
-                _ if o.ms > l.ms => o.amount_cents,
                 Some((winner, _)) => winner
                     .credits
                     .iter()

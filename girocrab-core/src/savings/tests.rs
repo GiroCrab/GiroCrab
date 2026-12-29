@@ -802,6 +802,108 @@ fn equal_stamp_terms_merge_deterministically_both_ways() {
     assert_eq!(setup_a.interval, SavingsInterval::Yearly);
 }
 
+/// Three devices with the same yearly credit, its key and its amount.
+fn shared_credit() -> (Vec<Arc<Vault>>, crate::test_support::TempDir, String, i64) {
+    let (a, dir) = temp_vault("savings-merge-corrected");
+    let id = a
+        .create_offline_account(
+            "Tagesgeld".into(),
+            AccountKind::Savings,
+            "EUR".into(),
+            1_000_000,
+        )
+        .unwrap();
+    let start = iso(add_days(today(), -400).unwrap());
+    a.update_savings_setup(id, setup(30_000, SavingsInterval::Yearly, &start))
+        .unwrap();
+    a.book_savings_interest(Some(id)).unwrap();
+    let (ext, _, booked) = credit_rows(&a, id, true)[0].clone();
+    assert!(booked > 1000);
+    let mut vaults = vec![a];
+    for name in ["b.db", "c.db"] {
+        let path = dir.path().join(name).to_string_lossy().to_string();
+        let v = Vault::open(path, vec![7u8; 32]).unwrap();
+        pull(&v, &vaults[0]);
+        vaults.push(v);
+    }
+    (vaults, dir, ext, booked)
+}
+
+fn pull(into: &Vault, from: &Vault) {
+    into.merge_other_vault(from.file_path(), vec![7u8; 32])
+        .unwrap();
+}
+
+fn parts_of(amounts: &[i64]) -> Vec<crate::models::TransactionSplitInput> {
+    amounts
+        .iter()
+        .map(|&amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        })
+        .collect()
+}
+
+/// The user corrects the credit in the booking form, a moment after the last edit.
+fn correct(
+    v: &Vault,
+    ext: &str,
+    amount_cents: i64,
+    parts: Option<Vec<crate::models::TransactionSplitInput>>,
+) {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (id, account, booking_date): (i64, i64, String) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id, account_id, booking_date FROM transactions WHERE external_id = ?1",
+            [ext],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    v.save_manual_booking_with_splits(
+        account,
+        Some(id),
+        crate::offline::ManualBookingSetup {
+            booking_date,
+            amount_cents,
+            counterparty: "Bank".into(),
+            purpose: String::new(),
+            category_id: None,
+            note: String::new(),
+        },
+        parts,
+    )
+    .unwrap();
+}
+
+fn booking_id(v: &Vault, ext: &str) -> i64 {
+    let sql = "SELECT id FROM transactions WHERE external_id = ?1";
+    v.db().unwrap().query_row(sql, [ext], |r| r.get(0)).unwrap()
+}
+
+/// Amount and parts of the credit, each part with its number of tags.
+fn credit_state(v: &Vault, ext: &str) -> (i64, Vec<(i64, i64)>) {
+    let id = booking_id(v, ext);
+    let db = v.db().unwrap();
+    let sql = "SELECT amount_cents FROM transactions WHERE id = ?1";
+    let amount = db.query_row(sql, [id], |r| r.get(0)).unwrap();
+    let parts = db
+        .prepare(
+            "SELECT s.amount_cents, (SELECT COUNT(*) FROM transaction_tags x
+                                      WHERE x.transaction_id = s.transaction_id AND x.part_uuid = s.uuid)
+               FROM transaction_splits s WHERE s.transaction_id = ?1 ORDER BY s.position",
+        )
+        .unwrap()
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    (amount, parts)
+}
+
 /// Interest the user corrected on one device: the correction wins, not the larger amount.
 #[test]
 fn a_corrected_credit_keeps_its_amount_after_a_merge() {
@@ -810,82 +912,79 @@ fn a_corrected_credit_keeps_its_amount_after_a_merge() {
         (Some([700, 100]), false),
         (Some([700, 100]), true),
     ] {
-        let (a, dir) = temp_vault("savings-merge-corrected");
-        let key = vec![7u8; 32];
-        let b_path = dir.path().join("b.db").to_string_lossy().to_string();
-        let b = Vault::open(b_path.clone(), key.clone()).unwrap();
-        let id = a
-            .create_offline_account(
-                "Tagesgeld".into(),
-                AccountKind::Savings,
-                "EUR".into(),
-                1_000_000,
-            )
-            .unwrap();
-        let start = iso(add_days(today(), -400).unwrap());
-        a.update_savings_setup(id, setup(30_000, SavingsInterval::Yearly, &start))
-            .unwrap();
-        a.book_savings_interest(Some(id)).unwrap();
-        let a_path = a.file_path();
-        b.merge_other_vault(a_path.clone(), key.clone()).unwrap();
-        let credits = credit_rows(&a, id, true);
-        let (ext, date, booked) = credits[0].clone();
-        assert!(booked > 800);
-        let credit: i64 = a
-            .db()
-            .unwrap()
-            .query_row(
-                "SELECT id FROM transactions WHERE external_id = ?1",
-                [&ext],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let split = |amount_cents| crate::models::TransactionSplitInput {
-            uuid: None,
-            category_id: None,
-            amount_cents,
-            note: String::new(),
-        };
-        if other_has_parts {
-            let db = b.db().unwrap();
-            let sql = "SELECT id FROM transactions WHERE external_id = ?1";
-            let theirs: i64 = db.query_row(sql, [&ext], |r| r.get(0)).unwrap();
-            drop(db);
-            b.set_transaction_splits(theirs, vec![split(1), split(booked - 1)])
-                .unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        for corrected_first in [true, false] {
+            let (v, _dir, ext, booked) = shared_credit();
+            if other_has_parts {
+                v[1].set_transaction_splits(booking_id(&v[1], &ext), parts_of(&[1, booked - 1]))
+                    .unwrap();
+            }
+            correct(&v[0], &ext, 800, parts.map(|p| parts_of(&p)));
+            let order = if corrected_first { [0, 1] } else { [1, 0] };
+            for _ in 0..2 {
+                pull(&v[order[0]], &v[order[1]]);
+                pull(&v[order[1]], &v[order[0]]);
+            }
+            let expected = parts.map_or(Vec::new(), |p| p.map(|cents| (cents, 0)).to_vec());
+            for v in &v[..2] {
+                assert_eq!(credit_state(v, &ext), (800, expected.clone()));
+            }
         }
-        a.save_manual_booking_with_splits(
-            id,
-            Some(credit),
-            crate::offline::ManualBookingSetup {
-                booking_date: date,
-                amount_cents: 800,
-                counterparty: "Bank".into(),
-                purpose: String::new(),
-                category_id: None,
-                note: String::new(),
-            },
-            parts.map(|p| p.map(split).to_vec()),
+    }
+}
+
+/// The newest correction also wins when a third device passes it on, and a tag stays on its part.
+#[test]
+fn a_corrected_credit_survives_a_relay() {
+    let (v, _dir, ext, booked) = shared_credit();
+    let tag = v[0].create_tag("Zins".into(), String::new()).unwrap().id;
+    let id = booking_id(&v[0], &ext);
+    v[0].set_transaction_splits(id, parts_of(&[booked - 100, 100]))
+        .unwrap();
+    let uuids: Vec<String> = v[0]
+        .db()
+        .unwrap()
+        .prepare("SELECT uuid FROM transaction_splits WHERE transaction_id = ?1 ORDER BY position")
+        .unwrap()
+        .query_map([id], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    v[0].set_part_tags(id, uuids[0].clone(), vec![tag]).unwrap();
+    pull(&v[1], &v[0]);
+    correct(&v[2], &ext, 900, None);
+    let mut parts = parts_of(&[700, 100]);
+    for (part, uuid) in parts.iter_mut().zip(uuids) {
+        part.uuid = Some(uuid);
+    }
+    correct(&v[0], &ext, 800, Some(parts));
+    for (into, from) in [(1, 0), (2, 1), (1, 2), (0, 1), (2, 0)] {
+        pull(&v[into], &v[from]);
+    }
+    for v in &v {
+        assert_eq!(credit_state(v, &ext), (800, vec![(700, 1), (100, 0)]));
+    }
+}
+
+/// Splitting a credit does not correct its amount: the larger one still wins, on every device,
+/// and parts that no longer add up go.
+#[test]
+fn splitting_a_credit_does_not_correct_its_amount() {
+    let (v, _dir, ext, booked) = shared_credit();
+    // booked by this device under another rate
+    v[0].db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET amount_cents = 800 WHERE external_id = ?1",
+            [&ext],
         )
         .unwrap();
-        for _ in 0..2 {
-            b.merge_other_vault(a_path.clone(), key.clone()).unwrap();
-            a.merge_other_vault(b_path.clone(), key.clone()).unwrap();
-        }
-        for v in [&a, &b] {
-            let (amount, sum): (i64, Option<i64>) = v
-                .db()
-                .unwrap()
-                .query_row(
-                    "SELECT amount_cents, (SELECT SUM(s.amount_cents) FROM transaction_splits s
-                                            WHERE s.transaction_id = t.id)
-                       FROM transactions t WHERE external_id = ?1",
-                    [&ext],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            assert_eq!((amount, sum), (800, parts.map(|_| 800)));
-        }
+    v[0].set_transaction_splits(booking_id(&v[0], &ext), parts_of(&[700, 100]))
+        .unwrap();
+    for _ in 0..2 {
+        pull(&v[1], &v[0]);
+        pull(&v[0], &v[1]);
+    }
+    for v in &v[..2] {
+        assert_eq!(credit_state(v, &ext), (booked, Vec::new()));
     }
 }
