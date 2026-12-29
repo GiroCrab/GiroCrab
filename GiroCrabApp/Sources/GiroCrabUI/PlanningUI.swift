@@ -1301,8 +1301,12 @@ struct SplitSheet: View {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
                         // as stored now: this sheet does not show the links
-                        lostLinks = model.categoryReplacement(for: booking)
-                        if lostLinks?.lostLinks.isEmpty == false {
+                        guard let lost = model.categoryReplacement(for: booking) else {
+                            error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                            return
+                        }
+                        lostLinks = lost
+                        if !lost.lostLinks.isEmpty {
                             confirmRemoveSplit = true
                         } else {
                             store([])
