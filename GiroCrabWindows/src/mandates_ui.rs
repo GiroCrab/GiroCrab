@@ -8,11 +8,11 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use girocrab_core::Vault;
 use girocrab_core::batch_csv::parse_batch_csv;
 use girocrab_core::mandates::{
-    DebitFile, Mandate, MandateBooking, MandateCsvRow, parse_mandate_csv,
+    DebitFile, Mandate, MandateBooking, MandateCsvRow, MandateInput, parse_mandate_csv,
 };
+use girocrab_core::{CoreError, Vault};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::mandates_view::{self as view, Form, Line, Pick};
@@ -361,7 +361,7 @@ fn load(win: &MainWindow, v: &Arc<Vault>, status: String) {
     );
 }
 
-/// Runs an edit on a worker thread, then reloads the dialog.
+/// Runs an edit on a worker thread, then reloads the dialog and what shows mandates behind it.
 fn job(
     win: &MainWindow,
     v: &Arc<Vault>,
@@ -371,20 +371,62 @@ fn job(
     let Some(account) = account_id(win) else {
         return;
     };
-    let v = v.clone();
+    let (v, shown) = (v.clone(), v.clone());
     spawn(
         win,
         busy,
         move || {
             let status = f(&v)?;
-            Ok((gather(&v, account)?, status))
+            // The edit is stored: what it has to say must not get lost when the reload fails.
+            let snap = gather(&v, account).map_err(|e| format!("{status} {e}"))?;
+            Ok((snap, status))
         },
-        |win, (snap, status)| apply(win, snap, status),
+        move |win, (snap, status)| {
+            // Locked meanwhile: nothing of that vault may come back.
+            if !crate::is_current(&shown) {
+                return;
+            }
+            apply(win, snap, status);
+            crate::views_ui::mandates_changed(win, &shown);
+        },
     );
 }
 
 fn blocked(win: &MainWindow) -> bool {
     win.global::<MandatesState>().get_busy()
+}
+
+/// `Vault::save_mandate`; the tests pass one that fails.
+type SaveMandate = fn(&Vault, Option<i64>, MandateInput) -> Result<Mandate, CoreError>;
+
+/// Marks the mandates of `files` as collected and switches off those whose final collection
+/// (`FNAL`) this was, like the Mac and Linux apps. A used one-off mandate stays active there too:
+/// the core refuses to collect it again. A mandate that could not be switched off is named in the
+/// status and is no `Err`: the marking is stored by then, so the dialog has to reload.
+fn mark_collected(
+    v: &Vault,
+    files: &[DebitFile],
+    due: String,
+    save: SaveMandate,
+) -> Result<String, String> {
+    let ids: Vec<i64> = files.iter().flat_map(|f| f.mandate_ids.clone()).collect();
+    let n = ids.len();
+    // From the vault, not from the dialog (a sync may have changed them since it was loaded), and
+    // before marking: if this fails, nothing has changed yet.
+    let mut ended = v.list_mandates(None).map_err(|e| e.to_string())?;
+    ended.retain(|m| {
+        let is_final = |f: &DebitFile| f.sequence == "FNAL" && f.mandate_ids.contains(&m.id);
+        m.active && files.iter().any(is_final)
+    });
+    v.mark_collected(ids, due).map_err(|e| e.to_string())?;
+    let failed: Vec<String> = ended
+        .iter()
+        .filter_map(|m| {
+            let e = save(v, Some(m.id), view::switched_off(m)).err()?;
+            Some(format!("„{}“ ({e})", m.reference))
+        })
+        .collect();
+    Ok(view::collected_status(n, &failed))
 }
 
 // ---- wiring ------------------------------------------------------------------------------------
@@ -864,22 +906,12 @@ fn wire_collection(win: &MainWindow) {
         if blocked(&win) {
             return;
         }
-        let (ids, due) = with_ui(|u| {
-            (
-                u.files
-                    .iter()
-                    .flat_map(|f| f.mandate_ids.clone())
-                    .collect::<Vec<_>>(),
-                u.due.clone(),
-            )
-        });
-        if ids.is_empty() {
+        let (files, due) = with_ui(|u| (u.files.clone(), u.due.clone()));
+        if files.is_empty() {
             return;
         }
-        let n = ids.len();
         job(&win, &v, "Wird gespeichert …", move |v| {
-            v.mark_collected(ids, due).map_err(|e| e.to_string())?;
-            Ok(format!("{n} Mandate als eingezogen markiert."))
+            mark_collected(v, &files, due, Vault::save_mandate)
         });
     });
 }
@@ -1046,6 +1078,134 @@ mod tests {
         bump_lock_epoch();
         with_ui(|u| *u = Ui::default());
         assert_ne!(captured, lock_epoch());
+    }
+
+    /// Four mandates of one account and the files of a run in which every one is ticked as its last
+    /// collection, except "M-RCUR". Collected before: "M-FNAL" and "M-RCUR".
+    fn run_due(days_from_today: i64) -> (Arc<Vault>, Vec<DebitFile>, String) {
+        use girocrab_core::mandates::{CollectionItem, MandateScheme};
+        let path = crate::test_tmp::path("mandates.sqlite");
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        for m in v.list_mandates(None).unwrap() {
+            v.delete_mandate(m.id).unwrap();
+        }
+        let account_id = v.list_accounts().unwrap()[0].id;
+        v.set_creditor_id(account_id, "DE98ZZZ09999999999".into())
+            .unwrap();
+        let mut items = Vec::new();
+        for reference in ["M-FNAL", "M-RCUR", "M-FRST", "M-OOFF"] {
+            let input = MandateInput {
+                account_id,
+                debtor_name: format!("Zahler {reference}"),
+                debtor_iban: "DE02120300000000202051".into(),
+                debtor_bic: String::new(),
+                reference: reference.into(),
+                signed_date: "2026-01-02".into(),
+                scheme: MandateScheme::Core,
+                one_off: reference == "M-OOFF",
+                default_amount_cents: 1500,
+                default_purpose: "Beitrag".into(),
+                note: "Notiz".into(),
+                active: true,
+            };
+            let id = v.save_mandate(None, input).unwrap().id;
+            if matches!(reference, "M-FNAL" | "M-RCUR") {
+                v.mark_collected(vec![id], "2026-01-05".into()).unwrap();
+            }
+            items.push(CollectionItem {
+                mandate_id: id,
+                amount_cents: 1500,
+                purpose: String::new(),
+                last_collection: reference != "M-RCUR",
+            });
+        }
+        let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system());
+        let due = today
+            .date()
+            .saturating_add(jiff::Span::new().days(days_from_today))
+            .to_string();
+        let files = v
+            .build_collection_files(account_id, items, due.clone())
+            .unwrap();
+        assert_eq!(files.len(), 4);
+        (v, files, due)
+    }
+
+    /// Reference, active, ticked by itself: what the "Mandate" and "Einzug" tabs show after the
+    /// reload that follows every edit.
+    fn shown(v: &Vault) -> Vec<(String, bool, bool)> {
+        let account = v.list_accounts().unwrap()[0].id;
+        let mandates = gather(v, account).unwrap().mandates;
+        let picks = view::picks_of(&mandates);
+        let mut rows: Vec<_> = mandates
+            .iter()
+            .zip(&picks)
+            .map(|(m, p)| (m.reference.clone(), m.active, p.checked))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn row(reference: &str, active: bool, ticked: bool) -> (String, bool, bool) {
+        (reference.into(), active, ticked)
+    }
+
+    #[test]
+    fn only_a_final_collection_ends_the_mandate() {
+        // due yesterday: the date alone no longer keeps a mandate from being ticked
+        let (v, files, due) = run_due(-1);
+        let status = mark_collected(&v, &files, due, Vault::save_mandate).unwrap();
+        assert_eq!(status, "4 Mandate als eingezogen markiert.");
+        assert_eq!(
+            shown(&v),
+            [
+                row("M-FNAL", false, false),
+                row("M-FRST", true, true),
+                // used up: the core refuses another collection
+                row("M-OOFF", true, false),
+                row("M-RCUR", true, true),
+            ]
+        );
+        // switching off changes nothing else
+        let all = v.list_mandates(None).unwrap();
+        let ended = all.iter().find(|m| m.reference == "M-FNAL").unwrap();
+        assert_eq!(ended.debtor_name, "Zahler M-FNAL");
+        assert_eq!(ended.default_amount_cents, 1500);
+        assert_eq!(ended.note, "Notiz");
+    }
+
+    #[test]
+    fn a_mandate_that_stays_active_after_its_final_collection_is_named() {
+        let (v, files, due) = run_due(-1);
+        let status = mark_collected(&v, &files, due.clone(), |_, _, _| {
+            Err(CoreError::NotFound {
+                what: "Testfehler".into(),
+            })
+        })
+        .unwrap();
+        assert!(
+            status.starts_with("Achtung, nicht deaktiviert: „M-FNAL“ ("),
+            "{status}"
+        );
+        assert!(status.contains("Testfehler"), "{status}");
+        assert!(!status.contains("M-RCUR"), "{status}");
+        // the marking itself is stored, and the mandate is what the status says: still active
+        let all = v.list_mandates(None).unwrap();
+        assert!(
+            all.iter()
+                .all(|m| m.last_collected.as_ref() == Some(&due) && m.active)
+        );
+    }
+
+    #[test]
+    fn nothing_is_switched_off_when_marking_fails() {
+        let (v, files, _) = run_due(-1);
+        let no_save: SaveMandate = |_, _, _| panic!("nothing was marked");
+        assert!(mark_collected(&v, &files, "kein Datum".into(), no_save).is_err());
+        let all = v.list_mandates(None).unwrap();
+        assert!(all.iter().all(|m| m.active));
+        assert_eq!(all.iter().filter(|m| m.last_collected.is_some()).count(), 2);
     }
 
     #[test]
