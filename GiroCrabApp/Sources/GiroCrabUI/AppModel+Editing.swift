@@ -47,9 +47,9 @@ extension AppModel {
             let zero = Set(bookings.filter { $0.splitCount > 0 && $0.amountCents == 0 }.map(\.id))
             skippedZero = zero.count
             bookings.removeAll { zero.contains($0.id) }
-            let showsSplit = bookings.contains { $0.splitCount > 0 }
-            // several: the list may not show yet that a sync split one of them, and then none may change (#4049)
-            if showsSplit || bookings.count > 1, let vault {
+            // asked of the vault: the list may not show yet that a sync split one of them (#4049)
+            if let vault, !bookings.isEmpty {
+                let showsSplit = bookings.contains { $0.splitCount > 0 }
                 do {
                     let replacement = try vault.categoryReplacement(transactionIds: bookings.map(\.id))
                     // no split (any more): nothing to ask, but still to check
