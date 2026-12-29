@@ -29,7 +29,8 @@ im selben Ordner wie `girocrab.exe` mit.
 3. Wählen Sie **Schlüssel erzeugen**, dann **MCP-Konfiguration kopieren**. Fügen Sie den Eintrag im
    MCP-Client ein. Er enthält den absoluten Programmpfad und den Schlüssel im Klartext als
    `GIROCRAB_API_TOKEN`. Halten Sie die Konfiguration geheim. GiroCrab versucht, die Kopie nach
-   60 Sekunden aus der Zwischenablage zu löschen.
+   60 Sekunden aus der Zwischenablage zu löschen, beim Beenden sofort. Fügen Sie sie deshalb ein,
+   bevor Sie GiroCrab beenden.
 4. **Verbindung testen** prüft die lokale Schnittstelle und den neuen Schlüssel. Testen Sie auch
    die Einrichtung im Client mit `get_info` und `list_accounts`.
 
@@ -278,7 +279,7 @@ Unter [Windows](#windows) verwendet der Adapter die feste Pipe und ausschließli
 Auf dem Mac liegt der Adapter der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
 mit der App). Einstellungen › Analyse › „Für KI-Assistenten“ zeigt den fertigen Eintrag für die
 MCP-Konfiguration mit diesem Pfad, direkt nach dem Erzeugen eines Schlüssels auch mit dem Schlüssel, und
-kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert).
+kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert, beim Beenden sofort).
 „Verbindung testen“ startet das Hilfsprogramm so, wie es der Client tut, und meldet, ob Socket und
 Schlüssel passen. In Entwickler-Builds: `cargo build --release -p girocrab-mcp` (→ `target/release/`).
 

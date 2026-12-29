@@ -25,7 +25,7 @@ for t in "$@"; do only+=("-only-testing:GiroCrabNavigationTests/$t"); done
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
 udid() { # Name-Muster -> UDID aus der neuesten iOS-Laufzeit mit passendem Gerät, die dieses Xcode bedienen kann
   xcrun simctl list devices available -j | jq -r --arg name "$1" --arg sdk "$sdk" '
-    [ .devices | to_entries[] | select(.key | contains("SimRuntime.iOS-"))
+    [ .devices | to_entries[] | select(.key | test("SimRuntime[.]iOS-[0-9-]+$"))
       | {os: (.key | split("iOS-")[1] | split("-") | map(tonumber)), found: [.value[] | select(.name | test($name))]}
       | select(.found != [] and .os <= ($sdk | split(".") | map(tonumber))) ] | sort_by(.os) | last | .found[0].udid // empty'
 }
