@@ -47816,6 +47816,17 @@
         }
       }
     },
+    "gerade eben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "just now"
+          }
+        }
+      }
+    },
     "gesamt %@" : {
       "extractionState" : "manual",
       "localizations" : {

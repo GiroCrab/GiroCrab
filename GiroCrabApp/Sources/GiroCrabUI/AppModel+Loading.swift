@@ -2115,7 +2115,9 @@ extension AppModel {
         return (absolute ? time : String(localized: "Abgerufen \(time)"), help)
     }
 
+    /// Under a minute "gerade eben", like Linux and Windows: the formatter says "in 0 Sekunden" there (#4295).
     private static func relativeSyncText(_ unix: Int64, now: Date = Date()) -> String {
+        if now.timeIntervalSince1970 - TimeInterval(unix) < 60 { return String(localized: "gerade eben") }
         let f = RelativeDateTimeFormatter()
         f.locale = .autoupdatingCurrent
         f.unitsStyle = .full
