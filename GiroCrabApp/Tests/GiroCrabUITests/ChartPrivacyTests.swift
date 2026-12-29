@@ -1,4 +1,4 @@
-// test: serial-defaults (hosted charts are read once they have settled)
+// test: serial-defaults (timing: hosted charts are read once they have settled)
 #if os(macOS)
 import AppKit
 import GiroCrabCore
