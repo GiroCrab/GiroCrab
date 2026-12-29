@@ -1530,6 +1530,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Bank meldet eine Doppeleinreichung; der Auftrag liegt ihr vielleicht schon vor." => {
             "The bank reports a duplicate; it may already have the order."
         }
+        "Nach der Freigabe kann das auch heißen, dass die Zahlung schon ausgeführt ist." => {
+            "After the approval this can also mean that the payment has already been made."
+        }
         "Das Konto ist für Überweisungen gesperrt." => "The account is blocked for transfers.",
         "PIN oder Zugangsdaten wurden abgelehnt." => "PIN or login details were rejected.",
         "Die TAN ist ungültig oder abgelaufen." => "The TAN is invalid or has expired.",

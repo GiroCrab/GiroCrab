@@ -75,10 +75,11 @@ fn is_generic_error(code: &str) -> bool {
     matches!(code, "9010" | "9050" | "9800")
 }
 
-/// Order-specific rejections that unambiguously mean "not executed"
-/// (invalid order, limit exceeded, account is blocked).
-fn is_clear_rejection(code: &str) -> bool {
-    matches!(code, "9210" | "9380" | "9391")
+/// Order-specific rejections after the approval that unambiguously mean "not executed" (invalid
+/// order, limit exceeded, account is blocked). Not 9210 on an instant payment: it also means
+/// "reference unknown", which is what a bank answers once it has carried the payment out (#1121).
+fn is_clear_rejection(code: &str, instant: bool) -> bool {
+    matches!(code, "9380" | "9391") || (code == "9210" && !instant)
 }
 
 /// Codes that leave an order open, or say that it came to nothing: 0031 withdrawn; 3042 recipient's
@@ -288,11 +289,18 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
     let specific: Vec<_> = errs.iter().filter(|e| !is_generic_error(&e.0)).collect();
     let clear = !reply.has("9800")
         && !specific.is_empty()
-        && specific.iter().all(|e| is_clear_rejection(&e.0));
+        && specific.iter().all(|e| is_clear_rejection(&e.0, instant));
+    let mut reason = reason_text(reply);
+    if instant && reply.has("9210") {
+        // the text of the code says "refused"
+        let hint =
+            tr("Nach der Freigabe kann das auch heißen, dass die Zahlung schon ausgeführt ist.");
+        reason = format!("{}. {hint}", reason.trim_end_matches('.'));
+    }
     match (clear, instant) {
-        (true, true) => OrderReply::InstantDeclined(reason_text(reply)),
+        (true, true) => OrderReply::InstantDeclined(reason),
         (true, false) => OrderReply::Rejected,
-        (false, _) => OrderReply::Unknown(reason_text(reply)),
+        (false, _) => OrderReply::Unknown(reason),
     }
 }
 

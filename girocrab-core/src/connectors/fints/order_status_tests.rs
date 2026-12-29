@@ -310,7 +310,6 @@ async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
         &[ASK_TAN],
         &[
             (EXECUTED, Accepted),
-            (REFUSED, Refused),
             (
                 "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ungueltig.'",
                 Refused,
@@ -344,7 +343,6 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
         &[ASK_APP, pending],
         &[
             (EXECUTED, Accepted),
-            (REFUSED, Refused),
             // declined in the app
             (
                 "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'",
@@ -365,6 +363,27 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
         ],
     )
     .await;
+}
+
+/// 9210 after the approval may mean that the bank no longer finds an instant payment because it has
+/// carried it out (#1121, there with 3045 before it): unclear. Any other order was refused, and so was
+/// an instant one whose approval the bank never asked for.
+#[tokio::test]
+async fn a_refusal_after_the_approval_leaves_an_instant_transfer_unclear() {
+    // the approval is given, but the bank does not say 3045
+    let passed_on =
+        "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3982::Status kann einige Minuten dauern.'";
+    let not_found = "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Keine Daten zur Auftragsreferenz.'";
+    for before in [&[ASK_TAN][..], &[ASK_APP], &[ASK_APP, passed_on]] {
+        for answer in [REFUSED, not_found] {
+            for order in ALL {
+                let want = if order == Instant { Unclear } else { Refused };
+                let got = status(order, &[before, &[answer]].concat()).await;
+                assert_eq!(got, want, "{order:?} {before:?} {answer}");
+            }
+        }
+    }
+    assert_eq!(status(Instant, &[REFUSED]).await, Refused);
 }
 
 /// The bank already has the order: no order may be offered or sent again. Direct debits stay refused,

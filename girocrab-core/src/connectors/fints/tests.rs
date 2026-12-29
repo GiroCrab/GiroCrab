@@ -2054,17 +2054,27 @@ fn approval_reply_never_treats_ambiguous_codes_as_not_executed() {
             );
         }
     }
-    // Clear order-specific rejection (9210, limit 9380) without 9800:
-    // instant -> declined (user may resend as regular), regular -> error.
-    for raw in [
-        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
-        &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+    // Clear order-specific rejection (9210, limit 9380) without 9800: regular -> error,
+    // instant -> declined (user may resend as regular), but unknown for 9210 (#4252).
+    for (raw, declined) in [
+        (
+            &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
+            false,
+        ),
+        (
+            &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+            true,
+        ),
     ] {
         let r = reply(raw);
-        assert!(matches!(
-            classify_approval_reply(&r, true),
-            OrderReply::InstantDeclined(_)
-        ));
+        let got = classify_approval_reply(&r, true);
+        assert_eq!(
+            matches!(got, OrderReply::InstantDeclined(_)),
+            declined,
+            "{got:?}"
+        );
+        let warns = matches!(&got, OrderReply::Unknown(why) if why.contains("schon ausgeführt"));
+        assert_eq!(warns, !declined, "{got:?}");
         assert_eq!(classify_approval_reply(&r, false), OrderReply::Rejected);
     }
     // Declined in the app, wrong TAN -> not executed.
