@@ -443,12 +443,14 @@ class DebitApprovalExpiryTest {
         val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
         vm.adoptOwnVault(oldVault.current, oldVault)
 
-        var cancelJob: kotlinx.coroutines.Job? = null
+        val cancelReturned = CountDownLatch(1)
         val worker = Thread {
             submit(vm, oldVault)
             awaitUntil { vm.state.value.transferChallenge != null }
             vm.cancelTransfer()
-            cancelJob = vm.lastTransfer
+            // Main is Dispatchers.Unconfined in this test, so cancelTransfer runs the
+            // reload inline on this thread; returning is the publication signal.
+            cancelReturned.countDown()
         }
         worker.start()
         try {
@@ -458,9 +460,9 @@ class DebitApprovalExpiryTest {
         } finally {
             releaseSnapshot.countDown()
         }
+        assertTrue("cancel/reload returned", cancelReturned.await(3, TimeUnit.SECONDS))
         worker.join(3_000)
         assertFalse("cancel thread finished", worker.isAlive)
-        kotlinx.coroutines.runBlocking { cancelJob?.join() }
 
         val st = vm.state.value
         assertTrue("replacement snapshot intact", st.data === replacementSnapshot)
