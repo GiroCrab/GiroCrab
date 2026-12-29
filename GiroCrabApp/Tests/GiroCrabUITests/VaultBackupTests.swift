@@ -27,17 +27,97 @@ final class VaultBackupTests: XCTestCase {
 
     /// A backup of a vault with demo accounts (another device), and its account count.
     private func demoBackup() throws -> (URL, UInt32) {
-        let other = try Vault.open(path: temp("other").path, key: Data(repeating: 9, count: 32))
-        _ = try other.seedDemoData()
+        let other = try AppModel.openSeededDemoVault(at: temp("other"), key: Data(repeating: 9, count: 32))
         let url = temp("backup")
         try other.writeBackup(destPath: url.path, password: password)
         return (url, try other.accountCount())
     }
 
+    /// Restores what the dialog would show right now.
+    private func restore(_ url: URL, _ password: String) async -> Bool {
+        guard let preview = await model.restorePreview() else { return false }
+        return await model.restoreBackup(from: url, password: password, confirmed: preview) == .restored
+    }
+
+    func testAnEmptyVaultIsRestoredWithoutAQuestion() async throws {
+        let preview = await model.restorePreview()
+        XCTAssertEqual(preview?.needsConfirmation, false)
+        XCTAssertEqual(preview?.lines, [])
+    }
+
+    /// #4049: only accounts used to be asked about.
+    func testAVaultWithoutAccountsAsksToo() async throws {
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        let result = await model.restorePreview()
+        let preview = try XCTUnwrap(result)
+        XCTAssertTrue(preview.needsConfirmation)
+        XCTAssertEqual(preview.accounts, 0)
+        XCTAssertEqual(preview.lines, ["Tags: 1"])
+    }
+
+    /// #4049: the demo hides the own vault, which the backup replaces all the same.
+    func testTheOwnVaultIsAskedAboutWhileTheDemoIsShown() async throws {
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        model.showDemo()
+        XCTAssertTrue(model.demoActive)
+        let preview = await model.restorePreview()
+        XCTAssertEqual(preview?.lines, ["Tags: 1"])
+    }
+
+    func testDataAddedAfterTheQuestionIsNotReplaced() async throws {
+        let (url, accounts) = try demoBackup()
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        let shown = await model.restorePreview()
+        XCTAssertNotNil(model.createTag(named: "Urlaub"))
+        let outcome = await model.restoreBackup(from: url, password: password, confirmed: try XCTUnwrap(shown))
+        guard case .changed(let now) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(now.lines, ["Tags: 2"])
+        XCTAssertEqual(model.tags.count, 2)
+        XCTAssertTrue(model.allAccounts.isEmpty)
+        // confirmed again, it goes through
+        let again = await model.restoreBackup(from: url, password: password, confirmed: now)
+        XCTAssertEqual(again, .restored)
+        XCTAssertEqual(model.allAccounts.count, Int(accounts))
+    }
+
+    func testLockingDuringARestoreStaysLocked() async throws {
+        let (url, _) = try demoBackup()
+        let shown = await model.restorePreview()
+        let preview = try XCTUnwrap(shown)
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: password, confirmed: preview)
+        }
+        // same actor: once this goes on, the restore holds the vault and works in the background
+        while !started { await Task.yield() }
+        model.lock()
+        let outcome = await restore.value
+        XCTAssertEqual(outcome, .restored, "the restore itself went through")
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertTrue(model.allAccounts.isEmpty)
+    }
+
+    /// A wrong password is no change: the reason shows, the question does not come again.
+    func testAWrongPasswordForAVaultWithDataFails() async throws {
+        let (url, _) = try demoBackup()
+        XCTAssertNotNil(model.createTag(named: "Umzug"))
+        let shown = await model.restorePreview()
+        let outcome = await model.restoreBackup(from: url, password: "falsch", confirmed: try XCTUnwrap(shown))
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertNotNil(model.toast)
+        XCTAssertEqual(model.tags.count, 1)
+        // also when the data has changed since: asking again would not help
+        XCTAssertNotNil(model.createTag(named: "Urlaub"))
+        let later = await model.restoreBackup(from: url, password: "falsch", confirmed: try XCTUnwrap(shown))
+        XCTAssertEqual(later, .failed)
+    }
+
     func testRestoreShowsTheBackedUpAccounts() async throws {
         let (url, accounts) = try demoBackup()
         XCTAssertGreaterThan(accounts, 0)
-        let ok = await model.restoreBackup(from: url, password: password)
+        let ok = await restore(url, password)
         XCTAssertTrue(ok, model.toast ?? "")
         XCTAssertEqual(model.allAccounts.count, Int(accounts))
         XCTAssertFalse(model.bookings.isEmpty)
@@ -47,15 +127,31 @@ final class VaultBackupTests: XCTestCase {
     func testWrongPasswordChangesNothing() async throws {
         let (url, _) = try demoBackup()
         let before = model.allAccounts.count
-        let ok = await model.restoreBackup(from: url, password: "falsch")
+        let ok = await restore(url, "falsch")
         XCTAssertFalse(ok)
         XCTAssertNotNil(model.toast)
         XCTAssertEqual(model.allAccounts.count, before)
     }
 
+    /// Locked while the figures are read: they are not shown for whatever vault opens next.
+    func testAPreviewOfALockedVaultIsDropped() async {
+        var started = false
+        let preview = Task {
+            started = true
+            return await model.restorePreview()
+        }
+        while !started { await Task.yield() }
+        model.lock()
+        let shown = await preview.value
+        XCTAssertNil(shown)
+        XCTAssertEqual(model.vaultState, .locked)
+    }
+
     func testOwnBackupOpensOnAnotherDevice() async throws {
-        let (url, _) = try demoBackup()
-        _ = await model.restoreBackup(from: url, password: password)
+        let (url, accounts) = try demoBackup()
+        let ok = await restore(url, password)
+        XCTAssertTrue(ok, model.toast ?? "")
+        XCTAssertEqual(model.allAccounts.count, Int(accounts))
         let data = await model.makeBackup(password: password)
         let file = temp("own")
         try XCTUnwrap(data).write(to: file)
@@ -72,6 +168,34 @@ final class VaultBackupTests: XCTestCase {
         defer { if sync.isEnabled != was { sync.isEnabled = was } }
         if sync.isEnabled { sync.isEnabled = false }
         XCTAssertFalse(model.syncNow())
+    }
+
+    /// The automatic sync writes this device's state after a completed restore only (#4049).
+    func testOnlyACompletedRestoreIsSynced() async throws {
+        let (url, _) = try demoBackup()
+        let first = await restore(url, password)
+        XCTAssertTrue(first)
+        let folder = temp("sync"), broken = temp("broken")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 8192).write(to: broken)
+        let sync = CloudSyncManager.shared
+        sync.setFolderForTesting(folder)
+        defer { sync.setFolderForTesting(nil); sync.stopAutoSync() }
+        sync.prepareAutoSyncForTesting(vault: try XCTUnwrap(model.ownVault))
+        let written = { try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+
+        let shown = await model.restorePreview()
+        let preview = try XCTUnwrap(shown)
+        for (file, password) in [(url, "falsch"), (broken, password)] {
+            let outcome = await model.restoreBackup(from: file, password: password, confirmed: preview)
+            XCTAssertEqual(outcome, .failed)
+            await sync.flushForTesting()
+            XCTAssertEqual(try written(), [])
+        }
+        let restored = await restore(url, password)
+        XCTAssertTrue(restored)
+        await sync.flushForTesting()
+        XCTAssertFalse(try written().isEmpty)
     }
 
     func testPasswordRules() {

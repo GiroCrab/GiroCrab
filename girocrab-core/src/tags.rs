@@ -15,9 +15,12 @@
 //! devices that create "Urlaub" independently create the same tag); a rename
 //! keeps the uuid. The newest edit (`updated_ms`) wins for name, colour and
 //! order, a deletion stays. The tag set of a booking is one synced field
-//! (`transactions.tags_ms`, like `splits_ms`): the newest edit wins as a whole,
-//! with the part each tag hangs on ([`normalize_part_tags`] fits it to the parts
-//! the merge kept).
+//! (`transactions.tags_ms`, like `splits_ms`): the newest edit wins as a whole. On a
+//! split booking that holds per part (`transaction_splits.tags_ms`, NULL = the
+//! booking's stamp), so edits of different parts on two devices both stay
+//! ([`merge::merge_part_tags`]). The tags of a part that is removed, and those of the whole
+//! booking while it is split, stay in `hidden_part_tags` with their stamp (#3974): a split
+//! from another device can show the entry again, whatever the order of the merges.
 //! A deleted tag drops off every booking without a stamp (like a deleted
 //! category); a tag merged into another (`merged_into`) moves its bookings to
 //! the survivor, on every device.
@@ -59,6 +62,18 @@ CREATE TABLE IF NOT EXISTS transaction_tags (
 CREATE INDEX IF NOT EXISTS transaction_tags_tag ON transaction_tags(tag_id, transaction_id);
 ";
 
+/// Step 83 (#3974): the tags of the entries a booking does not show at the moment. They live
+/// as long as the booking: a device that was away for long may still show the entry.
+pub(crate) const HIDDEN_PART_TAGS: &str = "
+CREATE TABLE IF NOT EXISTS hidden_part_tags (
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    part_uuid      TEXT    NOT NULL,                -- '' = the whole booking, while it is split
+    tags_ms        INTEGER NOT NULL,                -- edit stamp of these tags
+    tag_uuids      TEXT    NOT NULL,                -- JSON array, sorted; [] = no tags
+    PRIMARY KEY (transaction_id, part_uuid)
+) WITHOUT ROWID;
+";
+
 /// Longest tag name (characters).
 const MAX_NAME: usize = 64;
 
@@ -95,6 +110,14 @@ pub(crate) fn part_tags(conn: &Connection) -> CoreResult<()> {
          CREATE INDEX transaction_tags_tag ON transaction_tags(tag_id, transaction_id);",
     )?;
     normalize_part_tags(conn, None)?;
+    Ok(())
+}
+
+/// Step 82 (#2773): the edit stamp of one part's tags. Idempotent.
+pub(crate) fn part_stamps(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transaction_splits", "tags_ms")? {
+        conn.execute_batch("ALTER TABLE transaction_splits ADD COLUMN tags_ms INTEGER;")?;
+    }
     Ok(())
 }
 
@@ -191,9 +214,69 @@ pub(crate) fn rename_part(conn: &Connection, id: i64, old: &str, new: &str) -> C
     Ok(())
 }
 
-/// Stamps the tag set of booking `id` as edited now (a split edit that moved its tags).
+/// Keeps the tags and stamps of `entries` of booking `id` (parts, or `""` for the whole booking)
+/// in `hidden_part_tags`, for an edit that is about to remove them (#3974).
+pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> CoreResult<()> {
+    let mut keep = conn.prepare_cached(
+        "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+         SELECT t.id, ?2,
+                COALESCE((SELECT sp.tags_ms FROM transaction_splits sp
+                           WHERE sp.transaction_id = t.id AND sp.uuid = ?2), t.tags_ms),
+                (SELECT json_group_array(uuid) FROM
+                    (SELECT g.uuid FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                      WHERE x.transaction_id = t.id AND x.part_uuid = ?2 AND g.deleted_ms IS NULL
+                      ORDER BY g.uuid))
+           FROM transactions t WHERE t.id = ?1
+         ON CONFLICT(transaction_id, part_uuid) DO UPDATE
+            SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
+          WHERE excluded.tags_ms >= hidden_part_tags.tags_ms",
+    )?;
+    for entry in entries {
+        keep.execute(params![id, entry])?;
+    }
+    Ok(())
+}
+
+/// Stamps the tag sets of the parts `parts` of booking `id` as edited now, later than the hidden
+/// tags of the part and of the whole booking (#3974); its other parts keep the stamp they had.
+pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE transaction_splits
+            SET tags_ms = (SELECT tags_ms FROM transactions WHERE id = ?1)
+          WHERE transaction_id = ?1 AND tags_ms IS NULL",
+        [id],
+    )?;
+    for part in parts {
+        conn.execute(
+            "UPDATE transaction_splits SET tags_ms = next_version_stamp(MAX(tags_ms,
+                    COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                               WHERE h.transaction_id = ?1 AND h.part_uuid IN (?2, '')), 0)))
+              WHERE transaction_id = ?1 AND uuid = ?2",
+            params![id, part],
+        )?;
+    }
+    conn.execute(
+        "UPDATE transactions SET tags_ms = next_version_stamp(MAX(tags_ms,
+                COALESCE((SELECT MAX(sp.tags_ms) FROM transaction_splits sp
+                           WHERE sp.transaction_id = ?1), 0)))
+          WHERE id = ?1",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// After an edit of the tags of every part: the parts of booking `id` have its stamp again.
+pub(crate) fn parts_follow_booking(conn: &Connection, id: i64) -> CoreResult<()> {
+    conn.prepare_cached(
+        "UPDATE transaction_splits SET tags_ms = NULL WHERE transaction_id = ?1 AND tags_ms IS NOT NULL",
+    )?
+    .execute([id])?;
+    Ok(())
+}
+
+/// Stamps the tag set of booking `id`, all its parts included, as edited now.
 pub(crate) fn stamp_tags(conn: &Connection, id: i64) -> CoreResult<()> {
-    stamp_bookings(conn, &[id], now_ms())
+    stamp_bookings(conn, &[id])
 }
 
 /// The bookings among `ids` that are split: their tags belong to their parts.
@@ -232,7 +315,7 @@ fn add_links(conn: &Connection, ids: &[i64], tag_id: i64) -> CoreResult<Vec<i64>
             changed.push(id);
         }
     }
-    stamp_bookings(conn, &changed, now_ms())?;
+    stamp_bookings(conn, &changed)?;
     Ok(changed)
 }
 
@@ -349,6 +432,15 @@ fn ensure_live(conn: &Connection, id: i64) -> CoreResult<()> {
     live.map(|_| ()).ok_or_else(|| not_found(id))
 }
 
+/// Marks a tag as deleted; the caller drops its links (`normalize_links`).
+fn delete_tag_in(conn: &Connection, id: i64) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE tags SET deleted_ms = ?2, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+        params![id, now_ms()],
+    )?;
+    Ok(())
+}
+
 fn tag_row(conn: &Connection, id: i64) -> CoreResult<Tag> {
     conn.query_row(
         "SELECT g.id, g.name, g.color_hex, g.sort_order,
@@ -377,7 +469,7 @@ fn tag_row(conn: &Connection, id: i64) -> CoreResult<Tag> {
 /// entry of `to` gets them: on a split booking each part, so no tag is lost (#2773).
 pub(crate) fn hand_over_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
     if copy_tags(conn, from, to)? > 0 {
-        stamp_bookings(conn, &[to], now_ms())?;
+        stamp_bookings(conn, &[to])?;
     }
     Ok(())
 }
@@ -397,17 +489,23 @@ pub(crate) fn copy_tags(conn: &Connection, from: i64, to: i64) -> CoreResult<usi
     )?)
 }
 
-/// Stamps the tag sets of `ids` with `now`, at least one past their last stamp: an edit on
-/// a device whose clock is behind still wins over the set it changed (#2773).
-fn stamp_bookings(conn: &Connection, ids: &[i64], now: i64) -> CoreResult<()> {
+/// Stamps the tag sets of `ids` as edited now (#2773): later than the tags they replace,
+/// those of hidden entries included (#3974).
+fn stamp_bookings(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
     for chunk in ids.chunks(500) {
         let ph = vec!["?"; chunk.len()].join(",");
-        let mut args: Vec<i64> = vec![now];
-        args.extend_from_slice(chunk);
         conn.execute(
-            &format!("UPDATE transactions SET tags_ms = MAX(tags_ms + 1, ?1) WHERE id IN ({ph})"),
-            params_from_iter(args),
+            &format!(
+                "UPDATE transactions SET tags_ms = next_version_stamp(MAX(tags_ms,
+                        COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                   WHERE h.transaction_id = transactions.id), 0)))
+                  WHERE id IN ({ph})"
+            ),
+            params_from_iter(chunk),
         )?;
+        for &id in chunk {
+            parts_follow_booking(conn, id)?;
+        }
     }
     Ok(())
 }
@@ -678,7 +776,7 @@ pub(crate) fn tag_by_rules(
         }
     }
     let ids: Vec<i64> = changed.iter().copied().collect();
-    stamp_bookings(conn, &ids, now_ms())?;
+    stamp_bookings(conn, &ids)?;
     Ok(changed)
 }
 
@@ -727,19 +825,30 @@ pub(crate) fn edit_tags_by_name(
         }
     }
     let ids: Vec<i64> = changed.iter().copied().collect();
-    stamp_bookings(conn, &ids, now_ms())?;
+    stamp_bookings(conn, &ids)?;
     Ok((created, changed))
 }
 
 /// Replaces the live tags of one entry of booking `id`: the whole booking (`part_uuid` "")
-/// or one part. Stamps the booking's tag set when it changed.
+/// or one part. Stamps that entry's tag set when it changed.
 fn replace_entry_tags(
     db: &Connection,
     id: i64,
     part_uuid: &str,
     tag_ids: Vec<i64>,
 ) -> CoreResult<()> {
-    let mut wanted: Vec<i64> = tag_ids;
+    let tx = db.unchecked_transaction()?;
+    replace_entry_tags_in(&tx, id, part_uuid, tag_ids)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn replace_entry_tags_in(
+    db: &rusqlite::Transaction<'_>,
+    id: i64,
+    part_uuid: &str,
+    mut wanted: Vec<i64>,
+) -> CoreResult<()> {
     wanted.sort_unstable();
     wanted.dedup();
     for tag in &wanted {
@@ -756,14 +865,16 @@ fn replace_entry_tags(
     if current == wanted {
         return Ok(());
     }
-    let tx = db.unchecked_transaction()?;
-    tx.execute(
+    db.execute(
         "DELETE FROM transaction_tags WHERE transaction_id = ?1 AND part_uuid = ?2",
         params![id, part_uuid],
     )?;
-    tag_part(&tx, id, part_uuid, &wanted)?;
-    stamp_bookings(&tx, &[id], now_ms())?;
-    tx.commit()?;
+    tag_part(db, id, part_uuid, &wanted)?;
+    if part_uuid.is_empty() {
+        stamp_tags(db, id)?;
+    } else {
+        stamp_parts(db, id, &[part_uuid.to_string()])?;
+    }
     Ok(())
 }
 
@@ -862,8 +973,8 @@ impl Vault {
             )));
         }
         db.execute(
-            "UPDATE tags SET name = ?2, updated_ms = ?3 WHERE id = ?1",
-            params![id, name, now_ms()],
+            "UPDATE tags SET name = ?2, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+            params![id, name],
         )?;
         tag_row(&db, id)
     }
@@ -874,8 +985,8 @@ impl Vault {
         let db = self.db()?;
         ensure_live(&db, id)?;
         db.execute(
-            "UPDATE tags SET color_hex = ?2, updated_ms = ?3 WHERE id = ?1",
-            params![id, color, now_ms()],
+            "UPDATE tags SET color_hex = ?2, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+            params![id, color],
         )?;
         Ok(())
     }
@@ -884,12 +995,11 @@ impl Vault {
     pub fn reorder_tags(&self, ids: Vec<i64>) -> Result<(), CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let now = now_ms();
         for (i, id) in ids.iter().enumerate() {
             tx.execute(
-                "UPDATE tags SET sort_order = ?2, updated_ms = ?3
+                "UPDATE tags SET sort_order = ?2, updated_ms = next_version_stamp(updated_ms)
                   WHERE id = ?1 AND deleted_ms IS NULL AND sort_order != ?2",
-                params![id, i as i32, now],
+                params![id, i as i32],
             )?;
         }
         tx.commit()?;
@@ -901,13 +1011,35 @@ impl Vault {
         let db = self.db()?;
         ensure_live(&db, id)?;
         let tx = db.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE tags SET deleted_ms = ?2, updated_ms = ?2 WHERE id = ?1",
-            params![id, now_ms()],
-        )?;
+        delete_tag_in(&tx, id)?;
         normalize_links(&tx)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Deletes those of the tags `ids` that neither a live booking (or a part of one)
+    /// carries nor a rule adds, paused rules included. The check and the deletion are one
+    /// step, so a tag put to use since the list was shown stays (#4049). Returns the ids
+    /// still in use; tags that are gone already are skipped.
+    pub fn delete_unused_tags(&self, ids: Vec<i64>) -> Result<Vec<i64>, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let in_rules: HashSet<i64> = Self::load_rules(&tx)?
+            .into_iter()
+            .flat_map(|r| r.tag_ids)
+            .collect();
+        let mut kept = Vec::new();
+        for id in ids {
+            match tag_row(&tx, id) {
+                Ok(tag) if tag.booking_count > 0 || in_rules.contains(&id) => kept.push(id),
+                Ok(_) => delete_tag_in(&tx, id)?,
+                Err(CoreError::NotFound { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        normalize_links(&tx)?;
+        tx.commit()?;
+        Ok(kept)
     }
 
     /// Merges tag `source` into `target`: every booking of `source` carries
@@ -924,7 +1056,7 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         let now = now_ms();
         tx.execute(
-            "UPDATE tags SET deleted_ms = ?3, updated_ms = ?3,
+            "UPDATE tags SET deleted_ms = ?3, updated_ms = next_version_stamp(updated_ms),
                     merged_into = (SELECT uuid FROM tags WHERE id = ?2)
               WHERE id = ?1",
             params![source, target, now],
@@ -1044,7 +1176,7 @@ impl Vault {
                 changed.push(id);
             }
         }
-        stamp_bookings(&tx, &changed, now_ms())?;
+        stamp_bookings(&tx, &changed)?;
         tx.commit()?;
         Ok(TagChange {
             tag_id: Some(tag_id),

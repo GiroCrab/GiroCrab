@@ -24,6 +24,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,18 +39,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.util.Currency
 import java.util.Locale
 import kotlin.math.abs
 
-private val GainGreen = Color(0xFF15803D)
-private val LossRed = Color(0xFFB91C1C)
 private const val MASK = "•••••"
 
 private fun money(cents: Long, currency: String = "EUR", masked: Boolean = false): String {
@@ -82,6 +84,8 @@ fun PortfolioAndAssetsScreen(
     onDeleteAsset: (String) -> Unit,
     /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
     onScope: (String?) -> Unit = {},
+    /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
+    onDepotHistoryDays: (Int?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -93,7 +97,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -103,15 +107,24 @@ fun PortfolioAndAssetsScreen(
 // ---------------------------------------------------------------- Depot
 
 @Composable
-private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
+private fun DepotTab(
+    state: AppUiState,
+    onScope: (String?) -> Unit = {},
+    onDepotHistoryDays: (Int?) -> Unit = {},
+) {
     val m = state.privacyMode
+    var range by rememberSaveable { mutableStateOf(2) }
+    val days = DepotRanges[range].second
+    LaunchedEffect(days, state.vaultSession) { onDepotHistoryDays(days) }
+    DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
     val cost = holdings.sumOf { it.costBasisCents }
     val gain = value - cost
     val gainPct = if (cost > 0) gain * 100.0 / cost else 0.0
-    val gainColor = if (gain >= 0) GainGreen else LossRed
+    val colors = LocalGiroColors.current
+    val gainColor = if (gain >= 0) colors.positive else colors.negative
 
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -129,6 +142,12 @@ private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
             }
         }
         item { WealthOverview(wealth, m) }
+        item {
+            DepotValueHistoryCard(
+                state.depotHistory, m, range, { range = it },
+                currency = state.depotHistoryCurrency,
+            )
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -160,7 +179,8 @@ private fun Kpi(title: String, value: String, modifier: Modifier = Modifier, val
 
 @Composable
 private fun HoldingRow(h: Holding, masked: Boolean) {
-    val color = if (h.gainCents >= 0) GainGreen else LossRed
+    val colors = LocalGiroColors.current
+    val color = if (h.gainCents >= 0) colors.positive else colors.negative
     val ids = listOf(h.isin, h.wkn).filter { it.isNotBlank() }.joinToString(" · ")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -224,7 +244,7 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(money(-l.remainingCents, masked = m), color = LossRed, fontWeight = FontWeight.SemiBold)
+                        Text(money(-l.remainingCents, masked = m), color = LocalGiroColors.current.negative, fontWeight = FontWeight.SemiBold)
                     }
                     val repaid = l.repaid
                     if (repaid != null) {

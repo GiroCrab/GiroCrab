@@ -2772,6 +2772,60 @@ fn a_kind_the_user_picked_is_not_overwritten_by_a_fetch() {
     std::fs::remove_file(path).ok();
 }
 
+/// A name the user picked stays, also when it is the one a connector replaces; a name
+/// nobody edited follows the bank.
+#[test]
+fn a_name_the_user_picked_is_not_overwritten_by_a_fetch() {
+    for kind in [ConnectorKind::TradeRepublic, ConnectorKind::EnableBanking] {
+        for picked in [false, true] {
+            let (v, path) = demo_vault();
+            let conn = v
+                .add_bank_connection(kind, String::new(), "Bank".into())
+                .unwrap();
+            let fetch = |name: &str, renamed: bool| {
+                let data = FetchResult {
+                    accounts: vec![RemoteAccount {
+                        external_ref: "N".into(),
+                        name: name.into(),
+                        owner: String::new(),
+                        iban: String::new(),
+                        account_number: String::new(),
+                        currency: "EUR".into(),
+                        kind: AccountKind::Checking,
+                        balance_cents: 0,
+                        balance_date: "2026-11-11".into(),
+                    }],
+                    name_updates: renamed
+                        .then(|| ("N".into(), "Girokonto".into(), name.into()))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                store_fetch(&v, kind, conn, data).unwrap();
+            };
+            let account = || -> (i64, String) {
+                let sql = "SELECT id, name FROM accounts WHERE external_ref = 'N'";
+                let db = v.db().unwrap();
+                db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+            };
+            fetch("Girokonto", false);
+            if picked {
+                v.rename_account(account().0, "Urlaub".into()).unwrap();
+                v.rename_account(account().0, "Girokonto".into()).unwrap();
+            }
+            fetch("Verrechnungskonto", kind == ConnectorKind::EnableBanking);
+            let expected = if picked {
+                "Girokonto"
+            } else {
+                "Verrechnungskonto"
+            };
+            assert_eq!(account().1, expected, "{kind:?}");
+            std::fs::remove_file(path).ok();
+        }
+    }
+}
+
 /// #2164 (PR review): a card balance the bank does not report is kept by the
 /// kind the account keeps: a credit card the user picked keeps its known
 /// balance although the bank calls it a savings account; an unedited account
@@ -3910,6 +3964,74 @@ fn amounts_above_the_sepa_limit_are_rejected_before_the_tan() {
 }
 
 #[test]
+fn transfer_line_breaks_become_spaces() {
+    assert_eq!(
+        super::persist::one_line_text("Rechnung 4711\r\nKunde 12\nDanke\n"),
+        "Rechnung 4711 Kunde 12 Danke"
+    );
+    assert_eq!(
+        super::persist::one_line_text(" Müller\r\nGmbH\n"),
+        "Müller GmbH"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn transfer_name_and_purpose_line_breaks_are_stored_one_line() {
+    let (v, path) = demo_vault();
+    let acc = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Musterbank Girokonto" && a.connection_id.is_some())
+        .unwrap();
+    let s = v
+        .clone()
+        .begin_transfer(
+            SepaTransferRequest {
+                account_id: acc.id,
+                recipient_name: "Müller\nGmbH".into(),
+                recipient_iban: "DE89370400440532013000".into(),
+                recipient_bic: None,
+                amount_cents: 1_250,
+                purpose: "Rechnung\r\n42\nDanke".into(),
+                instant: false,
+                execution_date: None,
+            },
+            "pin".into(),
+            true,
+        )
+        .unwrap();
+    let mut step = s.start().await.unwrap();
+    while matches!(
+        step,
+        TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }
+    ) {
+        step = s.poll().await.unwrap();
+    }
+    assert!(matches!(step, TransferStep::Finished { .. }), "{step:?}");
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![acc.id],
+            category_id: None,
+            include_subcategories: false,
+            uncategorized_only: false,
+            search: Some("Müller GmbH".into()),
+            date_from: None,
+            date_to: None,
+            limit: 10,
+            offset: 0,
+            scope: BookingScope::All,
+            merchant_key: None,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.transactions.len(), 1);
+    assert_eq!(page.transactions[0].counterparty, "Müller GmbH");
+    assert_eq!(page.transactions[0].purpose, "Rechnung 42 Danke");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn savings_transfer_only_goes_to_an_own_active_checking_account() {
     let (v, path) = demo_vault();
     let accounts = v.list_accounts().unwrap();
@@ -4282,15 +4404,20 @@ mod batch_transfer;
 mod body_limit;
 mod content_id;
 mod direct_debit;
+pub(super) mod direct_debit_unclear;
+mod distribution_credits;
 mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
 mod history;
 mod hold_takeover;
 mod import_takeover;
+mod import_twins;
 mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
+mod reversal_refs;
+mod rules_on_fetch;
 mod scalable_activities;
 mod scalable_day_change;
 mod scheduled_confirmed;
@@ -4300,6 +4427,7 @@ mod statements_auto;
 mod sync_session_retry;
 mod transfer_cancel;
 mod uberspace_pages;
+mod unclear_scheduled;
 
 /// Local server answering every request with a redirect to `location(port)`;
 /// returns (port, request counter).

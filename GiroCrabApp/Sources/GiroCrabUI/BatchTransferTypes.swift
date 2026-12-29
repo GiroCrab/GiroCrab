@@ -81,6 +81,19 @@ final class BatchDraft {
         return f.string(from: executionDate)
     }
 
+    /// What an order is built from: values taken at the click, since the draft is a class and may change later.
+    struct Snapshot {
+        let accountID: Int64?
+        let rows: [BatchRow]
+        let singleBookings: Bool
+        let executionDateISO: String?
+        let pin: String
+    }
+
+    var snapshot: Snapshot {
+        Snapshot(accountID: accountID, rows: rows, singleBookings: singleBookings, executionDateISO: executionDateISO, pin: pin)
+    }
+
     func remove(_ ids: Set<BatchRow.ID>, undo: UndoManager?) {
         let removed = rows.enumerated().filter { ids.contains($0.element.id) }.map { ($0.offset, $0.element) }
         guard !removed.isEmpty else { return }

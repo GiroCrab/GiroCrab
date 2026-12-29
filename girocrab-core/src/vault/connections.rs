@@ -186,12 +186,36 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         let keep_has_splits = crate::planning::is_split(conn, k)?;
         let source_had_splits = crate::planning::is_split(conn, o)?;
         let splits_moved = same_amount && !keep_has_splits;
-        if splits_moved {
+        let becomes_split = splits_moved && source_had_splits;
+        if becomes_split {
+            // as if split here: its own tags go to the parts, whose stamps stay as new (#3974)
+            crate::tags::hide_entries(conn, k, &[String::new()])?;
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
+            conn.execute(
+                "UPDATE transactions
+                    SET tags_ms = MAX(tags_ms, (SELECT tags_ms FROM transactions WHERE id = ?2))
+                  WHERE id = ?1",
+                params![k, o],
+            )?;
+            crate::tags::normalize_part_tags(conn, Some(k))?;
         }
+        // the tags of parts either booking had before stay known, the newest per part (#3974);
+        // those the whole duplicate had only with its parts: they would replace the tags here.
+        // Equal stamps: the larger set by value, as `merge_part_tags` decides; without its closing
+        // bracket the text of a sorted list compares like the set.
+        conn.execute(
+            "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+             SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags
+              WHERE transaction_id = ?2 AND (part_uuid != '' OR ?3)
+             ON CONFLICT(transaction_id, part_uuid) DO UPDATE
+                SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
+              WHERE (excluded.tags_ms, rtrim(excluded.tag_uuids, ']'))
+                    > (hidden_part_tags.tags_ms, rtrim(hidden_part_tags.tag_uuids, ']'))",
+            params![k, o, becomes_split],
+        )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
         // a loan link of `keep` wins ((transaction_id, part_uuid) is the key); part-level links
@@ -353,6 +377,13 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
         "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
         [pin_key(id)],
     )?;
+    // the same for the customer ID
+    let customer = crate::connectors::fints::customer_id_key;
+    conn.execute(
+        "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+        params![customer(keep), customer(id)],
+    )?;
+    conn.execute("DELETE FROM settings WHERE key = ?1", [customer(id)])?;
     // and its own Enable Banking application (#824)
     super::enable_banking_apps::merge_into(conn, keep, id)?;
     // and its own PayPal credentials (#1846)
@@ -372,6 +403,42 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
           WHERE k.id=?1 AND d.id=?2 AND k.deleted_ms IS NOT NULL AND d.deleted_ms IS NOT NULL",
         params![keep, id],
     )?;
+    // What else the removed row stored under its id moves to the keeper where it has
+    // none; the rest goes with the row, so a later login that gets this id starts
+    // without it. A portal session goes too: after a rename it may belong to another user,
+    // and so may the TAN choice of a row whose login was edited.
+    let renamed: bool = conn.query_row(
+        "SELECT login_ms > 0 FROM bank_connections WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let mut moving = if renamed {
+        vec![]
+    } else {
+        vec!["fints.tan_medium.", "fints.tan_function."]
+    };
+    let rah = "fints.rah10.private.";
+    let has_key =
+        |login: i64| Vault::setting_inner(conn, &format!("{rah}{login}")).map(|k| k.is_some());
+    if !has_key(keep)? && has_key(id)? {
+        // the key file as a whole: never with the counter or bank keys of another one
+        let parts = ["fints.rah10.counter.", "fints.rah10.bank_keys."];
+        for part in parts {
+            conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [format!("{part}{keep}")],
+            )?;
+        }
+        moving.push(rah);
+        moving.extend(parts);
+    }
+    for prefix in moving {
+        conn.execute(
+            "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+            params![format!("{prefix}{keep}"), format!("{prefix}{id}")],
+        )?;
+    }
+    Vault::purge_connection_secrets(conn, id)?;
     conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -470,6 +537,9 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
+        if kind == ConnectorKind::Dab {
+            crate::connectors::dab::check_access_label(&tx, &login, Some(connection_id))?;
+        }
         let generic = crate::connectors::descriptor(kind).name;
         let name = if display_name.trim().is_empty() {
             generic.clone()
@@ -482,9 +552,9 @@ impl Vault {
                  sync_origins = CASE WHEN sync_origins = '[]' THEN
                      json_array('v65:' || created_ms || ':' || COALESCE(sync_key, ?4))
                      ELSE sync_origins END,
-                 login_ms = CASE WHEN login_name <> ?2 THEN MAX(?5, login_ms + 1)
+                 login_ms = CASE WHEN login_name <> ?2 THEN next_version_stamp(login_ms)
                      ELSE login_ms END WHERE id = ?3",
-            params![name, login, connection_id, baseline, crate::dates::now_ms()],
+            params![name, login, connection_id, baseline],
         )?;
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.
@@ -1874,6 +1944,12 @@ mod tests {
                 )
                 .unwrap();
             }
+            // a part it had before (#3974)
+            db.execute(
+                "INSERT INTO hidden_part_tags VALUES (?1, 'old', 5, '[]')",
+                [bookings[1]],
+            )
+            .unwrap();
             bookings
         };
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
@@ -1894,6 +1970,109 @@ mod tests {
             )
             .unwrap();
         assert_eq!((parts, category), (2, None));
+        let hidden: i64 = db
+            .query_row(
+                "SELECT count(*) FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = 'old'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden, 1, "moved with the parts");
+    }
+
+    /// #3974: the tags the duplicate only remembers survive when both bookings are split, and
+    /// of an entry both remember the newer one stays, whichever booking has it.
+    #[test]
+    fn dedup_keeps_the_newest_hidden_tags_of_both_bookings() {
+        for (both_split, stamps, expected) in [
+            (true, [None, Some(5)], 5),
+            (false, [Some(5), Some(6)], 6),
+            (false, [Some(6), Some(5)], 6),
+        ] {
+            let dir = crate::test_support::TempDir::new("dedup-hidden");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![4u8; 32],
+            )
+            .unwrap();
+            {
+                let db = v.db().unwrap();
+                db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                    .unwrap();
+                for (i, stamp) in (0i64..).zip(stamps) {
+                    let id = 900 + i;
+                    db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
+                    db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
+                    db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                    if both_split || i == 1 {
+                        db.execute("INSERT INTO transaction_splits(transaction_id, amount_cents, uuid, position) VALUES (?1, -100, 'p' || ?1, 0)", [id]).unwrap();
+                    }
+                    if let Some(ms) = stamp {
+                        db.execute(
+                            "INSERT INTO hidden_part_tags VALUES (?1, 'old', ?2, '[\"t' || ?2 || '\"]')",
+                            [id, ms],
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let kept: Vec<(i64, String)> = v
+                .db()
+                .unwrap()
+                .prepare("SELECT tags_ms, tag_uuids FROM hidden_part_tags WHERE part_uuid = 'old'")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                kept,
+                [(expected, format!(r#"["t{expected}"]"#))],
+                "both split: {both_split}, stamps: {stamps:?}"
+            );
+        }
+    }
+
+    /// Equal stamps: the same tags win as when two devices merge them (`merge_part_tags`).
+    #[test]
+    fn dedup_settles_equal_hidden_stamps_like_the_sync() {
+        let sets = [r#"[]"#, r#"["a"]"#, r#"["a","b"]"#, r#"["ab"]"#, r#"["b"]"#];
+        let set = |s: &str| serde_json::from_str::<std::collections::BTreeSet<String>>(s).unwrap();
+        for a in sets {
+            for b in sets {
+                let dir = crate::test_support::TempDir::new("dedup-hidden-equal");
+                let path = dir.join("v.db").to_string_lossy().to_string();
+                let v = Vault::open(path, vec![4u8; 32]).unwrap();
+                {
+                    let db = v.db().unwrap();
+                    db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                        .unwrap();
+                    for (id, tags) in [(900i64, a), (901, b)] {
+                        db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
+                        db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
+                        db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                        db.execute(
+                            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 200, ?2)",
+                            params![id, tags],
+                        )
+                        .unwrap();
+                    }
+                }
+                assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+                let kept: String = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT h.tag_uuids FROM hidden_part_tags h JOIN transactions t ON t.id = h.transaction_id
+                          WHERE h.part_uuid = 'old' AND t.deleted_ms IS NULL AND t.external_id = 'x1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(set(&kept), set(a).max(set(b)), "{a} / {b}");
+            }
+        }
     }
 
     /// A duplicate login: a booking present in both accounts keeps its own tags and
@@ -2020,6 +2199,123 @@ mod tests {
             ),
             1
         );
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// Folding a duplicate login leaves nothing stored under the removed id: what
+    /// the kept login lacks moves over, the rest goes.
+    #[test]
+    fn deduplicate_moves_or_removes_the_settings_of_the_removed_login() {
+        let p = crate::test_support::thread_temp_path("dedup-settings.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let (keep, dup) = {
+            let db = v.db().unwrap();
+            let mut ids = [0i64; 2];
+            for id in &mut ids {
+                db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+                *id = db.last_insert_rowid();
+            }
+            (ids[0], ids[1])
+        };
+        for (key, value) in [
+            (format!("fints.rah10.private.{keep}"), "key-keep"),
+            (format!("fints.rah10.private.{dup}"), "key-dup"),
+            (format!("fints.rah10.counter.{dup}"), "7"),
+            (format!("fints.rah10.bank_keys.{dup}"), "bank-dup"),
+            (format!("fints.tan_medium.{dup}"), "medium-dup"),
+            (format!("fints.tan_function.{keep}"), "912"),
+            (format!("fints.tan_function.{dup}"), "946"),
+            (format!("web.secret_cookies.{dup}"), "cookies-dup"),
+        ] {
+            v.set_setting(key, value.into()).unwrap();
+        }
+        assert_eq!(deduplicate(&v.db().unwrap()).unwrap(), 1);
+        let get = |k: String| v.get_setting(k).unwrap();
+        assert_eq!(
+            get(format!("fints.rah10.private.{keep}")).as_deref(),
+            Some("key-keep")
+        );
+        // not the counter of another key file
+        assert_eq!(get(format!("fints.rah10.counter.{keep}")), None);
+        assert_eq!(
+            get(format!("fints.tan_medium.{keep}")).as_deref(),
+            Some("medium-dup")
+        );
+        assert_eq!(
+            get(format!("fints.tan_function.{keep}")).as_deref(),
+            Some("912")
+        );
+        // the session may belong to the user the login had before a rename
+        assert_eq!(get(format!("web.secret_cookies.{keep}")), None);
+        let db = v.db().unwrap();
+        let left: Vec<String> = db
+            .prepare("SELECT key FROM settings WHERE key LIKE ?1")
+            .unwrap()
+            .query_map([format!("%.{dup}")], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, Vec::<String>::new());
+        drop(db);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// Renaming a login into one that exists folds the two: the TAN medium stored for the
+    /// old login must not become the choice of the kept one.
+    #[test]
+    fn renaming_into_an_existing_login_leaves_the_old_tan_medium_behind() {
+        let p = crate::test_support::thread_temp_path("dedup-renamed.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let add = |login: &str| {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', ?1)", [login]).unwrap();
+            db.last_insert_rowid()
+        };
+        let (kept, renamed) = (add("max"), add("erika"));
+        v.set_setting(
+            format!("fints.tan_medium.{renamed}"),
+            "Erikas Telefon".into(),
+        )
+        .unwrap();
+        v.update_bank_connection(renamed, "VB".into(), "max".into())
+            .unwrap();
+        let live = v.list_bank_connections().unwrap();
+        assert_eq!(live.len(), 1);
+        for id in [kept, renamed] {
+            assert_eq!(
+                v.get_setting(format!("fints.tan_medium.{id}")).unwrap(),
+                None
+            );
+        }
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// The key file moves with its own counter and bank keys, not with leftovers of
+    /// another one the kept login still has.
+    #[test]
+    fn deduplicate_moves_a_key_file_as_a_whole() {
+        let p = crate::test_support::thread_temp_path("dedup-key-file.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let mut ids = [0i64; 2];
+        for id in &mut ids {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+            *id = db.last_insert_rowid();
+        }
+        let [keep, dup] = ids;
+        for (key, value) in [
+            (format!("fints.rah10.counter.{keep}"), "99"),
+            (format!("fints.rah10.bank_keys.{keep}"), "bank-old"),
+            (format!("fints.rah10.private.{dup}"), "key-dup"),
+            (format!("fints.rah10.counter.{dup}"), "7"),
+        ] {
+            v.set_setting(key, value.into()).unwrap();
+        }
+        assert_eq!(deduplicate(&v.db().unwrap()).unwrap(), 1);
+        let get = |part: &str| v.get_setting(format!("fints.rah10.{part}.{keep}")).unwrap();
+        assert_eq!(get("private").as_deref(), Some("key-dup"));
+        assert_eq!(get("counter").as_deref(), Some("7"));
+        assert_eq!(get("bank_keys"), None);
         let _ = std::fs::remove_file(p);
     }
 
@@ -3276,5 +3572,131 @@ mod tests {
             .query_row("SELECT count(*) FROM folded_bookings", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+}
+
+#[cfg(test)]
+mod customer_id_tests {
+    use super::*;
+
+    fn add(vault: &Vault, login: &str) -> i64 {
+        vault
+            .add_fints_connection(
+                "33020000".into(),
+                "https://fints.example.com/fints".into(),
+                "akf".into(),
+                login.into(),
+                String::new(),
+            )
+            .unwrap()
+    }
+
+    fn open() -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
+        let dir = crate::test_support::TempDir::new("customer-id");
+        let path = dir.path().join("vault.db").to_string_lossy().into();
+        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        (dir, vault)
+    }
+
+    fn key(id: i64) -> String {
+        format!("fints.customer_id.{id}")
+    }
+
+    #[test]
+    fn customer_id_is_removed_with_the_login() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault.delete_bank_connection(id).unwrap();
+        assert_eq!(vault.get_setting(key(id)).unwrap(), None);
+    }
+
+    #[test]
+    fn customer_id_follows_a_merged_login() {
+        let (_dir, vault) = open();
+        let older = add(&vault, "anna");
+        let newer = add(&vault, "berta");
+        vault.set_setting(key(newer), "KUNDE42".into()).unwrap();
+        vault
+            .update_bank_connection(newer, "akf".into(), "anna".into())
+            .unwrap();
+        assert_eq!(
+            vault.get_setting(key(older)).unwrap().as_deref(),
+            Some("KUNDE42")
+        );
+        assert_eq!(vault.get_setting(key(newer)).unwrap(), None);
+    }
+
+    #[test]
+    fn customer_id_is_masked_in_the_sync_log() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault
+            .log_sync(
+                Some(id),
+                crate::sync_log::SyncLogSource::Manual,
+                crate::sync_log::SyncLogOutcome::Error,
+                "Kunde KUNDE42 unbekannt".into(),
+                0,
+            )
+            .unwrap();
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert!(!log[0].message.contains("KUNDE42"), "{}", log[0].message);
+    }
+
+    fn logged(vault: &Vault, id: i64, message: &str) -> String {
+        vault
+            .log_sync(
+                Some(id),
+                crate::sync_log::SyncLogSource::Manual,
+                crate::sync_log::SyncLogOutcome::Error,
+                message.into(),
+                0,
+            )
+            .unwrap();
+        vault.list_sync_log(Default::default()).unwrap()[0]
+            .message
+            .clone()
+    }
+
+    #[test]
+    fn customer_id_of_a_running_fetch_stays_masked_after_a_change() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault
+            .set_setting("fints.product_id".into(), "TEST".into())
+            .unwrap();
+        let _session = vault.clone().begin_sync(id, "12345".into(), false).unwrap();
+        vault.set_setting(key(id), "NEU77".into()).unwrap();
+        let message = logged(&vault, id, "Kunde KUNDE42 oder NEU77 unbekannt");
+        assert_eq!(message, "Kunde ••• oder ••• unbekannt");
+    }
+
+    #[test]
+    fn a_login_with_many_digits_is_masked_whole() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna123456");
+        let message = logged(&vault, id, "Login anna123456 unbekannt");
+        assert_eq!(message, "Login ••• unbekannt");
+    }
+
+    #[test]
+    fn overlapping_login_and_customer_id_are_both_masked() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna.berg");
+        vault.set_setting(key(id), "berg-kd".into()).unwrap();
+        let message = logged(&vault, id, "Zugang anna.berg-kd gesperrt");
+        assert_eq!(message, "Zugang ••• gesperrt");
+    }
+
+    #[test]
+    fn a_very_short_customer_id_is_masked_as_a_whole_word() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "7".into()).unwrap();
+        let message = logged(&vault, id, "Kunde 7 unbekannt, Code 9700");
+        assert_eq!(message, "Kunde ••• unbekannt, Code 9700");
     }
 }

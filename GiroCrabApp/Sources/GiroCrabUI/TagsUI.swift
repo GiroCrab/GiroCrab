@@ -10,10 +10,13 @@ struct TagFlow: Layout {
     /// Wraps at this width even when the container offers more (or nothing, as a
     /// popover does); the flow is only as wide as its longest row.
     var maxLineWidth: CGFloat = .infinity
+    /// Rows are never broken narrower than this: a split view measures its column at
+    /// width 0 during animations, which would stack every item (#1131).
+    var minLineWidth: CGFloat = 0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = min(proposal.width ?? .infinity, maxLineWidth)
-        let rows = arrange(width: maxWidth, subviews)
+        let rows = arrange(width: max(maxWidth, minLineWidth), subviews)
         let width = rows.map { $0.width }.max() ?? 0
         let height = rows.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(rows.count - 1, 0))
         return CGSize(width: min(width, maxWidth), height: height)
@@ -21,12 +24,13 @@ struct TagFlow: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
-        let width = min(bounds.width, maxLineWidth)
+        let width = max(min(bounds.width, maxLineWidth), minLineWidth)
         for row in arrange(width: width, subviews) {
             var x = bounds.minX
             for i in row.items {
                 let size = Self.size(of: subviews[i], maxWidth: width)
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                // centred in its row: icon buttons and separators are lower than pills
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
             y += row.height + spacing
@@ -375,7 +379,7 @@ struct PartTags: View {
             HStack(spacing: 6) {
                 Group {
                     if part.categoryId != nil {
-                        Text(part.categoryName).sensitive(.labels)
+                        Text(part.categoryName).sensitive(.categoryNames)
                     } else {
                         Text(model.uncategorizedLabel)
                     }
@@ -472,7 +476,7 @@ struct MultiSelectionTags: View {
 }
 
 /// „Tags“ submenu of a booking row (and the multiple selection it belongs to):
-/// a tick per tag (ticked = every booking carries it), „Neuer Tag …“ focuses the inspector field.
+/// a tick per tag (`AppModel.carriesTag`), „Neuer Tag …“ focuses the inspector field.
 struct TagsMenu: View {
     let model: AppModel
     let booking: Booking
@@ -480,10 +484,10 @@ struct TagsMenu: View {
     var body: some View {
         let targets = model.isMultiSelection && model.selectedBookingIDs.contains(booking.id)
             ? model.selectedBookings : [booking]
-        Menu {
+        SensitiveMenu(kind: .tagNames) {
             ForEach(model.tags, id: \.id) { t in
                 Toggle(t.name, isOn: Binding(
-                    get: { targets.allSatisfy { b in b.tags.contains { $0.id == t.id } } },
+                    get: { AppModel.carriesTag(t.id, targets) },
                     set: { _ in model.toggleTag(t.id, on: targets) }
                 ))
             }
@@ -507,7 +511,7 @@ struct BookingTagMarkers: View {
             HStack(spacing: 4) {
                 ForEach(tags.prefix(2), id: \.id) { t in
                     HStack(spacing: 3) {
-                        Circle().fill(t.colorHex.isEmpty ? Theme.secondary : Color(hex: t.colorHex))
+                        Circle().fill(RowTint(t.colorHex.isEmpty ? Theme.secondary : Color(hex: t.colorHex)))
                             .frame(width: 5, height: 5)
                         // cut with „…“ so a long name can't push the row apart; full name in the tooltip
                         Text(t.name).appFont(.caption2).lineLimit(1).truncationMode(.tail)
@@ -515,13 +519,13 @@ struct BookingTagMarkers: View {
                     }
                     .help(redaction.contains(.tagNames) ? "" : t.name)
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(Theme.secondary.opacity(0.12)))
+                    .background(Capsule().fill(RowTint(Theme.secondary.opacity(0.12), pending: PendingRow.tile)))
                 }
                 if tags.count > 2 {
                     TagOverflowBadge(tags: tags)
                 }
             }
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(RowText.secondary)
             .fixedSize()
             .sensitive(.tagNames)
             .accessibilityElement(children: .combine)

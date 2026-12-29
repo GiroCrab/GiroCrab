@@ -73,7 +73,7 @@ extension AppModel {
         }
     }
 
-    /// "Kein Doppel": the pair is not offered again.
+    /// "Kein Duplikat": the pair is not offered again.
     func dismissDuplicate(_ pair: PossibleDuplicate) {
         guard let pin = duplicatesVault() else { return }
         let bank = pair.bank.bookingId

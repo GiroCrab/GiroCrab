@@ -64,6 +64,21 @@ final class AdvanziaAddTests: XCTestCase {
         XCTAssertEqual(profile.portal, "tagesgeld")
         XCTAssertNil(model.advanziaWorkflow)
     }
+    func testGebuhrenfreiPortalIsStoredBeforeTheFirstFetch() async throws {
+        let state = draft(); state.portal = .gebuhrenfrei
+        let saved = await state.save(pin: pin, model: model)
+        let connection = try XCTUnwrap(saved)
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        XCTAssertEqual(profile.portalKind, .gebuhrenfrei)
+        // The same user name at mein.advanzia.com is a login of its own.
+        let other = draft(); other.portal = .card
+        let otherSaved = await other.save(pin: pin, model: model)
+        let card = try XCTUnwrap(otherSaved)
+        XCTAssertNotEqual(card.id, connection.id)
+        let kept = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        XCTAssertEqual(kept.portalKind, .gebuhrenfrei)
+        XCTAssertEqual(kept.profileId, profile.profileId)
+    }
     func testIncompleteInputDoesNotAddAConnection() async throws {
         let state = AdvanziaAddState(keychain: fake.client)
         state.login = "demo"

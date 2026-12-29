@@ -2,9 +2,10 @@
 //! from the display balance: imports and locally calculated values write that too.
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::CoreResult;
+use crate::vault::balances::booked_between;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS bank_balance_observations (
@@ -24,14 +25,14 @@ pub(crate) const REPORTED_CARD_ZERO: &str = "EXISTS (
        AND a.balance_derived = 0 AND a.card_balance_derived = 0
        AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency))";
 
-pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
+pub(crate) fn record(conn: &Connection, id: i64) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
-         SELECT id, ?2, balance_date, balance_cents, currency FROM accounts WHERE id = ?1
-         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = max(fetched_ms + 1, excluded.fetched_ms),
+         SELECT id, next_version_stamp(0), balance_date, balance_cents, currency FROM accounts WHERE id = ?1
+         ON CONFLICT(account_id) DO UPDATE SET fetched_ms = next_version_stamp(fetched_ms),
              balance_date = excluded.balance_date, balance_cents = excluded.balance_cents,
              currency = excluded.currency",
-        params![id, ms],
+        [id],
     )?;
     Ok(())
 }
@@ -48,6 +49,101 @@ pub(crate) fn matches_stored(conn: &Connection, id: i64) -> CoreResult<bool> {
         [id],
         |r| r.get(0),
     )?)
+}
+
+/// A bank balance with the booked bookings around it, as of one day (#3770).
+pub(crate) struct Reading {
+    cents: i64,
+    currency: String,
+    date: String,
+    /// Bookings after the balance's date: what the date says the balance does not cover yet.
+    after: i64,
+    /// All bookings.
+    booked: i64,
+}
+
+fn reading(conn: &Connection, id: i64, today: &str) -> CoreResult<Option<Reading>> {
+    let row = conn
+        .query_row(
+            "SELECT balance_cents, currency, balance_date FROM accounts
+              WHERE id = ?1 AND kind NOT IN ('credit_card', 'brokerage', 'loan')",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()?;
+    let Some((cents, currency, date)) = row else {
+        return Ok(None);
+    };
+    if !matches_stored(conn, id)? {
+        return Ok(None);
+    }
+    Ok(Some(Reading {
+        cents,
+        currency,
+        after: booked_between(conn, id, &date, Some(today))?,
+        booked: booked_between(conn, id, "0001-01-01", Some(today))?,
+        date,
+    }))
+}
+
+/// The bank balances of a login before a fetch changes them, for [`date_current_balances`].
+pub(crate) fn readings(
+    conn: &Connection,
+    connection_id: i64,
+    today: &str,
+) -> CoreResult<HashMap<i64, Reading>> {
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL")?
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = HashMap::new();
+    for id in ids {
+        if let Some(r) = reading(conn, id, today)? {
+            out.insert(id, r);
+        }
+    }
+    Ok(out)
+}
+
+/// Some banks send the current amount with the date of an earlier booking day (#3770). Taken at
+/// its word, that date adds the bookings since then a second time. Other banks really send an
+/// older balance, so the date alone proves nothing: it is moved to `today` only if it contradicts
+/// the previous balance plus the bookings this fetch brought, and the amount itself fits them.
+/// Without such proof the bank's date stays.
+pub(crate) fn date_current_balances(
+    conn: &Connection,
+    before: &HashMap<i64, Reading>,
+    ids: impl Iterator<Item = i64>,
+    today: &str,
+) -> CoreResult<()> {
+    for id in ids {
+        let Some(old) = before.get(&id) else {
+            continue;
+        };
+        let Some(new) = reading(conn, id, today)? else {
+            continue;
+        };
+        let added = new.booked - old.booked;
+        let expected = old.cents + old.after + added;
+        if new.after == 0 || old.currency != new.currency || new.cents + new.after == expected {
+            continue;
+        }
+        // Older bookings loaded only now can be in the previous balance already: without them the
+        // bank's date may agree after all.
+        let moved = booked_between(conn, id, &old.date, Some(today))?;
+        if new.cents + new.after == old.cents + moved {
+            continue;
+        }
+        // The second case: the previous balance was itself stored with too old a date.
+        if new.cents == expected || new.cents == old.cents + added {
+            conn.execute(
+                "UPDATE accounts SET balance_date = ?2 WHERE id = ?1",
+                params![id, today],
+            )?;
+            record(conn, id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Day (YYYY-MM-DD, UTC) of each account's last fetch that was stored, by

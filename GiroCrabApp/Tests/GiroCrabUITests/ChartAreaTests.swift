@@ -25,6 +25,20 @@ final class ChartAreaTests: XCTestCase {
         XCTAssertTrue(ChartArea.fits(windowHeight: 820, textScale: 1.3))
     }
 
+    func testAccessibilityTextOnACompactWidthKeepsChartAndReadoutApart() {
+        XCTAssertEqual(ChartArea.balanceHeight(44, largerAxes: true, compact: true), 160)
+        XCTAssertEqual(ChartArea.balanceHeight(92, largerAxes: false, compact: true), 92)
+        XCTAssertEqual(ChartArea.balanceHeight(130, largerAxes: true, compact: false), 130, "iPad stays as it was")
+
+        func above(compact: Bool, size: DynamicTypeSize) -> Bool {
+            BalanceChart.readoutAbovePlot(largerAxes: true, compact: compact, size: size)
+        }
+        XCTAssertTrue(above(compact: true, size: .accessibility1))
+        XCTAssertFalse(above(compact: true, size: .xxxLarge))
+        XCTAssertFalse(above(compact: false, size: .accessibility3), "iPad stays as it was")
+        XCTAssertTrue(above(compact: false, size: .accessibility4))
+    }
+
     /// Band, filters and chart never take more than half of the window, whatever its height or text size.
     func testChartAreaStaysWithinHalfTheWindow() {
         for scale in [1, 1.15, 1.3] as [CGFloat] {

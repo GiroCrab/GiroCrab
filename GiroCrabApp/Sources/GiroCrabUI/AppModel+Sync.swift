@@ -6,44 +6,40 @@ extension AppModel {
     // MARK: - Sync (two-phase)
 
     /// Starts a sync (or the login it needs) once the banking policy is fresh
-    /// and allows this login; otherwise explains why not.
-    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil) {
+    /// and allows this login; otherwise explains why not. Without `targets` it goes on with
+    /// those in the model (a retry, an answered prompt).
+    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
+        // kept here: another request may replace those in the model before this one starts
+        let targets = targets ?? syncTargets
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
         // browser login, error), and none of it can appear over the Einstellungen sheet
         // (#1831). Close the sheet; the sync starts once it is gone.
         if showSettings {
             let id = connection.id
             let current = vault
-            // What this request asked for besides the bookings (statements, Postbox, one
-            // account): another login's sync while the sheet closes would clear it.
-            let statements = statementsAccountID
-            let statementsBefore = statementsCountBefore
-            let postbox = postboxConnectionID
-            let accountOnly = syncAccountID
-            let strictConnectionID = strictAccountSyncConnectionID
             afterSettingsDismiss = { [weak self] in
                 // locked or another vault meanwhile: the id may name another login there
                 guard let self, let current, self.vault === current,
                       let c = self.connections.first(where: { $0.id == id }) else { return }
-                // startSync still drops a target that is not of exactly this login
-                self.statementsAccountID = statements
-                self.statementsCountBefore = statementsBefore
-                self.postboxConnectionID = postbox
-                self.syncAccountID = accountOnly
-                self.strictAccountSyncConnectionID = strictConnectionID
-                self.requestSync(c, selectedAccountID: selectedAccountID)
+                if self.syncingConnectionID == nil { self.syncTargets = targets }  // as below
+                self.requestSync(c, selectedAccountID: selectedAccountID, targets: targets)
             }
             showSettings = false
             return
         }
         // A login of a run waits here for the policy check: "Alle abbrechen", a lock or a
         // closed window meanwhile must not start it afterwards (#2055 review).
-        let runGeneration = syncRunActive && syncRun?.contains(connection.id) == true ? syncGeneration : nil
+        let generation = syncGeneration, inRun = syncRunActive
+        let runGeneration = inRun && syncRun?.contains(connection.id) == true ? generation : nil
         let currentVaultRevision = vaultRevision
         withFreshBankingPolicy { [self] in
+            // locked or another vault meanwhile: the ids may name another login or account there.
+            // A run keeps its queue (dropWaitingSync), so it goes on; a lock ends it below.
+            guard vaultRevision == currentVaultRevision || runGeneration != nil else { return }
+            // a run that began meanwhile fetches its logins whole and takes none from outside
+            if syncRunActive, !inRun { return }
             if let selectedAccountID {
-                guard vaultRevision == currentVaultRevision,
-                      let selected = selectedAccountForSync, selected.id == selectedAccountID,
+                guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
                       selected.connectionId == connection.id else { return }
             }
             if let runGeneration {
@@ -51,8 +47,9 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
+            if waitsForBankDialog(connection, targets, askedAt: generation) { return }
             if let gate = bankingGate(for: connection) {
-                clearSyncTargets()
+                if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync
                 if syncRunActive {
                     // A lock published while "Alle abrufen" runs: skip this login and go on
                     // with the rest; a lock of all logins skips them all. The window says why.
@@ -65,8 +62,8 @@ extension AppModel {
                         syncNextInQueue()
                     }
                 } else {
-                    resetSyncBatch()
-                    showError(gate.title, gate.detail)
+                    if gate.all { syncQueue = [] }
+                    showSingleSyncError(gate.title, gate.detail)
                 }
                 return
             }
@@ -76,6 +73,8 @@ extension AppModel {
                     syncAccountID = selectedAccountID
                     strictAccountSyncConnectionID = connection.id
                 }
+            } else if syncingConnectionID == nil {  // a running sync still needs its own for its result
+                syncTargets = targets  // startSync drops one that is not of exactly this login
             }
             requestSyncChecked(connection, selectedAccountID: selectedAccountID)
         }
@@ -185,7 +184,7 @@ extension AppModel {
     /// "<Konto> abrufen" of it ended in an error.
     func requestFullSync(_ connection: BankConnection) {
         syncAccountID = nil
-        requestSync(connection)
+        requestSync(connection, targets: SyncTargets())
     }
 
     /// "<Konto> abrufen": only this account of its login (#1124). Login
@@ -193,9 +192,7 @@ extension AppModel {
     func requestSyncAccount(_ account: Account) {
         guard syncingConnectionID == nil, !account.isArchived, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
-        if strictAccountSyncConnectionID != nil { syncAccountID = nil }
-        if supportsAccountSync(connection) { syncAccountID = account.id }
-        requestSync(connection)
+        requestSync(connection, targets: SyncTargets(syncAccountID: supportsAccountSync(connection) ? account.id : nil))
     }
 
     /// Both macOS entry points require a real single-account fetch. The sidebar
@@ -249,7 +246,7 @@ extension AppModel {
     private func refuseScopedSync() {
         clearSyncTargets()
         refreshSelectedAccountEligibility()
-        showError(String(localized: "Für dieses Konto ist kein Einzelabruf möglich."), "")
+        showSingleSyncError(String(localized: "Für dieses Konto ist kein Einzelabruf möglich."), "")
     }
 
     func requestSelectedAccountSync(expectedAccountID: Int64? = nil) {
@@ -495,7 +492,7 @@ extension AppModel {
             }
             syncBatchGeneration &+= 1
             syncQueue = Array(allowed.dropFirst())
-            syncAccountID = nil
+            clearSyncTargets()  // every login whole, also when a click for one of them still waits
             syncRunActions = [:]
             if batch.count > 1 {
                 var run = SyncRun(logins: batch.map { ($0.id, $0.displayName) })
@@ -587,18 +584,36 @@ extension AppModel {
     }
 
     /// A prompt before the bank dialog (PIN, setup, browser login) was
-    /// cancelled: in a batch go on with the next login, otherwise end it –
-    /// a stale queue would otherwise resume after a later single sync.
+    /// cancelled: in a batch go on with the next login, otherwise end it and
+    /// go on with a request that waited.
     private func skipPrompt(for connection: BankConnection?) {
         // A cancelled "Kontoauszüge abrufen" must never carry over to the next
         // sync – it would send that login's PIN for another bank's account.
-        clearSyncTargets()
-        guard syncRunActive else { resetSyncBatch(); return }
+        if syncingConnectionID == nil { clearSyncTargets() }  // else those of the running sync
+        guard syncRunActive else {
+            endSingleSync()
+            resumeAfterScheduledSync()
+            return
+        }
         if let id = connection?.id {
             syncRun?.skip(id, reason: Self.skippedByUser)
             syncRunBrowserImports[id] = nil
         }
         syncNextInQueue()
+    }
+
+    /// Ends a fetch outside a run. A request that waited for it stays in the queue (`waitsForBankDialog`).
+    private func endSingleSync() {
+        let waiting = syncQueue
+        resetSyncBatch()
+        syncQueue = waiting
+    }
+
+    /// The alert of a fetch outside a run: a request that waited is next once it is closed, or after the retry.
+    private func showSingleSyncError(_ title: String, _ message: String, retry: (@MainActor () -> Void)? = nil) {
+        endSingleSync()
+        showError(title, message, retry: retry)
+        if !syncQueue.isEmpty { errorOnClose = { [weak self] in self?.resumeAfterScheduledSync() } }
     }
 
     /// Ends a run at once, its window included (lock, off to Settings).
@@ -625,8 +640,10 @@ extension AppModel {
     /// again after the logins still waiting, or right away when the run is over.
     func retryInSyncRun(_ id: Int64) {
         guard var run = syncRun, let c = connections.first(where: { $0.id == id }) else { return }
-        let idle = run.isFinished && syncingConnectionID == nil
+        let over = run.isFinished
+        let idle = over && syncingConnectionID == nil
         guard run.retry(id) else { return }
+        if over { syncQueue = [] }  // a login asked for outside the run (waitsForBankDialog)
         syncRun = run
         syncRunActions[id] = nil
         syncRunBrowserImports[id] = nil
@@ -695,9 +712,17 @@ extension AppModel {
             : String(localized: "\(name): keine neuen Kontoauszüge")
     }
 
-    /// Toast suffix of a sync with the comdirect Postbox (#838) or the
-    /// Consorsbank Online-Archiv (#1024).
+    /// Toast suffix of a sync with the comdirect Postbox (#838), the
+    /// Consorsbank Online-Archiv (#1024) or the ING Post-Box (#1465).
     static func postboxNote(_ s: SyncSummary, _ c: BankConnection) -> String {
+        if c.connector == .finTsGeneric, c.bankCode == "50010517" {
+            guard let n = s.postboxDocuments else {
+                return String(localized: "Post-Box nicht abgerufen. Bitte PIN und Freigabe in der ING App prüfen.")
+            }
+            return n == 0
+                ? String(localized: "keine neuen Dokumente aus der Post-Box")
+                : String(localized: "\(n) neue Dokumente aus der Post-Box")
+        }
         if c.connector == .finTsGeneric, c.bankCode == "76030080" {
             guard let n = s.postboxDocuments else {
                 return String(localized: "Online-Archiv nicht abgerufen. Bitte PIN und Freigabe in der Consorsbank App prüfen.")
@@ -729,13 +754,39 @@ extension AppModel {
 
     private func syncNextInQueue() {
         guard syncQueue.isEmpty else {
-            requestSync(syncQueue.removeFirst())
+            requestSync(syncQueue.removeFirst(), targets: syncRunActive ? SyncTargets() : queuedSyncTargets)
             return
         }
         // run over: the window stays with its summary until "Fertig"
         if let run = syncRun, run.isFinished {
             AccessibilityNotification.Announcement(Self.syncRunSummary(run)).post()
         }
+    }
+
+    /// One login at a time: behind the finished sync window a scheduled fetch can run (#1997), the
+    /// bank dialog of a login given up still closes, or another fetch began since `connection` was
+    /// asked for (`askedAt`, a `syncGeneration`). It is fetched after that one; a PIN typed
+    /// for it is not kept, but asked for again. The queue holds the logins of a run or this one, the
+    /// last asked for: the browser window of a login outside the run does not go on with the queue.
+    private func waitsForBankDialog(_ connection: BankConnection, _ targets: SyncTargets, askedAt: Int? = nil) -> Bool {
+        guard let current = syncingConnectionID,
+              quietSyncConnectionID == current || activeSession == nil || (askedAt ?? syncGeneration) != syncGeneration
+        else { return false }
+        if !syncRunActive {
+            syncQueue = [connection]
+            queuedSyncTargets = targets
+        } else if let status = syncRun?.status(of: connection.id), status == .waiting || status == .running,
+                  !syncQueue.contains(where: { $0.id == connection.id }) {
+            syncQueue.insert(connection, at: 0)
+        }
+        return true
+    }
+
+    /// After a scheduled fetch, or one that failed or was cancelled: a login asked for while it ran
+    /// is next, unless another one runs (its end goes on with the queue). Without one nothing
+    /// is left to do; the end of a finished run was announced already.
+    private func resumeAfterScheduledSync() {
+        if syncingConnectionID == nil, !syncQueue.isEmpty { syncNextInQueue() }
     }
 
     /// "Abruf abgeschlossen: 4 abgerufen, 1 übersprungen, 0 fehlgeschlagen".
@@ -745,10 +796,31 @@ extension AppModel {
 
     /// Forgets what the next sync was asked to fetch besides (or instead of)
     /// the login's bookings: statements, Postbox, one account.
-    func clearSyncTargets() {
-        statementsAccountID = nil
-        postboxConnectionID = nil
-        syncAccountID = nil
+    func clearSyncTargets() { syncTargets = SyncTargets() }
+
+    /// Another vault: the ids of a login asked for before may name another one there. A request that
+    /// waits for the policy sees it by `vaultRevision`. A running fetch still needs its targets for
+    /// its result, and an open prompt for the fetch it starts.
+    func dropWaitingSync() {
+        if syncingConnectionID == nil, pendingLogin == nil, setupRequest == nil, webLoginConnection == nil {
+            clearSyncTargets()
+        }
+        if !syncRunActive { syncQueue = [] }
+    }
+
+    private var syncTargets: SyncTargets {
+        get {
+            SyncTargets(statementsAccountID: statementsAccountID, statementsCountBefore: statementsCountBefore,
+                        postboxConnectionID: postboxConnectionID, syncAccountID: syncAccountID,
+                        strictConnectionID: strictAccountSyncConnectionID)
+        }
+        set {
+            statementsAccountID = newValue.statementsAccountID
+            statementsCountBefore = newValue.statementsCountBefore
+            postboxConnectionID = newValue.postboxConnectionID
+            syncAccountID = newValue.syncAccountID  // clears the strict one
+            strictAccountSyncConnectionID = newValue.strictConnectionID
+        }
     }
 
     /// `accountID` when it is an account of exactly this login.
@@ -762,7 +834,7 @@ extension AppModel {
     }
 
     func startSync(_ connection: BankConnection, secret: String) {
-        guard let vault else { return }
+        guard let vault, !waitsForBankDialog(connection, syncTargets) else { return }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -855,8 +927,14 @@ extension AppModel {
                 quietSyncConnectionID = nil
                 let s = activeSession
                 activeSession = nil
-                syncingConnectionID = nil
-                Task { await s?.cancel() }
+                let generation = syncGeneration
+                // as in skipCurrentSync: the bank dialog ends before the next login starts
+                Task {
+                    await s?.cancel()
+                    guard self.syncGeneration == generation else { return }
+                    self.syncingConnectionID = nil
+                    self.resumeAfterScheduledSync()
+                }
                 checkConsentExpiry()
                 return
             case .finished:
@@ -976,7 +1054,7 @@ extension AppModel {
             }
             // its sheet cannot show over the sync window: asked once that is closed
             if syncRun == nil { checkPendingAccountSelection() }
-            syncNextInQueue()
+            if wasQuiet { resumeAfterScheduledSync() } else { syncNextInQueue() }
         }
     }
 
@@ -1124,38 +1202,13 @@ extension AppModel {
     func cancelSync() {
         pollTask?.cancel()
         if let t = activeTransfer {
-            activeTransfer = nil
-            activeChallenge = nil
-            transferBusy = false
-            transferError = nil
-            // A collection run or a batch: its own sheet comes back (lines and rows are still there),
-            // and the flag must not make the next single transfer end as a batch or a collection.
-            if activeTransferIsDebit {
-                activeTransferIsDebit = false
-                debitRun?.pin = ""
-                debitRun = nil
-                mandateError = String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
-                showCollectionSheet = true
-                mandatesVersion += 1
-                cancelTransferSession(t, confirmedMessage: nil)
-                return
-            }
-            if activeTransferIsBatch {
-                activeTransferIsBatch = false
-                batchDraft.pin = ""
-                transferError = String(localized: "Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
-                showBatchSheet = true
-                cancelTransferSession(t, confirmedMessage: nil)
-                return
-            }
-            if activeTransferIsStanding {
-                // not a transfer: the standing-order sheet comes back, not the transfer form
-                cancelStandingOrderRun()
-                cancelTransferSession(t, confirmedMessage: nil)
-                return
-            }
-            // The bank has to confirm: a bunq draft stays approvable until it is rejected.
-            cancelTransferSession(t, confirmedMessage: String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
+            endOrder(t, message: activeTransferIsDebit
+                ? String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
+                : activeTransferIsBatch
+                ? String(localized: "Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+                : activeTransferIsStanding
+                ? String(localized: "Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+                : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
             return
         }
         let s = activeSession
@@ -1163,17 +1216,20 @@ extension AppModel {
             logSync(connectionID: id, source: syncLogSource(for: id), outcome: .cancelled,
                     message: String(localized: "Vom Benutzer abgebrochen"))
         }
+        quietSyncConnectionID = nil
         activeSession = nil
         activeChallenge = nil
         pendingLogin = nil
         clearSyncTargets()
-        syncGeneration &+= 1
-        let generation = syncGeneration
         // "Alle abbrechen": the window stays and shows the rest as skipped
         syncQueue = []
         let inRun = syncRunActive
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
+        // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
+        if inRun, s == nil, syncingConnectionID != nil { return }
+        syncGeneration &+= 1
+        let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
             Task { await s?.cancel() }
@@ -1214,6 +1270,7 @@ extension AppModel {
             let name = connections.first { $0.id == quietID }?.displayName ?? ""
             toast = String(localized: "\(name): automatischer Abruf fehlgeschlagen – \(describe(error))")
             autoSyncStatus.failureDetail = describe(error)
+            resumeAfterScheduledSync()
             return
         }
         statementsAccountID = nil
@@ -1286,9 +1343,8 @@ extension AppModel {
                 syncNextInQueue()
                 return
             }
-            resetSyncBatch()
-            showError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"),
-                      String(localized: "Diese Version enthält keine FinTS-Registrierung von GiroCrab. Tragen Sie Ihre eigene Registrierung ein."))
+            showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"),
+                                String(localized: "Diese Version enthält keine FinTS-Registrierung von GiroCrab. Tragen Sie Ihre eigene Registrierung ein."))
             errorAlternatives = [(String(localized: "Eigene Registrierung eintragen …"), { [weak self] in self?.enterOwnProductID() })]
             return
         }
@@ -1305,15 +1361,14 @@ extension AppModel {
             syncNextInQueue()
             return
         }
-        resetSyncBatch()
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
-            showError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
+            showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
                 guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
                 self.requestSync(c)
             }
             errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
         } else {
-            showError(String(localized: "Abruf fehlgeschlagen"), describe(error))
+            showSingleSyncError(String(localized: "Abruf fehlgeschlagen"), describe(error))
         }
     }
 }

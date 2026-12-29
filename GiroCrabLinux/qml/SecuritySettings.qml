@@ -133,7 +133,7 @@ Item {
             SettingsFormSection {
                 title: qsTr("Datenschutz")
                 Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.callout + 1; color: Theme.secondary
-                       text: qsTr("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.") }
+                       text: qsTr("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht. PINs ebenso, außer Sie schalten beim Zugang „PIN im Tresor speichern“ ein: Dann liegt die PIN verschlüsselt im Tresor.") }
             }
             SettingsFormSection {
                 visible: AppModel.hasOwnVault && !AppModel.isDemo

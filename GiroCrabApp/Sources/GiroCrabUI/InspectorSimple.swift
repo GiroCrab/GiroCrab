@@ -9,11 +9,6 @@ struct SimpleInspector: View {
     /// Scrolls the note into view when it is asked to take the focus.
     var scrollToNote: (() -> Void)?
 
-    private var stats: MerchantStats? {
-        guard let stats = model.merchantStats, stats.key == booking.merchant.key else { return nil }
-        return stats
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
@@ -33,7 +28,7 @@ struct SimpleInspector: View {
                     RecurringCard(booking: booking)
                 }
                 documentsRow
-                row(Text("Bei \(booking.merchant.name) bisher").sensitive(), value: stats.map { "\($0.count)× · \(Money.format($0.totalCents))" } ?? "–", kind: [.personal, .amounts]) {
+                row(Text("Bei \(booking.merchant.name) bisher").sensitive(), value: model.merchantFigures(for: booking)?.short.map { "\($0.stats.count)× · \(Money.format($0.stats.totalCents, currency: $0.currency))" } ?? "–", kind: [.personal, .amounts]) {
                     MerchantHistoryCard(booking: booking)
                 }
                 if booking.splitCount > 0 {
@@ -70,7 +65,7 @@ struct SimpleInspector: View {
             }
             Text(Money.signed(booking.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
-                .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                .appFont(.largeTitle, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(Money.ink(booking.amountCents))
             Text("\(DateText.long(booking.bookingDate)) · \(booking.accountName)")
                 .sensitive()

@@ -20,6 +20,8 @@ QtObject {
     function coreOrNull(method, args) {
         try { return core(method, args) } catch (e) { return null }
     }
+    /// GIROCRAB_DEPOT_DEBUG=1: page scripts add field names (no content) for the debug log.
+    function depotDebug() { return coreOrNull("depot_debug_enabled") === true }
     /// `offMain` / `vaultOffMain`: runs on a worker thread, `done(result)` on the GUI thread.
     property var pendingCalls: ({})
     property Connections coreReplies: Connections {
@@ -510,6 +512,7 @@ QtObject {
     /// `openDemoVault()`: throw-away demo vault; the personal vault stays open in the background.
     /// `fresh` (makeDemoVault: first start, empty own vault): never GIROCRAB_DEMO_VAULT.
     function openDemo(fresh) {
+        endWebLoginForSwitch()
         try {
             core("open_demo", { fresh: fresh === true })
             vaultSwitched()
@@ -588,6 +591,7 @@ QtObject {
     /// Coming from the demo, its data stays until then (the accounts load synchronously
     /// while `demoActive` still holds, so no demo id ever reaches the own vault).
     function useVault(demo) {
+        endWebLoginForSwitch()
         if (!run(() => { core("use_own"); return true })) return
         vaultSwitched()
         vaultLoaded = false   // the selection reset below must not load yet
@@ -611,6 +615,13 @@ QtObject {
             failure = parseCoreError(err).message
             vaultState = "failed"
         })
+    }
+    /// The browser login belongs to the vault it was opened in. Closed before the switch: closing
+    /// saves the portal's cookies in the vault in front. The rest of its batch goes too.
+    function endWebLoginForSwitch() {
+        if (webLoginConnection === null) return
+        resetSyncBatch()
+        cancelWebLogin()
     }
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
@@ -4173,6 +4184,12 @@ QtObject {
         const chosen = revealSetting(finTsTanChoiceKey(id))
         return offered.some(f => f.code === chosen) ? chosen : ""
     }
+    /// ConnectionsUI.swift › „TAN-Medium“: the name of the TAN device the bank asks for ("" = none; the
+    /// core then forgets the one it sent before, #3715). False when it was not stored (the error is shown).
+    function finTsTanMedium(id) { return revealSetting("fints.tan_medium." + id) }
+    function setFinTsTanMedium(id, name) {
+        return run(() => { core("set_setting", { key: "fints.tan_medium." + id, value: name }); return true }) === true
+    }
     /// Stores the TAN method for login `id` ("" = automatic). False when it was not stored (the
     /// error is shown), like `setFullHistory`.
     function setFinTsTanChoice(id, code) {
@@ -5934,6 +5951,9 @@ QtObject {
     readonly property int redactAmounts: 4
     /// Tag names: the core decides how private they are (privacy.rs, #3760).
     readonly property int redactTagNames: coreOrNull("privacy_level", { data: "TagName" }) === "Label" ? redactLabels : redactPersonal
+    readonly property int redactCategoryNames: coreOrNull("privacy_level", { data: "CategoryName" }) === "Label" ? redactLabels : redactPersonal
+    readonly property int redactGroupNames: coreOrNull("privacy_level", { data: "GroupName" }) === "Label" ? redactLabels : redactPersonal
+    readonly property int redactSecurityNames: coreOrNull("privacy_level", { data: "SecurityName" }) === "Label" ? redactLabels : redactPersonal
     property int reportRedaction: 0
     /// (developer) `--redact` / `--redact=labels`: main window drawn as in the screenshot;
     /// `--privacy[=all]` (LaunchOptions.swift): as in privacy mode (amounts, with `=all` personal data too).
@@ -6123,6 +6143,15 @@ QtObject {
     function exportVaultKey(done) { coreAsync("export_key", {}, done) }
     /// Clipboard that forgets the key after 60 s (VaultKeyManager.copyToPasteboard).
     function copySecret(text) { run(() => core("copy_secret", { text: text })) }
+    /// SecretClipboard.actionsBlocked: a secret on screen (access key, MCP entry with key, suggested backup
+    /// password) is covered and cannot be selected or copied in any privacy mode or while locked.
+    readonly property bool secretsBlocked: effectiveRedaction !== 0 || !isUnlocked
+    /// SecretClipboard.copy: false when blocked.
+    function copyShownSecret(text) {
+        if (secretsBlocked) return false
+        copySecret(text)
+        return true
+    }
     /// Restores / adopts a key: rekeys the open vault, or checks it against the locked vault file.
     function importVaultKey(text, done, failed) {
         coreAsync("import_key", { text: text }, () => {
@@ -6490,6 +6519,11 @@ QtObject {
     // profile and, for Trade Republic, in the vault; QML never sees them.
     function cardUsesEnableBanking(optIn, hasApp, hasKey) { return (optIn || "").trim() === "1" && hasApp && hasKey }
     function enableBankingOptInKey(kind) { return kind === "AmazonVisa" ? "enablebanking.use.amazonvisa" : "enablebanking.use.amex" }
+    /// Portals without a login page here yet (#4195): not offered for adding, and a fetch says so
+    /// instead of opening an empty window. Every portal of the core is either in this list or in
+    /// `portalURL` and `portalHosts` (tested in src/web_login.rs).
+    readonly property var unsupportedPortals: ["AirPlus", "AxaShareplan", "BerghausCie", "Edenred", "Raisin", "Sharinbox"]
+    function isUnsupportedPortal(kind) { return unsupportedPortals.indexOf(kind) >= 0 }
     /// ConnectorKind.portalURL (+ the Trade Republic login page of WebLoginSheet).
     function portalURL(kind) {
         switch (kind) {
@@ -6554,6 +6588,7 @@ QtObject {
     /// under "Erweitert" *and* the credentials are set (PortalUI.swift › usesPortal).
     function usesPortalLogin(c) {
         if (isMagicDemoLogin(c.login_name)) return false
+        if (!isDemo && isUnsupportedPortal(c.connector)) return true
         if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus", "UnionInvestment"].indexOf(c.connector) >= 0) return true
         if (isDemo || (c.connector !== "AmericanExpress" && c.connector !== "AmazonVisa")) return false
         const optIn = settingEntry(enableBankingOptInKey(c.connector))
@@ -6562,13 +6597,19 @@ QtObject {
         return !cardUsesEnableBanking(optIn ? optIn.value : "", !!(app && app.application_id), !!(app && app.has_key))
     }
 
-    /// Not opened while the banking policy blocks this login (security lock); a lock
-    /// or vault switch ends the browser login like every other bank dialog.
+    /// Not opened for a portal without a login page (#4195) or while the banking policy blocks this
+    /// login (security lock); a lock or vault switch ends the browser login like every other bank dialog.
     property Connections webLoginWatch: Connections {
         target: model
         function onWebLoginConnectionChanged() {
             const c = model.webLoginConnection
             if (!c) return
+            if (model.isUnsupportedPortal(c.connector)) {
+                model.cancelWebLogin()
+                model.errorTitle = qsTr("Abruf von „%1“ fehlgeschlagen").arg(c.display_name)
+                model.errorMessage = qsTr("Dieser Bankzugang lässt sich unter Linux noch nicht abrufen. Seine Konten und Buchungen bleiben erhalten.")
+                return
+            }
             const gate = model.bankingGate(c)
             if (gate) {
                 model.webLoginConnection = null

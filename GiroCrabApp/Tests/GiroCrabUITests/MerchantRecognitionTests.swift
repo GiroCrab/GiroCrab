@@ -1,3 +1,7 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -173,6 +177,228 @@ final class MerchantRecognitionTests: XCTestCase {
         XCTAssertEqual(AppModel.merchantNeedles(AppModel.merchantNeedlesText(["a b", "c"])), ["a b", "c"])
         XCTAssertEqual(AppModel.merchantNeedles(" , \n"), [])
     }
+
+    #if os(macOS)
+    /// The list knows all merchants from the start (scroll bar, VoiceOver, arrow keys) but builds only
+    /// the rows in view: building all of them blocked the window for seconds.
+    func testTheListHoldsAllMerchantsAndBuildsOnlyTheRowsInView() async throws {
+        let loaded = try await model.merchantRecognition()
+        let merchants = try XCTUnwrap(loaded).builtin.count
+        XCTAssertGreaterThan(merchants, 200)
+        for size in AppTextSize.allCases {
+            let (window, content, table) = try await openSettings(size)
+            defer { window.orderOut(nil) }
+            XCTAssertLessThan(all(NSSwitch.self, in: content).count, 60)
+            // one more row holds the headings and „Eigenen Händler hinzufügen …“
+            XCTAssertEqual(table.numberOfRows, merchants + 1)
+
+            // the scroll bar is right from the start: a row never built counts as much as one in view
+            XCTAssertEqual(table.rect(ofRow: 200).height, table.rect(ofRow: 3).height, accuracy: 0.5, "\(size)")
+        }
+    }
+
+    /// The scroll bar stays right and the list stays where it is when its rows change while it is scrolled
+    /// down, with both headings out of view: a search and back, new own merchants.
+    func testTheListKeepsItsLengthAndPositionWhenItsRowsChangeWhileScrolledDown() async throws {
+        let (window, content, table) = try await openSettings(.standard)
+        defer { window.orderOut(nil) }
+        let (rows, height) = (table.numberOfRows, table.frame.height)
+        func position() -> CGFloat { table.enclosingScrollView?.contentView.bounds.minY ?? -1 }
+        func settle(_ done: (Int) -> Bool) async throws {
+            for _ in 0..<300 where !done(table.numberOfRows) { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(table.numberOfRows))
+            try await Task.sleep(for: .milliseconds(400))
+        }
+
+        table.scrollRowToVisible(150)
+        try await Task.sleep(for: .milliseconds(400))
+        let resting = position()
+        XCTAssertGreaterThan(resting, 5000)
+        let search = try XCTUnwrap(all(NSTextField.self, in: content).first { $0.isEditable })
+        for text in ["e", ""] {
+            window.makeFirstResponder(search)
+            let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await settle { text.isEmpty ? $0 == rows : $0 < rows }
+        }
+        XCTAssertEqual(table.frame.height, height, accuracy: height / 100, "after a search")
+        XCTAssertEqual(position(), resting, accuracy: 65, "after a search") // one row
+
+        for i in 0..<5 { try await model.saveCustomMerchant(uuid: nil, name: "Eigen \(i)", needles: ["eigen\(i)"], basedOn: nil) }
+        try await settle { $0 == rows + 5 }
+        XCTAssertEqual(table.frame.height, height + 5 * 65, accuracy: height / 100, "own merchants added above the rows in view")
+        XCTAssertEqual(position(), resting, accuracy: 65, "after own merchants were added") // one row
+    }
+
+    /// A domain typed but not saved stays while its row is scrolled out of view or another settings tab shows,
+    /// for own and bundled merchants. Another vault has the same bundled merchants and starts without it.
+    func testAnUnsavedDomainSurvivesScrollingAndTabsButNotAnotherVault() async throws {
+        model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        try await model.saveCustomMerchant(uuid: nil, name: "Eigen", needles: ["eigen"], basedOn: nil)
+        model.settingsTab = .merchants
+        let (window, content, _) = try await openSettings(.standard, SettingsView())
+        defer { window.orderOut(nil) }
+        func list() -> NSTableView? { all(NSTableView.self, in: content).first { $0.numberOfRows > 100 } }
+        func show(_ tab: SettingsTab) async throws {
+            model.settingsTab = tab
+            for _ in 0..<500 where (list() != nil) != (tab == .merchants) { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(list() != nil, tab == .merchants)
+            try await Task.sleep(for: .milliseconds(500)) // the rows and the task of the pane
+        }
+        func drafts() -> [String] {
+            list().map { all(NSTextField.self, in: $0) }?.filter(\.isEditable).map(\.stringValue) ?? ["no list"]
+        }
+        try await show(.merchants)
+        let table = try XCTUnwrap(list())
+        for (row, text) in [(0, "eigen.example"), (3, "eingebaut.example")] {
+            try await editDomain(inRow: row, of: table)
+            let field = try XCTUnwrap(all(NSTextField.self, in: table).first { $0.isEditable && $0.stringValue != "eigen.example" })
+            window.makeFirstResponder(field)
+            try await Task.sleep(for: .milliseconds(200)) // SwiftUI follows the focus and the text in later passes
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await Task.sleep(for: .milliseconds(200))
+            window.makeFirstResponder(table)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(Set(drafts()), ["eigen.example", "eingebaut.example"])
+
+        table.scrollRowToVisible(200)
+        for _ in 0..<300 where !drafts().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(drafts(), [], "the rows are gone")
+        table.scrollRowToVisible(0)
+        for _ in 0..<300 where drafts().count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(Set(drafts()), ["eigen.example", "eingebaut.example"])
+
+        try await show(.general)
+        try await show(.merchants)
+        XCTAssertEqual(Set(drafts()), ["eigen.example", "eingebaut.example"], "another settings tab")
+
+        try await show(.general)
+        model.showDemo()
+        try await show(.merchants)
+        XCTAssertTrue(model.isDemo)
+        XCTAssertEqual(drafts(), [], "another vault")
+        XCTAssertGreaterThan(all(NSSwitch.self, in: content).count, 2)
+    }
+
+    /// The detail pane keeps its views from booking to booking: a domain typed for one merchant must not
+    /// be there for the next one, whose logo it would set.
+    func testAnUnsavedDomainInTheDetailPaneGoesWithItsMerchant() async throws {
+        struct Pane: View {
+            @Environment(AppModel.self) private var model
+            var body: some View {
+                if let booking = model.selectedBooking {
+                    InspectorSectionCard(section: .receipt, booking: booking, standardLayout: true)
+                }
+            }
+        }
+        let first = try brandBooking()
+        let same = try XCTUnwrap(model.bookings.first { $0.merchant.key == first.merchant.key && $0.id != first.id })
+        let other = try XCTUnwrap(model.bookings.first { $0.merchant.key != first.merchant.key && !$0.merchant.domain.isEmpty })
+        model.selectBooking(first.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        let content = NSHostingView(rootView: Pane().environment(model))
+        window.contentView = content
+        func drafts() -> [String] { all(NSTextField.self, in: content).filter(\.isEditable).map(\.stringValue) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(drafts(), [])
+        // the pencil is the button that opens a text field
+        for button in all(NSButton.self, in: content) where drafts().isEmpty {
+            button.performClick(nil)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(drafts(), [first.merchant.domain])
+
+        model.selectBooking(same.id)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(drafts(), [first.merchant.domain], "another booking of the same merchant")
+        model.selectBooking(other.id)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(drafts(), [], "another merchant")
+    }
+
+    /// Presses the pencil next to the domain, the lowest button of the row.
+    private func editDomain(inRow row: Int, of table: NSTableView) async throws {
+        let buttons = all(NSButton.self, in: try XCTUnwrap(table.rowView(atRow: row, makeIfNecessary: false)))
+        let pencil = try XCTUnwrap(buttons.max { $0.convert($0.bounds, to: table).midY < $1.convert($1.bounds, to: table).midY })
+        pencil.performClick(nil)
+        try await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// The heading above the own merchants stands in the row of the first one, but the menu is the merchant's.
+    func testOnlyAMerchantHasTheContextMenuNotTheHeadings() async throws {
+        for name in ["Eigen 0", "Eigen 1"] {
+            try await model.saveCustomMerchant(uuid: nil, name: name, needles: [name], basedOn: nil)
+        }
+        for size in AppTextSize.allCases {
+            let (window, _, table) = try await openSettings(size)
+            defer { window.orderOut(nil) }
+            let first = table.rect(ofRow: 0), second = table.rect(ofRow: 1), headings = table.rect(ofRow: 2)
+            let (top, bottom) = (first.maxY - second.height, headings.maxY)
+            for flags in [NSEvent.ModifierFlags(), .control] {
+                for (y, items) in [(first.minY + 3, 0), (top - 14, 0), (top + 20, 2), (first.maxY - 10, 2), (second.midY, 2),
+                                   (headings.minY + 15, 0), (bottom - 15, 0)] {
+                    for x in [first.minX + 40, first.midX] {
+                        let shown = try menuItems(at: NSPoint(x: x, y: y), flags, in: table)
+                        XCTAssertEqual(shown, items, "\(size) \(flags) x \(x) y \(y)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many items the menu of a right click (or a control click) has; 0 without a menu.
+    private func menuItems(at point: NSPoint, _ flags: NSEvent.ModifierFlags, in table: NSTableView) throws -> Int {
+        nonisolated(unsafe) var items = 0
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                items = menu.items.count
+                RunLoop.main.perform(inModes: [.eventTracking, .common]) { menu.cancelTrackingWithoutAnimation() }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try send(flags.isEmpty ? .rightMouseDown : .leftMouseDown, flags, at: point, in: table)
+        try send(flags.isEmpty ? .rightMouseUp : .leftMouseUp, flags, at: point, in: table)
+        return items
+    }
+
+    /// Through the event queue: SwiftUI and the list read `NSApp.currentEvent`.
+    private func send(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = [], at point: NSPoint, in table: NSTableView) throws {
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: table.convert(point, to: nil), modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: XCTUnwrap(table.window).windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        NSApp.postEvent(event, atStart: true)
+        let next = NSApp.nextEvent(matching: NSEvent.EventTypeMask(rawValue: 1 << type.rawValue), until: .distantPast, inMode: .default, dequeue: true)
+        NSApp.sendEvent(try XCTUnwrap(next))
+    }
+
+    private func openSettings(_ size: AppTextSize, _ view: some View = MerchantRecognitionSettings()) async throws -> (NSWindow, NSView, NSTableView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderFront(nil)
+        let content = NSHostingView(rootView: view.appTextSize(size).environment(model))
+        window.contentView = content
+        for _ in 0..<500 where all(NSSwitch.self, in: content).count < 3 { // the master switch and the first rows
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        return (window, content, try XCTUnwrap(all(NSTableView.self, in: content).first))
+    }
+
+    private func all<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
+        (view as? V).map { [$0] } ?? view.subviews.flatMap { all(type, in: $0) }
+    }
+    #endif
 
     func testTheLogoSettingsOpenOnTheAppearanceTab() {
         // The old demo route still reaches the shared logo provider (docs/LOGOS_UI.md).

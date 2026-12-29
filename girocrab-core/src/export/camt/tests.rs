@@ -689,7 +689,7 @@ fn camt053_excludes_a_hold_from_the_derived_card_balance_after_settlement() {
             [card],
         )
         .unwrap();
-        crate::bank_balance::record(&db, card, 1).unwrap();
+        crate::bank_balance::record(&db, card).unwrap();
     }
     let xml = statement(-3);
     assert_eq!(balance(&xml, "OPBD").0, -500, "{xml}");
@@ -736,7 +736,7 @@ fn camt053_keeps_a_reported_card_zero_at_its_bank_date() {
             [card],
         )
         .unwrap();
-        crate::bank_balance::record(&db, card, 1).unwrap();
+        crate::bank_balance::record(&db, card).unwrap();
     }
     add(&v, card, "old", &day(-2), -4_000);
     add(&v, card, "new", &day(0), -1_000);

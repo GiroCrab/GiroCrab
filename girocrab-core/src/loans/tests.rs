@@ -1035,3 +1035,247 @@ fn the_preview_skips_a_payment_a_bank_loan_matches_as_well() {
     assert!(preview.matches.is_empty());
     assert_eq!(preview.status.remaining_cents, 8_400_00);
 }
+
+#[test]
+fn the_preview_skips_a_payment_another_manual_loan_matches_as_well() {
+    let (v, _d) = temp_vault();
+    seed(&v);
+    let s = setup("2026-07-01", 8_400_00, None, "Kreditvertrag");
+    let first = v.create_manual_loan(s.clone()).unwrap();
+    let other = setup("2026-07-01", 8_400_00, None, "Autobank");
+    v.create_manual_loan(other).unwrap();
+    let preview = v.preview_manual_loan(Some(first), s.clone(), 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+    assert_eq!(preview.status.remaining_cents, 8_400_00);
+    v.update_manual_loan(first, s.clone()).unwrap();
+    assert_eq!(balance(&v, first).0, -8_400_00);
+    // the payments are open now: a third loan would not get them either
+    let preview = v.preview_manual_loan(None, s, 10).unwrap();
+    assert_eq!(preview.match_count, 0);
+}
+
+#[test]
+fn an_archived_loan_keeps_its_payments_until_saved_while_active() {
+    let (v, _d) = temp_vault();
+    let (_, rates, rewe) = seed(&v);
+    let mut s = setup("2026-07-01", 8_400_00, None, "Autobank");
+    let loan = v.create_manual_loan(s.clone()).unwrap();
+    v.set_booking_loan(rewe, Some(loan)).unwrap();
+    v.set_account_archived(loan, true).unwrap();
+    let count = || v.list_loan_links().unwrap().len();
+    // renamed, then with an expression that no longer matches the rates
+    s.name = "Alter Kredit".into();
+    for expr in ["Autobank", "Hausbank"] {
+        s.match_expr = expr.into();
+        let preview = v.preview_manual_loan(Some(loan), s.clone(), 10).unwrap();
+        assert_eq!(preview.match_count, 4);
+        assert_eq!(preview.status.remaining_cents, 7_450_00);
+        v.update_manual_loan(loan, s.clone()).unwrap();
+        assert_eq!(count(), 4);
+        assert_eq!(balance(&v, loan).0, -7_450_00);
+    }
+    v.set_loan_anchor(loan, "2026-08-15".into(), 8_000_00)
+        .unwrap();
+    assert_eq!(balance(&v, loan).0, -7_350_00);
+
+    // active again, the links stay until the next save
+    v.set_account_archived(loan, false).unwrap();
+    v.apply_rules(false).unwrap();
+    assert_eq!(count(), 4);
+    v.update_manual_loan(loan, s).unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(balance(&v, loan).0, -8_350_00);
+
+    // a bank or offline loan alike
+    let offline = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    v.set_loan_match_expr(offline, "Autobank".into()).unwrap();
+    v.set_account_archived(offline, true).unwrap();
+    v.set_loan_match_expr(offline, "Hausbank".into()).unwrap();
+    assert_eq!(count(), 1 + rates.len());
+    v.set_account_archived(offline, false).unwrap();
+    v.set_loan_match_expr(offline, "Hausbank".into()).unwrap();
+    assert_eq!(count(), 1);
+}
+
+/// #4049: a loan or refund link added to a part changes the state an open edit is based on.
+#[test]
+fn links_of_a_part_belong_to_the_state_of_its_split() {
+    let (v, _p) = temp_vault();
+    let (_, _, rewe) = seed(&v);
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rewe, vec![part(-30_00), part(-20_00)])
+        .unwrap();
+    let uuid = v.list_transaction_splits(rewe).unwrap()[0].uuid.clone();
+    let loan = v
+        .create_manual_loan(setup("2026-08-01", 1_000_00, None, ""))
+        .unwrap();
+    let state = || v.split_editor_state(rewe).unwrap().split_state;
+
+    let unlinked = state();
+    v.set_split_part_loan(rewe, uuid.clone(), Some(loan))
+        .unwrap();
+    let with_loan = state();
+    assert_ne!(with_loan, unlinked);
+
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO refund_links(refund_id, original_id, original_part, refund_cents,
+                                      original_cents, created_ms, changed_ms)
+             SELECT id, ?1, ?2, 100, -3000, 1, 1 FROM transactions WHERE id != ?1 LIMIT 1",
+            rusqlite::params![rewe, uuid],
+        )
+        .unwrap();
+    let with_refund = state();
+    assert_ne!(with_refund, with_loan);
+
+    // unlinked and linked again: the same link, but later in the order of allocation
+    v.db()
+        .unwrap()
+        .execute("UPDATE refund_links SET created_ms = 2, changed_ms = 2", [])
+        .unwrap();
+    assert_ne!(state(), with_refund);
+}
+
+/// #4049: what counts as a change of a loan since it was created, each on a loan of its own.
+#[test]
+fn a_changed_loan_is_not_deleted_as_unchanged() {
+    let (v, _dir) = temp_vault();
+    let (_, _, rewe) = seed(&v);
+    let sql = |sql: &str, id: i64| {
+        v.db().unwrap().execute(sql, [id]).unwrap();
+    };
+    let changes: Vec<(&str, Box<dyn Fn(i64) + '_>)> = vec![
+        (
+            "note",
+            Box::new(|id| v.set_account_note(id, "Vertrag".into()).unwrap()),
+        ),
+        (
+            "stand",
+            Box::new(|id| v.set_loan_anchor(id, "2026-09-02".into(), 1).unwrap()),
+        ),
+        (
+            "conditions",
+            Box::new(|id| {
+                let mut c = v.loan_conditions(id).unwrap();
+                c.payment_cents = Some(300_00);
+                v.set_loan_conditions(id, c).unwrap();
+            }),
+        ),
+        (
+            "link",
+            Box::new(|id| v.set_booking_loan(rewe, Some(id)).unwrap()),
+        ),
+        (
+            "symbol",
+            Box::new(|id| v.set_account_symbol(id, "car".into()).unwrap()),
+        ),
+        (
+            "archived",
+            Box::new(|id| v.set_account_archived(id, true).unwrap()),
+        ),
+        (
+            "extra repayment",
+            Box::new(|id| v.set_loan_extra_payments(id, vec![extra()]).unwrap()),
+        ),
+        (
+            "booking",
+            Box::new(|id| {
+                sql(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents)
+                     VALUES (?1, 'eigene', '2026-10-01', -1)",
+                    id,
+                )
+            }),
+        ),
+        (
+            "document",
+            Box::new(|id| {
+                sql(
+                    "INSERT INTO booking_documents(account_id, pdf_bytes) VALUES (?1, X'00')",
+                    id,
+                )
+            }),
+        ),
+        (
+            "new booking its expression links",
+            Box::new(|id| {
+                sql(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty)
+                     SELECT account_id, 'r' || ?1, '2026-11-01', -30000, 'Autobank AG'
+                       FROM transactions WHERE external_id = 'rewe'",
+                    id,
+                );
+                apply_loan_rules(&v.db().unwrap()).unwrap();
+            }),
+        ),
+    ];
+    for (what, change) in changes {
+        let id = v
+            .create_manual_loan(setup("2026-08-01", 8_400_00, None, "name:Autobank"))
+            .unwrap();
+        let state = v.loan_state(id).unwrap();
+        change(id);
+        assert!(!v.delete_unchanged_loan(id, state).unwrap(), "{what}");
+        assert_eq!(balance(&v, id).2, Some(15_000_00), "{what}: loan is there");
+        v.set_account_archived(id, true).unwrap();
+        v.delete_account(id).unwrap();
+    }
+}
+
+fn extra() -> crate::loans::plan::LoanExtraPayment {
+    crate::loans::plan::LoanExtraPayment {
+        date: "2026-09-01".into(),
+        amount_cents: 500_00,
+    }
+}
+
+/// #4049: its own links, a sync that brings nothing new and changes taken back are no change.
+#[test]
+fn an_untouched_loan_is_deleted_with_its_links() {
+    let (v, dir) = temp_vault();
+    let (_, rates, rewe) = seed(&v);
+    let first = setup("2026-08-01", 8_400_00, None, "name:Autobank");
+    let id = v.create_manual_loan(first.clone()).unwrap();
+    let state = v.loan_state(id).unwrap();
+
+    let mut other = first.clone();
+    other.name = "Umbenannt".into();
+    other.interest_rate_ppm = Some(49_900);
+    v.update_manual_loan(id, other).unwrap();
+    assert_ne!(v.loan_state(id).unwrap(), state);
+    v.update_manual_loan(id, first).unwrap();
+    v.set_booking_loan(rewe, Some(id)).unwrap();
+    v.set_booking_loan(rewe, None).unwrap();
+    v.set_loan_extra_payments(id, vec![extra()]).unwrap();
+    v.set_loan_extra_payments(id, vec![]).unwrap();
+    // a rule's link taken away and given back by undo is one made by hand
+    v.set_booking_loan(rates[0], None).unwrap();
+    v.set_booking_loan(rates[0], Some(id)).unwrap();
+    let (device, other_dir) = temp_vault();
+    let merge = |into: &Vault, from: &crate::test_support::TempDir| {
+        let p = from.join("loans.db").to_string_lossy().to_string();
+        into.merge_other_vault(p, vec![7u8; 32]).unwrap();
+    };
+    merge(&device, &dir);
+    merge(&v, &other_dir);
+
+    assert_eq!(v.loan_state(id).unwrap(), state);
+    assert!(v.delete_unchanged_loan(id, state.clone()).unwrap());
+    assert!(v.list_manual_loans().unwrap().is_empty());
+    assert!(v.list_loan_links().unwrap().is_empty());
+    // the deletion reaches the other device; a loan that is gone is reported as such
+    merge(&device, &dir);
+    assert!(device.list_manual_loans().unwrap().is_empty());
+    assert!(matches!(
+        v.delete_unchanged_loan(id, state),
+        Err(CoreError::NotFound { .. })
+    ));
+}

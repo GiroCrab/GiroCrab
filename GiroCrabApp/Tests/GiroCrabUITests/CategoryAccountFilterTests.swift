@@ -1,4 +1,3 @@
-// test: serial-defaults (the group tests switch the sidebar view, a stored choice)
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI

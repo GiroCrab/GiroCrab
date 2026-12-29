@@ -71,7 +71,7 @@ async fn bank_without_fints_says_so_unless_an_address_is_set() {
     ));
 }
 
-fn test_ctx() -> ConnectContext {
+pub(super) fn test_ctx() -> ConnectContext {
     ConnectContext {
         connection_id: 1,
         login_name: "user:1".into(),
@@ -84,7 +84,7 @@ fn test_ctx() -> ConnectContext {
 
 /// Mock FinTS endpoint: answers the n-th request with `replies[n]` (last one repeats)
 /// and records which segment ids each request contained.
-fn mock_bank(
+pub(super) fn mock_bank(
     replies: Vec<&'static str>,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
     mock_bank_with(replies, |x| x.id().to_string())
@@ -413,6 +413,101 @@ async fn sync_dialog_9040_explains_the_refused_login() {
     assert_login_refused(c.sync_dialog(&test_ctx()).await);
     c.finish(&test_ctx()).await;
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// akf Bank's answer to a wrong customer ID or PIN (#3859, #4122): 9210 instead of 9040.
+const REFUSED_9210: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9800::Es sind Fehler aufgetreten. Die Verarbeitung wurde abgebrochen.'HIRMS:3:2:3+9210::Falsche Kunden-Id oder PIN.+9210::Aus Sicherheitsgründen wird nach einer mehrmaligen Falscheingabe Ihr Onlinebanking-Zugang für einige Minuten gesperrt.'";
+
+fn assert_customer_id_or_pin_refused(result: CoreResult<impl std::fmt::Debug>) {
+    let Err(CoreError::Bank { code, message }) = result else {
+        panic!("expected a bank error, got {result:?}");
+    };
+    assert_eq!(code, "9210");
+    assert!(message.contains("Kunden-ID oder PIN"), "{message}");
+    assert!(message.contains("Falsche Kunden-Id oder PIN"), "{message}");
+    assert!(!message.contains("TAN-Medium"), "{message}");
+}
+
+#[tokio::test]
+async fn wrong_customer_id_or_pin_as_9210_is_sent_only_once() {
+    // every attempt counts towards the lock: neither the "SO:" retry nor an HKEND may
+    // follow, and the bank does not ask for a TAN medium
+    for (system_id, medium) in [("", ""), ("123", ""), ("123", "Mein Gerät")] {
+        let (url, seen) = mock_bank(vec![REFUSED_9210, ACCEPT, ACCEPT]);
+        let mut state = state_with_functions("913", &[("913", "chipTAN QR")]);
+        state["system_id"] = system_id.into();
+        state["tan_medium"] = medium.into();
+        let mut c = two_step_connector(&url, state);
+        assert_customer_id_or_pin_refused(c.login(&test_ctx()).await);
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "{system_id:?} {medium:?}");
+        assert_eq!(c.st.tan_medium, medium);
+    }
+}
+
+#[tokio::test]
+async fn wrong_customer_id_or_pin_as_9210_in_a_fallback_answer_ends_the_login() {
+    // one-step retry and another TAN function: nothing may follow the refusal
+    for first in [REJECT_9010, REJECT_9110] {
+        let (url, seen) = mock_bank(vec![first, REFUSED_9210, ACCEPT, ACCEPT]);
+        let state =
+            state_with_functions("913", &[("913", "chipTAN QR"), ("911", "chipTAN optisch")]);
+        let mut c = two_step_connector(&url, state);
+        assert_customer_id_or_pin_refused(c.open_dialog(&test_ctx()).await);
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), 2, "{first}");
+    }
+}
+
+#[tokio::test]
+async fn other_wordings_of_a_wrong_customer_id_or_pin_are_sent_only_once() {
+    for text in [
+        "Falsche KundenID",
+        "Kunden-ID ungültig",
+        "Inkorrekte Kunden-ID oder PIN",
+        "Kundenkennung nicht korrekt",
+        "PIN fehlerhaft",
+        "Falsche PIN. TAN-Eingabe nicht möglich.",
+        "Falsche PIN, TAN nicht geprüft",
+    ] {
+        let refused: &'static str = format!(
+            "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9800::Abgebrochen.'HIRMS:3:2:3+9210::{text}'"
+        )
+        .leak();
+        let (url, seen) = mock_bank(vec![refused, ACCEPT, ACCEPT]);
+        let mut state = state_with_functions("913", &[("913", "chipTAN QR")]);
+        state["tan_medium"] = "Mein Gerät".into();
+        let mut c = two_step_connector(&url, state);
+        assert!(c.open_dialog(&test_ctx()).await.is_err(), "{text}");
+        c.finish(&test_ctx()).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "{text}");
+        assert_eq!(c.st.tan_medium, "Mein Gerät", "{text}");
+    }
+}
+
+#[tokio::test]
+async fn other_9210_answers_still_try_the_tan_medium_with_its_prefix() {
+    for text in [
+        "TAN-Medium unbekannt.",
+        "Name des TAN-Medium erforderlich",
+        "Kundensystem-ID ungültig",
+        "PIN/TAN-Verfahren ungültig",
+        "PIN-TAN-Verfahren ungültig",
+        "PIN / TAN-Verfahren fehlerhaft",
+        "Auftrag abgelehnt.",
+    ] {
+        let refused: &'static str = format!(
+            "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::{text}'"
+        )
+        .leak();
+        let (url, seen) = mock_bank(vec![refused, ACCEPT]);
+        let mut state = state_with_functions("913", &[("913", "chipTAN QR")]);
+        state["tan_medium"] = "Mein Gerät".into();
+        let mut c = two_step_connector(&url, state);
+        assert!(c.open_dialog(&test_ctx()).await.is_ok(), "{text}");
+        assert_eq!(seen.lock().unwrap().len(), 2, "{text}");
+        assert_eq!(c.st.tan_medium, "SO:Mein Gerät", "{text}");
+    }
 }
 
 /// BW-Bank's warning on a locked access (#2084): no error code, the dialog stays open.
@@ -1756,7 +1851,7 @@ fn hiekp_period_comes_from_its_dates() {
     );
 }
 
-fn reply(raw: &[u8]) -> BankReply {
+pub(super) fn reply(raw: &[u8]) -> BankReply {
     let segments = syntax::parse_response(raw).unwrap();
     let mut codes = Vec::new();
     for s in &segments {
@@ -1988,9 +2083,9 @@ fn submit_reply_declines_instant_only_when_order_was_refused() {
     assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
     // Same reply for a regular order -> plain error.
     assert_eq!(classify_submit_reply(&r, false, 3), OrderReply::Rejected);
-    // Accepted, TAN required.
+    // TAN required: not accepted yet (what follows: `order_status_tests`).
     let r = reply(b"HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0030::Auftrag empfangen - TAN erforderlich.'");
-    assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Accepted);
+    assert_ne!(classify_submit_reply(&r, true, 3), OrderReply::Accepted);
     // Wrong PIN -> not executed, no instant decline either.
     let r = reply(b"HIRMG:2:2+9942::PIN falsch.'");
     assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
@@ -2018,7 +2113,9 @@ fn submit_reply_reads_the_order_segment_behind_the_name_check() {
         OrderReply::Unknown(_)
     ));
     // A success code for the name-check segment (3) says nothing about the order.
-    let r = reply(b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::ok.'HIRMS:4:2:4+9210::Abgelehnt.'");
+    let mut r =
+        reply(b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::ok.'HIRMS:4:2:4+9210::Abgelehnt.'");
+    r.sent = [(3, "HKVPP".to_string()), (4, "HKIPZ".to_string())].into();
     assert!(matches!(
         classify_submit_reply(&r, true, 4),
         OrderReply::InstantDeclined(_)
@@ -2052,23 +2149,42 @@ fn approval_reply_never_treats_ambiguous_codes_as_not_executed() {
             );
         }
     }
-    // Clear order-specific rejection (9210, limit 9380) without 9800:
-    // instant -> declined (user may resend as regular), regular -> error.
-    for raw in [
-        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
-        &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+    // Clear order-specific rejection (limit 9380) without 9800: regular -> error,
+    // instant -> declined (user may resend as regular). 9210 leaves both unknown (#4252).
+    for (raw, declined) in [
+        (
+            &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
+            false,
+        ),
+        (
+            &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+            true,
+        ),
     ] {
         let r = reply(raw);
-        assert!(matches!(
-            classify_approval_reply(&r, true),
-            OrderReply::InstantDeclined(_)
-        ));
-        assert_eq!(classify_approval_reply(&r, false), OrderReply::Rejected);
+        let got = classify_approval_reply(&r, true);
+        assert_eq!(
+            matches!(got, OrderReply::InstantDeclined(_)),
+            declined,
+            "{got:?}"
+        );
+        let regular = classify_approval_reply(&r, false);
+        assert_eq!(regular == OrderReply::Rejected, declined, "{regular:?}");
+        if !declined {
+            for got in [got, regular] {
+                let OrderReply::Unknown(why) = got else {
+                    panic!("{got:?}")
+                };
+                assert!(why.contains("schon ausgeführt"), "{why}");
+                assert!(!why.contains("abgelehnt"), "{why}");
+            }
+        }
     }
     // Declined in the app, wrong TAN -> not executed.
     for raw in [
         &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'"[..],
         &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ung\xfcltig.'"[..],
+        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Abgelehnt.'HIRMS:4:2:4+9941::TAN ung\xfcltig.'"[..],
     ] {
         assert_eq!(
             classify_approval_reply(&reply(raw), true),
@@ -2116,7 +2232,7 @@ fn reads_instant_formats_and_negotiates_hkipz() {
     );
 }
 
-fn order_for(c: &mut FinTsConnector) {
+pub(super) fn order_for(c: &mut FinTsConnector) {
     c.order = Some(PreparedOrder {
         seg_id: "HKCCS",
         kti: String::new(),
@@ -2805,10 +2921,10 @@ fn the_3091_challenge_is_only_kept_when_the_reply_carries_it() {
     );
     c.keep_challenge_on_3091(&confirm, false).unwrap();
     assert!(c.vop_resume.is_none());
-    // No 3091: unchanged.
+    // Neither: the bank holds the order for its approval, HKVPA goes along with that.
     let plain = reply(b"HIRMG:2:2+3060::Hinweise.'HIRMS:4:2:5+3955::Bitte in der App freigeben.'");
     c.keep_challenge_on_3091(&plain, false).unwrap();
-    assert!(c.vop_resume.is_none());
+    assert!(c.vop_resume.is_some());
     // A new order forgets what the previous one kept.
     c.keep_challenge_on_3091(&with_3091, false).unwrap();
     assert!(c.vop_resume.is_some());
@@ -3403,6 +3519,64 @@ async fn a_quiet_account_read_once_asks_only_for_the_days_without_a_tan() {
 }
 
 #[tokio::test]
+async fn a_stale_unreadable_flag_does_not_poison_the_listed_period() {
+    // A flag left behind by a failed statement request must be cleared for each
+    // account, otherwise a quiet account keeps asking for the long period.
+    let mut state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut starts = Vec::new();
+    for stale in [true, false] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], hkcaz_with_start);
+        let mut c = two_step_connector(&url, state.clone());
+        c.unreadable_statements = stale;
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Sparkonto", &["HKCAZ"])];
+        let result = c.fetch(&from_days_ago(94)).await.unwrap();
+        state = result
+            .state
+            .unwrap()
+            .with_value(|v| serde_json::to_value(v).unwrap());
+        let seen = seen.lock().unwrap();
+        let from = seen
+            .iter()
+            .flatten()
+            .find_map(|i| i.strip_prefix("HKCAZ from="))
+            .unwrap();
+        starts.push(from.to_string());
+    }
+    assert_eq!(starts, [compact(94), compact(90)]);
+}
+
+#[tokio::test]
+async fn a_camt_failure_does_not_poison_the_mt940_fallback() {
+    const REFUSED: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+9010::Abgelehnt'";
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let (url, seen) = mock_bank(vec![
+        REFUSED,
+        reply_with_binary("HIKAZ:3:7:3+", MT940_CLOSING_347655),
+    ]);
+    let mut c = two_step_connector(&url, state);
+    // a leftover unreadable flag from a failed camt request
+    c.unreadable_statements = true;
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Sparkonto",
+        &["HKCAZ", "HKKAZ"],
+    )];
+    let result = c.fetch(&from_days_ago(94)).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().flatten().any(|i| i == "HKCAZ"), "{seen:?}");
+    assert!(seen.iter().flatten().any(|i| i == "HKKAZ"), "{seen:?}");
+    assert!(!c.unreadable_statements);
+    let listed = result
+        .state
+        .unwrap()
+        .with_value(|v| v.get("listed").and_then(|l| l.get(IBAN_A)).cloned());
+    assert!(listed.is_some(), "the clean MT940 fallback counts as read");
+}
+
+#[tokio::test]
 async fn bookings_never_read_are_still_asked_for() {
     // the first fetch reached back less far than the account's start
     let starts = starts_of_two_fetches(ACCEPT, from_days_ago(90), from_days_ago(400)).await;
@@ -3465,6 +3639,143 @@ async fn a_partial_reply_is_reported_for_its_own_account_only() {
     let mt940 = warnings("HKKAZ", vec![PARTIAL_PAGE, REFUSED, ACCEPT]).await;
     assert_eq!(mt940.len(), 1, "{mt940:?}");
     assert!(mt940[0].starts_with(IBAN_A) && !mt940[0].contains("3997"));
+}
+
+#[tokio::test]
+async fn unreadable_bookings_are_reported_and_the_readable_ones_kept() {
+    // #3707: such a fetch ended with "ok" and no word about the missing bookings
+    let camt = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry>\
+         <Ntry><Amt Ccy=\"EUR\">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-07</Dt></BookgDt></Ntry></Document>",
+    );
+    let mt940 = reply_with_binary(
+        "HIKAZ:3:7:3+",
+        ":20:X\r\n:25:52090000/1\r\n:61:2611071107DR12.50NDDTNONREF\r\n:86:105?00LASTSCHRIFT\r\n\
+         :61:2611071107DR5,00NDDTNONREF\r\n:86:105?00LASTSCHRIFT\r\n-\r\n",
+    );
+    for (tx, version, reply) in [("HKCAZ", 1, camt), ("HKKAZ", 7, mt940)] {
+        let (url, _) = mock_bank(vec![reply, ACCEPT]);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {tx: [version]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![
+            upd_acc("0532013000", "", IBAN_A, "Girokonto", &[tx]),
+            upd_acc("0000202051", "", IBAN_B, "Sparkonto", &[tx]),
+        ];
+        let r = c.fetch(&from_days_ago(30)).await.unwrap();
+        assert_eq!(r.transactions.len(), 1, "{tx}");
+        assert_eq!(r.transactions[0].amount_cents, -500, "{tx}");
+        // for the account concerned only
+        assert_eq!(r.warnings.len(), 1, "{tx}: {:?}", r.warnings);
+        assert!(
+            r.warnings[0].starts_with(IBAN_A) && r.warnings[0].contains("nicht lesbar"),
+            "{tx}: {:?}",
+            r.warnings
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_camt_of_an_empty_loan_is_still_reported_when_mt940_has_nothing() {
+    // an empty loan answer sends us to MT940: the camt warning must not get lost on the way
+    let camt = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry></Document>",
+    );
+    let mt940 = reply_with_binary("HIKAZ:3:7:3+", ":20:X\r\n:25:52090000/1\r\n-\r\n");
+    let (url, _) = mock_bank(vec![camt, mt940, ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    let mut loan = upd_acc("0532013000", "01", IBAN_A, "Darlehen", &["HKCAZ", "HKKAZ"]);
+    loan.kind_code = 40;
+    c.upd = vec![loan];
+    let r = c.fetch(&from_days_ago(30)).await.unwrap();
+    assert!(r.transactions.is_empty());
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(
+        r.warnings[0].starts_with(IBAN_A) && r.warnings[0].contains("nicht lesbar"),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// #3707: the user asks for a year and the bank delivers yesterday only. That is no failure (a
+/// new account looks the same), so the sync stays complete and names the dates.
+#[tokio::test]
+async fn a_full_fetch_says_from_when_on_the_bank_delivered_bookings() {
+    let entry = |day: &str| {
+        format!(
+            "<Ntry><Amt Ccy=\"EUR\">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>{day}</Dt></BookgDt></Ntry>"
+        )
+    };
+    let camt = |days: &[i64]| {
+        let entries: String = days.iter().map(|n| entry(&days_ago(*n))).collect();
+        reply_with_binary(
+            "HICAZ:3:1:3+K+F+",
+            &format!("<Document>{entries}</Document>"),
+        )
+    };
+    let german = |n: i64| {
+        let d = crate::dates::parse_iso(&days_ago(n)).unwrap();
+        format!("{:02}.{:02}.{}", d.day(), d.month(), d.year())
+    };
+    let (asked, first) = (german(365), german(1));
+    let only_new = format!("erst ab dem {first} geliefert, angefragt war ab dem {asked}");
+    let nothing = format!("ab dem {asked} keine Umsätze geliefert");
+    // reply, full fetch, expected hint
+    for (reply, full_fetch, expected) in [
+        (camt(&[1]), true, Some(only_new)),
+        (ACCEPT, true, Some(nothing)),
+        // the period is covered but for a few quiet weeks
+        (camt(&[1, 345]), true, None),
+        // an ordinary sync says nothing
+        (ACCEPT, false, None),
+    ] {
+        let (url, _) = mock_bank(vec![reply, ACCEPT]);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", &["HKCAZ"])];
+        let ctx = ConnectContext {
+            full_fetch,
+            ..from_days_ago(365)
+        };
+        let r = c.fetch(&ctx).await.unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        match expected {
+            Some(text) => {
+                assert_eq!(r.hints.len(), 1, "{:?}", r.hints);
+                assert!(r.hints[0].starts_with(IBAN_A), "{:?}", r.hints);
+                assert!(r.hints[0].contains(&text), "{:?} / {text}", r.hints);
+            }
+            None => assert!(r.hints.is_empty(), "{:?}", r.hints),
+        }
+    }
+}
+
+/// The warning about the refused camt request says enough: MT940 answering without bookings
+/// must not add the hint about the period to it.
+#[tokio::test]
+async fn a_full_fetch_with_a_statement_warning_has_no_hint_about_the_period() {
+    const REFUSED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9010::Auftrag abgelehnt.'";
+    let (url, _) = mock_bank(vec![REFUSED, ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Girokonto",
+        &["HKCAZ", "HKKAZ"],
+    )];
+    let ctx = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(365)
+    };
+    let r = c.fetch(&ctx).await.unwrap();
+    assert_eq!(r.mt940_accounts, [IBAN_A], "MT940 answered");
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings[0].contains("HKCAZ"), "{:?}", r.warnings);
+    assert!(r.hints.is_empty(), "{:?}", r.hints);
 }
 
 #[test]
@@ -5940,3 +6251,181 @@ async fn other_refusals_are_not_sent_again() {
         assert_eq!(seen.lock().unwrap().len(), 2, "{reply}");
     }
 }
+
+#[test]
+fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
+    let client = FinTsConnector::new("33020000");
+    let mut ctx = test_ctx();
+    let key = customer_id_key(ctx.connection_id);
+    ctx.settings
+        .insert(key, SecretString::new(" KUNDE42 ".to_string()));
+    let sent = String::from_utf8(client.hkidn(&ctx, 3)).unwrap();
+    assert!(sent.contains("+KUNDE42+"), "{sent}");
+}
+
+#[tokio::test]
+async fn a_debit_cancelled_during_its_app_approval_is_remembered_as_unclear() {
+    let day = crate::connectors::tests::direct_debit_unclear::day(10);
+    // 3956: still open, already in the answer to the order
+    for answer in [
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3955::Bitte in der App freigeben.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:4+3956::Freigabe steht noch aus.'HITAN:4:6:4+4++TASK1+Bitte in der App freigeben.'",
+    ] {
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (false, false, Some(day.clone()), false)
+        );
+    }
+}
+
+/// A direct debit handed to the mock bank over a whole session, then cancelled; `answer` is its reply to the order.
+/// `full`: the vault cannot store the marker. Returns whether a refusal the caller hears warns of
+/// an accepted order and of the missing marker, the due date the mandate remembers as unclear, and
+/// whether the cancel says that nothing was sent.
+async fn refused_debit(answer: &'static str, full: bool) -> (bool, bool, Option<String>, bool) {
+    use crate::connectors::TransferStep;
+    use crate::connectors::tests::direct_debit_unclear::{
+        after_a_kill, day, session_with, unclear, vault,
+    };
+    let (url, seen) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HISPA:3:1:3+J:DE02120300000000202051:BYLADEM1001:202051::280:12030000'",
+        answer,
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
+    ]);
+    let mut ctx = test_ctx();
+    ctx.state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSPA": [1], "HKTAN": [6], "HKDME": [1]}, "tan_required": {}}).into();
+    for (key, value) in [
+        ("fints.url.50010517", url.as_str()),
+        ("fints.product_id", "TESTPRODUCT"),
+    ] {
+        ctx.settings
+            .insert(key.into(), SecretString::new(value.into()));
+    }
+    let (v, _dir) = vault();
+    if full {
+        let trigger = "CREATE TRIGGER full BEFORE INSERT ON settings
+             WHEN NEW.key LIKE 'mandate.unclear.%' BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+        v.db().unwrap().execute_batch(trigger).unwrap();
+    }
+    let bank = Box::new(FinTsConnector::new("50010517"));
+    let session = session_with(&v, "M-1", &day(10), bank, ctx);
+    let step = session.start().await;
+    let killed = unclear(&after_a_kill(&v).0, "M-1");
+    let cancelled = session.cancel().await == crate::connectors::CancelOutcome::Cancelled;
+    // the app ending at this point leaves what a cancel leaves; a marker that could not be
+    // stored is made up for at the next start
+    let left = if full {
+        Some(day(10))
+    } else {
+        unclear(&v, "M-1")
+    };
+    assert_eq!(killed, left, "{answer}");
+    let sent = seen.lock().unwrap().clone();
+    assert!(sent[2].iter().any(|id| id == "HKDME"), "{sent:?}");
+    // after the order only the end of the dialog, no question about its state
+    assert!(sent.len() == 4 && sent[3].iter().any(|id| id == "HKEND"));
+    assert!(!sent[3].iter().any(|id| id == "HKTAN"), "{sent:?}");
+    let warns = match step {
+        Err(CoreError::Bank { message, .. }) => (
+            message.contains("trotzdem angenommen"),
+            message.contains("nicht merken"),
+        ),
+        Ok(TransferStep::NeedsChallenge { .. })
+            if answer.contains("+3955::") || answer == TAN_DEMANDED =>
+        {
+            (false, false)
+        }
+        Ok(TransferStep::StillWaiting { .. }) if answer.contains("+3956::") => (false, false),
+        _ => panic!("neither refused nor waiting for the approval"),
+    };
+    (warns.0, warns.1, unclear(&v, "M-1"), cancelled)
+}
+
+/// From `begin_direct_debit` to the bank's "accepted": the order itself takes down what was unclear before.
+#[tokio::test]
+async fn a_debit_started_by_the_app_settles_what_was_unclear_before() {
+    use crate::connectors::TransferStep;
+    use crate::connectors::tests::direct_debit_unclear::{day, unclear, vault};
+    let (url, seen) = mock_bank(vec![
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HISPA:3:1:3+J:DE89370400440532013000:COBADEFFXXX:0532013000::280:37040044'",
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+0010::Auftrag entgegengenommen.'",
+    ]);
+    let (v, _dir) = vault();
+    let m = v.list_mandates(None).unwrap().remove(0);
+    let state = r#"{"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSPA": [1], "HKTAN": [6], "HKDME": [1]}, "tan_required": {}}"#;
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET connector = 'fints:50010517', login_name = 'user', state_json = ?2
+             WHERE id = (SELECT connection_id FROM accounts WHERE id = ?1)",
+            rusqlite::params![m.account_id, state],
+        )
+        .unwrap();
+    for (key, value) in [
+        ("fints.url.50010517".into(), url),
+        ("fints.product_id".into(), "TESTPRODUCT".into()),
+        (
+            format!("mandate.unclear.{}", m.id),
+            format!("{} 1 open", day(20)),
+        ),
+    ] {
+        v.set_setting(key, value).unwrap();
+    }
+    assert_eq!(unclear(&v, &m.reference), Some(day(20)), "control");
+    let request = crate::mandates::DirectDebitRequest {
+        account_id: m.account_id,
+        items: vec![crate::mandates::CollectionItem {
+            mandate_id: m.id,
+            amount_cents: 1500,
+            purpose: String::new(),
+            last_collection: false,
+        }],
+        collection_date: day(10),
+        sequence: m.next_sequence.clone(),
+        b2b_confirmed: false,
+        batch_booking: true,
+    };
+    let session = v
+        .clone()
+        .begin_direct_debit(request, "12345".into(), false)
+        .unwrap();
+    let step = session.start().await;
+    let sent = seen.lock().unwrap().clone();
+    assert!(
+        matches!(step, Ok(TransferStep::Finished { .. })),
+        "{sent:?}: {step:?}"
+    );
+    assert_eq!(unclear(&v, &m.reference), None);
+}
+
+#[tokio::test]
+async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclear() {
+    let day = crate::connectors::tests::direct_debit_unclear::day(10);
+    let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
+    let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
+    let duplicate = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9390::Doppeleinreichung.'";
+    // the caller still hears a refusal (the run keeps its files)
+    for answer in [open, duplicate] {
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (true, false, Some(day.clone()), false)
+        );
+    }
+    assert_eq!(refused_debit(open, true).await, (true, true, None, false));
+    assert_eq!(
+        refused_debit(plain, false).await,
+        (false, false, None, true)
+    );
+}
+
+#[tokio::test]
+async fn a_debit_whose_typed_tan_was_never_sent_is_not_unclear() {
+    assert_eq!(
+        refused_debit(TAN_DEMANDED, false).await,
+        (false, false, None, true)
+    );
+}
+
+mod balance_date;

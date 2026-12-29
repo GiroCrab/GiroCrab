@@ -41,6 +41,8 @@ pub(crate) const IMPLEMENTED: &[(&str, &[u32])] = &[
     ("HKKAU", &[2]),
     ("HKEKP", &[1, 2]),
     ("HKQTG", &[1]),
+    ("HKPOF", &[1, 2]),
+    ("HKKAA", &[1, 2]),
     ("HKWPD", &[5, 6]),
     ("HKKKU", &[1]),
     // card bookings, predecessor of HKKKU (comdirect, #807)

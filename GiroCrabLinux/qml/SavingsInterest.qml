@@ -36,6 +36,8 @@ QtObject {
         { id: "Quarterly", title: qsTr("Vierteljährlich"), term: qsTr("vierteljährlich") },
         { id: "Yearly", title: qsTr("Jährlich"), term: qsTr("jährlich") }
     ]
+    /// "3,5" / "3.5" / "3,5 %" -> 35000; null while no usable rate (0 to 100 %) is typed.
+    function rate(text) { const p = Fmt.percentPpm(text); return p !== null && p >= 0 && p <= 1000000 ? p : null }
     /// "2,75 % p. a. · monatlich"
     function terms(setup) {
         return qsTr("%1 % p. a. · %2").arg(Fmt.percentText(setup.rate_ppm)).arg(intervals.find(i => i.id === setup.interval).term)

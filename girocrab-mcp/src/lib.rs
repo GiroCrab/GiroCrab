@@ -87,8 +87,10 @@ const TOOLS: &[Tool] = &[
         name: "list_accounts",
         method: "accounts",
         description: "The shared accounts with name, bank, kind, currency, balance in cents \
-            (balance_cents) and its date, and the last sync. IBAN and account number only \
-            when the user shares them.",
+            (balance_cents) and its date, and the last sync. offline is true for an account \
+            without a bank connection that takes bookings entered by hand; an archived one \
+            keeps offline=true but takes no new bookings in the app. IBAN and account number \
+            only when the user shares them.",
         schema: no_arguments,
         access: Access::Read,
     },
@@ -175,7 +177,10 @@ const TOOLS: &[Tool] = &[
             category_id on a part to inherit the booking's category before splitting, or pass \
             null for uncategorized; omit note on a retained part to preserve its existing note, \
             or pass null to clear it. Bookings with a manually set category require \
-            overwrite_manual: true. Returns the updated booking in list_transactions format.",
+            overwrite_manual: true. A booking that is already split needs expected_split_state: \
+            its split_state from list_transactions. On a conflict error nothing was changed: \
+            read the booking again and check the edit against its current parts before \
+            repeating it. Returns the updated booking in list_transactions format.",
         schema: set_splits_schema,
         access: Access::EditNonIdempotent,
     },
@@ -194,13 +199,28 @@ const TOOLS: &[Tool] = &[
         access: Access::Read,
     },
     Tool {
+        name: "list_account_groups",
+        method: "account_groups",
+        description: "The user's own account groups as far as the shared accounts show \
+            them. groups is a flattened tree (a group's subgroups follow it): id, parent_id \
+            (null = top level), name, depth, position among the listed groups of the same \
+            parent, symbol, color (#RRGGBB or null) and account_ids, the group's own shared \
+            accounts in the order GiroCrab shows them (ids as in list_accounts). \
+            ungrouped_account_ids are the shared accounts in no group. A group \
+            without a shared account, itself or in a subgroup, is not listed.",
+        schema: no_arguments,
+        access: Access::Read,
+    },
+    Tool {
         name: "create_rule",
         method: "create_rule",
         description: "Adds an auto-categorisation rule for the given shared accounts \
             (account_ids is required). Only works while the user allows creating rules in \
             GiroCrab, only on text fields the user shares, and only while account numbers \
             are shared too. The rule runs after all \
-            existing rules and on every later bank sync. With apply uncategorized it also \
+            existing rules, except a transfer rule (counter_booking) at the end of the list, \
+            and on later bank syncs on new bookings; on stored ones only in exceptions, for \
+            example when the bank completes them later. With apply uncategorized it also \
             categorises (and tags) the matching bookings that have no category yet and \
             reports how many changed (changed_transactions); categories already set stay. \
             Check the pattern with list_transactions first and create a rule only when the \
@@ -326,6 +346,10 @@ fn set_splits_schema() -> Value {
                             "type": ["integer", "null"],
                             "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
                         },
+                        "tags": {
+                            "type": "array", "items": {"type": "string"},
+                            "description": "Replace this part's tags by existing names (requires allows_edits too). [] clears, omit to retain or inherit."
+                        },
                         "note": {
                             "type": ["string", "null"],
                             "description": "Optional note for this part; omit on a retained uuid to preserve its existing note, pass null to clear"
@@ -334,6 +358,10 @@ fn set_splits_schema() -> Value {
                     "required": ["amount_cents"],
                     "additionalProperties": false
                 }
+            },
+            "expected_split_state": {
+                "type": ["string", "null"],
+                "description": "split_state of the booking from list_transactions; required when it is already split"
             },
             "overwrite_manual": {
                 "type": "boolean",
@@ -814,8 +842,8 @@ fn initialize(params: &Value) -> (Value, &'static str) {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "girocrab-mcp", "title": "GiroCrab", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Access to the accounts, bookings, categories, tags and totals the \
-            user shares in GiroCrab. Reading only, except set_category, set_tags, set_splits and \
+        "instructions": "Access to the accounts, account groups, bookings, categories, tags \
+            and totals the user shares in GiroCrab. Reading only, except set_category, set_tags, set_splits and \
             create_rule, which work only while the user allows each kind of change; nothing else \
             can be changed, and nothing can be paid. Keep categories the user set by hand \
             (category_source manual) unless asked to change them. Amounts are in cents. If a tool \

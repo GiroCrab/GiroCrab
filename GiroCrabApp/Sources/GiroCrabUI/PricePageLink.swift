@@ -19,6 +19,13 @@ enum PricePageLink {
 
     static let mostYears = 30
 
+    /// The portal's symbol of a coin in euros. Only for the tickers that stand for one coin there (the core's
+    /// `crypto_ticker`): with others the page may be of another coin.
+    static func symbol(coin key: String) -> String? {
+        let ticker = key.dropFirst("crypto:".count)
+        return ["BTC", "ETH", "SOL", "ADA", "XRP", "LTC", "DOGE"].contains(ticker) ? "\(ticker)-EUR" : nil
+    }
+
     /// The page of the security itself.
     static func security(symbol: String) -> URL? {
         path(symbol).flatMap { URL(string: "https://finance.yahoo.com/quote/\($0)/") }
@@ -57,17 +64,19 @@ struct PricePageRange {
 struct SecurityPageMenuItem: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
-    let isin: String
+    let position: DepotPosition
 
     var body: some View {
-        if let url = Self.url(isin: isin, model: model) {
+        if let url = Self.url(position, model: model) {
             Button("Bei Yahoo Finance öffnen", systemImage: "safari") { openURL(url) }
                 .disabled(!model.exportAllowed)
                 .help("Öffnet die Seite im Browser. Der Anbieter sieht das Tickersymbol, keine Beträge.")
         }
     }
 
-    static func url(isin: String, model: AppModel) -> URL? {
-        model.ticker(for: isin).flatMap(PricePageLink.security)
+    static func url(_ p: DepotPosition, model: AppModel) -> URL? {
+        // the core gives a coin without an ISIN the key `crypto:BTC`
+        let key = p.holding.isin.isEmpty ? p.asset.classification.securityKey ?? "" : p.holding.isin
+        return model.ticker(for: key).flatMap(PricePageLink.security)
     }
 }

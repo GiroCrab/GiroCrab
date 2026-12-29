@@ -156,6 +156,11 @@
 //! - 78: `advanzia_hold_matches` records transferred metadata by booking pair (#3355).
 //! - 79: distinguish initial and later Advanzia category copies and mark inherited notes (#3355).
 //! - 80: identify inherited Advanzia categories and record explicit clears on holds (#3355).
+//! - 81: no change to the tables: marks vaults that can hold counter-booking rules (#3510). An
+//!   older build would read one as a keyword rule, so it must not open or merge them.
+//! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
+//!   booking's `transactions.tags_ms`.
+//! - 83: `hidden_part_tags`, the tags of entries a booking does not show at the moment (#3974).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -252,6 +257,9 @@ const STEPS: &[Step] = &[
     Step::Sql(crate::connectors::advanzia::matches::SCHEMA), // 78 (#3355)
     Step::Hook(crate::connectors::advanzia::matches::add_transfer_provenance), // 79 (#3355)
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
+    Step::Sql(""),                              // 81: counter-booking rules (#3510)
+    Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
+    Step::Sql(crate::tags::HIDDEN_PART_TAGS),   // 83 (#3974)
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -442,6 +450,13 @@ fn account_notes(conn: &Connection) -> CoreResult<()> {
 /// import sets carries its time and its stamp from the same second. Step 38 takes an archive
 /// whose time lies more than this before its stamp for one the import of v0.8.5 made.
 pub(crate) const ARCHIVE_STAMP_GAP_MS: i64 = 2000;
+
+/// The import of v0.8.5 archived an account wrongly (SQL condition on `accounts`): its time lies
+/// more than [`ARCHIVE_STAMP_GAP_MS`] before its stamp. Not from 2026-12-28 on: since then an
+/// archive someone chose has such a gap too, when it follows a stamp from a clock that is ahead
+/// (`next_version_stamp`). Step 38 needs no such limit, it runs before any of those exist.
+pub(crate) const WRONGLY_ARCHIVED: &str = "(archived_unix IS NOT NULL
+    AND archived_unix * 1000 < archived_ms - 2000 AND archived_ms < 1798416000000)";
 
 /// Step 38 (#998): the MoneyMoney import of v0.8.5 read `cancel_tsp` (when the last refresh of an
 /// account was cancelled there, e.g. a TAN not confirmed) as "closed" and archived accounts that
@@ -875,7 +890,7 @@ fn migrate_transaction(conn: &mut Connection) -> CoreResult<()> {
             let mut rules = crate::vault::Vault::load_rules(&tx)?;
             rules.retain(|r| crate::rules::CompiledRule::compile(r.clone()).is_ok());
             for id in disabled {
-                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, 0)?;
+                crate::vault::Vault::refresh_rule_categories(&tx, &rules, id, false)?;
             }
         }
     }
@@ -1754,7 +1769,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 80);
+        assert_eq!(SCHEMA_VERSION, 83);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
@@ -2484,6 +2499,9 @@ pub(crate) mod tests {
     fn legacy_saveback_starter_vault_stays_untouched_across_step_75() {
         let mut conn = schema_at(72);
         crate::demo::seed_starter_on(&conn).unwrap();
+        // no vault of that time has the rule for transfers (#3510)
+        conn.execute("DELETE FROM rules WHERE match_kind = 'counter_booking'", [])
+            .unwrap();
         let invest_parent: i64 = conn
             .query_row(
                 "SELECT id FROM categories WHERE name = 'Sparen & Investieren'",

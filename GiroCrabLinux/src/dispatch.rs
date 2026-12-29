@@ -23,6 +23,7 @@ unsafe extern "C" {
     ) -> bool;
     fn girocrab_copy_secret(text: *const std::os::raw::c_char);
     fn girocrab_clipboard_concealed() -> bool;
+    fn girocrab_screen_locked() -> bool;
     fn girocrab_compose_report(
         base: *const std::os::raw::c_char,
         masks: *const f64,
@@ -76,7 +77,7 @@ fn names_vault(
 
 /// Runs `write` only while `identity` names `v`, holding the pin throughout: a restore on another
 /// thread (which ends the pin) waits until the write is done instead of slipping in between.
-fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
+pub(crate) fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
     let target = REFUND_TARGET.lock().unwrap();
     if !names_vault(&target, v, identity) {
         return Err(crate::i18n::tr("Tresor ist gesperrt"));
@@ -346,7 +347,7 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     ok(())
 }
 
-/// Konten › „Mögliche Doppel …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
+/// Konten › „Mögliche Duplikate …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
 /// (`refund_vault_identity` when the pairs were loaded) binds the booking ids to that vault
 /// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
 fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
@@ -360,7 +361,7 @@ fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
     })
 }
 
-/// „Kein Doppel“: the pair is no longer offered; bound to its vault like the merge.
+/// „Kein Duplikat“: the pair is no longer offered; bound to its vault like the merge.
 fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
     let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
@@ -708,6 +709,7 @@ fn call(method: &str, a: &Value) -> R {
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
+        "depot_debug_enabled" => ok(girocrab_core::depot_debug::enabled()),
         // Sensitive.qml (#3760): how private a kind of data is
         "privacy_level" => ok(girocrab_core::privacy::privacy_level(arg(a, "data")?)),
         // --- Settings › Allgemein › Sprache (LanguagePreference.swift) ---
@@ -885,6 +887,11 @@ fn call(method: &str, a: &Value) -> R {
             // SAFETY: Core.call runs on the GUI thread (QClipboard); no pointers are passed.
             ok(unsafe { girocrab_clipboard_concealed() })
         }
+        // AutoSync.qml (#3641): asks the desktop over D-Bus, so only off the GUI thread
+        "screen_locked" => {
+            // SAFETY: no pointers are passed; QtDBus connections may be used from any thread.
+            ok(unsafe { girocrab_screen_locked() })
+        }
         "read_text_file" => read_text_file(a),
         "write_text_file" => write_text_file(a),
         "check_enable_banking_application" => {
@@ -1014,7 +1021,7 @@ fn call(method: &str, a: &Value) -> R {
         "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
-        // Konten › „Mögliche Doppel …“ (#1497, #2576)
+        // Konten › „Mögliche Duplikate …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
         // automatic interest of offline savings accounts (#1785)
@@ -2221,9 +2228,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
 }
 
 fn split_editor_data(v: &Vault, a: &Value) -> R {
-    let (booking_cents, parts) = v
-        .split_editor_data(arg(a, "transaction_id")?)
+    let state = v
+        .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
+    let (booking_cents, parts) = (state.amount_cents, state.parts);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,
@@ -2344,7 +2352,7 @@ macro_rules! vault_methods {
 vault_methods! {
     // vault.rs / demo.rs
     is_empty() account_count() has_account_history() checkpoint()
-    // Konten › „Mögliche Doppel …“ (#1497): read only, merge/dismiss are pinned below
+    // Konten › „Mögliche Duplikate …“ (#1497): read only, merge/dismiss are pinned below
     possible_duplicates()
     // accounts
     list_bank_connections() list_accounts() list_account_groups()
@@ -2397,6 +2405,9 @@ vault_methods! {
     // --- Vermögen (WealthView) ---
     list_security_transactions(account_id)
     list_tangible_account_ids() list_all_asset_items()
+    // Gesamtverlauf (WealthHistoryChart.qml, #3728): the core adds up the classes per day
+    wealth_history(cash_ids, depot_ids, item_ids, liability_ids, days) asset_items_history(item_ids, days)
+    wealth_history_other_currencies(cash_ids, depot_ids, item_ids, liability_ids, days)
     // --- Sachwerte (TangibleAssetsUI) ---
     create_tangible_account(name) list_asset_items(account_id)
     save_asset_item(account_id, item_id, setup) delete_asset_item(item_id)
@@ -2519,7 +2530,7 @@ vault_methods! {
     // Offline-Darlehen mit manueller Tilgung (#1981)
     create_offline_loan(name, currency, original_cents, remaining_cents)
     // Tagesgeldzinsen (#1785)
-    list_savings_accounts()
+    list_savings_accounts() create_savings_account(name, currency, opening_cents, setup)
     mirror_offline_loan_payment(booking_id, account_id, principal_cents)
     // --- Geplante Zahlungen (AppModel+Planned, PlannedPaymentsView) ---
     list_planned_payments(from, to, account_ids) planned_payment_totals(from, to, account_ids)
@@ -2993,7 +3004,7 @@ mod tests {
     }
 
     #[test]
-    fn unioninvestment_imports_require_current_vault_identity() {
+    fn portal_imports_require_current_vault_identity() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         call_ok("open_demo", json!({}));
         let active = vault().unwrap();
@@ -3004,6 +3015,9 @@ mod tests {
         for method in [
             "import_unioninvestment_snapshot",
             "import_unioninvestment_document",
+            "import_equateplus_snapshot",
+            "pending_equateplus_documents",
+            "import_equateplus_document",
         ] {
             let call = |args: Value| crate::web_login::call(method, &args, vault).unwrap_err();
             assert!(call(json!({})).contains("argument `vault_identity`"));
@@ -3840,6 +3854,8 @@ mod tests {
         let level = |data: &str| call_ok("privacy_level", json!({ "data": data }));
         assert_eq!(level("TagName"), json!("Personal"));
         assert_eq!(level("CategoryName"), json!("Label"));
+        assert_eq!(level("GroupName"), json!("Label"));
+        assert_eq!(level("SecurityName"), json!("Label"));
     }
 
     /// AppModel.loadOffMain: a batch answers in call order, stops at the first error and
@@ -5054,6 +5070,29 @@ mod tests {
         super::book_savings_interest(&v, &args).unwrap();
         let all = json!({ "vault_identity": identity, "account_id": null });
         assert_eq!(super::book_savings_interest(&v, &all).unwrap(), json!(0));
+
+        // "Neues Offline-Konto" with interest from a past day: its due credits are booked
+        let create = |setup: &Value| {
+            let a = json!({ "name": "Tagesgeld", "currency": "EUR", "opening_cents": 1_000_000,
+                            "setup": setup });
+            dispatch_vault(&v, "create_savings_account", &a).unwrap()
+        };
+        let created = create(&json!({ "rate_ppm": 35_000, "interval": "Monthly",
+                                      "start_date": setup["start_date"] }))
+        .unwrap();
+        let all = list();
+        let info = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["account_id"] == created)
+            .unwrap();
+        assert!(info["status"]["credited_count"].as_i64().unwrap() > 0);
+        assert!(
+            create(&json!({ "rate_ppm": 2_000_000, "interval": "Monthly",
+                               "start_date": "2026-01-01" }))
+            .is_err()
+        );
         drop(v);
         let _ = std::fs::remove_file(&path);
     }
@@ -5660,6 +5699,98 @@ mod tests {
         {
             assert!(c["asset_item_id"].is_i64());
         }
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Gesamtverlauf (WealthHistoryChart.qml, #3728): the core's points round-trip, an empty list
+    /// means no value of that class, cards and loans go in `liability_ids`, and the Sachwerte history
+    /// is the items' own.
+    #[test]
+    fn wealth_history_calls() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-wealth-history-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let tangible = call("list_tangible_account_ids", json!({}));
+        let accounts = call("list_accounts", json!({}));
+        let ids = |keep: &dyn Fn(&str, bool) -> bool| -> Vec<i64> {
+            let list = accounts.as_array().unwrap();
+            let pick = list.iter().filter(|a| {
+                keep(
+                    a["kind"].as_str().unwrap(),
+                    tangible.as_array().unwrap().contains(&a["id"]),
+                )
+            });
+            pick.map(|a| a["id"].as_i64().unwrap()).collect()
+        };
+        let cash = ids(&|k, _| !matches!(k, "Brokerage" | "CreditCard" | "Loan"));
+        let depots = ids(&|k, t| k == "Brokerage" && !t);
+        let debts = ids(&|k, _| matches!(k, "CreditCard" | "Loan"));
+        assert!(!debts.is_empty(), "the demo has cards and loans");
+        let items: Vec<i64> = call("list_all_asset_items", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect();
+        let history = |c: &[i64], d: &[i64], i: &[i64], l: &[i64]| {
+            call(
+                "wealth_history",
+                json!({ "cash_ids": c, "depot_ids": d, "item_ids": i, "liability_ids": l, "days": 30 }),
+            )
+        };
+        let all = history(&cash, &depots, &items, &debts);
+        let points = all.as_array().unwrap();
+        assert_eq!(points.len(), 30, "one point per day");
+        let fields = [
+            "cash_cents",
+            "securities_cents",
+            "tangibles_cents",
+            "card_credit_cents",
+            "liabilities_cents",
+            "gross_cents",
+            "net_cents",
+        ];
+        for p in points {
+            assert!(fields.iter().all(|f| p[f].is_i64()), "point fields");
+            assert!(p["covered_depots"].as_u64().unwrap() <= p["total_depots"].as_u64().unwrap());
+            assert!(p["coverage_changed"].is_boolean());
+        }
+        assert!(
+            points
+                .iter()
+                .any(|p| p["liabilities_cents"].as_i64().unwrap() < 0),
+            "debts reach the chart"
+        );
+        let back: Vec<girocrab_core::WealthHistoryPoint> =
+            serde_json::from_value(all.clone()).expect("points round trip");
+        assert_eq!(serde_json::to_value(&back).unwrap(), all);
+        assert!(history(&[], &[], &[], &[]).as_array().unwrap().is_empty());
+        let other = call(
+            "wealth_history_other_currencies",
+            json!({ "cash_ids": cash, "depot_ids": depots, "item_ids": [], "liability_ids": debts, "days": 30 }),
+        );
+        let other_rt: Vec<girocrab_core::CurrencyWealthHistory> =
+            serde_json::from_value(other.clone()).expect("currencies round trip");
+        assert!(other_rt.iter().all(|c| c.currency != "EUR"));
+        assert_eq!(serde_json::to_value(&other_rt).unwrap(), other);
+        let own = call(
+            "asset_items_history",
+            json!({ "item_ids": items, "days": 30 }),
+        );
+        assert!(
+            own.as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["date"].is_string() && d["balance_cents"].is_i64())
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -6923,7 +7054,7 @@ mod tests {
         assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
     }
 
-    /// Konten › „Mögliche Doppel …“ (#1497, #2576): a booking entered twice is offered as a
+    /// Konten › „Mögliche Duplikate …“ (#1497, #2576): a booking entered twice is offered as a
     /// pair; dismiss and merge act only on the vault the pairs were loaded from.
     #[test]
     fn possible_duplicates_calls() {

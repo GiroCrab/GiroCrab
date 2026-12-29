@@ -30,8 +30,9 @@
 //!      for the order: HKVPP goes in front of the order; the bank answers with
 //!      HIVPP (VOP-ID + result, possibly after polling). A match continues to
 //!      the approval (HKVPA is sent with the TAN). Anything else is shown to
-//!      the user; on confirmation, HKVPA + order + HKTAN is sent again. Cancel
-//!      ends the dialog without HKVPA, so the order is never approved.
+//!      the user; on confirmation, HKVPA + order + HKTAN is sent again, unless
+//!      the bank already holds the order for its approval: then that goes on.
+//!      Cancel ends the dialog without HKVPA, so the order is never approved.
 //!
 //! The registration-bound product ID is never hardcoded; it comes from
 //! Settings (`fints.product_id`).
@@ -50,6 +51,7 @@ mod debit;
 mod dialog;
 pub mod keyfile;
 pub mod kku;
+pub(crate) mod mailbox;
 pub mod mt535;
 pub mod mt940;
 pub mod pain008;
@@ -61,6 +63,7 @@ mod standing;
 mod standing_order;
 pub(crate) use bpd::offered_tan_functions;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
+mod statement_shape;
 mod statements;
 pub mod syntax;
 mod transfer;
@@ -78,7 +81,7 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
-use super::history::ListedPeriod;
+use super::history::{ListedPeriod, late_start_hint};
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, ScheduledTransferJob, StandingOrderJob,
@@ -130,6 +133,12 @@ const TAN_MEDIUM_PREFIX: &str = "fints.tan_medium.";
 /// Setting with the name of the TAN device the user entered for a login; empty = none.
 pub(crate) fn tan_medium_key(connection_id: i64) -> String {
     format!("{TAN_MEDIUM_PREFIX}{connection_id}")
+}
+
+/// Setting with the customer ID (Kundenkennung) of a login whose bank issues one besides the
+/// user ID; empty = the login name is sent.
+pub(crate) fn customer_id_key(connection_id: i64) -> String {
+    format!("fints.customer_id.{connection_id}")
 }
 
 /// `state` without the name of the TAN device, `None` if it holds none.
@@ -338,6 +347,13 @@ struct FinTsState {
     /// last FinTS account list, reused by `postfach_only` fetches (#2633).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     postfach_accounts: Vec<super::sparkasse_postfach::LoginAccount>,
+    /// `source_url` of the mailbox documents already loaded (HKKAA), also of those not stored
+    /// because the same PDF was there before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mailbox_known: Vec<String>,
+    /// `source_url` of mailbox documents that failed, the latest last: tried after all others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mailbox_refused: Vec<String>,
 }
 
 /// Account from the user parameter data (HIUPD).
@@ -499,6 +515,10 @@ pub struct FinTsConnector {
     /// `begin()` skipped the FinTS dialog because `StatementsOnly` goes straight to the
     /// Sparkasse e-Postfach fallback (#2633).
     postfach_only: bool,
+    /// Mailbox list of the login (HKPOF), read once per fetch.
+    mailbox: Option<mailbox::Listing>,
+    /// PDF bytes this fetch holds from the mailbox.
+    mailbox_bytes: usize,
     /// Optional mock portal for deterministic unit tests of the Sparkasse e-Postfach fallback.
     #[cfg(test)]
     postfach_portal: Option<std::sync::Arc<dyn super::sparkasse_postfach::Portal>>,
@@ -514,6 +534,8 @@ pub struct FinTsConnector {
     /// The order was handed to the bank: from here on, an unclear reply or a
     /// lost connection means "result unknown", never "not executed".
     order_submitted: bool,
+    /// A direct debit was refused in an answer that would leave a transfer unknown.
+    refused_debit_may_be_open: bool,
     result: TransferResult,
     /// Order number the bank gave a changed scheduled transfer (HICSA), and the one it had.
     new_order_id: Option<String>,
@@ -525,16 +547,23 @@ pub struct FinTsConnector {
     order_seg_no: u32,
     /// VOP-ID from HIVPP, sent back with HKVPA.
     vop_id: Option<Vec<u8>>,
-    /// Name matched: send HKVPA along with the TAN.
+    /// Name matched or confirmed for an order the bank holds: send HKVPA along with the TAN.
     vop_with_tan: bool,
     /// Name-check result shown to the user, awaiting confirmation.
     vop_pending: Option<PayeeMatch>,
-    /// The bank answered the order with 3091 ("VOP-Ausführungsauftrag nicht
-    /// benötigt"): it has accepted the order already and issued its challenge
-    /// (the flag says whether that approval is a pending decoupled one). After
-    /// the user's confirmation this challenge continues; HKVPA and the order
-    /// are not sent again, a second order in the same dialog is rejected.
+    /// The bank holds the order already and issued its challenge, without asking
+    /// for the name to be confirmed first (3945); the flag says whether that
+    /// approval is a pending decoupled one. After the user's confirmation this
+    /// challenge continues; the order is not sent again, a second order in the
+    /// same dialog is rejected.
     vop_resume: Option<(Challenge, bool)>,
+    /// An answer during the name check left it possible that the bank has the order (what it said):
+    /// it must not be sent again.
+    vop_held: Option<String>,
+    /// ... and only because its approval was open, which 3945 can still void.
+    vop_open: bool,
+    /// The bank needs no HKVPA (3091).
+    vop_unneeded: bool,
     /// The last dialog init was rejected because the bank code does not
     /// belong to this login (9210, see [`blz_mismatch`]).
     blz_rejected: bool,
@@ -605,6 +634,8 @@ impl FinTsConnector {
             sca_seen_changed: false,
             postfach_changed: false,
             postfach_only: false,
+            mailbox: None,
+            mailbox_bytes: 0,
             #[cfg(test)]
             postfach_portal: None,
             sca_asked: HashSet::new(),
@@ -612,6 +643,7 @@ impl FinTsConnector {
             dialog_hktan_version: None,
             stored: FinTsState::default(),
             order_submitted: false,
+            refused_debit_may_be_open: false,
             result: TransferResult::default(),
             new_order_id: None,
             old_order_id: String::new(),
@@ -621,6 +653,9 @@ impl FinTsConnector {
             vop_with_tan: false,
             vop_pending: None,
             vop_resume: None,
+            vop_held: None,
+            vop_open: false,
+            vop_unneeded: false,
             blz_rejected: false,
         }
     }
@@ -857,7 +892,7 @@ impl BankConnector for FinTsConnector {
             .clone()
             .ok_or_else(|| CoreError::protocol("no pending TAN task"))?;
         let sec = self.sec();
-        // Name matched: HKVPA (VOP-ID) goes along with the approval.
+        // Name matched or confirmed: HKVPA (VOP-ID) goes along with the approval.
         let mut payload = Vec::new();
         // Only with the first step after the name check, not with the
         // following decoupled status polls.
@@ -981,6 +1016,17 @@ impl BankConnector for FinTsConnector {
                     what: trf("Konto {0}", &[wanted]),
                 });
             };
+            if self.uses_mailbox(upd.as_ref()) {
+                let m = self
+                    .mailbox_documents(ctx, &accounts, wanted, false)
+                    .await?;
+                result.documents = m.documents;
+                result.documents_incomplete = m.incomplete;
+                result.warnings = m.warnings;
+                result.hints = m.hints;
+                result.state = Some(SecretJson::encode(&self.st)?);
+                return Ok(result);
+            }
             // HKEKA when it offers PDF, else HKEKP (DKB #449, Sparkassen #2575)
             let tx = self.statement_tx();
             let upd_allows = upd.as_ref().map(|u| u.allows(tx.unwrap_or("HKEKA")));
@@ -1054,6 +1100,8 @@ impl BankConnector for FinTsConnector {
         }
         // Accounts whose automatic weekly statements fall back to the Sparkasse e-Postfach.
         let mut postfach_due: Vec<String> = Vec::new();
+        // Accounts whose automatic weekly statements come from the bank's mailbox.
+        let mut mailbox_due: Vec<String> = Vec::new();
         // One account (#1124): ask the bank only for it.
         let labels: Vec<String> = accounts.iter().map(|(a, _)| account_label(a)).collect();
         let only = ctx.only_among(&labels);
@@ -1214,6 +1262,7 @@ impl BankConnector for FinTsConnector {
             // a request that failed on a later page leaves its flags behind
             self.partial_statements = false;
             self.truncated_statements = false;
+            self.unreadable_statements = false;
             // Cards the bank serves through HKKKU or DKKKU (explicitly allowed in
             // HIUPD). comdirect reports its credit cards with Kontoart 1 (#807);
             // debit cards stay Kontokorrent (#967).
@@ -1282,12 +1331,15 @@ impl BankConnector for FinTsConnector {
                     .as_ref()
                     .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
                 let mut read_all = false;
+                let earlier_errors = errors.len();
+                // camt left bookings unreadable and an empty loan answer sent us to MT940
+                let mut camt_unreadable = false;
                 if can_camt {
                     let camt = self.statements_camt(ctx, acc, label, &start).await;
                     let partial = std::mem::take(&mut self.partial_statements);
-                    let unreadable = std::mem::take(&mut self.unreadable_statements);
                     match camt {
                         Ok((t, closing)) => {
+                            let unreadable = std::mem::take(&mut self.unreadable_statements);
                             holds_listed = true;
                             // Loan sub-accounts ("Darlehen") often answer camt with an empty
                             // list; then MT940 is tried before giving up.
@@ -1302,11 +1354,15 @@ impl BankConnector for FinTsConnector {
                                 }
                             }
                             done = !empty_loan;
+                            camt_unreadable = !done && unreadable;
                             ok_any = true;
                             read_all =
                                 done && !partial && !unreadable && !self.truncated_statements;
                             if done && partial {
                                 errors.push(statements::partial_warning(label));
+                            }
+                            if done && unreadable {
+                                errors.push(statements::unreadable_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 // unread pages may list holds: the stored ones stay
@@ -1315,6 +1371,9 @@ impl BankConnector for FinTsConnector {
                             }
                         }
                         Err(e) => {
+                            // a flag from a failed request must not poison the MT940
+                            // fallback or the next account
+                            std::mem::take(&mut self.unreadable_statements);
                             // the stored holds of this login stay as they are
                             holds_complete = false;
                             // MT940 would only send another TAN to the app (#1083)
@@ -1330,6 +1389,8 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
+                            let recovered = !t.is_empty();
+                            camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
                                 result.mt940_accounts.push(label.clone());
@@ -1346,9 +1407,13 @@ impl BankConnector for FinTsConnector {
                             let unreadable = std::mem::take(&mut self.unreadable_statements);
                             read_all = !self.partial_statements
                                 && !unreadable
+                                && !camt_unreadable
                                 && !self.truncated_statements;
                             if std::mem::take(&mut self.partial_statements) {
                                 errors.push(statements::partial_warning(label));
+                            }
+                            if unreadable || camt_unreadable {
+                                errors.push(statements::unreadable_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 errors.push(statements::truncated_warning(label));
@@ -1356,7 +1421,10 @@ impl BankConnector for FinTsConnector {
                         }
                         Err(e) => {
                             period_too_long |= tan_beyond_free_period(ctx, &e);
-                            errors.push(trf("{0}: Umsätze (HKKAZ/MT940) – {1}", &[&label, &e]))
+                            errors.push(trf("{0}: Umsätze (HKKAZ/MT940) – {1}", &[&label, &e]));
+                            if camt_unreadable {
+                                errors.push(statements::unreadable_warning(label));
+                            }
                         }
                     }
                 }
@@ -1364,6 +1432,19 @@ impl BankConnector for FinTsConnector {
                 let stored = !ctx.skipped_accounts.contains(label)
                     && ctx.only_account.as_ref().is_none_or(|o| o == label);
                 if read_all && stored {
+                    // a warning about these statements says enough
+                    if ctx.full_fetch && errors.len() == earlier_errors {
+                        // `done`: camt answered, else MT940
+                        let kept = [self.st.kaz_storage_days, self.st.caz_storage_days];
+                        let kept = kept[usize::from(done)];
+                        let asked =
+                            statements::stored_since(&start, &crate::dates::iso(today), kept);
+                        let booked = txs
+                            .iter()
+                            .filter(|t| !t.external_id.starts_with(camt::HOLD_PREFIX));
+                        let oldest = booked.map(|t| t.booking_date.as_str()).min();
+                        not_offered.extend(late_start_hint(label, &asked, oldest, today));
+                    }
                     let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
                     self.st.listed.insert(label.clone(), period);
                 }
@@ -1483,7 +1564,11 @@ impl BankConnector for FinTsConnector {
             }
             // Opt-in (GitHub #57): PDF statements, at most weekly per account. A failure
             // never fails the sync; the explicit fetch reports errors instead.
-            if auto_statements.contains(label) {
+            if auto_statements.contains(label) && self.uses_mailbox(upd.as_ref()) {
+                if !ctx.skipped_accounts.contains(label) {
+                    mailbox_due.push(label.clone());
+                }
+            } else if auto_statements.contains(label) {
                 let tx = self.statement_tx();
                 let upd_ok = tx.is_some_and(allowed);
                 self.log_statement_support(Some(upd_ok));
@@ -1641,6 +1726,8 @@ impl BankConnector for FinTsConnector {
                 );
             }
         }
+        self.weekly_mailbox(ctx, &accounts, &mailbox_due, &mut result)
+            .await;
         result.warnings = errors;
         result.hints = hints;
         result.approval_skipped = self.approval_skipped;
@@ -1666,11 +1753,18 @@ impl BankConnector for FinTsConnector {
     /// (`listed`): their bookings were not stored.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         let tan_functions_changed = self.st.tan_functions != self.stored.tan_functions;
-        if !self.sca_seen_changed && !self.postfach_changed && !tan_functions_changed {
+        // a mailbox that only refuses: the next fetch starts behind the refused documents
+        let refused_changed = self.st.mailbox_refused != self.stored.mailbox_refused;
+        if !self.sca_seen_changed
+            && !self.postfach_changed
+            && !tan_functions_changed
+            && !refused_changed
+        {
             return None;
         }
         let mut kept = self.st.clone();
         kept.listed.clone_from(&self.stored.listed);
+        kept.mailbox_known.clone_from(&self.stored.mailbox_known);
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
@@ -1763,6 +1857,10 @@ impl BankConnector for FinTsConnector {
         self.order_submitted
     }
 
+    fn refused_debit_may_be_open(&self) -> bool {
+        self.refused_debit_may_be_open
+    }
+
     fn new_order_id(&self) -> Option<String> {
         self.new_order_id.clone()
     }
@@ -1795,6 +1893,12 @@ fn apply_balance(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mailbox_tests;
+
+#[cfg(test)]
+mod order_status_tests;
 
 #[cfg(test)]
 mod sca_seen_tests {

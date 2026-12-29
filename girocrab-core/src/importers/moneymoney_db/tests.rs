@@ -74,6 +74,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
+    crate::test_support::fast_password_hashing();
     let path = temp("src.sqlite");
     let c = Connection::open(&path).unwrap();
     c.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))
@@ -81,6 +82,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
     if compat3 {
         c.execute_batch("PRAGMA cipher_compatibility = 3;").unwrap();
     }
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     c.execute_batch(extra).unwrap();
@@ -90,6 +92,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
 fn fake_db_unencrypted() -> String {
     let path = temp("plain-src.sqlite");
     let c = Connection::open(&path).unwrap();
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     path.to_string_lossy().to_string()
@@ -4792,6 +4795,8 @@ fn own_logins_are_recognised_by_bank_code_or_brand_name() {
         ("", "finpension", ConnectorKind::Finpension),
         ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
         ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "LBS Baden-Württemberg", ConnectorKind::LbsSued),
+        ("", "LBS Süd", ConnectorKind::LbsSued),
         ("", "Advanzia Bank", ConnectorKind::Advanzia),
         ("", "Opel Bank", ConnectorKind::OpelDirektbank),
         ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
@@ -4815,6 +4820,8 @@ fn product_words_and_namesakes_get_no_own_login() {
         ("", "easybank"),
         ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
         ("", "Bitcoin"),
+        // another Landesbausparkasse with its own portal
+        ("", "LBS Hessen-Thüringen"),
     ] {
         assert_eq!(connector_for(code, name), None, "{code} {name}");
     }
@@ -6478,6 +6485,106 @@ fn banks_without_own_connector_are_set_up_through_enable_banking() {
         .filter(|c| c.connector == ConnectorKind::EnableBanking)
         .count();
     assert_eq!(eb, 1);
+}
+
+#[test]
+fn dab_import_does_not_link_by_local_access_label() {
+    let v = vault();
+    // Simulate a live DAB login from a shared vault, including before activation.
+    let id = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name)
+             VALUES ('dab', 'DAB', 'shared-label')",
+            [],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let path = fake_db_with(
+        false,
+        "INSERT INTO banks (rowid, country, bankcode, username, name)
+             VALUES (90, 'DE', '', 'shared-label', 'DAB BNP Paribas');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban,
+                               currency, name, owner, kind, type, sort, initial_balance, group_key)
+             VALUES (90, 90, '9876543210', '', 0, '', 'EUR', 'DAB import', 'Sample', 0, 0, 90, 12.34, 0);",
+    );
+    let preview = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    let bank = preview.banks.iter().find(|b| b.mm_id == 90).unwrap();
+    assert!(
+        bank.connection_options
+            .iter()
+            .all(|o| o.connector != ConnectorKind::Dab)
+    );
+    let mut options = options_from(&preview, true);
+    options.accounts.retain(|a| a.mm_id == 90);
+    // Even an explicit stale DAB option must not attach an account by label.
+    options.bank_choices = vec![MoneyMoneyDbBankChoice {
+        mm_bank_id: 90,
+        connection: Some(MoneyMoneyDbConnectionOption::direct(
+            ConnectorKind::Dab,
+            "dab".into(),
+        )),
+    }];
+    let result = v
+        .import_moneymoney_database(path, PW.into(), options)
+        .unwrap();
+    assert_eq!(result.connections_created, 0);
+    assert_eq!(result.connections_existing, 0);
+    let imported = account_by_name(&v, "DAB import");
+    assert_eq!(imported.connection_id, None);
+    assert_eq!(v.list_bank_connections().unwrap()[0].id, id);
+
+    // A subsequently authenticated, differently labelled access can adopt
+    // the imported product by its exact bank, number, kind and currency.
+    let (actual_login, incarnation) = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name)
+             VALUES ('dab', 'DAB', 'actual-label')",
+            [],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        (
+            id,
+            db.query_row(
+                "SELECT created_ms FROM bank_connections WHERE id=?1",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+        )
+    };
+    crate::connectors::store_dab_fetch(
+        &v,
+        actual_login,
+        incarnation,
+        crate::connectors::FetchResult {
+            bank_name: Some("DAB BNP Paribas".into()),
+            single_account: true,
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: "cash:9876543210".into(),
+                name: "DAB Verrechnungskonto".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: "9876543210".into(),
+                currency: "EUR".into(),
+                kind: AccountKind::Checking,
+                balance_cents: 1500,
+                balance_date: "2026-02-03".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        account_by_id(&v, imported.id).connection_id,
+        Some(actual_login)
+    );
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
 }
 
 #[test]
@@ -8409,6 +8516,26 @@ fn a_confirmed_archive_is_not_taken_back_by_an_import() {
     v.set_account_archived(giro, true).unwrap();
     import_with(&v, &fake_db(), |_| {});
     assert!(archived_unix(&v, giro).is_some());
+}
+
+/// Archived after a change from a device whose clock is ahead: the stamp then lies well after
+/// the archive time, like that of a wrong archive (#998).
+#[test]
+fn an_archive_chosen_under_a_clock_ahead_stays_and_keeps_its_time() {
+    let v = vault();
+    let giro = taken_over_giro(&v, None);
+    let now = crate::dates::now_ms();
+    let ahead = "UPDATE accounts SET archived_ms = ?1 WHERE id = ?2";
+    v.db()
+        .unwrap()
+        .execute(ahead, [now + 600_000, giro])
+        .unwrap();
+    v.set_account_archived(giro, true).unwrap();
+    let chosen = archive_state(&v, giro);
+    assert!(chosen.0.unwrap() * 1000 < now + 60_000, "the real time");
+    v.set_account_archived(giro, true).unwrap();
+    import_with(&v, &fake_db(), |_| {});
+    assert_eq!(archive_state(&v, giro), chosen);
 }
 
 #[test]

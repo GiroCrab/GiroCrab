@@ -58,9 +58,8 @@ final class AdvanziaAddState {
         guard !username.isEmpty, !secret.isEmpty else { return nil }
         do {
             let result = try await pin.run { vault -> (BankConnection, AdvanziaProfile) in
-                let id = try vault.addBankConnection(connector: .advanzia, displayName: "", loginName: username)
+                let id = try vault.addAdvanziaConnection(loginName: username, portal: portal)
                 try AppModel.requestNewLoginHistory(history, for: id, in: vault)
-                try vault.setAdvanziaPortal(connectionId: id, portal: portal)
                 try vault.setAdvanziaAuthMethod(connectionId: id, method: method)
                 let profile = try vault.advanziaProfile(connectionId: id)
                 guard let connection = try vault.listBankConnections().first(where: { $0.id == id }) else { throw AdvanziaBrowserError(code: "ACCOUNT") }
@@ -110,7 +109,7 @@ struct AdvanziaAddForm: View {
         } header: { Text("Advanzia-Anmeldung").appSectionHeader() }
         footer: {
             VStack(alignment: .leading, spacing: 4) {
-            Text("Kreditkarten laufen über mein.advanzia.com, Tagesgeldkonten über mein.advanziakonto.com. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt.")
+            Text("Kreditkarten laufen über mein.advanzia.com oder mein.gebuhrenfrei.com, Tagesgeldkonten über mein.advanziakonto.com. Wählen Sie das Portal, bei dem Sie sich sonst anmelden. Nach dem Hinzufügen läuft die Anmeldung im Hintergrund; nur eine erforderliche Freigabe wird angezeigt.")
             Text(draft.storePassword
                  ? String(localized: "Das Passwort wird lokal im Schlüsselbund gespeichert und für spätere Abrufe verwendet.")
                  : String(localized: "Das Passwort wird nur für diesen Abruf verwendet. Bei einem späteren Abruf kann GiroCrab erneut danach fragen."))

@@ -2,7 +2,7 @@
 
 Diese Seite beschreibt die Buchungsliste im Hauptfenster (`BookingStreamView`, `DayHeader`, `DayCardRow`, `BookingRow` in
 `GiroCrabApp/Sources/GiroCrabUI/BookingListView.swift`). Auf macOS stehen **Standard**, **Großzügig** und **Kompakt**
-unter Ansicht › Dichte zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
+unter Darstellung › Ansicht anpassen … › Buchungsliste zur Wahl. Standard bleibt zweizeilig und zeigt die Details im Inspektor. Großzügig zeigt die Details
 unter jeder Buchung. Kompakt klappt die Details für die ausgewählte Buchung auf.
 
 ## Grundprinzip
@@ -38,13 +38,15 @@ Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installatione
 | Element | Inhalt |
 | --- | --- |
 | Band | Hellblau wie die Filterzeile (`Theme.accent` mit 10 % Deckkraft), oben und unten eine Trennlinie |
-| Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary` |
-| Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit Ansicht › Saldo anzeigen und einer Kontoauswahl, #577) |
+| Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary`. Auf dem iPhone mit Saldenanzeige das kurze Datum ohne Wochentag (VoiceOver liest das lange); bei Bedienungshilfen-Schriftgrößen steht der Tagessaldo dann darunter. Das iPhone hat in „Standard“ außerdem weniger Abstand in Zeile und Tageskopf sowie zwischen den Tagen |
+| Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit „Saldo anzeigen“ und einer Kontoauswahl, #577) |
 | Markierter Tag | Der Tag, auf den der Marker im Saldo-Diagramm zeigt: Punkt und Akzentfarbe statt Grau (#593) |
 
 ## Buchungszeile (`BookingRow`)
 
-Die Kategorie der Buchung steht in der Zeile, solange **Einstellungen › Darstellung › Kategorie in Buchungen anzeigen** an ist und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
+Auf dem iPhone steht die Buchungszeile bei Bedienungshilfen-Schriftgrößen untereinander (#4082): der Name neben dem Signet über die ganze Breite, darunter Kategorie und Zweck, dann Zeichen und Betrag. Die Teile einer aufgeteilten Buchung setzen den Betrag unter die Kategorie (`ViewLayout.stacksBookingRow`).
+
+Die Kategorie der Buchung steht in der Zeile, solange **Kategorie in Buchungen** an ist ([Ansicht anpassen](ANSICHTEN_UI.md)) und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
 
 | Element | Anzeige auf dem Mac |
 | --- | --- |
@@ -52,6 +54,7 @@ Die Kategorie der Buchung steht in der Zeile, solange **Einstellungen › Darste
 | Betrag | Rechtsbündig. Die Spalte reserviert bei Standardschrift 136 pt und wächst mit der Schriftgröße. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. Passt in Kompakt selbst das Kategoriesymbol nicht mehr, belegen Betrag, Notiz und Vormerkung nur ihre tatsächliche Breite. So bleibt mehr Platz für den Händlernamen. |
 | Kategorie | In Standard und Großzügig unter dem Händler. Bei Aufteilungen steht „Aufgeteilt“ mit der Anzahl der Teile im Kategoriefeld. In Kompakt folgen Symbol und Kategoriename einzeilig auf den Händler. Lange Kategorienamen nutzen den Platz des Verwendungszwecks. Dieser wird zuerst gekürzt und entfällt, wenn weniger als 80 pt bei Standardschrift bleiben. Passt der Kategoriename auch dann nicht, bleibt das Symbol. Der Chip mit Symbol bleibt gleich hoch. Erst wenn auch dafür der Platz fehlt, entfällt er. |
 | Symbole | Der Prüfstatus steht ganz links, in Kompakt vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Notiz und Vormerkung stehen beim Betrag. Bei ausgeblendeter Kategoriespalte steht das Aufteilungssymbol beim Händler. |
+| Aktionen | Nur in Standard: „•••“ unter dem Betrag der ausgewählten Zeile und der Zeile unter dem Zeiger: die häufigen Befehle des Kontextmenüs, darunter Kategorie und Tags. Gehört die Zeile zur Mehrfachauswahl, gelten beide für alle ausgewählten Buchungen. |
 | Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 
 ### Aufgeklappte Details
@@ -76,7 +79,7 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | --- | --- |
 | Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
-| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in allen drei Dichten mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
+| Vorgemerkt (noch nicht gebucht) | Zeilenfarbe wie bei gebuchten Zeilen, darüber ein Schleier in derselben Farbe, siehe „Vorgemerkte Zeilen“. |
 | Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
 
 Auf dem Mac verwendet „Akzent“ die auf Kontrast geprüfte Farbe des Kopfbands. Bei „Dezent“ werden
@@ -87,6 +90,25 @@ dieselbe Vordergrundfarbe. Negative Beträge behalten ihr Vorzeichen.
 Kategorie- und Symbolfarben werden in der Helligkeit an die Auswahl angepasst. Tags erhalten eine
 eigene deckende Fläche, Bildlogos behalten ihre Farben. `RowTextTests` prüft die Farbpaare für
 alle vier Farbstile in Hell und Dunkel sowie mit „Kontrast erhöhen“.
+
+### Vorgemerkte Zeilen
+
+`PendingRow` (`PendingRow.swift`) legt fest, wie eine noch nicht gebuchte Zeile aussieht, auf Mac, iPhone und iPad und in allen
+drei Dichten gleich:
+
+- Alle Texte und Symbole stehen in der Textfarbe, auch Kategorie, Konto, Tags, Neu-Punkt, gezeichnete Logos und Gutschriften
+  (das Plus bleibt). Etiketten und Logokacheln haben denselben neutralen Grauton. Bildlogos erscheinen in Graustufen.
+- Darüber liegt ein Schleier in der Zeilenfarbe. Seine Deckkraft wird berechnet: so stark, wie es 4,5:1 für Text auf einem
+  Etikett zulässt (mit „Kontrast erhöhen“ 7:1). Auf dem Mac sind das 37,5 % in Hell und 46,5 % in Dunkel.
+- Unter dem Betrag steht „Vorgemerkt“ mit einer Uhr in der Warnfarbe (`PendingLabel`). Der Schleier spart diese Stelle aus.
+  Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt. Auf iPhone und iPad zeigt eine zu lange Kategorie dann
+  nur ihr Symbol.
+  In gestapelten Zeilen (iPhone, Bedienungshilfen-Schriftgrößen) bleibt der Name stehen und wird notfalls gekürzt.
+  In „Kompakt“ entfällt eine Kategorie ohne Platz ganz, wie in gebuchten Zeilen.
+- Die ausgewählte Zeile hat keinen Schleier und sieht aus wie jede ausgewählte Zeile.
+
+Eine Farbe in der Buchungszeile, die nicht aus `RowText` kommt, braucht deshalb `RowTint`, sonst bleibt sie in vorgemerkten
+Zeilen bunt. `PendingRowTests` misst Kontrast und Farben an der gezeichneten Zeile.
 
 ### Saldo
 
@@ -102,6 +124,8 @@ Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips
 | Name, Verwendungszweck, Gegenkonto, Bestellnummer | `.sensitive()` |
 | Betrag, Saldo (Zeile und Tag) | `.sensitive(.amounts)`; Tooltip über `redaction.masking(…, .amounts)` |
 | Kategorie-Etikett | `.sensitive(.labels)`; Tooltip über `redaction.masking(…, .labels)` |
+| Kontextmenü: Tags, Darlehen, Offline-Konten | `SensitiveMenu`: gesperrter Eintrag ohne Untermenü, solange die Namen verborgen sind |
+| Kontextmenü: „Nach „…“ suchen“ | Name über `redaction.masking(…)`, dann gesperrt |
 | Datum, Tagesüberschrift | sichtbar |
 
 Prüfen: `swift run GiroCrabMac --demo-seed --redact --screenshot /tmp/r.png` und `--redact=labels`.
