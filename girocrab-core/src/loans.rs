@@ -878,7 +878,7 @@ pub(crate) fn create_in(conn: &Connection, setup: &LoanSetup) -> CoreResult<i64>
 /// is none. Left out is what follows from other data: the balance and the place in the list.
 /// Links count whoever made them; one taken back (`excluded`) does not.
 fn loan_state(conn: &Connection, account_id: i64) -> CoreResult<String> {
-    conn.query_row(
+    let state: String = conn.query_row(
         "SELECT json_array(
                 a.name, a.note, a.kind, a.currency, a.owner, a.iban, a.account_number,
                 a.bank_name, IFNULL(a.bank_label, ''), a.sf_symbol, IFNULL(a.color_hex, ''),
@@ -904,7 +904,10 @@ fn loan_state(conn: &Connection, account_id: i64) -> CoreResult<String> {
     .optional()?
     .ok_or_else(|| CoreError::NotFound {
         what: trf("Darlehen {0}", &[&account_id]),
-    })
+    })?;
+    // an emptied list is the same as none
+    let extras = rate_history::extras_stored(conn, account_id)?.map_or(Vec::new(), |e| e.0);
+    Ok(format!("{state}{extras:?}"))
 }
 
 #[uniffi::export]

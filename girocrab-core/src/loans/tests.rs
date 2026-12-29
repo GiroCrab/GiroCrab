@@ -1119,6 +1119,10 @@ fn a_changed_loan_is_not_deleted_as_unchanged() {
             Box::new(|id| v.set_account_archived(id, true).unwrap()),
         ),
         (
+            "extra repayment",
+            Box::new(|id| v.set_loan_extra_payments(id, vec![extra()]).unwrap()),
+        ),
+        (
             "booking",
             Box::new(|id| {
                 sql(
@@ -1163,6 +1167,13 @@ fn a_changed_loan_is_not_deleted_as_unchanged() {
     }
 }
 
+fn extra() -> crate::loans::plan::LoanExtraPayment {
+    crate::loans::plan::LoanExtraPayment {
+        date: "2026-09-01".into(),
+        amount_cents: 500_00,
+    }
+}
+
 /// #4049: its own links, a sync that brings nothing new and changes taken back are no change.
 #[test]
 fn an_untouched_loan_is_deleted_with_its_links() {
@@ -1180,6 +1191,8 @@ fn an_untouched_loan_is_deleted_with_its_links() {
     v.update_manual_loan(id, first).unwrap();
     v.set_booking_loan(rewe, Some(id)).unwrap();
     v.set_booking_loan(rewe, None).unwrap();
+    v.set_loan_extra_payments(id, vec![extra()]).unwrap();
+    v.set_loan_extra_payments(id, vec![]).unwrap();
     // a rule's link taken away and given back by undo is one made by hand
     v.set_booking_loan(rates[0], None).unwrap();
     v.set_booking_loan(rates[0], Some(id)).unwrap();
