@@ -938,6 +938,13 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onAddSelection = vm::addBookingSelection,
                             onClearSelection = vm::clearSelection,
+                            onScope = { scope ->
+                                when (scope) {
+                                    Scope.All -> vm.selectAll()
+                                    is Scope.Group -> vm.selectGroup(scope.groupId)
+                                    is Scope.OneAccount -> vm.selectAccount(scope.accountId)
+                                }
+                            },
                             onApplySuggestion = vm::setCategory,
                             onSetCategory = vm::setCategoryForBookings,
                             onClearScope = vm::selectAll,
