@@ -4,10 +4,10 @@ import SwiftUI
 
 @MainActor
 final class CompositionShareTests: XCTestCase {
-    private func slices(_ n: Int) -> [DepotSlice] {
+    private func slices(_ n: Int, color: Color = .blue) -> [DepotSlice] {
         (0..<n).map { i in
             DepotSlice(id: "k\(i)", label: "Position \(i)", cents: Int64(100_000 - i * 1_000), count: 1,
-                       color: .blue, unclassified: false, memberKeys: ["k\(i)"])
+                       color: color, unclassified: false, memberKeys: ["k\(i)"])
         }
     }
 
@@ -44,7 +44,7 @@ final class CompositionShareTests: XCTestCase {
 
     /// The size of a segment, bar or tile tells the share as well as the figure beside it.
     func testHiddenAmountsHideTheDrawingsToo() throws {
-        let all = slices(4), total = all.reduce(Int64(0)) { $0 + $1.cents }
+        let all = slices(4, color: MarkerColor.red), total = all.reduce(Int64(0)) { $0 + $1.cents }
         for display in CompositionDisplay.allCases {
             let drawing = CompositionDrawing(display: display, all: all, total: total, currency: "EUR", showAll: true)
                 .frame(width: 700, alignment: .leading)
@@ -52,7 +52,7 @@ final class CompositionShareTests: XCTestCase {
                 var image = try XCTUnwrap(ImageRenderer(content: drawing.environment(\.reportRedaction, redaction)).cgImage)
                 // beside the ring stands the legend, whose dots keep their colour
                 if display == .ring { image = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: 168, height: image.height))) }
-                XCTAssertEqual(try drawsColor(in: image), shown, "\(display) \(redaction)")
+                XCTAssertEqual(try drawsColor(in: image, .markerRed), shown, "\(display) \(redaction)")
             }
         }
     }
