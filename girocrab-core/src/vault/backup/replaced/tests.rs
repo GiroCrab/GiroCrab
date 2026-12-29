@@ -203,6 +203,31 @@ fn a_changed_role_of_a_starter_category_needs_a_confirmation() {
     assert!(v.restore_preview().unwrap().categories > 0);
 }
 
+/// Its colour is the user's choice as well: a restore asks rather than replacing it unseen.
+#[test]
+fn a_recoloured_starter_category_needs_a_confirmation() {
+    let v = fresh("own-colour");
+    let (id, name, symbol, color): (i64, String, String, String) = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id, name, sf_symbol, color_hex FROM categories WHERE parent_id IS NULL LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let change = |color: &str| {
+        v.update_category(id, name.clone(), None, symbol.clone(), color.into())
+            .unwrap()
+    };
+    // saved without a change
+    change(&color);
+    assert!(!v.restore_preview().unwrap().needs_confirmation);
+    change("#123456");
+    let p = v.restore_preview().unwrap();
+    assert!(p.needs_confirmation && p.categories > 0);
+}
+
 /// The apps keep subscriptions entered by hand and contract details in a setting.
 #[test]
 fn subscriptions_need_a_confirmation() {

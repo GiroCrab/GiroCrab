@@ -169,6 +169,30 @@ struct CardDisclosureTitle: View {
     }
 }
 
+/// Title row of a card. On iPhone and iPad what does not fit beside the title goes below it:
+/// squeezed, a long title breaks into single letters.
+private struct CardHeader<Beside: View>: View {
+    let title: LocalizedStringKey
+    @Binding var collapsed: Bool
+    @ViewBuilder let beside: Beside
+
+    var body: some View {
+        #if os(iOS)
+        ViewThatFits(in: .horizontal) {
+            HStack { titleButton; beside }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack { titleButton }
+                HStack { beside }
+            }
+        }
+        #else
+        HStack { titleButton; beside }
+        #endif
+    }
+
+    private var titleButton: some View { CardDisclosureTitle(title: title, collapsed: $collapsed) }
+}
+
 // MARK: - Budget bar
 
 enum BudgetTone {
@@ -297,8 +321,7 @@ struct BudgetProgressCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardDisclosureTitle(title: "Monatsbudgets", collapsed: $collapsed)
+            CardHeader(title: "Monatsbudgets", collapsed: $collapsed) {
                 if collapsed {
                     if !items.isEmpty {
                         Text("\(Money.format(totalSpent)) / \(Money.format(totalBudget))")
@@ -831,8 +854,7 @@ struct CashflowCard: View {
              Bar(period: label(r.key), kind: expense, euros: Double(r.expenseCents) / 100)]
         }
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardDisclosureTitle(title: "Cashflow", collapsed: $collapsed)
+            CardHeader(title: "Cashflow", collapsed: $collapsed) {
                 if collapsed {
                     if let last = rows.last {
                         let net = last.incomeCents - last.expenseCents
@@ -860,6 +882,9 @@ struct CashflowCard: View {
                     Text("Jahr").tag(PeriodGranularity.year)
                 }
                 .pickerStyle(.segmented).labelsHidden().macFrame(width: 220)
+                #if os(iOS)
+                .frame(idealWidth: 170) // readable down to this width: beside the title as long as that is left
+                #endif
                 }
             }
             if !collapsed {
@@ -907,7 +932,10 @@ struct CashflowCard: View {
                 AxisMarks { v in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
                         .foregroundStyle(Theme.border)
-                    AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
+                    // Where the names do not all fit, the newer period keeps its own.
+                    AxisValueLabel(collisionResolution: .greedy(priority: Double(v.index), minimumSpacing: 0)) {
+                        Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize()
+                    }
                 }
             }
             .frame(height: 124)

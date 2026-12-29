@@ -4373,6 +4373,7 @@ mod statements_auto;
 mod sync_session_retry;
 mod transfer_cancel;
 mod uberspace_pages;
+mod unclear_scheduled;
 
 /// Local server answering every request with a redirect to `location(port)`;
 /// returns (port, request counter).

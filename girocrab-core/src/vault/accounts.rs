@@ -780,7 +780,7 @@ impl Vault {
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
                     o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents,
-                    CASE WHEN c.connector = 'advanzia' AND a.kind = 'credit_card' THEN
+                    CASE WHEN c.connector IN ('advanzia', 'advanzia:gebuhrenfrei') AND a.kind = 'credit_card' THEN
                         CASE WHEN EXISTS (
                             SELECT 1 FROM settings s
                             WHERE s.key = 'advanzia.credit_observation.' || a.id

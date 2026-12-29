@@ -148,7 +148,7 @@ fn parse_extras(s: &str) -> Vec<LoanExtraPayment> {
         .collect()
 }
 
-fn extras_stored(
+pub(super) fn extras_stored(
     conn: &Connection,
     account_id: i64,
 ) -> CoreResult<Option<(Vec<LoanExtraPayment>, i64)>> {
