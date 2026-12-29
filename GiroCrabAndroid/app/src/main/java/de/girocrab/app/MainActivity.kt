@@ -858,7 +858,7 @@ fun GiroCrabRoot(
             TopAppBar(
                 title = {
                     Text(
-                        tab.label,
+                        if (tab == MainTab.More) "Einstellungen" else tab.label,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -892,7 +892,10 @@ fun GiroCrabRoot(
                 MainBottomTabs.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = { navigateTo(t) },
+                        onClick = {
+                            if (t == MainTab.Portfolio) vm.selectAll()
+                            navigateTo(t)
+                        },
                         icon = {
                             if (t == MainTab.Documents && state.unseenDocuments > 0) {
                                 BadgedBox(
