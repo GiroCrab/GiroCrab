@@ -71,6 +71,24 @@ final class SyncPollRetryTests: XCTestCase {
         }
     }
 
+    /// The window of "Alle Konten abrufen" says the same as the log.
+    func testSkippingALoginWhileItsFetchIsStoredShowsItAsFetched() async throws {
+        let session = FakePollSession()
+        session.storesOnCancel = SyncSummary(accountsUpdated: 1, transactionsImported: 3, transactionsCategorized: 0,
+                                             transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                             postboxDocuments: nil, warnings: [], hints: [])
+        let model = try start(session)
+        let connection = try XCTUnwrap(model.connections.first)
+        model.syncRun = SyncRun(logins: [(connection.id, connection.displayName)])
+        model.syncRun?.start(connection.id)
+        let version = model.syncLogVersion
+        model.skipCurrentSync()
+        XCTAssertEqual(model.syncRun?.status(of: connection.id), .skipped(reason: AppModel.skippedByUser))
+        for _ in 0..<1000 where model.syncLogVersion == version { await Task.yield() }
+        XCTAssertEqual(model.syncRun?.status(of: connection.id), .done(imported: 3, detail: nil))
+        XCTAssertEqual(try newestLogEntry(model).outcome, .ok)
+    }
+
     func testCancellingBeforeTheEndIsLoggedAsCancelled() async throws {
         let session = FakePollSession()
         let model = try start(session)
