@@ -1354,9 +1354,11 @@ final class PortalBrowser {
         if (requireLoginForm && !loginUser) return false;
         // Commerzbank cards: the code of the second factor is typed on the same address, one
         // character per password field. Checked here again, the page may have changed meanwhile.
-        var signInForm = function() {
+        var signInForm = function(chosen) {
+          if (!signInPath) return true;
           var fields = document.querySelectorAll('input[type=password]');
-          return !signInPath || (location.pathname === signInPath && fields.length === 1 && fields[0].maxLength !== 1);
+          return location.pathname === signInPath && fields.length === 1 && (!chosen || fields[0] === chosen)
+            && (fields[0].maxLength < 0 || fields[0].maxLength > 6) && !/one-time-code/i.test(fields[0].autocomplete || '');
         };
         if (!signInForm()) return false;
         if (password && !pw && !usernameFirst) return false;
@@ -1385,10 +1387,10 @@ final class PortalBrowser {
         // another user name is typed in: someone else signs in, write nothing and end
         // the autofill (false would retry this page on every poll)
         if (u && u.value && u.value !== user) return true;
-        if (usernameFirst && pw && !u) return false;
+        if ((usernameFirst || signInPath) && pw && !u) return false;
         if (u && !u.value) set(u, user);
         // The username events can replace the password element in a reactive form.
-        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw) || !signInForm())) return false;
+        if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw) || !signInForm(pw))) return false;
         // a password the user already typed stays; only its emptiness is checked
         if (pw && password && pw.value === '') set(pw, password);
         return pw ? true : (!password && !!u);
@@ -2707,9 +2709,11 @@ struct PortalWebSheet: View {
     /// Fills the stored user name and password into the portal's login form. True once
     /// done (filled, or the form holds another user's login), or when nothing is stored;
     /// false while the form is not there yet, the vault has not answered, or privacy
-    /// mode / a bug-report capture hides personal data.
+    /// mode / a bug-report capture hides personal data. `stillWanted` is asked again after the
+    /// vault was read: false types nothing (the window was closed, another sign-in was started).
     static func fillStoredLogin(_ connection: BankConnection, model: AppModel, browser: PortalBrowser,
-                                missingTries: Binding<Int>, requireLoginForm: Bool = false) async -> Bool {
+                                missingTries: Binding<Int>, requireLoginForm: Bool = false,
+                                stillWanted: () -> Bool = { true }) async -> Bool {
         // privacy mode or a running bug-report capture: nothing is read or typed now;
         // the poll goes on and fills once the redaction ends (a transient state must
         // not end the autofill for the session). The environment value in this
@@ -2747,7 +2751,7 @@ struct PortalWebSheet: View {
         }
         // privacy turned on while the read was pending: nothing is processed
         // or typed — the next poll decides fresh
-        guard !redactedNow() else { return false }
+        guard !redactedNow(), stillWanted() else { return false }
         // the limit counts consecutive unanswered reads: an answered vault
         // starts fresh, recoveries must not be spent on the earlier gap
         if answered { missingTries.wrappedValue = 0 }

@@ -18,12 +18,15 @@ function page(server, origin = portal) {
     open(method, url) { this.method = method; this.url = new URL(url, origin + '/').href; }
     setRequestHeader(name, value) { this.headers[name] = value; }
     addEventListener(type, f) { if (type === 'load') this.listeners.push(f); }
+    abort() { if (this.onabort) this.onabort(); }
     send(body) {
       const request = {method: this.method, path: new URL(this.url).pathname.replace('/api/services/', ''),
         headers: this.headers, body: body ? JSON.parse(body) : null};
       log.push(request);
-      Promise.resolve().then(() => {
+      Promise.resolve().then(async () => {
         const answer = server(request);
+        if (answer.after) await answer.after;   // a late answer
+        if (answer.event) return this['on' + answer.event]();   // 'error', 'timeout', 'abort'
         this.status = answer.status;
         this.responseText = typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body);
         for (const f of this.listeners) f.call(this);
@@ -75,7 +78,8 @@ function server(state) {
       return {status: 200, body: request.body.cardId ? cardContext(request.body.cardId, '000' + (request.body.cardId + 1), state.second || 'ACTIVE') : cardContext(0, '0001', 'BLOCKED')};
     }
     if (request.path === 'transaction/transactions') {
-      if (days(request.body) > (state.maxDays || 1000) + 1) return {status: 400, body: {errcode: '400'}};
+      if (state.event) return {event: state.event};
+      if (days(request.body) > (state.maxDays || 1000) + 1) return {status: state.refusal || 400, body: {errcode: 'x'}};
       if (state.unauthorizedAtPage === request.body.pageNumber) return {status: 401, body: {}};
       if (state.listFails?.includes(request.body.cardId)) return {status: 500, body: {}};
       if (state.broken) return {status: 200, body: {transactions: 'nein'}};
@@ -151,8 +155,10 @@ test('reports refused ranges, a lost session and broken answers', async () => {
   await lost.portalLoadsList({Authorization: TOKEN});
   await assert.rejects(lost.window.__gcCobaCards.collect(), /HTTP 401/);
   assert.equal(lost.ready(), false);
-  const broken = page(server({rows: [], broken: true}));
+  const state = {rows: []};
+  const broken = page(server(state));
   await broken.portalLoadsList({Authorization: TOKEN});
+  state.broken = true;
   await assert.rejects(broken.window.__gcCobaCards.collect(), /Ungültige Umsatzliste/);
   const html = page(request => request.path === 'login/auth/user-status' ? {status: 200, body: '<html>'} : server({rows: []})(request));
   await html.portalLoadsList({Authorization: TOKEN});
@@ -188,7 +194,9 @@ test('a card that fails is marked and the others are fetched', async () => {
   // no card left, or only a blocked one next to a card that was not read
   const all = page(server({rows: rows(3), cards, listFails: [1, 2]}));
   await all.portalLoadsList({Authorization: TOKEN});
-  await assert.rejects(all.window.__gcCobaCards.collect(), /nicht vollständig/);
+  await assert.rejects(all.window.__gcCobaCards.collect(), /HTTP 500/);
+  assert.deepEqual([all.log.at(-1).path, all.log.at(-1).body.cardId], ['card-service/card/card-context-by-id', 0],
+    'the shown card is restored after a failure too');
   const unknown = page(server({rows: rows(3), contextFails: 1}));
   await unknown.portalLoadsList({Authorization: TOKEN});
   await assert.rejects(unknown.window.__gcCobaCards.collect(), /HTTP 500/);
@@ -202,7 +210,7 @@ test('a list longer than the page limit is an error, not a shorter history', asy
   assert.equal(lists(p).length, 200, 'no shorter range is tried');
 });
 
-test('a closed window ends the collection after the request under way', async () => {
+test('a closed window ends the collection and the request under way', async () => {
   let p, seen = 0;
   const answer = server({rows: rows(33), cards: [{id: 0, pan: '0001'}, {id: 1, pan: '0002'}, {id: 2, pan: '0003'}]});
   p = page(request => {
@@ -214,9 +222,146 @@ test('a closed window ends the collection after the request under way', async ()
   await assert.rejects(p.window.__gcCobaCards.collect(), /abgebrochen/);
   assert.equal(lists(p).length, 2, 'neither the next page nor the next card is asked for');
   assert.equal(p.log.at(-1).path, 'transaction/transactions');
-  // the next collection starts anew
-  seen = 2;
-  assert.equal((await p.collect()).cards[1].transactions.length, 33);
+  // closing is final
+  assert.equal(p.ready(), false);
+  p.log.length = 0;
+  await assert.rejects(p.window.__gcCobaCards.collect(), /abgebrochen/);
+  assert.equal(p.log.length, 0);
+});
+
+test('a window closed during the very last page hands over nothing', async () => {
+  let p;
+  const answer = server({rows: rows(3), cards: [{id: 0, pan: '0001'}]});
+  p = page(request => {
+    if (request.path === 'transaction/transactions' && request.body.dateFrom !== 'a') p.window.__gcCobaCards.stop();
+    return answer(request);
+  });
+  await p.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(p.window.__gcCobaCards.collect(), /abgebrochen/);
+});
+
+test('only a refused range is shortened silently; a server error is marked, a rate limit is an error', async () => {
+  const run = async refusal => {
+    const p = page(server({rows: rows(3), maxDays: 100, refusal}));
+    await p.portalLoadsList({Authorization: TOKEN});
+    return p;
+  };
+  assert.equal((await (await run(400)).collect()).cards[1].shortened, undefined);
+  const failed = (await (await run(503)).collect()).cards[1];
+  assert.equal(failed.shortened, true);
+  assert.equal(failed.transactions.length, 3);
+  await assert.rejects((await run(429)).window.__gcCobaCards.collect(), /HTTP 429/);
+});
+
+test('reports a network error, a timeout, an aborted request and a login without cards', async () => {
+  for (const [event, message] of [['error', /Netzwerkfehler/], ['timeout', /Zeitüberschreitung/], ['abort', /abgebrochen/]]) {
+    const state = {rows: rows(3)};
+    const p = page(server(state));
+    await p.portalLoadsList({Authorization: TOKEN});
+    state.event = event;
+    await assert.rejects(p.window.__gcCobaCards.collect(), message);
+  }
+  const none = page(server({rows: [], cards: []}));
+  await none.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(none.window.__gcCobaCards.collect(), /Keine Karte erkannt/);
+});
+
+test('an outdated session does not discard the one the portal opened meanwhile', async () => {
+  let p, renewed;
+  const answer = server({rows: rows(3)});
+  p = page(request => {
+    if (request.headers.Authorization === 'Bearer old') {
+      if (request.path === 'transaction/transactions') return {status: 200, body: {transactions: []}};
+      renewed ??= p.portalLoadsList({Authorization: TOKEN});
+      return {status: 401, body: {}};
+    }
+    return answer(request);
+  });
+  await p.portalLoadsList({Authorization: 'Bearer old'});
+  await assert.rejects(p.window.__gcCobaCards.collect(), /HTTP 401/);
+  await renewed;
+  assert.equal(p.ready(), true);
+  assert.equal((await p.collect()).cards[1].transactions.length, 3);
+  // the portal's own request is refused: signed out
+  await p.portalLoadsList({Authorization: 'wrong'});
+  assert.equal(p.ready(), false);
+});
+
+test('late answers of the portal do not replace the state of a newer request', async () => {
+  for (const [first, second, ready] of [[401, 200, true], [200, 401, false]]) {
+    let deliver;
+    const after = new Promise(resolve => { deliver = resolve; });
+    const answers = [{status: first, body: {transactions: []}, after}, {status: second, body: {transactions: []}}];
+    const p = page(() => answers.shift());
+    const early = p.portalLoadsList({Authorization: TOKEN});
+    await p.portalLoadsList({Authorization: TOKEN});
+    assert.equal(p.ready(), ready);
+    deliver();
+    await early;
+    assert.equal(p.ready(), ready, `${first} after ${second}`);
+  }
+});
+
+test('a sign-in page answered with 200 is no booking list', async () => {
+  const p = page(() => ({status: 200, body: '<html>'}));
+  await p.portalLoadsList({Authorization: TOKEN});
+  assert.equal(p.ready(), false);
+});
+
+test('a session the portal loses meanwhile ends the collection and is not used again', async () => {
+  let p, lost;
+  const answer = server({rows: rows(33)});
+  p = page(request => {
+    if (request.headers.Authorization === TOKEN && request.body?.pageNumber === 2 && !lost) lost = p.portalLoadsList({Authorization: 'wrong'});
+    return answer(request);
+  });
+  await p.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(p.window.__gcCobaCards.collect(), /erneut anmelden/);
+  await lost;
+  const own = p.log.filter(r => r.headers.Authorization === TOKEN);
+  assert.equal(own.at(-1).path, 'transaction/transactions', 'the shown card is not restored with a lost session');
+  assert.ok(own.at(-1).body.pageNumber <= 3);
+});
+
+test('a card answered without its details is a failed card, never replaced by a blocked one', async () => {
+  const cards = [{id: 0, pan: '0001'}, {id: 1, pan: '0002'}, {id: 2, pan: '0003'}];
+  const base = server({rows: rows(3), cards});
+  for (const body of [{}, cardContext(2, '0003', 'ACTIVE'), cardContext(1, 'xx', 'ACTIVE')]) {
+    const broken = request => request.path === 'card-service/card/card-context-by-id' && request.body.cardId === 1
+      ? {status: 200, body} : base(request);
+    const p = page(broken);
+    await p.portalLoadsList({Authorization: TOKEN});
+    const snapshot = await p.collect();
+    assert.deepEqual(snapshot.cards[1], {index: 1, last4: '0002', failed: true});
+    assert.equal(snapshot.cards[2].transactions.length, 3);
+    // only a blocked card is left
+    const two = page(request => {
+      const r = broken(request);
+      if (request.path === 'login/auth/user-status' && r.status === 200) r.body.userInfo.cards = cards.slice(0, 2);
+      return r;
+    });
+    await two.portalLoadsList({Authorization: TOKEN});
+    await assert.rejects(two.window.__gcCobaCards.collect(), /Ungültige Kartendaten/);
+  }
+});
+
+test('a repeated page is an error, not a complete list', async () => {
+  const answer = server({rows: rows(33)});
+  const p = page(request => answer(request.body?.pageNumber > 1 ? {...request, body: {...request.body, pageNumber: 1}} : request));
+  await p.portalLoadsList({Authorization: TOKEN});
+  await assert.rejects(p.window.__gcCobaCards.collect(), /Ungültige Umsatzliste/);
+});
+
+test('hands over plain values only and no full card number', async () => {
+  const odd = booking(1);
+  odd.merchant.merchantName = {holder: 'DO NOT EXPORT'};
+  odd.cardIdValue = '9999888877770002';
+  const p = page(server({rows: [odd]}));
+  await p.portalLoadsList({Authorization: TOKEN});
+  const text = await p.window.__gcCobaCards.collect();
+  assert.ok(!text.includes('DO NOT EXPORT') && !text.includes('99998888'));
+  const [row] = JSON.parse(text).cards[1].transactions;
+  assert.deepEqual([row.merchant, row.cardLast4], [null, '0002']);
 });
 
 test('installs nothing outside the portal', () => {

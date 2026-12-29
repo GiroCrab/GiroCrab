@@ -26,8 +26,10 @@ enum CommerzbankCardsScripts {
       const contextPath = api + 'card-service/card/card-context-by-id';
       // the portal asks for 15 bookings a page; history is tried from the longest range down
       const size = 15, maxPages = 200, ranges = [400, 90, 30], pause = 150;
-      let stopped = false;   // the window was closed: send nothing more
-      let captured = null;   // {headers} of the portal's latest successful booking-list request
+      let stopped = false;   // the window was closed: send and hand over nothing more
+      let captured = null;   // {headers, lost} of the portal's latest successful booking-list request
+      let sent = 0, answered = 0;   // the portal's own booking-list requests, in order
+      let pending = null;    // the request under way of the running collection
       const pathOf = url => {
         try { const u = new URL(url, location.href); return u.origin === origin ? u.pathname : null; } catch { return null; }
       };
@@ -44,12 +46,27 @@ enum CommerzbankCardsScripts {
         if (r) r.headers[String(name)] = String(value);
         return setHeader.apply(this, arguments);
       };
+      // a sign-in page answered with 200 is no booking list; a body that is not text is not judged
+      const isList = x => {
+        try {
+          const data = x.responseType === 'json' ? x.response : x.responseType ? null : JSON.parse(x.responseText);
+          return data === null || Array.isArray(data.transactions);
+        } catch { return false; }
+      };
       XMLHttpRequest.prototype.send = function() {
         const r = requests.get(this);
         if (r && r.path === listPath) {
+          const number = ++sent;
           this.addEventListener('load', () => {
-            if (this.status >= 200 && this.status < 300) captured = {headers: r.headers};
-            else if (this.status === 401 || this.status === 403) captured = null;
+            if (number < answered) return;   // a late answer says nothing about the newer session
+            if (this.status >= 200 && this.status < 300 && isList(this)) {
+              answered = number;
+              captured = {headers: r.headers};
+            } else if (this.status === 401 || this.status === 403) {
+              answered = number;
+              if (captured) captured.lost = true;   // also ends a collection that uses it
+              captured = null;
+            }
           }, {once: true});
         }
         return send.apply(this, arguments);
@@ -57,7 +74,7 @@ enum CommerzbankCardsScripts {
       // Sends a request the way the portal sends its own: XMLHttpRequest, same headers, cookies of
       // the page. The original methods are used, so these requests are not captured again.
       const call = (cap, method, path, body) => new Promise((resolve, reject) => {
-        const x = new XMLHttpRequest();
+        const x = pending = new XMLHttpRequest();
         open.call(x, method, origin + path, true);
         const headers = Object.assign({}, cap.headers);
         const has = name => Object.keys(headers).some(n => n.toLowerCase() === name);
@@ -66,6 +83,7 @@ enum CommerzbankCardsScripts {
         for (const name of Object.keys(headers)) setHeader.call(x, name, headers[name]);
         x.timeout = 30000;
         x.onload = () => resolve({status: x.status, text: x.responseText});
+        x.onabort = () => reject(new Error(prefix + 'Abruf abgebrochen.'));
         x.onerror = () => reject(new Error(prefix + 'Netzwerkfehler beim Abruf. Bitte erneut anmelden.'));
         x.ontimeout = () => reject(new Error(prefix + 'Zeitüberschreitung beim Abruf.'));
         send.call(x, body === undefined ? null : JSON.stringify(body));
@@ -73,9 +91,14 @@ enum CommerzbankCardsScripts {
       const json = async (cap, method, path, body) => {
         if (location.origin !== origin || !cap) throw new Error(relogin);
         if (stopped) throw new Error(prefix + 'Abruf abgebrochen.');
+        if (cap.lost) throw Object.assign(new Error(relogin), {status: 401});
         const r = await call(cap, method, path, body);
         if (r.status < 200 || r.status >= 300) {
-          if (r.status === 401 || r.status === 403) captured = null;
+          if (r.status === 401 || r.status === 403) {
+            cap.lost = true;
+            // a newer request of the portal may have replaced the headers of this run meanwhile
+            if (captured === cap) captured = null;
+          }
           const error = new Error(prefix + 'Abruf fehlgeschlagen (HTTP ' + r.status + '). Bitte erneut anmelden.');
           error.status = r.status;
           throw error;
@@ -91,62 +114,78 @@ enum CommerzbankCardsScripts {
           + '.' + pad(d.getMilliseconds(), 3) + (offset < 0 ? '-' : '+') + pad(Math.floor(minutes / 60)) + pad(minutes % 60);
       };
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      // Only plain values leave the page, and of a card number only its last four digits.
+      const plain = v => typeof v === 'string' || typeof v === 'number' ? v : null;
+      const digits = v => (String(plain(v) ?? '').match(/\d{4}$/) || [null])[0];
       const row = t => ({
-        id: t?.transactionId, status: t?.transactionStatus, description: t?.transactionDescription,
-        cardLast4: t?.cardIdValue, merchant: t?.merchant?.merchantName,
-        location: t?.merchant?.merchantLocation, nation: t?.merchant?.merchantNation,
-        amount: t?.chargeCurrencyAmount?.amount, currency: t?.chargeCurrencyAmount?.currency,
-        originalAmount: t?.originalCurrencyAmount?.amount ?? null,
-        originalCurrency: t?.originalCurrencyAmount?.currency ?? null,
-        fee: t?.fee?.amount ?? null, feeCurrency: t?.fee?.currency ?? null,
-        transactionDate: t?.transactionDate, accountingDate: t?.accountingDate ?? null
+        id: plain(t?.transactionId), status: plain(t?.transactionStatus), description: plain(t?.transactionDescription),
+        cardLast4: digits(t?.cardIdValue), merchant: plain(t?.merchant?.merchantName),
+        location: plain(t?.merchant?.merchantLocation), nation: plain(t?.merchant?.merchantNation),
+        amount: plain(t?.chargeCurrencyAmount?.amount), currency: plain(t?.chargeCurrencyAmount?.currency),
+        originalAmount: plain(t?.originalCurrencyAmount?.amount), originalCurrency: plain(t?.originalCurrencyAmount?.currency),
+        fee: plain(t?.fee?.amount), feeCurrency: plain(t?.fee?.currency),
+        transactionDate: plain(t?.transactionDate), accountingDate: plain(t?.accountingDate)
       });
       // All bookings of the last `days` days, or null when the portal refuses the range. A list
       // that does not end within `maxPages` is an error: a shorter range would hide the gap.
       const list = async (cap, cardId, days, now) => {
         const from = new Date(now.getTime());
         from.setDate(from.getDate() - days);
-        const rows = [];
+        const rows = [], ids = new Set();
         for (let page = 1; page <= maxPages; page++) {
           let data;
           try {
             data = await json(cap, 'POST', listPath,
               {cardId: cardId, dateFrom: stamp(from), dateTo: stamp(now), pageLimit: size, pageNumber: page});
           } catch (error) {
-            if (page === 1 && error.status && error.status !== 401 && error.status !== 403) return null;
+            if (page === 1 && error.status >= 400 && error.status < 500 && ![401, 403, 408, 429].includes(error.status)) return null;
+            error.firstPage = page === 1;
             throw error;
           }
           if (!Array.isArray(data?.transactions)) throw new Error(prefix + 'Ungültige Umsatzliste.');
-          rows.push(...data.transactions.map(row));
+          const next = data.transactions.map(row);
+          // the same page again: the rest of the list would be missing unnoticed
+          if (next.length && next.every(r => r.id !== null && ids.has(r.id))) throw new Error(prefix + 'Ungültige Umsatzliste.');
+          for (const r of next) ids.add(r.id);
+          rows.push(...next);
           if (data.transactions.length < size) return rows;
           await wait(pause);
         }
         throw new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
+      // `shortened`: the portal failed on a longer range, so older bookings may be missing.
       const history = async (cap, cardId, now) => {
-        let empty = null;
+        let empty = null, failure = null;
         for (const days of ranges) {
-          const rows = await list(cap, cardId, days, now);
-          if (rows && rows.length) return rows;
+          let rows;
+          try { rows = await list(cap, cardId, days, now); } catch (error) {
+            if (stopped || !error.firstPage || !(error.status >= 500 || error.status === 408)) throw error;
+            failure = error;
+            continue;
+          }
+          if (rows && rows.length) return {rows: rows, shortened: !!failure};
           if (rows) empty = rows;
         }
-        if (empty) return empty;
-        throw new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
+        if (empty) return {rows: empty, shortened: !!failure};
+        throw failure || new Error(prefix + 'Die Umsatzliste konnte nicht vollständig abgerufen werden.');
       };
+      // The cards are kept in euros; the core refuses a booking charged in another currency.
       const info = (index, context) => {
         const i = context?.cardContext?.cardInfo;
-        return {index: index, id: i?.panAlias, last4: i?.card?.pan, status: i?.validityStatus, currency: 'EUR',
-          spent: i?.spentCard ?? null, limit: i?.usageLimit ?? null};
+        return {index: index, id: plain(i?.panAlias), last4: digits(i?.card?.pan), status: plain(i?.validityStatus),
+          currency: 'EUR', spent: plain(i?.spentCard), limit: plain(i?.usageLimit)};
       };
+      // The answer names the card that was asked for, its status and, for an active one, its key.
+      const readable = (c, card, context) => context?.cardContext?.cardInfo?.card?.id === c.id
+        && !!card.status && (card.status !== 'ACTIVE' || (!!card.id && !!card.last4));
       // A lost session or a closed window ends the run; any other failure concerns one card only.
       const lost = error => stopped || error.status === 401 || error.status === 403;
       window.__gcCobaCards = {
-        ready: () => !!captured,
-        stop: () => { stopped = true; },
+        ready: () => !stopped && !!captured,
+        stop: () => { stopped = true; if (pending) pending.abort(); },
         collect: async () => {
           // pinned at the start: a request the portal sends meanwhile does not change this run
           const cap = captured;
-          stopped = false;
           if (!cap) throw new Error(relogin);
           const status = await json(cap, 'GET', statusPath);
           const listed = status?.userInfo?.cards;
@@ -164,11 +203,17 @@ enum CommerzbankCardsScripts {
                 try { context = await json(cap, 'POST', contextPath, {cardId: c.id}); } catch (error) {
                   if (lost(error)) throw error;
                   failure = error;
-                  cards.push({index: c.id, last4: c.pan ?? null, failed: true});
+                  cards.push({index: c.id, last4: digits(c.pan), failed: true});
                   continue;
                 }
               }
-              cards.push(info(c.id, context));
+              const card = info(c.id, context);
+              if (!readable(c, card, context)) {
+                failure = new Error(prefix + 'Ungültige Kartendaten.');
+                cards.push({index: c.id, last4: digits(c.pan), failed: true});
+                continue;
+              }
+              cards.push(card);
             }
             // A blocked card next to an active one (a replaced card) shows the same list.
             const active = cards.filter(c => c.status === 'ACTIVE');
@@ -178,8 +223,9 @@ enum CommerzbankCardsScripts {
             let fetched = 0;
             for (const c of (active.length ? active : cards)) {
               try {
-                c.transactions = await history(cap, c.index, now);
-                c.currency = c.transactions.find(t => t.status === 'R' && t.currency)?.currency || 'EUR';
+                const h = await history(cap, c.index, now);
+                c.transactions = h.rows;
+                if (h.shortened) c.shortened = true;
                 fetched++;
               } catch (error) {
                 if (lost(error)) throw error;
@@ -194,20 +240,22 @@ enum CommerzbankCardsScripts {
               try { await json(cap, 'POST', contextPath, {cardId: current}); } catch {}
             }
           }
+          if (stopped) throw new Error(prefix + 'Abruf abgebrochen.');
           return JSON.stringify({version: 1, fetchedOn: day(new Date()), cards: cards});
         }
       };
     })();
     """#
 
-    /// The page shows the sign-in form: one password field that takes more than a digit. The
+    /// The page shows the sign-in form: one password field that is longer than a code. The
     /// code of the second factor is typed on the same address, one character per field; the
-    /// stored password must never end up there.
+    /// stored password must never end up there. `fillLogin` checks this again as it types.
     static let signInForm = #"""
     (() => {
       if (location.origin !== 'https://firmenkartenportal.commerzbank.com') return false;
       const fields = Array.from(document.querySelectorAll('input[type=password]'));
-      return fields.length === 1 && fields[0].maxLength !== 1;
+      return fields.length === 1 && (fields[0].maxLength < 0 || fields[0].maxLength > 6)
+        && !/one-time-code/i.test(fields[0].autocomplete || '');
     })()
     """#
 
@@ -230,9 +278,13 @@ struct CommerzbankCardsWebSheet: View {
     @State private var task: Task<Void, Never>?
     /// The fetch starts by itself once per window; afterwards the user steers.
     @State private var autoFetched = false
+    /// The window is closing: nothing is started any more.
+    @State private var closed = false
     /// Stored login was filled in (or none is stored).
     @State private var loginFilled = false
     @State private var missingTries = 0
+    /// Counts "Neu anmelden": what an earlier attempt still reads is not typed into the new page.
+    @State private var attempt = 0
 
     /// `dataStore`: the login's own (`PortalLoginSheet`). The fetch starts by itself, so a
     /// session of another login must never be open here.
@@ -242,6 +294,9 @@ struct CommerzbankCardsWebSheet: View {
             domains: PortalDomains(kind: .commerzbankCards), captureTraffic: false,
             userScript: CommerzbankCardsScripts.hook, websiteDataStore: dataStore))
     }
+
+    /// Privacy mode covers the portal page (`.sensitive` below): say so instead of asking to sign in.
+    private var hidden: Bool { !redaction.effective.isDisjoint(with: [.personal, .amounts]) }
 
     /// The stored login is only typed on the portal's sign-in page.
     static func isSignInPage(_ url: URL?) -> Bool {
@@ -255,6 +310,7 @@ struct CommerzbankCardsWebSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(redaction.masking(connection.displayName)) – Commerzbank Firmenkartenportal").appFont(.headline)
                     if running { Text(progress).appFont(.caption) }
+                    else if hidden, !ready { Text("Der Privatmodus verdeckt die Portalseite. Schalten Sie ihn aus, um sich anzumelden.").appFont(.caption).foregroundStyle(Theme.warning) }
                     else if let notice { Text(notice).appFont(.caption).foregroundStyle(Theme.warning) }
                     else { Text(ready
                         ? String(localized: "Umsatzübersicht erkannt – die Umsätze können abgerufen werden.")
@@ -276,17 +332,20 @@ struct CommerzbankCardsWebSheet: View {
         .webPageDialogs(uiDelegate)
         .task {
             browser.webView.uiDelegate = uiDelegate
-            while !Task.isCancelled {
+            while !Task.isCancelled, !closed {
                 // The user submits the form and confirms the second factor themselves.
                 if !running, !loginFilled, !browser.loading, Self.isSignInPage(browser.currentURL),
                    await holds(CommerzbankCardsScripts.signInForm) {
-                    loginFilled = await PortalWebSheet.fillStoredLogin(connection, model: model, browser: browser,
-                                                                       missingTries: $missingTries)
+                    let started = attempt
+                    let filled = await PortalWebSheet.fillStoredLogin(connection, model: model, browser: browser,
+                                                                      missingTries: $missingTries,
+                                                                      stillWanted: { !closed && attempt == started })
+                    if attempt == started { loginFilled = filled }
                 }
                 let seen = await holds(CommerzbankCardsScripts.probe)
                 let ok = browser.onPortal && seen
                 if ready != ok { ready = ok }
-                if ok, !autoFetched, !running { start() }
+                if ok, !autoFetched, !running { start() } // not after closing, see `start`
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -300,12 +359,23 @@ struct CommerzbankCardsWebSheet: View {
 
     /// Also ends the collection in the page: the running task keeps the vault open until then.
     private func stop() {
+        closed = true
         task?.cancel()
+        stopPage()
+    }
+
+    /// The page shown now sends nothing more and is no longer ready; a newly loaded one starts afresh.
+    private func stopPage() {
         browser.webView.evaluateJavaScript("window.__gcCobaCards?.stop()", completionHandler: nil)
     }
 
     private func signInAgain() {
+        stopPage()
+        attempt += 1
         loginFilled = false
+        missingTries = 0
+        ready = false
+        notice = nil
         browser.webView.load(URLRequest(url: CommerzbankCardsScripts.loginURL))
     }
 
@@ -320,6 +390,7 @@ struct CommerzbankCardsWebSheet: View {
     }
 
     private func start() {
+        guard !closed else { return }
         // also set by the button: a failed manual fetch is not repeated by itself
         autoFetched = true
         running = true
@@ -335,12 +406,15 @@ struct CommerzbankCardsWebSheet: View {
                 collecting = false
                 let summary = try await pin.run { try $0.importCommerzbankCardsSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 guard model.isCurrent(pin) else { running = false; return }
+                // "Alle Konten abrufen": this login counts as fetched once the window closes
+                model.webLoginImportedInSyncRun(connectionId, imported: Int(summary.transactionsImported))
                 let done = String(localized: "Commerzbank Firmenkartenportal: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
                 model.toast = ([done] + summary.warnings).joined(separator: " · ")
                 // "Schließen" does not stop a running import: the sheet is gone then, and
                 // closing again would dismiss a login window opened since.
                 if !Task.isCancelled { close() }
             } catch is CancellationError {
+            } catch _ where collecting && Task.isCancelled { // the page script reports the stop as an error
             } catch {
                 let message = AirPlusWebSheet.message(error)
                 notice = message

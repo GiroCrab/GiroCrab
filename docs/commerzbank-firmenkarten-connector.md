@@ -27,7 +27,8 @@ so a window never reads the cards of another login. The window closes on success
 User name and password can be stored in the vault (**Anmeldedaten im Tresor speichern** in the
 login's settings, off until they are entered). GiroCrab then types them into the sign-in form;
 the user still submits it and enters the code of the second factor. Nothing is typed while the
-page shows the code fields; the script that types checks this again. In privacy mode the portal
+page shows the code fields; the script that types checks this again.
+Cards are kept in euros; a card charged in another currency is left out with a warning. In privacy mode the portal
 page is hidden like other personal data, so it has to be off for the sign-in.
 
 ## What is imported
@@ -41,7 +42,8 @@ page is hidden like other personal data, so it has to be off for the sign-in.
   next to the charge it belongs to (key `<transactionId>:fee`). The portal lists it separately
   from the converted amount.
 - **Used limit** (`spentCard`) as the card's negative balance and the **card limit**
-  (`usageLimit`). If the used limit cannot be read, the balance stays unknown instead of 0.
+  (`usageLimit`). If the used limit cannot be read, the balance stays unknown instead of 0; until it
+  was read once, the account shows the open amount derived from its bookings.
 - Not imported yet: rows that are not booked (other `transactionStatus` values), statement PDFs
   (`bankstatement-service`; the portal asks for a code of its own for every statement).
 
@@ -55,12 +57,19 @@ list (`cardId` 0, 1, …), which is not a stable id. The account key is the port
   snapshot but not fetched and not imported; it is only fetched when the login has no active card.
 - Cards of one billing account deliver the same list (seen with a replacement card and its
   blocked predecessor). A booking goes to the fetched card it was paid with (`cardIdValue`),
-  otherwise to the card whose list delivered it first; each `transactionId` is imported once.
-  Two cards with the same last four digits each keep the bookings of their own list.
+  otherwise to the card whose list delivered it first (accounts that are switched off come last);
+  each `transactionId` is imported once.
+  Two cards with the same last four digits each keep the bookings of their own list; if both
+  deliver the same list, the card fetched first keeps them.
 - A booking stays in the account it was first stored in. After a card was replaced, the new
-  card's account starts with its own bookings; the history stays with the old card's account.
+  card's account starts with its own bookings; the history stays with the old card's account,
+  also when that account is archived or deleted. Known gap: a fee the portal adds only after the
+  replacement to a charge stored there is not imported. The old account also keeps its last
+  balance: archive it, or the used limit may count twice in totals.
 - A card that cannot be read completely is left out and named in a warning; the other cards are
   imported. Bookings paid with it that another card's list delivers wait for its next fetch.
+  This includes a blocked card whose status could not be read.
+- A card that another login already imported waits for a choice in the account selection.
 
 ## How it works
 
@@ -72,13 +81,14 @@ sends the portal's own requests with them:
 | Request | Purpose |
 |---|---|
 | `GET login/auth/user-status` | cards of the login and the card the portal shows |
-| `POST card-service/card/card-context-by-id` `{cardId}` | status, Karten-ID, used limit and limit of another card (the portal's request when its holder switches cards); sent once more at the end for the card shown before |
+| `POST card-service/card/card-context-by-id` `{cardId}` | status, Karten-ID, used limit and limit of another card (the portal's request when its holder switches cards); sent once more at the end for the card shown before, unless the window was closed or the session was lost |
 | `POST transaction/transactions` `{cardId, dateFrom, dateTo, pageLimit: 15, pageNumber}` | bookings, 15 a page as the portal asks, until a page is shorter |
 
 The portal itself asks for the last 30 days. The script asks for 400 days first, then 90, then
-30, and uses the first range that is answered and not empty. A list longer than 200 pages is an
-error. The login's settings therefore offer no period for the next fetch. A search word typed into the
-portal is not taken over. Only whitelisted booking fields and the card values (position,
+30, and uses the first range that is answered and not empty. If the portal fails on a longer range
+(HTTP 5xx) instead of refusing it, the shorter history is imported with a warning. A list of
+3,000 bookings (200 full pages) is an error. The login's settings therefore offer no
+period for the next fetch. A search word typed into the portal is not taken over. Only whitelisted booking fields and the card values (position,
 Karten-ID, last four digits, status, used limit, limit) cross the bridge to the core; cookies,
 the request headers (including the session token) and personal data (holder name, e-mail,
 phone number, expiry date) stay in the page. The generic portal traffic recorder is off.
@@ -102,5 +112,6 @@ interface does not serve card accounts. The portal can change without notice.
 
 `cargo test -q -p girocrab-core --lib commerzbank_cards` (mapping, fees, several cards,
 idempotent import, rejection of broken answers) and
-`swift test --package-path GiroCrabApp -q --filter CommerzbankCardsTests` (page script in JavaScriptCore against a fake
-portal). Fixtures contain only invented merchants, ids, card numbers and amounts.
+`swift test --package-path GiroCrabApp -q --filter CommerzbankCardsTests` and
+`node --test scripts/test-commerzbank-cards-portal.cjs` (page script against a fake portal).
+Fixtures contain only invented merchants, ids, card numbers and amounts.

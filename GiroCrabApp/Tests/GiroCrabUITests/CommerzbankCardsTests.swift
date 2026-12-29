@@ -6,10 +6,13 @@ import XCTest
 /// The portal's interface is undocumented; these tests pin down what the page script does with
 /// the answers of a fake portal, using invented data only.
 final class CommerzbankCardsTests: XCTestCase {
-    func testPortalDomainsAllowThePortalOnly() {
+    func testPortalDomainsAllowTheBankOnly() {
         let domains = PortalDomains(kind: .commerzbankCards)
         XCTAssertTrue(domains.allows("firmenkartenportal.commerzbank.com"))
         XCTAssertFalse(domains.allows("firmenkartenportal.commerzbank.com.evil.example"))
+        // navigation inside the bank's own domain is allowed; the page script and the stored
+        // login are bound to the portal's exact host (tests below)
+        XCTAssertTrue(domains.allows("www.commerzbank.com"))
         XCTAssertFalse(domains.allows("example.com"))
         XCTAssertEqual(ConnectorKind.commerzbankCards.portalURL?.host, "firmenkartenportal.commerzbank.com")
         XCTAssertEqual(ConnectorKind.commerzbankCards.portalURL?.scheme, "https")
@@ -46,6 +49,7 @@ final class CommerzbankCardsTests: XCTestCase {
         XCTAssertEqual(isForm([-1], origin: "https://example.com"), false)
         XCTAssertEqual(isForm([]), false)
         XCTAssertEqual(isForm([1]), false)
+        XCTAssertEqual(isForm([6]), false)
         XCTAssertEqual(isForm([1, 1, 1, 1, 1, 1]), false)
         XCTAssertEqual(isForm([-1, 1, 1, 1, 1, 1, 1]), false)
     }
@@ -133,6 +137,7 @@ final class CommerzbankCardsTests: XCTestCase {
         x.setRequestHeader('Authorization', 'Bearer invented-token');
         x.setRequestHeader('application', 'CoBa');
         x.status = \(status);
+        x.responseText = '{"transactions":[]}';
         x.send(JSON.stringify({cardId: 0, dateFrom: 'a', dateTo: 'b', merchantName: 'suchwort', pageLimit: 15, pageNumber: 1}));
         x.listeners.forEach(function(f) { f.call(x); });
         """)

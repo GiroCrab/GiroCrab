@@ -78,7 +78,7 @@ run "Linux UI texts have English" python3 -I GiroCrabLinux/scripts/i18n-report.p
 if touched '^(scripts|tools)/.*\.py$'; then
   run "python tests (scripts, tools)" python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_stamp_swift_sources.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py tools/test_export_ai_provenance.py
 fi
-if touched '^scripts/test-.*\.cjs$|portal|AxaShareplanUI\.swift$|UnionInvestmentUI\.swift$|BerghausCieUI\.swift$'; then
+if touched '^scripts/test-.*\.cjs$|portal|AxaShareplanUI\.swift$|UnionInvestmentUI\.swift$|BerghausCieUI\.swift$|CommerzbankCardsUI\.swift$'; then
   if command -v node >/dev/null; then
     run "portal script tests" bash -O failglob -c 'node --test scripts/test-*.cjs'
   else skip "portal script tests" "node missing"; fi
