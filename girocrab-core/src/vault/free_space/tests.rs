@@ -53,6 +53,16 @@ fn vault_with_deleted(dir: &TempDir, deleted: i64) -> (Arc<Vault>, std::path::Pa
     (v, path)
 }
 
+/// Files beside the closed vault, but for its lock file, which stays on Windows.
+fn leftovers(path: &Path) -> Vec<std::path::PathBuf> {
+    let lock = Vault::lock_path(path);
+    let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    files
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.file_name() != path.file_name() && f.file_name() != lock.file_name())
+        .collect()
+}
+
 fn size(path: &Path) -> u64 {
     std::fs::metadata(path).unwrap().len()
 }
@@ -136,7 +146,7 @@ fn the_file_shrinks_and_nothing_else_changes() {
     v.set_setting("after".into(), "1".into()).unwrap();
     let expected = contents(&v);
     drop(v);
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(leftovers(&path).is_empty());
     assert_intact(&open(&path), &expected);
 }
 
@@ -230,7 +240,7 @@ fn stopping_ends_it_and_the_vault_opens_again() {
         assert!(at == "copied" || v.free_unused_space(PLENTY).is_err());
         assert_intact(&v, &expected);
         drop(v);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{at}");
+        assert!(leftovers(&path).is_empty(), "{at}");
         assert_intact(&open(&path), &expected);
         HOOK.set(None);
     }
