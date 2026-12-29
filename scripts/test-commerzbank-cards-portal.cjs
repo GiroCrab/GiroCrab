@@ -42,8 +42,9 @@ function page(server, origin = portal) {
     window, log,
     ready: () => vm.runInContext(probe, context),
     // the portal's own request for the booking list of the card it shows
-    portalLoadsList: headers => new Promise(resolve => {
+    portalLoadsList: (headers, responseType = '') => new Promise(resolve => {
       const x = new XHR();
+      x.responseType = responseType;
       x.open('POST', '/api/services/transaction/transactions');
       for (const [name, value] of Object.entries(headers)) x.setRequestHeader(name, value);
       x.onload = resolve;
@@ -303,9 +304,25 @@ test('late answers of the portal do not replace the state of a newer request', a
 });
 
 test('a sign-in page answered with 200 is no booking list', async () => {
-  const p = page(() => ({status: 200, body: '<html>'}));
-  await p.portalLoadsList({Authorization: TOKEN});
-  assert.equal(p.ready(), false);
+  for (const type of ['', 'text']) {
+    for (const [body, ready] of [['<html>', false], ['null', false], [{transactions: []}, true]]) {
+      const p = page(() => ({status: 200, body}));
+      await p.portalLoadsList({Authorization: TOKEN}, type);
+      assert.equal(p.ready(), ready, `${type} ${body}`);
+    }
+  }
+});
+
+test('a session lost while the shown card is restored hands over nothing, another failure does not matter', async () => {
+  for (const status of [401, 403, 500]) {
+    const base = server({rows: rows(3)});
+    const p = page(request => request.path === 'card-service/card/card-context-by-id' && request.body.cardId === 0
+      ? {status, body: {}} : base(request));
+    await p.portalLoadsList({Authorization: TOKEN});
+    if (status === 500) assert.equal((await p.collect()).cards[1].transactions.length, 3);
+    else await assert.rejects(p.window.__gcCobaCards.collect(), /erneut anmelden/);
+    assert.equal(p.ready(), status === 500);
+  }
 });
 
 test('a session the portal loses meanwhile ends the collection and is not used again', async () => {

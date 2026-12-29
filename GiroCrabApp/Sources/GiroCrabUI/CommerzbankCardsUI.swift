@@ -46,11 +46,12 @@ enum CommerzbankCardsScripts {
         if (r) r.headers[String(name)] = String(value);
         return setHeader.apply(this, arguments);
       };
-      // a sign-in page answered with 200 is no booking list; a body that is not text is not judged
+      // a sign-in page answered with 200 is no booking list; a binary body is not judged
       const isList = x => {
         try {
-          const data = x.responseType === 'json' ? x.response : x.responseType ? null : JSON.parse(x.responseText);
-          return data === null || Array.isArray(data.transactions);
+          const type = x.responseType || 'text';
+          const data = type === 'json' ? x.response : type === 'text' ? JSON.parse(x.responseText) : {transactions: []};
+          return Array.isArray(data?.transactions);
         } catch { return false; }
       };
       XMLHttpRequest.prototype.send = function() {
@@ -241,6 +242,7 @@ enum CommerzbankCardsScripts {
             }
           }
           if (stopped) throw new Error(prefix + 'Abruf abgebrochen.');
+          if (cap.lost) throw Object.assign(new Error(relogin), {status: 401});   // also while restoring the card
           return JSON.stringify({version: 1, fetchedOn: day(new Date()), cards: cards});
         }
       };
@@ -295,7 +297,7 @@ struct CommerzbankCardsWebSheet: View {
             userScript: CommerzbankCardsScripts.hook, websiteDataStore: dataStore))
     }
 
-    /// Privacy mode covers the portal page (`.sensitive` below): say so instead of asking to sign in.
+    /// Privacy mode covers the portal page (see `body`): say so instead of asking to sign in.
     private var hidden: Bool { !redaction.effective.isDisjoint(with: [.personal, .amounts]) }
 
     /// The stored login is only typed on the portal's sign-in page.
@@ -320,7 +322,11 @@ struct CommerzbankCardsWebSheet: View {
                 if running || browser.loading { ProgressView().controlSize(.small) }
             }.padding(14)
             Divider()
-            PortalWebView(browser: browser).sensitive([.personal, .amounts]).macFrame(minWidth: 760, minHeight: 620)
+            // Taken out of the window, not only covered: a web view could keep the focus and its
+            // selection, and ⌘C would copy it. The browser keeps the page and the session.
+            Group {
+                if hidden { Color.clear } else { PortalWebView(browser: browser) }
+            }.sensitive([.personal, .amounts]).macFrame(minWidth: 760, minHeight: 620)
             Divider()
             HStack {
                 Button("Schließen", role: .cancel) { stop(); close() }.keyboardShortcut(.cancelAction)

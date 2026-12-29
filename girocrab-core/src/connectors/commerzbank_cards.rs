@@ -89,7 +89,8 @@ fn display_cents(v: &Value) -> Option<i64> {
 struct Card<'a> {
     account: RemoteAccount,
     last4: String,
-    rows: &'a [Value],
+    /// Its booked rows, each with the last digits of the card it was paid with.
+    rows: Vec<(&'a str, Vec<RemoteTransaction>)>,
     spent: Option<i64>,
     limit: Option<i64>,
     /// The portal failed on a longer range: older bookings may be missing.
@@ -108,21 +109,21 @@ fn card<'a>(c: &'a Value) -> CoreResult<Option<Card<'a>>> {
     let Some(rows) = c.get("transactions").filter(|t| !t.is_null()) else {
         return Ok(None); // listed, but not fetched (a blocked card next to an active one)
     };
-    let rows = rows.as_array().ok_or_else(invalid)?;
+    let account = RemoteAccount {
+        external_ref: format!("commerzbankcards:{id}"),
+        name: format!("{} {last4}", tr("Commerzbank Firmenkarte")),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: format!("**** {last4}"),
+        currency,
+        kind: AccountKind::CreditCard,
+        balance_cents: 0,
+        balance_date: String::new(),
+    };
     Ok(Some(Card {
-        account: RemoteAccount {
-            external_ref: format!("commerzbankcards:{id}"),
-            name: format!("{} {last4}", tr("Commerzbank Firmenkarte")),
-            owner: String::new(),
-            iban: String::new(),
-            account_number: format!("**** {last4}"),
-            currency,
-            kind: AccountKind::CreditCard,
-            balance_cents: 0,
-            balance_date: String::new(),
-        },
+        rows: booked(rows.as_array().ok_or_else(invalid)?, &account)?,
+        account,
         last4,
-        rows: rows.as_slice(),
         spent: display_cents(&c["spent"]),
         limit: display_cents(&c["limit"]).filter(|cents| *cents >= 0),
         shortened: c["shortened"].as_bool() == Some(true),
@@ -202,38 +203,18 @@ fn bookings(t: &Value, account: &RemoteAccount) -> CoreResult<Vec<RemoteTransact
 /// Bookings of this login that are already stored: `external_id` -> accounts holding it.
 type Stored = HashMap<String, HashSet<String>>;
 
-/// The booked rows of one card's list, each with the fetched card (index) it belongs to: the
-/// one it was paid with, else (paid with a card that is not fetched, such as the blocked
-/// predecessor) the card whose list this is. The last digits need not be unique, so a match
-/// with the list's own card comes first and several other matches count as none.
-/// `unread` tells the last digits of cards that could not be read, `unique` whether only one
-/// card of the login, fetched or not, has these digits.
-fn booked(
-    index: usize,
-    cards: &[Card],
-    unread: &dyn Fn(&str) -> bool,
-    unique: &dyn Fn(&str) -> bool,
-) -> CoreResult<Vec<(usize, Vec<RemoteTransaction>)>> {
+/// The booked rows of one card's list, each with the last digits of the card it was paid with.
+fn booked<'a>(
+    rows: &'a [Value],
+    account: &RemoteAccount,
+) -> CoreResult<Vec<(&'a str, Vec<RemoteTransaction>)>> {
     let mut out = Vec::new();
-    for t in cards[index].rows {
+    for t in rows {
         // A row that is not booked yet is left out unread: the portal fills in its
         // booking date and final amount only later.
-        if text(t, "status")? != BOOKED {
-            continue;
+        if text(t, "status")? == BOOKED {
+            out.push((optional(t, "cardLast4"), bookings(t, account)?));
         }
-        let paid_with = optional(t, "cardLast4");
-        let owner = if paid_with.is_empty() {
-            index
-        } else if unread(paid_with) {
-            continue; // imported once that card can be read again, never into another account
-        } else if paid_with == cards[index].last4 || !unique(paid_with) {
-            index
-        } else {
-            (0..cards.len())
-                .find(|i| cards[*i].last4 == paid_with)
-                .unwrap_or(index)
-        };
-        out.push((owner, bookings(t, &cards[owner].account)?));
     }
     Ok(out)
 }
@@ -309,21 +290,29 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
     {
         return Err(invalid());
     }
-    // A card that failed without its digits may be any card that is not listed.
-    let unread = |digits: &str| {
-        failed.contains(digits)
-            || (failed.contains("?") && !listed.iter().any(|c| optional(c, "last4") == digits))
-    };
+    // The card (index) a booking of a list belongs to: the one it was paid with, else (paid with
+    // a card that is not fetched, such as the blocked predecessor) the one whose list this is.
+    // The last digits need not be unique, so the list's own card comes first and digits that
+    // several cards of the login have, fetched or not, decide nothing.
     let unique = |digits: &str| {
         let same = listed.iter().filter(|c| optional(c, "last4") == digits);
         same.count() == 1
     };
-    let lists: Vec<_> = (0..cards.len())
-        .map(|index| booked(index, &cards, &unread, &unique).ok())
-        .collect();
-    if lists.iter().all(Option::is_none) {
-        return Err(invalid());
-    }
+    let owner = |index: usize, paid_with: &str| {
+        // It may belong to a card that failed (one without digits may be any card): imported
+        // once that card can be read again, never into another account.
+        if !paid_with.is_empty() && (failed.contains(paid_with) || failed.contains("?")) {
+            return None;
+        }
+        if paid_with == cards[index].last4 || !unique(paid_with) {
+            return Some(index);
+        }
+        let currency = &cards[index].account.currency;
+        let other = cards
+            .iter()
+            .position(|c| c.last4 == paid_with && c.account.currency == *currency);
+        Some(other.unwrap_or(index))
+    };
     // Cards of one billing account deliver the same list (a replacement card next to its
     // blocked predecessor, several holders of one company): each booking is imported once.
     // The list of an account that is switched off comes last, so that it takes no booking that
@@ -332,44 +321,42 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
     order.sort_by_key(|i| switched_off.contains(&cards[*i].account.external_ref));
     let mut seen = HashSet::new();
     let mut accounts = HashMap::new();
-    let rows = order.iter().filter_map(|i| lists[*i].as_ref()).flatten();
-    for (owner, mut rows) in rows.cloned() {
-        if lists[owner].is_none() {
-            continue; // its card failed
-        }
+    let rows = order
+        .iter()
+        .flat_map(|index| cards[*index].rows.iter().map(move |row| (*index, row)));
+    for (index, (paid_with, rows)) in rows {
+        let Some(owner) = owner(index, paid_with) else {
+            continue;
+        };
+        let id = &rows[0].external_id;
+        let mut account = &cards[owner].account.external_ref;
         // A booking keeps the account it was stored in: the list of a replacement card also
         // holds what was imported into the account of its predecessor.
-        if let Some(holders) = stored.get(&rows[0].external_id)
-            && !holders.contains(&rows[0].account_ref)
+        if let Some(holders) = stored.get(id)
+            && !holders.contains(account)
         {
-            let Some(holder) = (0..cards.len())
-                .filter(|i| lists[*i].is_some())
-                .map(|i| &cards[i].account.external_ref)
+            let Some(holder) = cards
+                .iter()
+                .map(|c| &c.account.external_ref)
                 .find(|r| holders.contains(*r))
             else {
                 continue; // stored in an account that is not part of this fetch
             };
-            for t in &mut rows {
-                t.account_ref.clone_from(holder);
-            }
+            account = holder;
         }
         // Charge and fee each count on their own: only a later list may name the fee. It then
         // joins its charge.
-        let account = accounts
-            .entry(rows[0].external_id.clone())
-            .or_insert_with(|| rows[0].account_ref.clone());
-        for mut t in rows {
-            t.account_ref.clone_from(account);
-            if seen.insert(t.external_id.clone()) {
-                result.transactions.push(t);
+        let account = *accounts.entry(id).or_insert(account);
+        for t in rows {
+            if seen.insert(&t.external_id) {
+                result.transactions.push(RemoteTransaction {
+                    account_ref: account.clone(),
+                    ..t.clone()
+                });
             }
         }
     }
-    for (card, list) in cards.into_iter().zip(lists) {
-        if list.is_none() {
-            result.warnings.push(skipped(&card.last4));
-            continue;
-        }
+    for card in cards {
         if card.shortened {
             result.warnings.push(trf(
                 "Commerzbank Firmenkartenportal: Das Portal hat für die Karte {0} nur einen kürzeren Zeitraum geliefert. Ältere Umsätze können fehlen.",
@@ -705,13 +692,14 @@ mod tests {
         f["cards"][1]["transactions"][0]["cardLast4"] = json!("0009");
         f["cards"][1]["transactions"][2]["cardLast4"] = json!("0001"); // listed: the predecessor
         assert_eq!(read(&f.to_string()).unwrap().transactions.len(), 4);
+        // it may end like any other card, also like the one that can be read
         f["cards"]
             .as_array_mut()
             .unwrap()
             .push(json!({"index": 2, "last4": null, "failed": true}));
         let r = read(&f.to_string()).unwrap();
-        assert_eq!(r.transactions.len(), 3);
-        assert_eq!(r.warnings.len(), 1);
+        assert!(r.transactions.is_empty());
+        assert_eq!((r.accounts.len(), r.warnings.len()), (1, 1));
     }
 
     #[test]
@@ -897,10 +885,17 @@ mod tests {
         assert_eq!(of("100000000031"), "commerzbankcards:9900000000000001");
         assert_eq!(of("100000000001"), "commerzbankcards:9900000000000002");
         // one of them cannot be read: whose booking it is stays open, nothing is assigned
-        f["cards"][0]["failed"] = json!(true);
-        let r = read(&f.to_string()).unwrap();
-        assert!(r.transactions.is_empty());
-        assert_eq!(r.warnings.len(), 1);
+        let failures: [fn(&mut Value); 2] = [
+            |c| c["failed"] = json!(true),
+            |c| c["transactions"][0]["accountingDate"] = json!("kein Datum"),
+        ];
+        for fail in failures {
+            let mut f = f.clone();
+            fail(&mut f["cards"][0]);
+            let r = read(&f.to_string()).unwrap();
+            assert!(r.transactions.is_empty());
+            assert_eq!((r.accounts.len(), r.warnings.len()), (1, 1));
+        }
     }
 
     #[test]
