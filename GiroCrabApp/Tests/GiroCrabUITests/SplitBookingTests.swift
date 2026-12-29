@@ -68,6 +68,44 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertTrue(try vault.listTransactionSplits(transactionId: booking.id).isEmpty)
     }
 
+    /// #4049: only the answer to the newest save attempt or reload counts, in whatever order they arrive.
+    func testALateAnswerNeitherLocksNorUnlocksTheSplitSheet() {
+        var read = SplitReadState()
+        read.loaded("a")
+        let first = read.saveFailed(), second = read.saveFailed()
+        read.checked("b", after: second)
+        XCTAssertTrue(read.needsReload)
+        read.checked("a", after: first)
+        XCTAssertTrue(read.needsReload, "read before the split changed")
+
+        let third = read.saveFailed()
+        read.loaded("b")
+        read.checked("a", after: third)
+        XCTAssertFalse(read.needsReload, "about the split shown before")
+        XCTAssertEqual(read.splitState, "b")
+
+        // the same split read again
+        let fourth = read.saveFailed()
+        read.loaded("b")
+        read.checked(nil, after: fourth)
+        XCTAssertFalse(read.needsReload)
+    }
+
+    /// #4049: after a failed read, the first one included, the sheet offers another try and saves nothing.
+    func testAFailedReadOffersAnotherTry() {
+        var read = SplitReadState()
+        read.loaded(nil)
+        XCTAssertTrue(read.needsReload)
+        read.loaded("a")
+        XCTAssertFalse(read.needsReload)
+        let attempt = read.saveFailed()
+        read.checked(nil, after: attempt)
+        XCTAssertTrue(read.needsReload)
+        read.loaded(nil)
+        XCTAssertTrue(read.needsReload)
+        XCTAssertEqual(read.splitState, "a")
+    }
+
     /// #427: +59 EUR split into +200 EUR and a counter part of -141 EUR.
     func testMixedSignSplitIsValidAndRoundTrips() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
