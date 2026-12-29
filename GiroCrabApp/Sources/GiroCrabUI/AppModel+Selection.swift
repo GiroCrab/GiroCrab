@@ -769,7 +769,7 @@ extension AppModel {
             UserDefaults.standard.set(customPeriodFrom, forKey: "period.customFrom")
             UserDefaults.standard.set(customPeriodTo, forKey: "period.customTo")
             loadsSelectionInBackground = true
-            if period == before.period { periodDidChange() } else { period = before.period }
+            if period == before.period { customDatesDidChange() } else { period = before.period }
             loadsSelectionInBackground = false
             rememberPeriod()
         }
@@ -826,9 +826,7 @@ extension AppModel {
         AppDefaults.store.set(customPeriodFrom, forKey: "period.customFrom")
         AppDefaults.store.set(customPeriodTo, forKey: "period.customTo")
         if period == .custom {
-            // new bounds are another period, like the `period` observer's change (#1696)
-            if datesChanged { dropMultiSelection() }
-            periodDidChange()
+            if datesChanged { customDatesDidChange() } else { periodDidChange() }
         } else {
             period = .custom
         }
@@ -842,6 +840,15 @@ extension AppModel {
         loadsSelectionInBackground = true
         applyCustomPeriod(from: from, to: to)
         loadsSelectionInBackground = false
+    }
+
+    /// New bounds of `.custom` are another period (#1696): all that the `period` observer does. The category views keep them
+    /// with their filters, else the sums beside the other categories would count the old dates.
+    private func customDatesDidChange() {
+        requestStreamTop(keepsFilters: true)
+        dropMultiSelection()
+        persistCategorySet()
+        periodDidChange()
     }
 
     static let lastPeriodKey = "period.last"
