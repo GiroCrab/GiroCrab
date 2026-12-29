@@ -1222,6 +1222,8 @@ struct PeriodMenuButton: View {
                 Image(systemName: symbol).frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
                     #if os(iOS)
                     .mobileTouchTarget()
+                    #else
+                    .padding(.vertical, -2) // the button stays as low as its neighbours
                     #endif
             }
             .buttonStyle(.plain)

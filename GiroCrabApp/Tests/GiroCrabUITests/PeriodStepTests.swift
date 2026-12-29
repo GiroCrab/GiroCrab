@@ -52,7 +52,7 @@ final class PeriodStepTests: XCTestCase {
         await model.selectionLoadTask?.value
         XCTAssertEqual(model.period, Period.menu()[2][1])
         XCTAssertEqual(AppModel.storedPeriod, earlier)
-        let (from, to) = earlier.range()
+        let (from, to) = earlier.range(now: Date())
         XCTAssertFalse(model.bookings.isEmpty)
         for booking in model.bookings { XCTAssertTrue(booking.bookingDate >= (from ?? "") && booking.bookingDate <= (to ?? "9"), booking.bookingDate) }
     }
