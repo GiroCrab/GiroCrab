@@ -56,10 +56,12 @@ struct PeriodColumns: View {
         let columns = Column.columns(pieces)
         let slot = ColumnChart.slot(periods.count, width: size.width, textScale: textScale)
         let named = ColumnChart.labelled(periods, slot: slot, textScale: textScale).map(\.key)
-        let showsSums = ColumnChart.showsSums(columns.map(\.cents), currency: currency,
-                                              room: lanes == 1 ? slot : slot * ColumnChart.widthRatio / CGFloat(lanes), textScale: textScale)
-        let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
         let hasRoomBelow = size.height >= ColumnChart.leastHeight(textScale)
+        let sumSides: CGFloat = columns.contains { $0.cents < 0 } ? 2 : 1
+        let showsSums = size.height >= ColumnChart.leastHeight(textScale) + (sumSides - 1) * ColumnChart.sumRoom * textScale
+            && ColumnChart.showsSums(columns.map(\.cents), currency: currency,
+                                      room: lanes == 1 ? slot : slot * ColumnChart.widthRatio / CGFloat(lanes), textScale: textScale)
+        let sumRoom = showsSums ? ColumnChart.sumRoom * textScale : 0
         let titles = Dictionary(periods.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         Chart {
             // only for the scale
@@ -70,7 +72,7 @@ struct PeriodColumns: View {
             }
         }
         .chartXScale(domain: periods.map(\.key))
-        .chartYScale(range: .plotDimension(startPadding: columns.contains { $0.cents < 0 } ? sumRoom : 0, endPadding: sumRoom))
+        .chartYScale(range: .plotDimension(startPadding: (sumSides - 1) * sumRoom, endPadding: sumRoom))
         .chartLegend(.hidden)
         .chartYAxis { DistributionChart.axis(currency) }
         .chartXAxis {
@@ -112,7 +114,8 @@ struct PeriodColumns: View {
         }
         .accessibilityChildren {
             ForEach(periods, id: \.key) { period in
-                Text(verbatim: period.title).accessibilityValue(spoken(period.key))
+                Text(verbatim: period.isRunning ? "\(period.title), \(String(localized: "bis heute"))" : period.title)
+                    .accessibilityValue(spoken(period.key))
             }
         }
         // the card stands where the pointer was: not over another size, other data or a chart that comes back
@@ -121,11 +124,11 @@ struct PeriodColumns: View {
         .onDisappear { pointer.move(to: nil) }
     }
 
-    /// „Konsum 120,00 €, Investiert 50,00 €“
+    /// „Konsum 120,00 € und Investiert 50,00 €“
     private func spoken(_ period: String) -> String {
-        pieces.filter { $0.period == period }.map { piece in
-            "\(piece.name) \(redaction.masking(Money.format(piece.cents, currency: currency), .amounts))"
-        }.formatted(.list(type: .and, width: .narrow))
+        let amount = { (cents: Int64) in redaction.masking(Money.format(cents, currency: currency), .amounts) }
+        let shown = pieces.filter { $0.period == period }.map { "\($0.name) \(amount($0.cents))" }
+        return shown.isEmpty ? amount(0) : shown.formatted(.list(type: .and, width: .narrow))
     }
 
     /// The period under a point; one without a column has nothing to show.

@@ -246,7 +246,7 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
   am Jahreswechsel, wenn die Zeiträume kürzer als ein Jahr sind.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
 - **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name,
-  reicht die Höhe nicht, entfällt „bis heute“.
+  reicht die Höhe nicht, entfallen „bis heute“ und die Beträge.
 - **Höhe:** `.columnChartHeight()`, ohne die Legende. Auf iPhone und iPad wächst sie mit der Schriftgröße.
 - **Legende** darüber, ab zwei Farben. Bei den Sparplänen nennt die Karte am Zeiger die Pläne, die Farben erklärt die Karte
   „Anteil an der Sparrate“ darunter.
