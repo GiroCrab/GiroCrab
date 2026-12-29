@@ -203,20 +203,26 @@ fn balance_cents(value: &str) -> Option<i64> {
     }
 }
 
-/// Whether every statement has an opening and a closing balance and they come oldest first:
-/// the days of these balances can be read and never go back.
+/// Whether every booking lies between the opening and the closing balance of its statement and
+/// the statements come oldest first: these balances can be read and their days never go back.
 pub(super) fn complete_and_oldest_first(text: &str) -> bool {
-    let mut balances = Vec::new();
+    let (mut open, mut last) = (false, None);
     for (tag, value) in fields(text) {
-        let opening = match tag.as_str() {
-            "60F" | "60M" => true,
-            "62F" | "62M" => false,
+        let opens = match tag.as_str() {
+            "20" if !open => continue,
+            "61" if open => continue,
+            "60F" | "60M" if !open => true,
+            "62F" | "62M" if open => false,
+            "20" | "61" | "60F" | "60M" | "62F" | "62M" => return false,
             _ => continue,
         };
-        balances.push((opening, value.trim().get(1..).and_then(yymmdd)));
+        let day = value.trim().get(1..).and_then(yymmdd);
+        if day.is_none() || day < last || balance_cents(value.trim()).is_none() {
+            return false;
+        }
+        (open, last) = (opens, day);
     }
-    let complete = |pair: &[_]| matches!(pair, [(true, Some(_)), (false, Some(_))]);
-    balances.chunks(2).all(complete) && balances.is_sorted_by_key(|(_, day)| *day)
+    !open
 }
 
 /// Parses MT940 text into transactions for `account_ref`.
@@ -476,17 +482,27 @@ mod tests {
 
     #[test]
     fn statements_are_complete_and_oldest_first() {
-        let (open, close) = (":60F:C250102EUR1,\n", ":62F:C250102EUR1,\n");
-        let (next_open, next_close) = (":60M:C250103EUR1,\n", ":62M:C250103EUR1,\n");
-        for (expected, balances) in [
-            (true, [open, close, next_open, next_close]),
-            (true, [open, close, open, close]),
-            (false, [next_open, next_close, open, close]),
-            (false, [open, "", open, close]),
-            (false, [open, close, open, ""]),
-            (false, [open, close, open, ":62F:C259999EUR1,\n"]),
-        ] {
-            assert_eq!(complete_and_oldest_first(&balances.concat()), expected);
+        let (open, close) = (":20:1\n:60F:C250102EUR1,\n", ":62F:C250102EUR1,\n");
+        let (next_open, next_close) = (":20:2\n:60M:C250103EUR1,\n", ":62M:C250103EUR1,\n");
+        let booking = ":61:2501020102C1,\n";
+        let good = [
+            [open, booking, close, next_open, next_close],
+            [open, close, open, booking, close], // twice on one day
+        ];
+        for fields in good {
+            assert!(complete_and_oldest_first(&fields.concat()), "{fields:?}");
+        }
+        let bad = [
+            [next_open, next_close, open, booking, close], // newest first
+            [open, booking, open, booking, close],         // first one not closed
+            [open, close, open, booking, ""],              // last one not closed
+            [open, booking, ":20:2\n", booking, close],    // one balance each
+            [":20:0\n", booking, open, booking, close],    // first one without balances
+            [open, booking, ":62F:C259999EUR1,\n", "", ""], // no such day
+            [open, booking, ":62F:C250102EUR?\n", "", ""], // amount not readable
+        ];
+        for fields in bad {
+            assert!(!complete_and_oldest_first(&fields.concat()), "{fields:?}");
         }
     }
 
