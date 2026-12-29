@@ -30781,6 +30781,17 @@
         }
       }
     },
+    "Mit den entfernten Teilen gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lost along with the removed parts: %@."
+          }
+        }
+      }
+    },
     "Mit einer Erstattung verknüpft" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41071,6 +41082,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parts are amounts like “43.71” or shares like “50%”."
+          }
+        }
+      }
+    },
+    "Teile entfernen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts"
+          }
+        }
+      }
+    },
+    "Teile entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts?"
           }
         }
       }
