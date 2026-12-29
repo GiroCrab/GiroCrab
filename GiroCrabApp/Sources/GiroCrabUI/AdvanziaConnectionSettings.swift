@@ -58,7 +58,11 @@ final class AdvanziaConnectionSettingsState {
         do {
             let id = connection.id, method = authMethod.rawValue
             let updated = try await pin.run { v -> AdvanziaProfile in
-                let duplicate = try v.listBankConnections().contains { $0.id != id && $0.connector == .advanzia && $0.loginName == login }
+                // the key tells the portals apart: the same user name at mein.gebuhrenfrei.com is another login
+                let key = try v.connectionKey(connectionId: id)
+                let duplicate = try v.listBankConnections().contains {
+                    try $0.id != id && $0.connector == .advanzia && $0.loginName == login && v.connectionKey(connectionId: $0.id) == key
+                }
                 if duplicate { throw AdvanziaBrowserError(code: "DUPLICATE_LOGIN") }
                 try v.updateBankConnection(connectionId: id, displayName: name, loginName: login)
                 try v.setAdvanziaAuthMethod(connectionId: id, method: method)
