@@ -44,6 +44,44 @@ final class PeriodStepTests: XCTestCase {
         XCTAssertEqual(Period(storageKey: "month:2024-3", now: now), .month(2024, 3), "a good one is read")
     }
 
+    private func step(_ period: PeriodSetting?, _ n: Int) -> PeriodSetting? { period?.stepped(by: n, now: now) }
+    private func custom(_ from: String, _ to: String) -> PeriodSetting { PeriodSetting(.custom, customFrom: from, customTo: to) }
+
+    /// Every period with a beginning and an end leads to the one of the same length before it, and back.
+    func testRollingAndOwnPeriodsStepByTheirLength() throws {
+        let calendar = Calendar(identifier: .gregorian)
+        let day = { (back: Int) in DateText.iso(calendar.date(byAdding: .day, value: -back, to: self.now)!) }
+        XCTAssertEqual(step(PeriodSetting(.days(30)), -1), custom(day(59), day(30)))
+        XCTAssertEqual(step(step(PeriodSetting(.days(30)), -1), -1), custom(day(89), day(60)))
+        for period: Period in [.days(30), .days(90), .months12] {
+            let setting = PeriodSetting(period)
+            XCTAssertEqual(step(step(setting, -1), 1), setting, "back at today it has its name again")
+            XCTAssertNil(step(setting, 1), "nothing after today")
+        }
+        XCTAssertEqual(step(custom("2025-03-10", "2025-03-16"), 1), custom("2025-03-17", "2025-03-23"))
+        XCTAssertEqual(step(custom("2025-03-01", "2025-04-30"), -1), custom("2025-01-01", "2025-02-28"), "whole months stay whole")
+        XCTAssertEqual(step(custom("2025-01-01", "2025-02-28"), 1), custom("2025-03-01", "2025-04-30"))
+        XCTAssertNil(step(PeriodSetting(.all), -1))
+        XCTAssertNil(step(PeriodSetting(.sinceSalary), -1), "only the latest salary is known")
+        XCTAssertEqual(step(PeriodSetting(.month(2025, 12)), 1), PeriodSetting(.month(2026, 1)))
+    }
+
+    func testAStepFromARollingPeriodMovesTheList() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.period = .days(30)
+        let earlier = try XCTUnwrap(model.requestedPeriod.stepped(by: -1))
+        model.showPeriod(earlier)
+        await model.selectionLoadTask?.value
+        XCTAssertEqual(model.shownPeriod, earlier)
+        XCTAssertFalse(model.bookings.isEmpty)
+        for booking in model.bookings {
+            XCTAssertTrue(booking.bookingDate >= earlier.customFrom! && booking.bookingDate <= earlier.customTo!, booking.bookingDate)
+        }
+        model.showPeriod(try XCTUnwrap(model.requestedPeriod.stepped(by: 1)))
+        await model.selectionLoadTask?.value
+        XCTAssertEqual(model.shownPeriod.period, .days(30))
+    }
+
     func testAStepMovesTheList() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         model.period = Period.menu()[2][0]

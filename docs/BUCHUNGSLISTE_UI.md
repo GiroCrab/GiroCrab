@@ -20,8 +20,9 @@ schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblende
 Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
-Bei einem Monat, Quartal oder Jahr stehen im Zeitraum-Knopf der Filterzeile **‹ ›** vor dem Namen und blättern um einen Zeitraum
-(`Period.stepped`). Beide stehen links, damit sie nicht wandern, wenn der Name kürzer oder länger wird. Beim laufenden
+Im Zeitraum-Knopf der Filterzeile stehen **‹ ›** vor dem Namen und blättern um einen Zeitraum (`PeriodSetting.stepped`): Monat, Quartal
+und Jahr nach dem Kalender, „30 Tage“, „90 Tage“, „12 Monate“ und eigene Zeiträume um ihre Länge. „Gesamter Zeitraum“ und „Seit letztem
+Gehalt“ haben keinen Nachbarn; dort sind beide ausgegraut. Beide stehen links, damit sie nicht wandern, wenn der Name kürzer oder länger wird. Beim laufenden
 Zeitraum ist › ausgegraut. Zurück geht es beliebig weit. Einen Zeitraum aus dem Menü merkt sich die
 App relativ zu heute („letzter Monat“), einen älteren mit seinem Datum. Auf iPhone und iPad bleibt die Filterzeile nach einem
 Wechsel des Zeitraums stehen, damit man weiterblättern kann.

@@ -835,6 +835,15 @@ extension AppModel {
         rememberPeriod()
     }
 
+    /// Shows the period ‹ or › leads to.
+    func showPeriod(_ next: PeriodSetting) {
+        guard next.period == .custom else { return interactivePeriod = next.period }
+        guard let from = next.customFrom.flatMap(DateText.date), let to = next.customTo.flatMap(DateText.date) else { return }
+        loadsSelectionInBackground = true
+        applyCustomPeriod(from: from, to: to)
+        loadsSelectionInBackground = false
+    }
+
     static let lastPeriodKey = "period.last"
 
     /// The period last chosen in the period menu (#840); `.custom` uses the saved start/end.

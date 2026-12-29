@@ -414,6 +414,31 @@ struct PeriodSetting: Equatable {
         return period.range
     }
 
+    /// The period of the same length `n` later (negative: earlier). Whole calendar months stay whole, all others move by
+    /// their days; one that ends today becomes „30 Tage“ again. nil: no beginning and end, or it has not begun yet. The pay
+    /// cycle has none, because only the latest salary is known.
+    func stepped(by n: Int, now: Date = Date()) -> PeriodSetting? {
+        if let next = period.stepped(by: n, now: now) { return PeriodSetting(next) }
+        let calendar = Calendar(identifier: .gregorian), today = DateText.iso(now)
+        let range: (String?, String?)
+        switch period {
+        case .days, .months12: range = period.range(now: now)
+        case .custom: range = (customFrom, customTo)
+        case .all, .sinceSalary, .month, .quarter, .year: return nil
+        }
+        guard let from = range.0.flatMap(DateText.date), let to = DateText.date(range.1 ?? today),
+              let after = calendar.date(byAdding: .day, value: 1, to: to) else { return nil }
+        let isWhole = calendar.component(.day, from: from) == 1 && calendar.component(.day, from: after) == 1
+        let unit: Calendar.Component = isWhole ? .month : .day
+        let length = calendar.dateComponents([unit], from: from, to: after).value(for: unit) ?? 0
+        guard length > 0, let start = calendar.date(byAdding: unit, value: n * length, to: from),
+              let end = calendar.date(byAdding: unit, value: n * length, to: after).flatMap({ calendar.date(byAdding: .day, value: -1, to: $0) }),
+              DateText.iso(start) <= today else { return nil }
+        let (first, last) = (DateText.iso(start), DateText.iso(end))
+        let preset = last == today ? [Period.days(30), .days(90), .months12].first { $0.range(now: now).0 == first } : nil
+        return preset.map { PeriodSetting($0) } ?? PeriodSetting(.custom, customFrom: first, customTo: last)
+    }
+
     /// The preset name or "15.03.2025 – 30.06.2025".
     var title: String {
         guard let customFrom, let customTo else { return period.title }

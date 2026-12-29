@@ -47148,6 +47148,16 @@
         }
       }
     },
+    "Zum Blättern einen Zeitraum mit Anfang und Ende wählen, z. B. einen Monat" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To step back and forth, choose a period with a beginning and an end, such as a month"
+          }
+        }
+      }
+    },
     "Zum Verschieben ziehen" : {
       "extractionState" : "manual",
       "localizations" : {
