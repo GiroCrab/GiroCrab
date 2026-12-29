@@ -901,8 +901,12 @@ impl Vault {
 fn derives_open_card_balance(a: &Account) -> bool {
     a.kind == AccountKind::CreditCard
         // Advanzia imports require a checked bank balance, including genuine zero;
-        // AirPlus reports the used limit, a read 0 is a genuine 0 (#1143).
-        && !matches!(a.connector, Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus))
+        // AirPlus and the Commerzbank card portal report the used limit, a read 0 is a
+        // genuine 0 (#1143).
+        && !matches!(
+            a.connector,
+            Some(ConnectorKind::Advanzia | ConnectorKind::AirPlus | ConnectorKind::CommerzbankCards)
+        )
         // The Visa importer derives a booked-only sum, even when it is zero.
         && !(a.connector == Some(ConnectorKind::AmazonVisa) && a.balance_derived)
         && a.transaction_count > 0

@@ -1,0 +1,98 @@
+# Commerzbank Firmenkartenportal (Business Card / Corporate Card)
+
+<!-- sync:connector-note:start -->
+> **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter Commerzbank. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
+> This connector is an independent community project and is not affiliated with Commerzbank. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
+>
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot – · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach –
+> Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box –
+<!-- sync:connector-note:end -->
+
+Design page for `CommerzbankCardsUI.swift` and
+`girocrab-core/src/connectors/commerzbank_cards.rs` (`ConnectorKind::CommerzbankCards`, key
+`commerzbankcards`).
+
+Status: **Test gesucht** – built from a browser recording (HAR) of one Corporate Card login and
+run inside a development build on macOS against the live portal with that card (December 2026):
+sign-in, first fetch, a second fetch without duplicates, balance, limit and the filled-in login.
+
+Sign in through **Add bank → Commerzbank Firmenkartenportal (Business/Corporate Card)**. The
+window opens `https://firmenkartenportal.commerzbank.com/login-business`. User name, password,
+the invisible reCAPTCHA and a second factor happen in the embedded browser. The portal's home
+page loads the booking list of the card it shows; once that request has succeeded the fetch
+starts by itself, once per window. The window closes on success and stays open on an error;
+**Umsätze abrufen** tries again.
+
+User name and password can be stored in the vault (**Anmeldedaten im Tresor speichern** in the
+login's settings, off until they are entered). GiroCrab then types them into the sign-in form;
+the user still submits it and enters the code of the second factor. Nothing is typed while the
+page shows the code fields.
+
+## What is imported
+
+- **Booked card bookings** (`transactionStatus` `R`): booking date (`accountingDate`), purchase
+  date (`transactionDate`), merchant, merchant city and country, amount in the card currency.
+  For a payment in another currency the purpose also names the original amount. The portal's
+  `transactionId` is the de-duplication key, so repeated fetches never create duplicates and
+  several identical purchases on one day stay separate bookings.
+- **Foreign-use fee** (`fee`, "Auslandseinsatzentgelt", 1.5 % in the recording): its own booking
+  next to the charge it belongs to (key `<transactionId>:fee`). The portal lists it separately
+  from the converted amount.
+- **Used limit** (`spentCard`) as the card's negative balance and the **card limit**
+  (`usageLimit`). If the used limit cannot be read, the balance stays unknown instead of 0.
+- Not imported yet: rows that are not booked (other `transactionStatus` values), statement PDFs
+  (`bankstatement-service`; the portal asks for a code of its own for every statement).
+
+## Several cards
+
+`user-status` lists the cards of a login; the requests address them by their position in that
+list (`cardId` 0, 1, …), which is not a stable id. The account key is the portal's 16-digit
+"Karten-ID" (`panAlias`), the account number shows the last four digits.
+
+- Every card with `validityStatus` `ACTIVE` becomes an account. A blocked card is listed in the
+  snapshot but not fetched and not imported; it is only fetched when the login has no active card.
+- Cards of one billing account deliver the same list (seen with a replacement card and its
+  blocked predecessor). A booking goes to the fetched card it was paid with (`cardIdValue`),
+  otherwise to the card whose list delivered it first; each `transactionId` is imported once.
+
+## How it works
+
+The portal (operated by Nexi) is a React application that sends JSON with XMLHttpRequest to
+`/api/services/…`. The page script (`CommerzbankCardsScripts.hook`) remembers the request
+headers of the portal's own `transaction/transactions` request in a JavaScript closure and then
+sends the portal's own requests with them:
+
+| Request | Purpose |
+|---|---|
+| `GET login/auth/user-status` | cards of the login and the card the portal shows |
+| `POST card-service/card/card-context-by-id` `{cardId}` | status, Karten-ID, used limit and limit of another card (the portal's request when its holder switches cards); sent once more at the end for the card shown before |
+| `POST transaction/transactions` `{cardId, dateFrom, dateTo, pageLimit: 15, pageNumber}` | bookings, 15 a page as the portal asks, until a page is shorter |
+
+The portal itself asks for the last 30 days. The script asks for 400 days first, then 90, then
+30, and uses the first range that is answered and not empty. A search word typed into the
+portal is not taken over. Only whitelisted booking fields and the card values (position,
+Karten-ID, last four digits, status, used limit, limit) cross the bridge to the core; cookies,
+the request headers (including the session token) and personal data (holder name, e-mail,
+phone number, expiry date) stay in the page. The generic portal traffic recorder is off.
+
+Interface: unofficial and undocumented. No FinTS or PSD2 access to these cards is known: the
+bank's list of cards shown via HBCI does not name Business or Corporate Cards, and its XS2A
+interface does not serve card accounts. The portal can change without notice.
+
+## Open points (to verify with more real accounts)
+
+- How far back the portal answers (the live run went back about three months).
+- Sign of refunds and the status letters of rows that are not booked. Incoming amounts were
+  imported in the live run; whether refunds were among them was not checked.
+- Whether the used limit includes amounts that are billed but not yet settled.
+- Whether the second factor can be avoided: the portal asked for a code by text message on every
+  sign-in, also with the cookies of the last session kept.
+- Business Cards use the same sign-in page; only a Corporate Card was recorded.
+- The terms of use of the portal may restrict automated access.
+
+## Tests
+
+`cargo test -q -p girocrab-core --lib commerzbank_cards` (mapping, fees, several cards,
+idempotent import, rejection of broken answers) and
+`swift test -q --filter CommerzbankCardsTests` (page script in JavaScriptCore against a fake
+portal). Fixtures contain only invented merchants, ids, card numbers and amounts.

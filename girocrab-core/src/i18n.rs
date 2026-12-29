@@ -699,6 +699,23 @@ fn english(de: &str) -> Option<&'static str> {
         "AirPlus Corporate Card: gebuchte Umsätze und verbrauchtes Limit. Anmeldung im Browserfenster mit SMS-TAN. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. Vorgemerkte Umsätze und Abrechnungs-PDFs werden noch nicht übernommen." => {
             "AirPlus Corporate Card: booked transactions and used limit. Sign in in the browser window with an SMS TAN. Unofficial portal interface; subject to change and restrictions under the terms of use. Pending transactions and statement PDFs are not imported yet."
         }
+        "Commerzbank Firmenkartenportal: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
+            "Commerzbank card portal: Incomplete or invalid portal response. No data was imported."
+        }
+        "Commerzbank Firmenkartenportal: Keine Karte mit Umsatzliste gefunden. Bitte im Portal anmelden und die Startseite mit der Karte öffnen." => {
+            "Commerzbank card portal: No card with a transaction list found. Please sign in to the portal and open the home page showing the card."
+        }
+        "Commerzbank Firmenkarte" => "Commerzbank corporate card",
+        "Auslandseinsatzentgelt zu {0}" => "Foreign transaction fee for {0}",
+        "Bitte im Commerzbank-Firmenkartenportal im Browserfenster anmelden und die Umsätze abrufen." => {
+            "Please sign in to the Commerzbank card portal in the browser window and fetch your transactions."
+        }
+        "Bitte im Commerzbank-Firmenkartenportal im Browserfenster abrufen." => {
+            "Please fetch your data in the Commerzbank card portal browser window."
+        }
+        "Commerzbank Business Card und Corporate Card: gebuchte Umsätze, Auslandseinsatzentgelte und verbrauchtes Limit aus dem Firmenkartenportal. Anmeldung im Browserfenster. Inoffizielle Portal-Schnittstelle; Änderungen und Einschränkungen durch Nutzungsbedingungen sind möglich. Vorgemerkte Umsätze und Abrechnungs-PDFs werden noch nicht übernommen." => {
+            "Commerzbank Business Card and Corporate Card: booked transactions, foreign transaction fees and used limit from the card portal (Firmenkartenportal). Sign in in the browser window. Unofficial portal interface; subject to change and restrictions under the terms of use. Pending transactions and statement PDFs are not imported yet."
+        }
         "Schwäbisch Hall: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "Schwäbisch Hall: Incomplete or invalid portal response. No data was imported."
         }

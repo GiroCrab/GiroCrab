@@ -263,7 +263,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .commerzbankCards, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
         }
     }
 
@@ -538,7 +538,7 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus, .commerzbankCards].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }

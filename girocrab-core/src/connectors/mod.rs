@@ -34,6 +34,7 @@ pub mod bunq;
 pub mod bwbank;
 pub mod comdirect;
 pub(crate) mod comdirect_postbox;
+pub mod commerzbank_cards;
 pub(crate) mod consorsbank_archive;
 pub mod dab;
 pub mod demo;

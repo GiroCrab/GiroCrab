@@ -46,7 +46,7 @@ extension AppModel {
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .commerzbankCards, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         return nil
     }
@@ -294,6 +294,7 @@ extension ConnectorKind {
         case .axaShareplan: return URL(string: "https://espace-salarie.axa-mon-epargne-entreprises.com/")
         case .unionInvestment: return URL(string: "https://anlegen.meindepot.union-investment.de/dashboard/super")
         case .airPlus: return URL(string: AirPlusScripts.origin + "/")
+        case .commerzbankCards: return CommerzbankCardsScripts.loginURL
         case .berghausCie: return URL(string: "https://my.berghauscie.de/")
         case .raisin: return URL(string: "https://www.raisin.com/de-de/login/")
         case .schwaebischHall: return SchwaebischHallScripts.loginURL
@@ -331,6 +332,8 @@ extension ConnectorKind {
         // sign-in (Keycloak) and API run on service.*; the captcha on frcapi.com is a sub-resource
         case .unionInvestment: return ["anlegen.meindepot.union-investment.de", "service.meindepot.union-investment.de"]
         case .airPlus: return ["businesstravelportal.airplus.com", "sso.service.airplus.com"]
+        // sign-in, portal pages and data interface share one host; reCAPTCHA is a sub-resource
+        case .commerzbankCards: return ["firmenkartenportal.commerzbank.com"]
         // the portal page and its GraphQL service (sign-in and data)
         case .berghausCie: return ["my.berghauscie.de", "bc-cms.herokuapp.com"]
         // the portal page (sign-in, SMS code) and its API
@@ -2750,7 +2753,8 @@ struct PortalWebSheet: View {
             return false
         case let .fill(user, password):
             let onlyHost = requireLoginForm ? connection.connector.portalURL?.host
-                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost : nil)
+                : (connection.connector == .airPlus ? AirPlusWebSheet.signInHost
+                    : connection.connector == .commerzbankCards ? CommerzbankCardsScripts.loginURL.host : nil)
             let filled = await browser.fillLogin(
                 user: user, password: password,
                 onlyHost: onlyHost,
