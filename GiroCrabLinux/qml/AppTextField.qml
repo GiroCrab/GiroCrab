@@ -22,5 +22,6 @@ TextField {
     implicitWidth: sample === "" ? 160 * Theme.textScale
         : Math.ceil(metrics.advanceWidth) + leftPadding + rightPadding
     TextMetrics { id: metrics; font: field.font; text: field.sample }
-    Sensitive { amounts: field.role === "amount"; when: field.personal && field.text !== "" }
+    // preeditText: an input method shows what is being composed before it is in `text`
+    Sensitive { amounts: field.role === "amount"; when: field.personal && (field.text !== "" || field.preeditText !== "") }
 }
