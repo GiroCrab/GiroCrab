@@ -308,6 +308,30 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
+    /// The collection form belongs to „Lastschriften“: open there, it is not on screen on another page and must not
+    /// hold the notice back, nor take its text (#4307).
+    func testACollectionFormOnAnotherPageDoesNotHideTheNotice() async throws {
+        model.sidebarSelection = .directDebits
+        try await waitUntil("the page") { model.mainColumn == .directDebits }
+        try await fill(.collection)
+        model.showCollectionSheet = true
+        XCTAssertTrue(model.showsOrderSheet, "control: here the form is on screen")
+        model.sidebarSelection = .documents
+        try await waitUntil("the other page") { model.mainColumn == .documents }
+        let first = try await run(.transfer)
+        model.cancelSync()
+        try await answer(first, .unknown)
+        XCTAssertTrue(model.transferCancelNotice != nil && model.showCollectionSheet, "control")
+        XCTAssertFalse(model.showsOrderSheet, "the alert waits for no form that nobody sees")
+
+        try await fill(.transfer)
+        approve(.transfer)
+        try await settle()
+        XCTAssertEqual(sessions.count, 1, "nothing goes out")
+        XCTAssertTrue((model.transferError ?? "").contains("Ausgang unklar"), "told in the form on screen: \(told)")
+        XCTAssertNil(model.mandateError, "not in the one nobody sees")
+    }
+
     /// An unclear single or batch transfer: the notice names the reference and the booking „Status unklar“, whichever
     /// answer comes first, also after a check. The other kinds have no such booking.
     func testTheNoticeNamesTheReferenceOfAnUnclearTransfer() async throws {

@@ -1186,8 +1186,7 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
-                && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
+            if model.transferBusy || model.orderEnding, !model.showsOrderSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
@@ -1297,7 +1296,7 @@ struct MainSplitView: View {
             cancelNoticeShown = false
             guard model.transferCancelNotice != nil else { return }
             // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
-            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.showsOrderSheet && !Task.isCancelled
             cancelNoticeShown = !Task.isCancelled
         }
         .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {

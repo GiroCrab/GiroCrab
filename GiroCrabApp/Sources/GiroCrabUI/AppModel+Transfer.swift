@@ -104,18 +104,16 @@ extension AppModel {
         (transferAccounts + savingsTransferSources).contains { $0.id == accountID } && bankingGate(forAccount: accountID) == nil
     }
 
-    /// The form of one of the four kinds of order is on screen.
-    var orderFormShown: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
-
     var canTransfer: Bool {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
     }
 
-    /// The form of an order is up, in any step. The collection form belongs to the page „Lastschriften“ (the others
-    /// to the window): on another page it waits, unseen, for the way back.
-    var showsOrderSheet: Bool {
-        showTransferSheet || showBatchSheet || showStandingSheet || (showCollectionSheet && mainColumn == .directDebits)
-    }
+    /// The collection form is on screen. It belongs to the page „Lastschriften“ (the other forms to the window):
+    /// on another page it waits, unseen, for the way back.
+    var showsCollectionSheet: Bool { showCollectionSheet && mainColumn == .directDebits }
+
+    /// The form of an order is on screen, in any step.
+    var showsOrderSheet: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showsCollectionSheet }
 
     /// A new form may open: never over another one, it would empty the order on its review step. Nor while the form
     /// changes its kind: neither sheet is up for a moment then.
@@ -280,7 +278,7 @@ extension AppModel {
         if let notice = transferCancelNotice {
             transferCancelNotice = nil
             noticeToldAt = now
-            if showCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
+            if showsCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
             return
         }
         // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
