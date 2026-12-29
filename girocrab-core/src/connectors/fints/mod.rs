@@ -30,8 +30,9 @@
 //!      for the order: HKVPP goes in front of the order; the bank answers with
 //!      HIVPP (VOP-ID + result, possibly after polling). A match continues to
 //!      the approval (HKVPA is sent with the TAN). Anything else is shown to
-//!      the user; on confirmation, HKVPA + order + HKTAN is sent again. Cancel
-//!      ends the dialog without HKVPA, so the order is never approved.
+//!      the user; on confirmation, HKVPA + order + HKTAN is sent again, unless
+//!      the bank already holds the order for its approval: then that goes on.
+//!      Cancel ends the dialog without HKVPA, so the order is never approved.
 //!
 //! The registration-bound product ID is never hardcoded; it comes from
 //! Settings (`fints.product_id`).
@@ -80,7 +81,7 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
-use super::history::ListedPeriod;
+use super::history::{ListedPeriod, late_start_hint};
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, ScheduledTransferJob, StandingOrderJob,
@@ -539,16 +540,23 @@ pub struct FinTsConnector {
     order_seg_no: u32,
     /// VOP-ID from HIVPP, sent back with HKVPA.
     vop_id: Option<Vec<u8>>,
-    /// Name matched: send HKVPA along with the TAN.
+    /// Name matched or confirmed for an order the bank holds: send HKVPA along with the TAN.
     vop_with_tan: bool,
     /// Name-check result shown to the user, awaiting confirmation.
     vop_pending: Option<PayeeMatch>,
-    /// The bank answered the order with 3091 ("VOP-Ausführungsauftrag nicht
-    /// benötigt"): it has accepted the order already and issued its challenge
-    /// (the flag says whether that approval is a pending decoupled one). After
-    /// the user's confirmation this challenge continues; HKVPA and the order
-    /// are not sent again, a second order in the same dialog is rejected.
+    /// The bank holds the order already and issued its challenge, without asking
+    /// for the name to be confirmed first (3945); the flag says whether that
+    /// approval is a pending decoupled one. After the user's confirmation this
+    /// challenge continues; the order is not sent again, a second order in the
+    /// same dialog is rejected.
     vop_resume: Option<(Challenge, bool)>,
+    /// An answer during the name check left it possible that the bank has the order (what it said):
+    /// it must not be sent again.
+    vop_held: Option<String>,
+    /// ... and only because its approval was open, which 3945 can still void.
+    vop_open: bool,
+    /// The bank needs no HKVPA (3091).
+    vop_unneeded: bool,
     /// The last dialog init was rejected because the bank code does not
     /// belong to this login (9210, see [`blz_mismatch`]).
     blz_rejected: bool,
@@ -638,6 +646,9 @@ impl FinTsConnector {
             vop_with_tan: false,
             vop_pending: None,
             vop_resume: None,
+            vop_held: None,
+            vop_open: false,
+            vop_unneeded: false,
             blz_rejected: false,
         }
     }
@@ -874,7 +885,7 @@ impl BankConnector for FinTsConnector {
             .clone()
             .ok_or_else(|| CoreError::protocol("no pending TAN task"))?;
         let sec = self.sec();
-        // Name matched: HKVPA (VOP-ID) goes along with the approval.
+        // Name matched or confirmed: HKVPA (VOP-ID) goes along with the approval.
         let mut payload = Vec::new();
         // Only with the first step after the name check, not with the
         // following decoupled status polls.
@@ -1298,6 +1309,7 @@ impl BankConnector for FinTsConnector {
                     .as_ref()
                     .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
                 let mut read_all = false;
+                let earlier_errors = errors.len();
                 // camt left bookings unreadable and an empty loan answer sent us to MT940
                 let mut camt_unreadable = false;
                 if can_camt {
@@ -1398,6 +1410,19 @@ impl BankConnector for FinTsConnector {
                 let stored = !ctx.skipped_accounts.contains(label)
                     && ctx.only_account.as_ref().is_none_or(|o| o == label);
                 if read_all && stored {
+                    // a warning about these statements says enough
+                    if ctx.full_fetch && errors.len() == earlier_errors {
+                        // `done`: camt answered, else MT940
+                        let kept = [self.st.kaz_storage_days, self.st.caz_storage_days];
+                        let kept = kept[usize::from(done)];
+                        let asked =
+                            statements::stored_since(&start, &crate::dates::iso(today), kept);
+                        let booked = txs
+                            .iter()
+                            .filter(|t| !t.external_id.starts_with(camt::HOLD_PREFIX));
+                        let oldest = booked.map(|t| t.booking_date.as_str()).min();
+                        not_offered.extend(late_start_hint(label, &asked, oldest, today));
+                    }
                     let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
                     self.st.listed.insert(label.clone(), period);
                 }
@@ -1848,6 +1873,9 @@ mod tests;
 
 #[cfg(test)]
 mod mailbox_tests;
+
+#[cfg(test)]
+mod order_status_tests;
 
 #[cfg(test)]
 mod sca_seen_tests {
