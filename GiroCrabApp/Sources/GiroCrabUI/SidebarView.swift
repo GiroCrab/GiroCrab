@@ -1077,14 +1077,14 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884) or several categories
         let list = List(selection: Binding(
             get: { Set(model.sidebarSelection?.rows ?? []) },
             set: { rows in
                 let selected = model.sidebarSelection
                 guard let item = SidebarItem.combining(
                     rows, previous: selected, hidden: Set((selected?.categoryIDs ?? []).filter { !model.isShownInSidebar(category: $0) }.map(SidebarItem.category)),
-                    extends: !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) else { return }
+                    extends: !ClickModifiers.ofCurrentEvent.isDisjoint(with: [.command, .shift])) else { return }
                 model.selectFromSidebar(item)
             })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
@@ -1107,6 +1107,7 @@ private struct SidebarSelectionList<Content: View>: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
         .focused($focused)
         .onChange(of: focused) { _, focused in model.sidebarHasKeyboardFocus = focused }
+        .onAppear { ClickModifiers.install() }
         // locked: the state goes with the view, without a change
         .onDisappear { model.sidebarHasKeyboardFocus = false }
         // One flat list style for both densities: no inset panel exposing a differently
