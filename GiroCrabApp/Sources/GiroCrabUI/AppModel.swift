@@ -1040,6 +1040,9 @@ public final class AppModel {
     /// Logins whose application was changed here and on another device (#962).
     /// Observed: the bank login sheet enables "Speichern" for them.
     var enableBankingLoginConflicts: Set<Int64> = []
+    /// The logins' keys in the store as of the last sync: a login can be forgotten there even
+    /// when the vault cannot list them while it is deleted.
+    @ObservationIgnored var enableBankingSyncKeys: [Int64: String] = [:]
     /// Closed on lock/reset so no running upload writes after it (#962).
     @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
     /// The personal vault while demo data is shown (nil if never unlocked).

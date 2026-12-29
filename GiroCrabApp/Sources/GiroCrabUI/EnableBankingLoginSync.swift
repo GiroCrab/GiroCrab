@@ -232,21 +232,25 @@ enum EnableBankingLoginSync {
 
     /// Deletes the applications unused for `unusedAppGrace`. What goes here goes on every device, so
     /// the store is read again right before each one: another device may have written it meanwhile.
+    /// `here`: the applications this device uses right now, nil = nothing may be deleted.
     /// `since`: when each was first seen unused; returned for the next time (used again = starts over).
-    static func removeUnusedApps(from store: any EnableBankingLoginStore, gate: EnableBankingUploadGate, here: Set<String>,
+    static func removeUnusedApps(from store: any EnableBankingLoginStore, gate: EnableBankingUploadGate, here: () -> Set<String>?,
                                  since: [String: Date], now: Date) -> [String: Date] {
-        func unused() -> [String: Date] {
-            guard let stored = store.loadAppEntries(), !stored.isEmpty, let logins = store.loadLogins() else { return [:] }
+        // nil: something could not be read, which is not the same as nothing in use
+        func unused() -> [String: Date]? {
+            guard let stored = store.loadAppEntries(), let logins = store.loadLogins(), let here = here() else { return nil }
             return unusedApps(stored: stored, storeLogins: logins, here: here)
         }
         func isOld(_ date: Date?) -> Bool { date.map { now.timeIntervalSince($0) >= unusedAppGrace } ?? false }
-        var left = unused().reduce(into: [:]) { $0[$1.key] = since[$1.key] ?? now }
+        guard let first = unused() else { return since }
+        var left = first.reduce(into: [:]) { $0[$1.key] = since[$1.key] ?? now }
         for id in left.keys.sorted() where isOld(left[id]) {
-            var deleted = false
             let open = try? gate.run {
-                if isOld(unused()[id]) { try store.deleteApp(id: id); deleted = true }
+                guard let current = unused() else { return }
+                if isOld(current[id]) { try store.deleteApp(id: id) }
+                // deleted, or in use again; one only written again meanwhile keeps its date
+                if current[id] == nil || isOld(current[id]) { left[id] = nil }
             }
-            if deleted { left[id] = nil }
             guard open == true else { break }
         }
         return left

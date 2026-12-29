@@ -121,8 +121,9 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         let store = Shared()
         let old = now.addingTimeInterval(-Sync.unusedAppGrace)
         store.apps = ["app-a": old, "app-b": old]
-        _ = Sync.removeUnusedApps(from: store, gate: EnableBankingUploadGate(), here: [], since: store.apps, now: now)
+        let left = Sync.removeUnusedApps(from: store, gate: EnableBankingUploadGate(), here: { [] }, since: store.apps, now: now)
         XCTAssertEqual(store.apps.keys.sorted(), ["app-a"])
+        XCTAssertEqual(left, [:], "in use again: the wait starts over")
     }
 
     /// A deleted login is forgotten after an upload that is still running, which would

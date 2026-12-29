@@ -12,25 +12,44 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         var logins: [String: String] = [:]
         var keys: [String: String] = [:]
         var readable = true, writable = true, deletable = true
+        /// What another device or the user does at that moment.
+        var onLoadLogins: (() -> Void)?, onLoadAppEntries: (() -> Void)?, onDeleteLogin: (() -> Void)?
         func loadApp(id: String) -> EnableBankingApp? { keys[id].map { EnableBankingApp(applicationID: id, pem: $0) } }
         func saveApp(_ app: EnableBankingApp) throws {
             guard writable else { throw CocoaError(.fileWriteUnknown) }
             keys[app.applicationID] = app.pem
             apps[app.applicationID] = Date()
         }
-        func loadLogins() -> [String: String]? { readable ? logins : nil }
+        func loadLogins() -> [String: String]? {
+            onLoadLogins?()
+            return readable ? logins : nil
+        }
         func saveLogin(syncKey: String, applicationID: String) throws { logins[syncKey] = applicationID }
         func deleteLogin(syncKey: String) throws {
             guard deletable else { throw CocoaError(.fileWriteUnknown) }
             logins[syncKey] = nil
+            onDeleteLogin?()
         }
-        func loadAppEntries() -> [String: Date]? { apps }
+        func loadAppEntries() -> [String: Date]? {
+            onLoadAppEntries?()
+            return apps
+        }
         func deleteApp(id: String) throws { apps[id] = nil; keys[id] = nil }
     }
 
     private final class NoDefaultStore: EnableBankingKeyStore {
         func load() -> EnableBankingApp? { nil }
         func save(_ app: EnableBankingApp) throws {}
+    }
+
+    /// A second object for the same vault that can fail to list the logins.
+    private final class UnlistableVault: Vault, @unchecked Sendable {
+        var fails = false
+        convenience init(copying vault: Vault) { self.init(unsafeFromHandle: vault.uniffiCloneHandle()) }
+        override func listEnableBankingLogins() throws -> [EnableBankingLoginApp] {
+            if fails { throw CocoaError(.fileReadUnknown) }
+            return try super.listEnableBankingLogins()
+        }
     }
 
     private static let pem: String = {
@@ -152,7 +171,61 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         XCTAssertEqual(try vault.getSetting(key: AppModel.forgottenLoginsKey) ?? "", "")
     }
 
+    /// Another device chooses a new application for a login while the removals run.
+    func testAnAssignmentChangedDuringTheRemovalsStays() async throws {
+        try await open()
+        (store.logins["gone-1"], store.logins["gone-2"]) = ("app-a", "app-a")
+        try vault.setSetting(key: AppModel.forgottenLoginsKey, value: #"{"gone-1":"app-a"}"#)
+        store.onDeleteLogin = { [store] in for key in ["gone-1", "gone-2"] where store!.logins[key] != nil { store!.logins[key] = "app-new" } }
+        model.forgetEnableBankingLogin(syncKey: "gone-2", applicationID: "app-a")
+        await model.enableBankingLoginTask?.value
+        XCTAssertEqual(["gone-1", "gone-2"].compactMap { store.logins[$0] }, ["app-new"])
+    }
+
+    /// The vault cannot list its logins: the login still goes, and its assignment is not lost.
+    func testALoginDeletedWhileTheListFailsIsForgottenLater() async throws {
+        let unlistable = UnlistableVault(copying: vault)
+        vault = unlistable
+        try await open()
+        let gone = try syncKey(first)
+        unlistable.fails = true
+        model.removeConnection(first)
+        await model.enableBankingLoginTask?.value
+        XCTAssertEqual(store.logins[gone], "app-a")
+        unlistable.fails = false
+        XCTAssertFalse(try vault.listEnableBankingLogins().contains { $0.connectionId == first })
+        try await open()
+        XCTAssertNil(store.logins[gone])
+    }
+
     // MARK: Opening the vault
+
+    /// A login here switches to an application right before that would be removed as unused.
+    func testAnApplicationChosenHereMeanwhileStays() async throws {
+        try addUnusedApp()
+        var reads = 0
+        store.onLoadAppEntries = { [vault, first] in
+            reads += 1
+            guard reads == 2 else { return }
+            _ = try? vault!.setConnectionEnableBankingApp(connectionId: first, applicationId: "app-old", privateKeyPem: Self.pem)
+        }
+        try await open()
+        XCTAssertEqual(reads, 2)
+        XCTAssertNotNil(store.apps["app-old"])
+    }
+
+    /// A read that fails says nothing about use: nothing goes, and the wait goes on as noted.
+    func testAFailedReadKeepsTheApplicationAndItsDate() {
+        let since = ["app-old": long]
+        for failing in 1...2 {
+            store.apps = since
+            var reads = 0
+            store.onLoadLogins = { [store] in reads += 1; store!.readable = reads != failing }
+            let left = EnableBankingLoginSync.removeUnusedApps(from: store, gate: EnableBankingUploadGate(), here: { [] }, since: since, now: Date())
+            XCTAssertEqual(store.apps, since, "read \(failing)")
+            XCTAssertEqual(left, since, "read \(failing)")
+        }
+    }
 
     /// Both ways a vault opens remove an application unused for long enough, and only that.
     func testOpeningRemovesAnApplicationUnusedForLong() async throws {
@@ -232,6 +305,35 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         try await open()
         XCTAssertEqual(store.logins, logins, "the login deleted meanwhile may still be in use elsewhere")
         XCTAssertEqual(store.apps.keys.sorted(), ["app-a", "app-b"])
+    }
+
+    /// Switched off while the removals run: nothing goes any more, and it stays noted.
+    func testSwitchingSharingOffMeanwhileStopsTheRemovals() async throws {
+        try await open()
+        try addUnusedApp()
+        var reads = 0
+        store.onLoadAppEntries = {
+            reads += 1
+            if reads == 2 { VaultKeyManager.shared.syncViaICloudKeychain = false }
+        }
+        try await open()
+        XCTAssertEqual(reads, 2)
+        XCTAssertNotNil(store.apps["app-old"])
+        XCTAssertTrue(try XCTUnwrap(vault.getSetting(key: AppModel.unusedAppsKey)).contains("app-old"))
+
+        VaultKeyManager.shared.syncViaICloudKeychain = true
+        store.onLoadAppEntries = nil
+        let gone = try syncKey(first)
+        store.onLoadLogins = { VaultKeyManager.shared.syncViaICloudKeychain = false }
+        model.removeConnection(first)
+        await model.enableBankingLoginTask?.value
+        XCTAssertEqual(store.logins[gone], "app-a")
+
+        VaultKeyManager.shared.syncViaICloudKeychain = true
+        store.onLoadLogins = nil
+        try await open()
+        XCTAssertNil(store.logins[gone], "caught up")
+        XCTAssertNil(store.apps["app-old"], "caught up")
     }
 
     // MARK: The default application

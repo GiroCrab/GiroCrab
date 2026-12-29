@@ -487,7 +487,7 @@ extension AppModel {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
         let portal = portalSignedOut(byRemoving: id)
-        let enableBankingLogin = (try? vault.listEnableBankingLogins())?.first { $0.connectionId == id }
+        let enableBankingLogin = enableBankingAssignment(of: id)
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
@@ -496,7 +496,7 @@ extension AppModel {
         if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
         if deleted, let portal { Task { await clearPortalSession(portal) } }
         if deleted, let login = enableBankingLogin {
-            forgetEnableBankingLogin(syncKey: login.syncKey, applicationID: login.applicationId)
+            forgetEnableBankingLogin(syncKey: login.syncKey, applicationID: login.applicationID)
         }
         reloadAll()
     }
