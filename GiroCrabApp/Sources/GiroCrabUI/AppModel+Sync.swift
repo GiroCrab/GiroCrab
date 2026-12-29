@@ -97,9 +97,9 @@ extension AppModel {
     }
 
     /// The window of a run cannot show over an order form: its PIN prompt would wait unseen while the run keeps the
-    /// order from being approved. Not `showCollectionSheet`: it can be true without a form on screen.
+    /// order from being approved. A collection form left on another page is not on screen and in nobody's way.
     private func refusesRunBehindOrderForm() -> Bool {
-        guard showTransferSheet || showBatchSheet || showStandingSheet else { return false }
+        guard showsOrderSheet else { return false }
         showToast(String(localized: "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen."), notice: true)
         return true
     }
@@ -968,7 +968,7 @@ extension AppModel {
         endFetchPrompt()
         syncingConnectionID = nil
         clearSyncTargets()
-        if !syncRunActive { syncQueue = [] }  // asked for meanwhile: nothing would start it, or only much later
+        resumeAfterScheduledSync()  // the swap emptied the queue (dropWaitingSync): this one was asked for in the new vault
     }
 
     func handle(_ step: SyncStep, connection: BankConnection) {

@@ -406,7 +406,11 @@ final class FetchOrOrderTests: XCTestCase {
                 model[keyPath: form] = false
             }
         }
-        model.showCollectionSheet = true  // can be left over without a form
+        model.showCollectionSheet = true
+        model.sidebarSelection = .directDebits
+        model.requestSyncAll()
+        XCTAssertTrue(model.syncRun == nil && !model.fetchUsesBankDialog, "the form of a collection")
+        model.sidebarSelection = .allAccounts  // it waits on its page
         model.requestSyncAll()
         try await waitUntil("the run") { fetches.count == 1 }
         model.showCollectionSheet = false
@@ -474,14 +478,16 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
-    /// A login asked for while a dropped fetch still counted as running must not start by itself later.
-    func testAVaultSwapLeavesNoFetchWaiting() async throws {
+    /// A login asked for in the new vault while the dropped fetch still counted as running is next, whole.
+    func testALoginAskedForAfterAVaultSwapIsFetched() async throws {
         let c = try login
         try startStrictFetch(of: c)
         try swapVault()
-        model.syncQueue = [c]
-        try await waitUntil("nothing runs") { model.syncingConnectionID == nil }
-        XCTAssertTrue(model.syncQueue.isEmpty)
+        model.requestSync(c, targets: SyncTargets())
+        XCTAssertEqual(model.syncQueue.map(\.id), [c.id])
+        try await waitUntil("the login asked for") {
+            model.syncQueue.isEmpty && model.syncingConnectionID == c.id && fetches.last?.cancels == 0
+        }
         XCTAssertNil(model.syncAccountID)
     }
 
