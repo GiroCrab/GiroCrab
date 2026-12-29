@@ -84,10 +84,16 @@ final class VaultBackupTests: XCTestCase {
         let (url, _) = try demoBackup()
         let shown = await model.restorePreview()
         let preview = try XCTUnwrap(shown)
-        let restore = Task { await model.restoreBackup(from: url, password: password, confirmed: preview) }
-        await Task.yield()
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: password, confirmed: preview)
+        }
+        // same actor: once this goes on, the restore holds the vault and works in the background
+        while !started { await Task.yield() }
         model.lock()
-        _ = await restore.value
+        let outcome = await restore.value
+        XCTAssertEqual(outcome, .restored, "the restore itself went through")
         XCTAssertEqual(model.vaultState, .locked)
         XCTAssertFalse(model.isUnlocked)
         XCTAssertTrue(model.allAccounts.isEmpty)
