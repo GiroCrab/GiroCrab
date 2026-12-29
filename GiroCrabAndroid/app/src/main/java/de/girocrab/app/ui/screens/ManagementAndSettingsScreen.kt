@@ -2105,18 +2105,21 @@ fun SettingsScreen(
                     }
                 },
                 confirmButton = {
+                    val detailsValid = editName.isNotBlank() && editLogin.isNotBlank()
+                    val fetchChanged = editing.documentsFetchSupported &&
+                        editDocumentsFetch != editing.documentsFetchEnabled
                     Button(
                         onClick = {
-                            onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
-                            if (editing.documentsFetchSupported &&
-                                editDocumentsFetch != editing.documentsFetchEnabled
-                            ) {
+                            if (detailsValid) {
+                                onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
+                            }
+                            if (fetchChanged) {
                                 onSaveBankDocumentsFetch(editing.id, editDocumentsFetch)
                             }
                             editPin = ""
                             bankToEdit = null
                         },
-                        enabled = editName.isNotBlank() && editLogin.isNotBlank(),
+                        enabled = detailsValid || fetchChanged,
                     ) { Text("Speichern") }
                 },
                 dismissButton = {
