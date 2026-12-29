@@ -867,6 +867,24 @@ pub fn log_lines(list: &[SyncLogEntry]) -> Vec<Line> {
         .collect()
 }
 
+/// [`log_lines`] in privacy mode: connection name and message covered. A search matched the
+/// covered text, so its hits (and their number) are not shown at all.
+pub fn masked_log_lines(list: &[SyncLogEntry], searched: bool) -> Vec<Line> {
+    if searched {
+        return Vec::new();
+    }
+    let cover = |s: &str| if s.is_empty() { "" } else { "••••" }.to_string();
+    let covered: Vec<SyncLogEntry> = list
+        .iter()
+        .map(|e| SyncLogEntry {
+            connection_name: cover(&e.connection_name),
+            message: cover(&e.message),
+            ..e.clone()
+        })
+        .collect();
+    log_lines(&covered)
+}
+
 pub fn log_xml(list: &[SyncLogEntry]) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<syncLog>\n");
     for e in list {
@@ -1436,6 +1454,24 @@ mod tests {
         assert!(l[0].detail.contains("Fehler") && l[0].detail.contains("Automatisch"));
         let x = log_xml(&[e]);
         assert!(x.contains("A &amp; B") && x.contains("&lt;boom&gt;"));
+    }
+
+    #[test]
+    fn privacy_mode_covers_the_log_and_hides_search_hits() {
+        let e = SyncLogEntry {
+            id: 1,
+            timestamp_ms: 1_743_422_400_000,
+            connection_id: None,
+            connection_name: "Musterbank Erika".into(),
+            source: SyncLogSource::Manual,
+            outcome: SyncLogOutcome::Partial,
+            message: "Tagesgeld Beispiel: Saldo fehlt".into(),
+            imported: 2,
+        };
+        let l = masked_log_lines(std::slice::from_ref(&e), false);
+        assert_eq!(l[0].title, "••••");
+        assert!(l[0].detail.ends_with("2 neu · ••••") && !l[0].detail.contains("Beispiel"));
+        assert!(masked_log_lines(&[e], true).is_empty());
     }
 
     #[test]

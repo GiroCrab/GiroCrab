@@ -773,9 +773,10 @@ pub(super) fn repair_directions(conn: &rusqlite::Connection, connection_id: i64)
     for (id, direction, value, price) in repaired {
         conn.execute(
             "UPDATE security_transactions
-                SET direction = ?2, value_cents = ?3, price_cents = ?4, changed_ms = ?5
+                SET direction = ?2, value_cents = ?3, price_cents = ?4,
+                    changed_ms = next_version_stamp(changed_ms)
               WHERE id = ?1",
-            rusqlite::params![id, direction.as_str(), value, price, crate::dates::now_ms()],
+            rusqlite::params![id, direction.as_str(), value, price],
         )?;
     }
     Ok(())

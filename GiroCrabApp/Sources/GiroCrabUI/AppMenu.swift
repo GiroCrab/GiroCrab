@@ -1,7 +1,7 @@
 #if os(iOS)
 import SwiftUI
 
-/// App-wide entries of the ⋯ menu (iPhone, iPad): Privatmodus, Einstellungen, Tresor sperren, Demo/Tresor.
+/// App-wide entries of the ⋯ menu (iPhone, iPad): Privatmodus, Ansicht anpassen, Einstellungen, Tresor sperren, Demo/Tresor.
 /// Design page: `docs/APP_MENU_UI.md`. One source for the booking list's menu (`MainToolbar`) and `AppMenuToolbar`, so the entries are the same
 /// in every main view and in the sidebar (#2094).
 struct AppMenuItems: View {
@@ -10,6 +10,7 @@ struct AppMenuItems: View {
 
     var body: some View {
         Toggle(isOn: $privacyMode) { Label("Privatmodus", systemImage: "eye.slash") }
+        Button { model.openViewCustomize() } label: { Label("Ansicht anpassen …", systemImage: "slider.horizontal.3") }
         Button { model.showSettings = true } label: { Label("Einstellungen", systemImage: "gearshape") }
         if model.hasOwnVault {
             Button { model.lock() } label: { Label("Tresor sperren", systemImage: "lock") }
@@ -25,10 +26,15 @@ struct AppMenuItems: View {
 /// ⋯ „Mehr“ with only the app-wide entries, for the views whose toolbar has no booking actions
 /// (sidebar, Vermögen, Belege, Geplant, …). The booking list and the asset account keep `MainToolbar`.
 struct AppMenuToolbar: ViewModifier {
+    var inSidebar = false
+
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Menu { AppMenuItems() } label: { Label("Mehr", systemImage: "ellipsis") }
+                Menu {
+                    if inSidebar { HiddenPagesMenu() }
+                    AppMenuItems()
+                } label: { Label("Mehr", systemImage: "ellipsis") }
             }
         }
     }

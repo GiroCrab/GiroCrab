@@ -90,8 +90,7 @@ Sheet {
             ColumnLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16; Layout.topMargin: 10; Layout.bottomMargin: 10
                 spacing: 8
-                TextField { Layout.fillWidth: true; placeholderText: qsTr("Erkannte Buchungen durchsuchen"); text: sheet.search; onTextChanged: sheet.search = text
-                            Sensitive { when: sheet.search !== "" } }
+                AppTextField { placeholderText: qsTr("Erkannte Buchungen durchsuchen"); text: sheet.search; onTextChanged: sheet.search = text }
                 RowLayout {
                     spacing: 10
                     AppComboBox {
@@ -184,15 +183,15 @@ Sheet {
                         Layout.fillWidth: true; Layout.margins: 16
                         columns: 2; columnSpacing: 12; rowSpacing: 10
                         Text { text: qsTr("Name"); color: Theme.text; font.pixelSize: Theme.body }
-                        TextField { Layout.fillWidth: true; text: sheet.name; onTextEdited: sheet.name = text; Sensitive {} }
+                        AppTextField { text: sheet.name; onTextEdited: sheet.name = text }
                         Text { text: qsTr("Art"); color: Theme.text; font.pixelSize: Theme.body }
                         Segmented { options: [{ id: "expense", title: qsTr("Ausgabe") }, { id: "income", title: qsTr("Einnahme") }]
                                     current: sheet.income ? "income" : "expense"; onActivated: id => sheet.income = id === "income" }
                         Text { text: qsTr("Betrag pro Zahlung"); color: Theme.text; font.pixelSize: Theme.body }
                         RowLayout {
                             spacing: 6
-                            TextField { Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight; placeholderText: "0,00"; text: sheet.amountText
-                                        onTextEdited: sheet.amountText = text.replace(/-/g, ""); Accessible.name: qsTr("Betrag pro Zahlung"); Sensitive { amounts: true } }
+                            AppTextField { role: "amount"; placeholderText: "0,00"; text: sheet.amountText
+                                           onTextEdited: sheet.amountText = text.replace(/-/g, ""); Accessible.name: qsTr("Betrag pro Zahlung") }
                             AppComboBox { Layout.preferredWidth: 90; model: sheet.currencies; currentIndex: sheet.currencies.indexOf(sheet.currency)
                                           onActivated: i => sheet.currency = sheet.currencies[i]; Accessible.name: qsTr("Währung") }
                         }
