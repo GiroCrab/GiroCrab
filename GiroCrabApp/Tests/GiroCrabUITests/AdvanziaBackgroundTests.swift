@@ -258,6 +258,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(job.phase, .credentials)
         fake.authentication = .unknown
         await job.advance()
+        XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt); XCTAssertFalse(job.canSubmitPassword)
         fake.authentication = .credentials
         await job.advance()
         XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.showPrompt)
@@ -311,6 +312,18 @@ final class AdvanziaBackgroundTests: XCTestCase {
         fake.authentication = .sms
         await job.advance()
         XCTAssertEqual(job.phase, .sms); XCTAssertNil(job.error)
+    }
+    /// The bank takes its notice away and leaves the form: the reason stays until a new password is sent.
+    func testRejectionStaysWhileTheFormWaitsForANewPassword() async throws {
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        let reason = try XCTUnwrap(job.error)
+        fake.authentication = .credentials
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.error, reason); XCTAssertEqual(job.phase, .credentials); XCTAssertTrue(job.canSubmitPassword)
+        job.submitPassword("fictional-one-time-password")
+        XCTAssertNil(job.error)
     }
     func testRetryGivesTheFormItsTimeAgainAfterAVerySlowPage() async throws {
         fake.authentication = .credentials

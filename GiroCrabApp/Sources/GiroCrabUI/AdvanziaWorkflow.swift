@@ -123,8 +123,9 @@ final class AdvanziaWorkflow {
         stalledTicks += 1
         if needsAccountChoice { showPrompt = true }
         let auth = session.authentication
-        // `.unknown` can be a page that could not be read just now: that is no progress.
-        if rejectionShown && auth != .rejected && auth != .unknown { rejectionShown = false; error = nil }
+        // `.unknown` can be a page that could not be read just now, and the bank may take its notice
+        // away while the form stays: neither is progress.
+        if rejectionShown && ![.rejected, .unknown, .credentials].contains(auth) { rejectionShown = false; error = nil }
         switch auth {
         case .sms:
             if submittedCode {
@@ -138,6 +139,8 @@ final class AdvanziaWorkflow {
             phase = .app
             // A dismissed app hint stays dismissed while the same challenge waits.
             if previousAuthentication != .app { showPrompt = true }
+        case .credentials where rejectionShown:
+            stalledTicks = 0 // waits for the user, as below
         case .credentials:
             phase = .signingIn
             // A slow page must not use up the time for the form. Only once: a page that keeps
@@ -159,7 +162,8 @@ final class AdvanziaWorkflow {
                 phase = .credentials; showPrompt = true; rejectionShown = true
                 error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
             }
-        case .unknown where rejectionShown: break
+        // The password field stays while the page cannot be read; `canSubmitPassword` holds it back.
+        case .unknown where phase == .credentials: break
         case .loading, .method, .unknown:
             phase = submittedCode ? .authorizing : .signingIn
         }
