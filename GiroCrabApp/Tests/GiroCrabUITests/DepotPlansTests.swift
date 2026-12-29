@@ -196,4 +196,16 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertTrue(visible.contains(model.depotPeriodTitle))
         XCTAssertEqual(hidden.text.trimmingCharacters(in: .whitespacesAndNewlines), model.depotPeriodTitle)
     }
+    /// „Konsum vs. Investition“: the height of a column gives its amount away, so the whole chart is hidden.
+    func testTheConsumptionChartIsHiddenWithAmountsRedaction() throws {
+        let dashboard = try XCTUnwrap(model.vault).investmentDashboard(months: 6)
+        XCTAssertTrue(dashboard.monthly.contains { $0.investmentCents > 0 }, "control: there is a column")
+        let chart = InvestmentFlowChart(dashboard: dashboard).frame(width: 420)
+        let hidden = chart.environment(\.reportRedaction, .amounts)
+        XCTAssertTrue(try drawsColor(chart))
+        XCTAssertFalse(try drawsColor(hidden))
+        let title = String(localized: "Konsum vs. Investition")
+        XCTAssertTrue(try DrawnContent(chart).contains(title))
+        XCTAssertEqual(try DrawnContent(hidden).text.trimmingCharacters(in: .whitespacesAndNewlines), title)
+    }
 }
