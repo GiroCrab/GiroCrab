@@ -226,21 +226,10 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
         emptyText = "Keine Kredite oder Darlehen.",
         addLabel = "Kredit anlegen",
         onAdd = { creating = true },
-        showAdd = state.demoActive,
+        showAdd = true,
     ) {
-        // Nur der Demo-Tresor pflegt Kredite lokal; ein eigener Tresor zeigt die Werte des Kerns.
-        if (!state.demoActive) {
-            item {
-                Text(
-                    "Kredite lassen sich auf Android derzeit nur ansehen. Restschuld, Stichtag und Zinssatz pflegen Sie im Desktop-Client.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
         items(loans, key = { it.accountId }) { l ->
-            val card = if (state.demoActive) Modifier.clickable { editing = l } else Modifier
-            Card(Modifier.fillMaxWidth().then(card)) {
+            Card(Modifier.fillMaxWidth().clickable { editing = l }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -277,7 +266,7 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
             }
         }
     }
-    if (state.demoActive && (creating || editing != null)) {
+    if (creating || editing != null) {
         LoanEditorDialog(
             initial = editing,
             onDismiss = { creating = false; editing = null },
@@ -347,9 +336,8 @@ internal fun editedLoan(
 }
 
 /**
- * Demo editor. A real loan is a core account with a Stand, so writing one needs the core's
- * `createManualLoan`/`updateManualLoan` — Stufe 2 (#1430). Until then the fields here only fill
- * the demo snapshot, where no core knows better.
+ * Loan editor. A real loan is a core account with a Stand; [AppViewModel.upsertLoan] writes it
+ * through `createManualLoan`/`updateManualLoan`. The demo snapshot keeps its local record.
  */
 @Composable
 private fun LoanEditorDialog(
