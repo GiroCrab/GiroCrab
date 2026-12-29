@@ -2116,8 +2116,9 @@ extension AppModel {
     }
 
     /// Under a minute "gerade eben", like Linux and Windows: the formatter says "in 0 Sekunden" there (#4295).
+    /// A clock up to a minute ahead counts too; a synced time further ahead stays visible as such.
     private static func relativeSyncText(_ unix: Int64, now: Date = Date()) -> String {
-        if now.timeIntervalSince1970 - TimeInterval(unix) < 60 { return String(localized: "gerade eben") }
+        if abs(now.timeIntervalSince1970 - TimeInterval(unix)) < 60 { return String(localized: "gerade eben") }
         let f = RelativeDateTimeFormatter()
         f.locale = .autoupdatingCurrent
         f.unitsStyle = .full

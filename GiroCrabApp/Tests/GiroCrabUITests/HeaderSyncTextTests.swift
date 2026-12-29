@@ -43,6 +43,9 @@ final class HeaderSyncTextTests: XCTestCase {
         }
         let minute = try XCTUnwrap(AppModel.syncSpanText([("A", t - 60)], now: now)).text
         XCTAssertFalse(minute.contains(justNow))
+        // Another device's clock may be hours ahead (fetch times are synced): that is not "just now".
+        let ahead = try XCTUnwrap(AppModel.syncSpanText([("A", t + 7_200)], now: now)).text
+        XCTAssertFalse(ahead.contains(justNow))
     }
 
     func testGroupHeaderIgnoresOtherBanks() throws {
