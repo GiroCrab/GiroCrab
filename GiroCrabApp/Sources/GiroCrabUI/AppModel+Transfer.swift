@@ -117,8 +117,9 @@ extension AppModel {
         showTransferSheet || showBatchSheet || showStandingSheet || (showCollectionSheet && mainColumn == .directDebits)
     }
 
-    /// A new form may open: never over another one, it would empty the order on its review step.
-    var canOpenNewTransfer: Bool { canTransfer && !showsOrderSheet }
+    /// A new form may open: never over another one, it would empty the order on its review step. Nor while the form
+    /// changes its kind: neither sheet is up for a moment then.
+    var canOpenNewTransfer: Bool { canTransfer && !showsOrderSheet && !transferKindSwitching }
 
     /// "Neue Überweisung": an empty form, only the account is kept (#881). The
     /// sheet's own reopenings (bank error, declined instant, name check) keep

@@ -52,6 +52,19 @@ final class TransferDraftTests: XCTestCase {
         XCTAssertTrue(model.showTransferSheet)
     }
 
+    /// Between the single and the batch form neither sheet is up.
+    func testNewTransferWaitsWhileTheFormChangesItsKind() async {
+        model.openTransfer()
+        fillDraft()
+        model.switchToBatchTransfer()
+        XCTAssertFalse(model.showsOrderSheet, "control: the moment in between")
+        model.openTransfer()
+        XCTAssertEqual(model.transferDraft.name, "Stadtwerke München")
+        for _ in 0..<20 where !model.showBatchSheet { await Task.yield() }
+        XCTAssertTrue(model.showBatchSheet)
+        XCTAssertFalse(model.showTransferSheet)
+    }
+
     /// Else the empty form would come up once the other sheet closes.
     func testNewTransferDoesNotQueueBehindAnotherOrderSheet() {
         model.openBatchTransfer()
