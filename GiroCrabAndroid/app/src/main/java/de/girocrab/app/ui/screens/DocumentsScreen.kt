@@ -53,7 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import de.girocrab.app.R
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
@@ -179,7 +181,7 @@ fun DocumentsScreen(
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack, modifier = Modifier.testTag("documents-back")) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.documents_back))
                         }
                     }
                 },
@@ -187,12 +189,12 @@ fun DocumentsScreen(
                     IconButton(
                         onClick = onImport,
                         modifier = Modifier.testTag("document-import"),
-                    ) { Icon(Icons.Filled.Add, contentDescription = "Beleg hinzufügen") }
+                    ) { Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.documents_add)) }
                     IconButton(
                         onClick = onMarkAllSeen,
                         enabled = state.unseenDocuments > 0,
                         modifier = Modifier.testTag("document-mark-all"),
-                    ) { Icon(Icons.Filled.DoneAll, contentDescription = "Alle als gelesen") }
+                    ) { Icon(Icons.Filled.DoneAll, contentDescription = stringResource(R.string.documents_mark_all_read)) }
                 },
             )
         },
