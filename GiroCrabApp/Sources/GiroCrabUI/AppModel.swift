@@ -29,6 +29,7 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -1241,6 +1242,8 @@ public final class AppModel {
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
+    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets = SyncTargets()
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1254,6 +1257,8 @@ public final class AppModel {
     @ObservationIgnored var syncGeneration = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
@@ -2453,9 +2458,10 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
             await MenuBarTracking.closeOpenMenu()
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false

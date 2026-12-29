@@ -10,8 +10,10 @@ extension AppModel {
     func withFreshBankingPolicy(_ action: @escaping @MainActor () -> Void) {
         let policy = bankingPolicy
         guard policy.isEnabled else { action(); return }
+        requestsAwaitingPolicy += 1
         Task { @MainActor in
             await policy.refresh()
+            requestsAwaitingPolicy -= 1
             action()
         }
     }
