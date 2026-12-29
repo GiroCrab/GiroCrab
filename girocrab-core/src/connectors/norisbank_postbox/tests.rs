@@ -187,12 +187,15 @@ fn a_download_already_in_the_vault_is_not_stored_again() {
     .unwrap()
     .unwrap();
     let name = format!("Kontoauszug_{TOPZINS}EUR_2026-10-30_KK_0000000042.pdf");
-    assert!(
-        !vault
+    let download = || {
+        vault
             .clone()
-            .import_postbox_download(c, name, PDF.to_vec())
+            .import_postbox_download(c, name.clone(), PDF.to_vec())
             .unwrap()
-    );
+    };
+    // new at the account: the apps reload the document list
+    assert!(download());
+    assert!(!download());
     // one document, now on the account the file name names
     assert_eq!(
         stored(&vault),

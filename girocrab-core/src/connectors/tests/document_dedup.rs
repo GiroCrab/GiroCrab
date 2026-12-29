@@ -287,6 +287,28 @@ fn a_booking_that_has_the_content_gets_no_second_copy() {
 }
 
 #[test]
+fn a_copy_moved_to_another_login_gets_no_booking() {
+    // like the link through the bank's name: an account of another login keeps its copy unlinked
+    let (_dir, v) = vault("girocrab-dedup-other-login");
+    let c = connection(&v);
+    let _bookings = with_bookings(&v, c);
+    let other = connection(&v);
+    let data = FetchResult {
+        accounts: vec![account("depot")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, other, data).unwrap();
+    imported(&v, Some(account_id(&v, "depot")), None);
+    let data = FetchResult {
+        documents: vec![at("b", "ffb:postfach:1")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::Ffb, c, data).unwrap();
+    assert_eq!(stored(&v).len(), 1);
+    assert_eq!(booking_of(&v, "import:1"), None);
+}
+
+#[test]
 fn a_deleted_document_comes_back_once() {
     // #3020: the deleted copy is no longer in the vault, so its content is new again
     let (_dir, v) = vault("girocrab-dedup-deleted");

@@ -623,6 +623,60 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_copy_without_an_account_counts_as_new_at_the_card() {
+        // #4111: the same PDF came in by a file import without an account; the apps reload
+        // the document list only for a statement counted as new
+        let dir = crate::test_support::TempDir::new("girocrab-portal-statements-copy");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmericanExpress, String::new(), "Amex".into())
+            .unwrap();
+        let tx = r#"{"transactions":[{"charge_date":"2026-11-03","amount":10,"description":"REWE","identifier":"A1"}]}"#;
+        v.clone()
+            .import_portal_capture(conn, vec![tx.into()], "[]".into())
+            .unwrap();
+        let bytes = b"%PDF-1.4 2026-10-25".to_vec();
+        crate::documents::insert_doc(
+            &v.db().unwrap(),
+            None,
+            None,
+            "Import",
+            "kontoauszug",
+            "application/pdf",
+            "import.pdf",
+            &bytes,
+            "import:1",
+            "2026-10-25",
+        )
+        .unwrap();
+        let statement = || PortalStatement {
+            date: "2026-10-25".into(),
+            bytes: bytes.clone(),
+        };
+        let import = || {
+            v.import_portal_statements(conn, String::new(), String::new(), vec![statement()])
+                .unwrap()
+        };
+        assert_eq!(import(), 1);
+        assert_eq!(import(), 0, "the copy has its account now");
+        let accounts: Vec<Option<i64>> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT account_id FROM booking_documents")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert!(accounts[0].is_some());
+    }
+
+    #[test]
     fn statement_dates_and_import_require_one_matching_active_card() {
         let dir = crate::test_support::TempDir::new("girocrab-portal-statements-digits");
         let v = Vault::open(

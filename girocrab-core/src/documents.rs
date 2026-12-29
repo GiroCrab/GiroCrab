@@ -89,13 +89,20 @@ const ASSIGN_COPY_ACCOUNT_SQL: &str = "UPDATE booking_documents SET account_id =
                               RETURNING id";
 
 /// A copy of fetched content without a booking gets the booking the bank names for it, unless
-/// the user unlinked it (#4111). One copy only: a second would be the same receipt twice.
+/// the user unlinked it or moved it to an account of another bank login, like
+/// `connectors::persist::LINK_RECEIPT_BOOKING_SQL` (#4111). One copy only: a second would be the
+/// same receipt twice.
 const LINK_COPY_BOOKING_SQL: &str = "UPDATE booking_documents SET booking_id = ?1
                               WHERE id = (SELECT d.id FROM booking_documents d
                                             INDEXED BY booking_documents_hash
                                            WHERE d.content_sha256 = ?2 AND d.booking_id IS NULL
                                              AND NOT EXISTS (SELECT 1 FROM settings
                                                    WHERE key = 'doc.unlinked.' || d.id)
+                                             AND d.account_id IN (SELECT a.id FROM accounts a
+                                                   WHERE a.connection_id = (SELECT b.connection_id
+                                                           FROM transactions t JOIN accounts b ON b.id = t.account_id
+                                                          WHERE t.id = ?1)
+                                                     AND a.deleted_ms IS NULL AND a.archived_unix IS NULL)
                                            ORDER BY d.id LIMIT 1)
                                 AND EXISTS (SELECT 1 FROM transactions WHERE id = ?1 AND deleted_ms IS NULL)
                                 AND NOT EXISTS (SELECT 1 FROM booking_documents INDEXED BY booking_documents_hash
@@ -173,7 +180,8 @@ pub(crate) fn sources_with_prefix(conn: &Connection, prefix: &str) -> CoreResult
 
 /// [`insert_doc`] for a document a connector or an import brings in: a stored copy of the
 /// same content is the document (#4111), it gets the account if it has none and nothing is
-/// stored (`None`, as for a known `source_url`).
+/// stored. `None` as for a known `source_url`, but the copy's id if it got the account: it is
+/// new at that account, so the apps show it like a stored one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_doc_once(
     conn: &Connection,
@@ -188,9 +196,10 @@ pub(crate) fn insert_doc_once(
     date: &str,
 ) -> CoreResult<Option<i64>> {
     if !bytes.is_empty()
-        && adopt_copy(conn, &sync::content_sha256(bytes), booking_id, account_id)?.is_some()
+        && let Some(assigned) =
+            adopt_copy(conn, &sync::content_sha256(bytes), booking_id, account_id)?
     {
-        return Ok(None);
+        return Ok(assigned.first().copied());
     }
     insert_doc(
         conn, booking_id, account_id, title, doc_type, mime, file_name, bytes, source_url, date,
