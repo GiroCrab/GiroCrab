@@ -1366,9 +1366,10 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
-                            let booked_until = closing.as_ref().and_then(|c| {
-                                statements::booked_until(balance.unwrap_or(c.cents), c, &t)
-                            });
+                            let booked_until = closing
+                                .as_ref()
+                                .filter(|c| balance.is_none_or(|b| b == c.cents))
+                                .and_then(|c| c.booked_until.clone());
                             let recovered = !t.is_empty();
                             camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {

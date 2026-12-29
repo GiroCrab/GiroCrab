@@ -10,6 +10,8 @@ use crate::money::{cents, decimal};
 #[derive(Debug, Default, Clone)]
 pub struct Mt940Statement {
     pub account: String,
+    /// Opening balance of the first statement.
+    pub opening_balance_cents: Option<i64>,
     pub closing_balance_cents: Option<i64>,
     pub closing_date: Option<String>,
     pub currency: String,
@@ -192,6 +194,16 @@ pub(crate) fn sepa_purpose(text: &str) -> String {
     text.trim().to_string()
 }
 
+/// Signed amount of a balance (`C250131EUR1234,56`).
+fn balance_cents(value: &str) -> Option<i64> {
+    let amount = decimal(value.get(10..)?, ',').and_then(cents)?;
+    Some(if value.starts_with('D') {
+        -amount
+    } else {
+        amount
+    })
+}
+
 /// Parses MT940 text into transactions for `account_ref`.
 pub fn parse(
     text: &str,
@@ -213,16 +225,17 @@ pub fn parse(
     for (tag, value) in fields(text) {
         match tag.as_str() {
             "25" => stmt.account = value.trim().to_string(),
+            "60F" | "60M" if stmt.opening_balance_cents.is_none() => {
+                stmt.opening_balance_cents = balance_cents(value.trim());
+            }
             "62F" | "62M" => {
                 // C250131EUR1234,56
                 let v = value.trim();
-                if let (Some(date), Some(cur), Some(amt)) = (v.get(1..7), v.get(7..10), v.get(10..))
-                {
-                    let sign = if v.starts_with('D') { -1 } else { 1 };
+                if let (Some(date), Some(cur)) = (v.get(1..7), v.get(7..10)) {
                     stmt.closing_date = yymmdd(date).map(iso);
                     stmt.currency = cur.to_string();
-                    if let Some(c) = decimal(amt, ',').and_then(cents) {
-                        stmt.closing_balance_cents = Some(sign * c);
+                    if let Some(c) = balance_cents(v) {
+                        stmt.closing_balance_cents = Some(c);
                     }
                 }
             }

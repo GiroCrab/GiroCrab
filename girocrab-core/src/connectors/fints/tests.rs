@@ -4489,14 +4489,35 @@ async fn bookings_already_in_the_balance_are_not_added_to_it_again() {
         :61:2501030103C20,00N051NONREF\r\n:86:051?00Gutschrift?20SVWZ+A?32Test A\r\n\
         :61:2501030103C8,00N051NONREF\r\n:86:051?00Gutschrift?20SVWZ+B?32Test B\r\n\
         :62F:C250103EUR33,00\r\n-\r\n";
+    let empty =
+        ":20:0\r\n:25:1/1\r\n:28C:0/7\r\n:60F:C250102EUR5,00\r\n:62F:C250102EUR5,00\r\n-\r\n";
+    let not_closed = newest.split(":62F:").next().unwrap();
+    let both_days = [("2025-01-03", 33_00), ("2025-01-02", 5_00)];
     let cases = [
-        ("in the balance", "33,00", [earlier, newest]),
+        ("in the balance", "33,00", [earlier, newest], &both_days[..]),
         // the bank's balance really is older: the later bookings are still added
-        ("not in the balance", "5,00", [earlier, newest]),
-        // the last closing balance is the oldest one and proves nothing about the newest day
-        ("not in it, newest first", "5,00", [newest, earlier]),
+        ("not in it", "5,00", [earlier, newest], &both_days),
+        // here the last closing balance is an old one and proves nothing about the newest day
+        (
+            "not in it, newest first",
+            "5,00",
+            [newest, earlier],
+            &both_days,
+        ),
+        (
+            "not in it, old day empty",
+            "5,00",
+            [newest, empty],
+            &both_days[..1],
+        ),
+        (
+            "not in it, no closing",
+            "5,00",
+            [earlier, not_closed],
+            &both_days,
+        ),
     ];
-    for (case, amount, statements) in cases {
+    for (case, amount, statements, expected) in cases {
         let balance = format!(
             "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok.'\
              HISAL:3:7:3+X+Girokonto+EUR+C:{amount}:EUR:20250102'"
@@ -4535,11 +4556,7 @@ async fn bookings_already_in_the_balance_are_not_added_to_it_again() {
             .iter()
             .map(|d| (d.date.as_str(), d.balance_cents))
             .collect();
-        assert_eq!(
-            days,
-            [("2025-01-03", 33_00), ("2025-01-02", 5_00)],
-            "{case}"
-        );
+        assert_eq!(days, expected, "{case}");
     }
 }
 
