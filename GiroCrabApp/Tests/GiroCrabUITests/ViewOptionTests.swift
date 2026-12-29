@@ -54,7 +54,7 @@ final class ViewOptionTests: XCTestCase {
         // whatever is not compared here has a store of its own
         XCTAssertEqual(Set(ViewOption.all.map(\.key)).subtracting(keys.values),
                        Set([SidebarPart.hiddenKey, AccountSidebarMode.defaultsKey, ToolbarLayout.defaultsKey,
-                            BookingHeaderLayoutStore.defaultsKey, SidebarPart.categoriesCollapsedKey]
+                            BookingHeaderLayoutStore.defaultsKey, SidebarPart.categoriesCollapsedKey, SidebarPart.tagsCollapsedKey]
                            + ViewModeTests.expandedKeys))
     }
 
