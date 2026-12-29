@@ -1080,6 +1080,10 @@ class AppViewModel(
                     documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
                     documentConnectionAccountIdsFor = if (sameHandle) it.documentConnectionAccountIdsFor else null,
                     documentsLoadedGen = if (sameHandle) it.documentsLoadedGen else 0,
+                    cryptoPositions = if (sameHandle) it.cryptoPositions else emptyList(),
+                    cryptoLoading = if (sameHandle) it.cryptoLoading else false,
+                    cryptoRefreshing = if (sameHandle) it.cryptoRefreshing else false,
+                    cryptoError = if (sameHandle) it.cryptoError else null,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
