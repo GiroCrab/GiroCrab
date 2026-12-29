@@ -743,7 +743,7 @@ struct MerchantHistoryCard: View {
         VStack(spacing: 0) {
             if divided { InspectorRowDivider() }
             InspectorValueRow(title) {
-                Text(value).appFont(.callout, design: .monospaced).textSelection(.enabled).sensitive(.labels)
+                Text(value).appFont(.callout, design: .monospaced).textSelection(.enabled).sensitive([.personal, .labels])
             }
         }
     }

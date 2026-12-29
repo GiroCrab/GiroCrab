@@ -1316,6 +1316,7 @@ struct BalanceChart: View {
     @Environment(\.headerBandFill) private var bandFill
     private var ink: Color { onBand ? .white : chartColors?.ink ?? Theme.accent }
     @Environment(\.chartColors) private var chartColors
+    @Environment(\.reportRedaction) private var redaction
     let points: [DailyBalance]
     /// Currency of the points (the header chart: `AppModel.historyCurrency`).
     var currency = "EUR"
@@ -1639,7 +1640,11 @@ struct BalanceChart: View {
         return String(localized: "Von \(Money.format(first.cents, currency: cur)) am \(first.date.formatted(d)) auf \(Money.format(last.cents, currency: cur)) am \(last.date.formatted(d)). Tiefststand \(Money.format(low.cents, currency: cur)) am \(low.date.formatted(d)), Höchststand \(Money.format(high.cents, currency: cur)) am \(high.date.formatted(d)).")
     }
 
+    /// Amounts are hidden: the line stays, but VoiceOver reads no figure from it, neither the value nor the Audio Graph.
+    private var hidesAmounts: Bool { redaction.effective.contains(.amounts) }
+
     private var currentValue: String {
+        if hidesAmounts { return hover.bar.map { barTitle($0) } ?? hover.point.map { $0.date.formatted(.dateTime.weekday(.wide).day().month(.wide)) } ?? "" }
         if drawStyle == .bars, let b = hover.bar {
             return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
         }
@@ -1710,7 +1715,7 @@ struct BalanceChart: View {
                 }
             }
             .accessibilityAction(named: selectAccessibilityAction) { selectHovered() }
-            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency))
+            .accessibilityChartDescriptor(BalanceChartDescriptor(points: hidesAmounts ? [] : pts.map { ($0.date, $0.euros) }, currency: currency))
     }
 
     @ViewBuilder private var interactiveChart: some View {
