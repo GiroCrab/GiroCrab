@@ -235,10 +235,10 @@ impl Vault {
         tx.execute(
             &format!(
                 "UPDATE security_classifications
-                 SET {column} = ?2, {stamp} = MAX(?3, {stamp} + 1)
+                 SET {column} = ?2, {stamp} = next_version_stamp({stamp})
                  WHERE security_key = ?1"
             ),
-            params![key, value, crate::dates::now_ms()],
+            params![key, value],
         )?;
         tx.commit()?;
         Ok(())

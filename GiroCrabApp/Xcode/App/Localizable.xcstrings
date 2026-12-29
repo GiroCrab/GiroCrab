@@ -12727,6 +12727,17 @@
         }
       }
     },
+    "Darlehen nicht gelöscht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loan not deleted"
+          }
+        }
+      }
+    },
     "Darlehen zuordnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12822,6 +12833,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The image contains the IBAN, recipient and amount."
+          }
+        }
+      }
+    },
+    "Das Darlehen oder seine Buchungen haben sich seit dem Anlegen geändert, hier oder auf einem anderen Gerät. Wenn Sie es nicht mehr brauchen, archivieren Sie das Konto und löschen Sie es danach." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The loan or its bookings have changed since it was added, here or on another device. If you no longer need it, archive the account and then delete it."
           }
         }
       }
@@ -14186,6 +14208,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The key for the existing vault is missing from the keychain. If you use iCloud Keychain, wait until it has synced and try again. No new key was created."
+          }
+        }
+      }
+    },
+    "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key could not be copied to the clipboard. Please try again."
           }
         }
       }

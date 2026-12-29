@@ -111,10 +111,10 @@ extension AppModel {
         // `categories` are the rows the individual queries name; they are read for the request first
         let request = categorySumsRequest
         runCore {
-            categories = try vault.categorySums(request)
+            publish(try vault.categorySums(request))
             // the first load of a launch or vault knows no categories, so no pinned query: with them, load once more
             let known = categorySumsRequest
-            if known != request { categories = try vault.categorySums(known) }
+            if known != request { publish(try vault.categorySums(known)) }
             categoryTree = Self.buildTree(categories)
             // also clears a set left from another scope or vault
             loadScopeCategories()
@@ -248,6 +248,19 @@ extension AppModel {
                 self.merchantAccountStats = now.accountId == accountId ? (accountId, own) : nil
             }
         }
+    }
+
+    /// The loaded history at the merchant of `booking`, nil until it is there. `all` counts euros only (#569): for an
+    /// account in another currency its own figures lead when there are none in euros.
+    func merchantFigures(for booking: Booking) -> MerchantFigures? {
+        guard let all = merchantStats, all.key == booking.merchant.key else { return nil }
+        let own = merchantAccountStats.flatMap { $0.accountId == booking.accountId && $0.stats.key == all.key ? $0.stats : nil }
+        let currency = sumCurrency(forAccounts: [booking.accountId])
+        guard currency != "EUR" else {
+            return MerchantFigures(all: all, account: own.flatMap { $0.count < all.count ? $0 : nil }, accountCurrency: currency)
+        }
+        guard let own else { return nil }
+        return MerchantFigures(all: all.count > 0 || own.count == 0 ? all : nil, account: own.count > 0 ? own : nil, accountCurrency: currency)
     }
 
     /// Category suggestion from the history (#664) for the selected booking; the
@@ -1107,6 +1120,12 @@ extension AppModel {
         return "EUR"
     }
 
+    /// Currency of the cashflow and the tag sums. A loan without bookings of its own counts the rates paid from other
+    /// accounts, whose currency the core does not tell: EUR, as in the other apps.
+    func flowCurrency(forAccounts ids: [Int64]) -> String {
+        ids.count == 1 && account(for: ids[0])?.kind == .loan ? "EUR" : sumCurrency(forAccounts: ids)
+    }
+
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
     var categorySumCurrency: String { sumCurrency(forAccounts: categorySumFilter.accounts) }
 
@@ -1307,6 +1326,7 @@ extension AppModel {
         }
         runCore {
             categoryHistory = try vault.categoryHistoryByUnit(categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to, keyLength: r.keyLength)
+            categoryHistoryCurrency = sumCurrency(forAccounts: r.accounts)
             categoryOtherCurrencies = try vault.categoryOtherCurrencies(categoryId: r.id, accountIds: r.accounts, dateFrom: r.from, dateTo: r.to)
         }
     }
