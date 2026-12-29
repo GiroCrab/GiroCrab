@@ -187,9 +187,37 @@ final class TagManagementTests: XCTestCase {
         _ = model.tag(named: "Leer 2")
         XCTAssertEqual(Set(model.unusedTags.map(\.name)), Set(["Leer 1", "Leer 2"] + demoUnused))
         let used = model.tags.filter { $0.bookingCount > 0 }.map(\.name)
-        model.removeUnusedTags()
+        XCTAssertEqual(model.removeUnusedTags(model.unusedTags.map(\.id)), [])
         XCTAssertTrue(model.unusedTags.isEmpty)
         XCTAssertEqual(names, used)
+    }
+
+    /// #4049: a tag only a rule adds is not offered; one put to use while the dialog is open
+    /// stays, and one that became unused meanwhile (not shown) stays too.
+    func testRemoveUnusedDeletesOnlyShownTagsStillUnused() throws {
+        model.reloadRules()
+        var rule = try XCTUnwrap(model.rules.first { $0.name == "Mietwagen" })
+        let ruleTag = try XCTUnwrap(model.tag(named: "Nur Regel"))
+        rule.id = 0
+        rule.name = "Selten"
+        rule.pattern = "kommt nicht vor"
+        rule.tagIds = [ruleTag.id]
+        _ = try XCTUnwrap(model.vault).saveRule(rule: rule)
+        model.reloadRules()
+        XCTAssertFalse(model.unusedTags.contains { $0.id == ruleTag.id })
+
+        let shown = model.unusedTags.map(\.id)
+        let used = try tag("Umzug 2027")
+        let booking = try XCTUnwrap(model.bookings.first { $0.tags.isEmpty && $0.splitCount == 0 })
+        model.addTag(used.id, to: [booking.id])
+        _ = model.tag(named: "Später")
+
+        XCTAssertEqual(model.removeUnusedTags(shown), [used.id])
+        XCTAssertEqual(rowTags(booking.id), ["Umzug 2027"])
+        XCTAssertEqual(Set(shown).intersection(model.tags.map(\.id)), [used.id])
+        XCTAssertNoThrow(try tag("Später"))
+        XCTAssertNoThrow(try tag("Nur Regel"))
+        XCTAssertEqual(model.rules.first { $0.name == "Selten" }?.tagIds, [ruleTag.id])
     }
 
     func testCreateRefusesATakenNameButAllowsALookAlike() throws {

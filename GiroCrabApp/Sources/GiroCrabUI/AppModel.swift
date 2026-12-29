@@ -2162,7 +2162,7 @@ public final class AppModel {
         keyAdoption = .working
         Task {
             do {
-                let current = try await VaultKeyManager.shared.unlock()
+                let current = try await readCurrentKey()
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2189,6 +2189,8 @@ public final class AppModel {
                     }
                 }
                 await cloud.sync(vault: v)
+                // Locked (or swapped) during the awaits: a released vault is never shown again.
+                guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
                 self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
@@ -2201,6 +2203,7 @@ public final class AppModel {
 
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
+    @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
     @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
 
     /// True when the last unlock failed because the keychain entry for an existing vault is missing.
