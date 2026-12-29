@@ -1760,6 +1760,8 @@ fn a_backup_of_an_older_app_is_migrated_and_counts_as_a_change() {
     check(&dst);
     drop(dst);
     check(&Vault::open(path(&dst_path), vec![2; 32]).unwrap());
+}
+
 #[test]
 fn restore_keeps_this_devices_customer_id_over_a_legacy_backup() {
     let (src, _) = filled(1);
