@@ -14190,6 +14190,17 @@
         }
       }
     },
+    "Der Schlüssel wird aus dem iCloud-Schlüsselbund gelöscht, auch für Ihre anderen Geräte. Ein Gerät, das ihn nur von dort hat, öffnet den Tresor erst wieder, wenn Sie den Schlüssel dort mit „Schlüssel einfügen …“ einfügen. Auf diesem Gerät bleibt er gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The key is deleted from iCloud Keychain, for your other devices as well. A device that only has it from there can’t open the vault again until you paste the key on it with “Paste key…”. It stays stored on this device."
+          }
+        }
+      }
+    },
     "Der Schlüssel wird nicht angenommen. Erzeugen Sie einen neuen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33306,6 +33317,17 @@
         }
       }
     },
+    "Nicht mehr teilen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Sharing"
+          }
+        }
+      }
+    },
     "Nicht mehr vorschlagen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42067,6 +42089,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copy vault key?"
+          }
+        }
+      }
+    },
+    "Tresor-Schlüssel nicht mehr teilen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing the vault key?"
           }
         }
       }
