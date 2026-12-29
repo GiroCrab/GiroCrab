@@ -464,11 +464,13 @@ extension AppModel {
     }
 
     /// The pin (#1469) sits in the filter row of the category views.
-    var showsCategorySumsPin: Bool { Self.isCategoryView(shownSelection) }
+    /// Several rows picked together have no filters of their own.
+    var showsCategorySumsPin: Bool { Self.isCategoryView(shownSelection) && Self.categoryFilterKey(shownSelection) != Self.pickFilterKey }
 
     static func offersAccountFilter(_ selection: SidebarItem?) -> Bool {
         switch selection {
         case .category, .uncategorized, .allAccounts, .group, .bank, .userGroup, .accounts, .newBookings: true
+        case .picked(let pick): pick.accounts.isEmpty // its accounts are chosen in the sidebar
         case .account, .documents, .planned, .directDebits, .subscriptions, .wealth, .none: false
         }
     }
@@ -478,7 +480,7 @@ extension AppModel {
     /// they keep summing the whole selection and period.
     var kpiFollowsList: Bool {
         switch sidebarSelection {
-        case .category, .uncategorized: true
+        case .category, .picked, .uncategorized: true
         default: false
         }
     }
@@ -491,6 +493,7 @@ extension AppModel {
         case .bank(let key): ids = bankGroup(for: key)?.accounts.map(\.id)
         case .userGroup(let uuid): ids = userGroupAccountIDs(uuid)
         case .accounts(let picked): ids = picked
+        case .picked(let pick): ids = pick.accounts.isEmpty ? nil : pick.accounts
         default: ids = nil
         }
         guard let ids else { return allAccounts }
@@ -611,11 +614,15 @@ extension AppModel {
         (sums.period ?? requestedPeriod).range(salaryCycle: salaryCycle)
     }
 
+    /// Several rows picked together always use the filters all categories share.
+    static let pickFilterKey = "picked"
+
     /// Key of a category view in the saved filters: „Ohne Kategorie“ or one category; nil for every other row.
     static func categoryFilterKey(_ selection: SidebarItem?) -> String? {
         switch selection {
         case .category(let id): "c\(id)"
         case .uncategorized: "u"
+        case .picked: pickFilterKey
         default: nil
         }
     }
@@ -708,7 +715,7 @@ extension AppModel {
     /// The pin of the shown category (#1469): pinned, its filters become its own (they start as the ones shown);
     /// released, it follows its main category's or the global filters again.
     func toggleCategoryPin() {
-        guard let key = Self.categoryFilterKey(sidebarSelection) else { return }
+        guard let key = Self.categoryFilterKey(sidebarSelection), key != Self.pickFilterKey else { return }
         if pinnedCategoryKeys.contains(key) {
             pinnedCategoryKeys.remove(key)
             categorySets[key] = nil
@@ -785,7 +792,7 @@ extension AppModel {
 
     static func isCategoryView(_ selection: SidebarItem?) -> Bool {
         switch selection {
-        case .category, .uncategorized: true
+        case .category, .picked, .uncategorized: true
         default: false
         }
     }
@@ -868,6 +875,7 @@ extension AppModel {
         let (from, to) = periodRange
         var accountIDs: [Int64] = []
         var category: Int64?
+        var categories: [Int64] = []
         var uncategorized = false
         var excludeArchivedAccounts = false
         // Chosen accounts (#357); within a group they narrow its accounts, empty = all of them.
@@ -879,6 +887,9 @@ extension AppModel {
         case .userGroup(let uuid): accountIDs = chosen.isEmpty ? userGroupAccountIDs(uuid) : chosen
         case .accounts(let ids): accountIDs = chosen.isEmpty ? ids : chosen
         case .category(let id): category = id; accountIDs = chosen
+        case .picked(let pick):
+            accountIDs = pick.accounts.isEmpty ? chosen : pick.accounts
+            if pick.categories.count > 1 { categories = pick.categories } else { category = pick.categories.first }
         case .uncategorized:
             uncategorized = true
             (accountIDs, excludeArchivedAccounts) = shownAccountScope(chosen)
@@ -897,7 +908,7 @@ extension AppModel {
         return BookingFilter(
             accountIds: accountIDs,
             categoryId: category,
-            includeSubcategories: category == nil || includeSubcategories,
+            includeSubcategories: category == nil && categories.isEmpty || includeSubcategories,
             uncategorizedOnly: uncategorized,
             search: coreSearchText.isEmpty ? nil : coreSearchText,
             dateFrom: from,
@@ -917,7 +928,8 @@ extension AppModel {
             // group, also with exactly one account — sum the effective total
             // set; single account, category and proof views keep their sums.
             respectInTotal: sidebarSelection?.usesTotalsContext ?? true,
-            excludeArchivedAccounts: excludeArchivedAccounts
+            excludeArchivedAccounts: excludeArchivedAccounts,
+            categoryIds: categories
         )
     }
 
@@ -1890,6 +1902,7 @@ extension AppModel {
         case .account(let id): return allAccounts.first { $0.id == id }?.name ?? String(localized: "Konto")
         case .accounts(let ids): return String(localized: "\(ids.count) Konten")
         case .category(let id): return categories.first { $0.id == id }?.path ?? String(localized: "Kategorie")
+        case .picked(let pick): return title(of: pick)
         case .uncategorized: return uncategorizedLabel
         case .documents: return String(localized: "Belege & Postbox")
         case .newBookings: return String(localized: "Neue Umsätze")
@@ -1897,6 +1910,26 @@ extension AppModel {
         case .directDebits: return String(localized: "Lastschriften")
         case .subscriptions: return String(localized: "Abos & Verträge")
         case .wealth: return String(localized: "Vermögen")
+        }
+    }
+
+    /// Up to two names per kind ("Girokonto · Restaurant, Reisen"), else how many.
+    private func title(of pick: SidebarPick) -> String {
+        func part(_ names: [String], _ count: (Int) -> String) -> String? {
+            names.isEmpty ? nil : names.count > 2 ? count(names.count) : names.joined(separator: ", ")
+        }
+        return [
+            part(pick.accounts.compactMap { account(for: $0)?.name }) { String(localized: "\($0) Konten") },
+            part(categories.filter { pick.categories.contains($0.id) }.map(\.name)) { String(localized: "\($0) Kategorien") },
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// How private `title` is: account names often name people, categories do not.
+    var titlePrivacy: ReportRedaction {
+        switch shownSelection {
+        case .account: .personal
+        case .picked(let pick) where !pick.accounts.isEmpty: .personal
+        default: .labels
         }
     }
 
@@ -2026,6 +2059,7 @@ extension AppModel {
         case .allAccounts, .none: return (String(localized: "Verfügbar (Giro, Tagesgeld, Karten)"), liquidBalance)
         // The category total covers all accounts: no figure while accounts are filtered (#406).
         case .category(let id): return categoryAccountIDs.isEmpty ? categories.first { $0.id == id }.map { (String(localized: "Summe im Zeitraum"), $0.totalCents) } : nil
+        case .picked: return page.map { (String(localized: "Summe im Zeitraum"), $0.netCents) }
         case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return nil
         }
     }
@@ -2155,6 +2189,7 @@ extension AppModel {
         case .bank(let key): (bankGroup(for: key)?.accounts.count ?? 0) > 1
         case .userGroup(let uuid): userGroupAccountIDs(uuid).count > 1
         case .accounts: true
+        case .picked(let pick): pick.accounts.isEmpty ? accountMarkers.count > 1 : pick.accounts.count > 1
         case .newBookings: false // the card header names the account
         default: accountMarkers.count > 1
         }

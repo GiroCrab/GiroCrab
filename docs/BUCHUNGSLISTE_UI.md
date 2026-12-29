@@ -20,6 +20,15 @@ schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblende
 Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
+### Mehrere Kategorien wählen
+
+Auf dem Mac nimmt ein ⌘-Klick in der Seitenleiste eine Kategorie dazu oder heraus, ⇧-Klick wählt einen Bereich (`SidebarPick`).
+Die Liste zeigt die Buchungen aus allen gewählten Kategorien; Haupt- und Unterkategorie zusammen zählen einmal. Sind zusätzlich
+Konten gewählt, zählen nur Buchungen dieser Konten. Andere Einträge („Alle Konten“, Gruppen, „Ohne Kategorie“ …) ersetzen die Auswahl,
+eingeklappte bleiben gewählt. Der Titel nennt bis zu zwei Namen je Art, sonst die Anzahl. „Summe im Zeitraum“ ist die Summe der
+gelisteten Buchungen einschließlich Umbuchungen, wie bei einer Kategorie. Es gelten die gemeinsamen Filter der Kategorien;
+anheften lassen sie sich nur für eine einzelne. Ein Diagramm gibt es für die gemeinsame Auswahl nicht.
+
 | Element | Verhalten |
 | --- | --- |
 | Farbe | Einstellungen › Darstellung › „Farbstil“ (Schiefer oder Graphit): **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |

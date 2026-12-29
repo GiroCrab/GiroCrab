@@ -1089,7 +1089,10 @@ private struct SidebarSelectionList<Content: View>: View {
         let list = List(selection: Binding(
             get: { Set(model.sidebarSelection?.rows ?? []) },
             set: { rows in
-                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                let selected = model.sidebarSelection
+                guard let item = SidebarItem.combining(
+                    rows, previous: selected, hidden: Set((selected?.rows ?? []).filter { !model.isShownInSidebar($0) }),
+                    extends: !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) else { return }
                 model.selectFromSidebar(item)
             })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:

@@ -78,6 +78,31 @@ extension AppModel {
         }
     }
 
+    /// Whether the row of an account or category is there, not folded away, searched out or hidden;
+    /// true for every other row.
+    func isShownInSidebar(_ item: SidebarItem) -> Bool {
+        switch item {
+        case .account(let id):
+            guard showsAccountTree, let account = account(for: id), isSidebarAccountListed(account) else { return false }
+            switch accountView {
+            case .byKind: return groups.contains { isKindGroupOpen($0.id) && $0.accounts.contains { $0.id == id } }
+            case .byBank: return bankGroups.contains { isBankGroupOpen($0.id) && $0.accounts.contains { $0.id == id } }
+            case .byGroup:
+                return userGroups.contains { isUserGroupListed($0) && isUserGroupOpen($0) && $0.accounts.contains { $0.id == id } }
+            }
+        case .category(let id):
+            guard showsInSidebar(.categories), !categoriesCollapsed, displayedCategoryTree.node(id) != nil else { return false }
+            let parents = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.parentId) })
+            var above = parents[id] ?? nil
+            while let parent = above {
+                if !expandedCategories.contains(parent) { return false }
+                above = parents[parent] ?? nil
+            }
+            return true
+        default: return true
+        }
+    }
+
     /// Toggles disclosure of the currently selected sidebar row (double-click on macOS).
     func toggleSelectedSidebarNode(recursive: Bool = false) {
         switch sidebarSelection {
@@ -540,7 +565,7 @@ extension AppModel {
     func selectScope(_ newScope: BookingScope) {
         guard newScope != scope else { return }
         switch sidebarSelection {
-        case .category, .uncategorized: interactiveSidebarSelection = .allAccounts
+        case .category, .picked, .uncategorized: interactiveSidebarSelection = .allAccounts
         default: break
         }
         scope = newScope
@@ -793,6 +818,7 @@ extension AppModel {
         case .bank(let key): return bankGroup(for: key)?.accounts.map(\.id) ?? []
         case .userGroup(let uuid): return userGroupAccountIDs(uuid)
         case .accounts(let ids): return ids.filter { account(for: $0) != nil }
+        case .picked(let pick): return pick.accounts.filter { account(for: $0) != nil }
         default: return []
         }
     }

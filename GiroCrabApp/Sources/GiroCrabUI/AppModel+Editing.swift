@@ -633,7 +633,7 @@ extension AppModel {
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
         runCore { try vault.deleteCategory(id: id) }
-        if sidebarSelection == .category(id) { sidebarSelection = .allAccounts }
+        if sidebarSelection?.pick?.categories.contains(id) == true { sidebarSelection = .allAccounts }
         reloadAll()
     }
 

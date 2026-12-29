@@ -521,15 +521,14 @@ public final class AppModel {
     var includeSubcategories = true {
         didSet {
             guard includeSubcategories != oldValue, !suspendsFilterReloads,
-                  case .category? = sidebarSelection else { return }
+                  sidebarSelection?.pick?.categories.isEmpty == false else { return }
             listLimit = Self.defaultListLimit
             reloadAfterFilterChange()
         }
     }
 
     var showsSubcategoryFilter: Bool {
-        if case .category? = shownSelection { return true }
-        return false
+        shownSelection?.pick?.categories.isEmpty == false
     }
 
     private var excludesSubcategories: Bool {

@@ -170,6 +170,8 @@ extension AppModel {
             filter.checked = nil
             filter.tagIds = []
             filter.untaggedOnly = false
+            // the rows picked in the sidebar
+            filter.categoryIds = []
         }
         let salary = salaryCycle?.lastDate
         if let range = period.range(customFrom: options?.customFrom ?? "", customTo: options?.customTo ?? "",
