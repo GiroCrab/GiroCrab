@@ -183,8 +183,9 @@ App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
   `"overwrite_manual": true` durch eine Aufteilung ersetzt. Ein Teil mit vorhandener `uuid` behält seine
   Kennung (und seine Tags/Verknüpfungen); wird `note` bei einem beibehaltenen Teil weggelassen (oder in
   seiner maskierten Form zurückgeschickt), bleibt die gespeicherte Notiz unverändert erhalten
-  (`"note": null` oder `""` löscht sie). Ein Teil ohne `category_id` übernimmt die Kategorie, die die
-  Buchung vor dem Aufteilen hatte (`"category_id": null` lässt den Teil ohne Kategorie). Neue Teile erben
+  (`"note": null` oder `""` löscht sie). Fehlt `category_id`, behält ein beibehaltener Teil seine Kategorie
+  (#4096); beim ersten Aufteilen übernimmt der Teil die Kategorie der Buchung, ein neuer Teil einer schon
+  aufgeteilten Buchung bleibt ohne Kategorie. `"category_id": null` entfernt sie. Neue Teile erben
   die gemeinsamen Tags der Buchung. Mit `tags: ["Urlaub"]` ersetzt der Client die Tags dieses Teils
   durch vorhandene Namen (Groß-/Kleinschreibung egal), mit `tags: []` entfernt er sie. Beides erfordert
   zusätzlich „Kategorien und Tags ändern erlauben“ (`allow_edits`), sonst `read_only`. Unbekannte oder nicht eindeutige
