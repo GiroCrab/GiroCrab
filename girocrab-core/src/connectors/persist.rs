@@ -1161,8 +1161,8 @@ fn corrected_name<'a>(s: &Stored, t: &'a RemoteTransaction) -> Option<&'a str> {
 /// A MoneyMoney row that just took over a fetched booking (adoption or twin
 /// merge) gets the ultimate party's name like a known row in
 /// [`refresh_existing`] (#1721), but only while it still holds exactly the
-/// ordinary name. Only the counterparty changes: category, note and the other
-/// manual fields stay.
+/// ordinary name and the user never edited its text (`text_ms`, #2622). Only the counterparty
+/// changes: category, note and the other manual fields stay.
 fn rename_taken_over(
     tx: &rusqlite::Connection,
     account_id: i64,
@@ -1174,7 +1174,7 @@ fn rename_taken_over(
     tx.prepare_cached(
         "UPDATE transactions SET counterparty = ?1
           WHERE account_id = ?2 AND external_id = ?3 AND deleted_ms IS NULL
-            AND trim(counterparty) = ?4",
+            AND trim(counterparty) = ?4 AND text_ms = 0",
     )?
     .execute(params![
         name,
