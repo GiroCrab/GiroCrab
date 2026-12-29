@@ -68,9 +68,9 @@ enum ColumnChart {
     }
 
     /// The amounts at the scale where the usual ones (up to five) would run into each other (large text, little height): 0 and a
-    /// round one near the end of the longest column. nil: enough room.
-    static func fewAmounts(from least: Double, to most: Double, height: CGFloat, textScale: CGFloat) -> [Double]? {
-        guard (height - 28 * textScale) / (14 * textScale) < 4 else { return nil }
+    /// round one near the end of the longest column. `sums`: the height the amounts at the columns take. nil: enough room.
+    static func fewAmounts(from least: Double, to most: Double, height: CGFloat, sums: CGFloat, textScale: CGFloat) -> [Double]? {
+        guard (height - 28 * textScale - sums) / (14 * textScale) < 4 else { return nil }
         let end = most >= -least ? most : least
         return abs(end) < 1 ? [0] : [0, end < 0 ? -roundBelow(-end) : roundBelow(end)]
     }
