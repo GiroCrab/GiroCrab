@@ -129,10 +129,13 @@ final class AdvanziaWorkflowTests: XCTestCase {
         let other = try XCTUnwrap(connections.first { $0.id == ids[2] })
         let editor = AdvanziaConnectionSettingsState(keychain: FakeAdvanziaKeychain().client)
         await editor.load(connectionID: ids[2], model: model)
-        let refused = await editor.save(connection: other, name: "Testkarte", login: "demo", model: model)
-        XCTAssertNil(refused); XCTAssertNotNil(editor.error)
-        let login = try await pin.run { try $0.listBankConnections().first { $0.id == ids[2] }?.loginName }
-        XCTAssertEqual(login, "other")
+        // in any spelling: the core would put both logins together
+        for taken in ["demo", "DEMO"] {
+            let refused = await editor.save(connection: other, name: "Testkarte", login: taken, model: model)
+            XCTAssertNil(refused, taken); XCTAssertNotNil(editor.error, taken)
+            let login = try await pin.run { try $0.listBankConnections().first { $0.id == ids[2] }?.loginName }
+            XCTAssertEqual(login, "other", taken)
+        }
     }
     /// "Speichern" in the connection dialog is enabled by a change of only these fields.
     func testConnectionEditorReportsChangesOfPasswordSwitchAndMethod() async throws {
