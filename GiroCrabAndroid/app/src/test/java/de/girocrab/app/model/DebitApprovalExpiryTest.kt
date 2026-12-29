@@ -482,11 +482,52 @@ class DebitApprovalExpiryTest {
         vm.adoptOwnVault(snapshot(), vault)
         submit(vm, vault)
         awaitUntil(10_000) { "1" in vm.state.value.collectionUncertainAccountIds }
-        awaitUntil(10_000) { vault.settings[collectionUncertainKey("1")] == "1" }
+        awaitUntil(10_000) { vault.getSetting(AppViewModel.COLLECTION_UNCERTAIN_KEY)?.split(",")?.contains("1") == true }
 
         val next = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
         next.adoptOwnVault(vault.current, vault)
         awaitUntil(10_000) { "1" in next.state.value.collectionUncertainAccountIds }
+    }
+
+    @Test
+    fun earlierSaveFailureSurvivesUnconfirmedSecondFileCancel() {
+        val items = listOf(
+            CollectionItem(11L, 1_250, "Beitrag", false),
+            CollectionItem(12L, 2_000, "Beitrag", false),
+        )
+        val files = listOf(
+            DebitFile("1.xml", MandateScheme.Core, "FRST", 1, 1_250, "<p1/>", listOf(11L)),
+            DebitFile("2.xml", MandateScheme.Core, "FRST", 1, 2_000, "<p2/>", listOf(12L)),
+        )
+        val vault = FakeDebitVault(
+            current = snapshot(mandateIds = listOf("11", "12")),
+            buildResult = files,
+            startStep = { index ->
+                if (index == 0) {
+                    TransferStep.Finished(
+                        TransferOutcome(
+                            instant = false,
+                            endToEndId = "e2e-1",
+                            recordError = "connte Buchung nicht speichern",
+                        ),
+                    )
+                } else push(expiresInSeconds = 0)
+            },
+            pollStep = { waiting(expiresInSeconds = 0) },
+            cancelOutcome = TransferCancel.Unknown(unclearReason),
+        )
+        val vm = AppViewModel(ioDispatcher = Dispatchers.Unconfined)
+        vm.adoptOwnVault(vault.current, vault)
+        submit(vm, vault, items = items, files = files)
+
+        awaitUntil(10_000) { "1" in vm.state.value.collectionUncertainAccountIds }
+        val st = vm.state.value
+        assertFalse("sheet must not reopen after an unconfirmed cancel", st.collectionOpen)
+        assertTrue("account is locked", "1" in st.collectionUncertainAccountIds)
+        assertTrue(
+            "missing marker warning is surfaced: ${st.collectionError}",
+            st.collectionError?.contains("Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt") == true,
+        )
     }
 
     @Test

@@ -683,9 +683,6 @@ fun formatMergeStats(stats: CoreMergeStats): String {
 /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
 private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
 
-internal fun collectionUncertainKey(accountId: String): String =
-    AppViewModel.COLLECTION_UNCERTAIN_PREFIX + accountId
-
 class AppViewModel(
     private val core: CoreBridge = DefaultCoreBridge(),
     /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
@@ -1050,8 +1047,6 @@ class AppViewModel(
             ++collectionGen
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
-            // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
-            if (vault != null) reloadSettings(vault)
             // Two ways a lock arrives here: it was waiting for the vault (import in the background)
             // or it is already set (`showOwnVault` hands back the cached snapshot). Both have to
             // survive — only a successful prompt clears it.
@@ -1122,6 +1117,9 @@ class AppViewModel(
             // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
             ++selectionKpiGen
         }
+        // Read settings after the state update above so persisted uncertain-collection locks
+        // cannot be overwritten by the adoption's state reset (#4098 review).
+        if (vault != null) reloadSettings(vault)
         autoSyncStart()
         reloadFlowTotals()
         reloadSplitShownCents()
@@ -6208,27 +6206,55 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich der Einzug nicht freigeben.") }
             return
         }
-        val gen = synchronized(recipientLock) {
-            if (accountId !in _state.value.collectionUncertainAccountIds) return
-            collectionGen++
-            builtCollection = null
-            _state.update {
-                it.copy(
-                    collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
-                    collectionFiles = emptyList(), collectionDue = null,
-                    collectionLines = null, collectionDraftDue = null, collectionError = null,
+        if (accountId !in _state.value.collectionUncertainAccountIds) return
+        val vault = ownVault
+        viewModelScope.launch {
+            // Persist the release first and under the write lock, so a later uncertain lock for
+            // the same account cannot be overwritten by an older, unawaited clear (#4098 review).
+            if (vault != null && !updatePersistedUncertain(vault, accountId, add = false)) return@launch
+            val gen = synchronized(recipientLock) {
+                if (accountId !in _state.value.collectionUncertainAccountIds) return@launch
+                collectionGen++
+                builtCollection = null
+                _state.update {
+                    it.copy(
+                        collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
+                        collectionFiles = emptyList(), collectionDue = null,
+                        collectionLines = null, collectionDraftDue = null, collectionError = null,
+                    )
+                }
+                collectionGen
+            }
+            // The generation bump discards the creditor-ID read started by `openCollection`; restart it
+            // under the new generation so acknowledging does not leave `creditorId` null.
+            accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
+        }
+    }
+
+    /** Adds or removes one account from the persisted uncertain-collection set, serialised by writeLock. */
+    private suspend fun updatePersistedUncertain(
+        vault: OwnVault,
+        accountId: String,
+        add: Boolean,
+    ): Boolean = try {
+        writeLock.withLock {
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                false
+            } else withContext(ioDispatcher) {
+                val stored = vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty()
+                val ids = stored.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+                if (add) ids += accountId else ids -= accountId
+                vault.setSetting(
+                    COLLECTION_UNCERTAIN_KEY,
+                    if (ids.isEmpty()) "" else ids.joinToString(","),
                 )
-            }
-            collectionGen
-        }
-        ownVault?.let { vault ->
-            viewModelScope.launch(ioDispatcher) {
-                runCatching { vault.setSetting(collectionUncertainKey(accountId), "") }
+                true
             }
         }
-        // The generation bump discards the creditor-ID read started by `openCollection`; restart it
-        // under the new generation so acknowledging does not leave `creditorId` null.
-        accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     fun selectCollectionAccount(accountId: String) {
@@ -6769,6 +6795,8 @@ class AppViewModel(
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
         val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        // Capture before closeTransfer() clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
         ++transferGeneration
         closeTransfer()
         debitRun = null
@@ -6791,7 +6819,6 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        val runSaveFailed = debitRun?.saveFailed == true
         reloadDebitMandates(
             vault,
             accountId,
@@ -6829,19 +6856,18 @@ class AppViewModel(
                 _state.update {
                     it.copy(
                         collectionUncertainAccountIds = it.collectionUncertainAccountIds + accountId,
-                        collectionError = listOfNotNull(
-                            it.collectionError,
-                            collectionUncertainMessage(),
-                        ).joinToString(" "),
+                        // Keep the account lock independent of the sheet, but only warn the
+                        // sheet that is actually showing this account (#4098 review).
+                        collectionError = if (it.collectionAccountId == accountId) {
+                            listOfNotNull(it.collectionError, collectionUncertainMessage()).joinToString(" ")
+                        } else it.collectionError,
                     )
                 }
             }
         }
         // Survive a process restart: the in-memory lock alone is gone if Android kills the app
         // before the core could store `unclear_due` (hacktron GCI-FD-8 on #4098).
-        if (locked) withContext(Dispatchers.IO) {
-            runCatching { vault.setSetting(collectionUncertainKey(accountId), "1") }
-        }
+        if (locked) updatePersistedUncertain(vault, accountId, add = true)
     }
 
     /** On a refusal that may have been executed the core only logs a failed `unclear_due` save. */
@@ -6882,6 +6908,8 @@ class AppViewModel(
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
         val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        // Capture before closeTransfer() clears the run (#4098 review).
+        val runSaveFailed = debitRun?.saveFailed == true
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -6903,7 +6931,7 @@ class AppViewModel(
                 transferDoneKind = null,
             )
         }
-        if (done > 0) reloadDebitMandates(vault, accountId)
+        if (done > 0) reloadDebitMandates(vault, accountId, saveWarning = runSaveFailed)
     }
 
     private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
@@ -6940,7 +6968,10 @@ class AppViewModel(
                 },
             )
         }
-        if (vault != null) runWrite("Lastschriften laden", vault) { }
+        if (vault != null) {
+            if (accountId != null) updatePersistedUncertain(vault, accountId, add = true)
+            runWrite("Lastschriften laden", vault) { }
+        }
     }
 
     /** Marks the built files' mandates as collected after an external submission (`mark_collected`). */
@@ -9363,7 +9394,11 @@ class AppViewModel(
     private fun reloadSettings(vault: OwnVault) {
         settingsLoad = viewModelScope.launch(Dispatchers.IO) {
             val rows = try {
-                vault.listSettings().map(VaultSnapshotMapper::setting) to vault.fintsProductIdMode()
+                Triple(
+                    vault.listSettings().map(VaultSnapshotMapper::setting),
+                    vault.fintsProductIdMode(),
+                    vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty(),
+                )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -9373,10 +9408,8 @@ class AppViewModel(
                 return@launch
             }
             if (ownVault === vault) {
-                val persistedLocks = rows.first
-                    .filter { it.key.startsWith(COLLECTION_UNCERTAIN_PREFIX) && it.value.isNotEmpty() }
-                    .map { it.key.removePrefix(COLLECTION_UNCERTAIN_PREFIX) }
-                    .toSet()
+                val persistedLocks = rows.third.split(',')
+                    .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 _state.update {
                     it.copy(
                         settings = rows.first,
@@ -9540,7 +9573,7 @@ class AppViewModel(
 
         /** Kern-Schlüssel des Online-Logo-Anbieters; `off` schaltet auch den Sitzungs-Cache ab. */
         private const val MERCHANT_ONLINE_LOGOS_KEY = "merchants.online_logos"
-        const val COLLECTION_UNCERTAIN_PREFIX = "collection.uncertain."
+        const val COLLECTION_UNCERTAIN_KEY = "collection.uncertain"
 
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"

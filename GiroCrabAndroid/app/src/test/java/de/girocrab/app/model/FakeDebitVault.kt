@@ -143,19 +143,9 @@ internal open class FakeDebitVault(
     override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
     val settings = mutableMapOf<String, String>()
 
-    override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> =
-        settings.map { (key, value) ->
-            uniffi.girocrab_core.SettingEntry(
-                key = key,
-                label = key,
-                help = "",
-                group = "test",
-                groupTitle = "Test",
-                value = value,
-                isSecret = false,
-                hasValue = value.isNotEmpty(),
-            )
-        }
+    // The real core's listSettings only returns KNOWN_SETTINGS; arbitrary stored keys
+    // (like collection.uncertain) must be read through getSetting (#4098 review).
+    override fun listSettings(): List<uniffi.girocrab_core.SettingEntry> = emptyList()
 
     override fun getSetting(key: String): String? = settings[key]
 
