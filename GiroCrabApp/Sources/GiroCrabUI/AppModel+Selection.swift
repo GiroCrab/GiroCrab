@@ -336,9 +336,9 @@ extension AppModel {
     /// where the load publishes or a synchronous reload takes over). Scrolling the old list at
     /// the click cost a layout pass of its own, and clearing the chart marker's day then re-ran
     /// every day header on screen, all for data about to be replaced.
-    /// `keepsFilters`: see `streamTopKeepsFilters`.
+    /// `keepsFilters`: only the period is new. A selection whose scroll still waits counts more.
     func requestStreamTop(keepsFilters: Bool = false) {
-        streamTopKeepsFilters = keepsFilters
+        streamTopKeepsFilters = keepsFilters && (!streamTopPending || streamTopKeepsFilters)
         if selectionLoadsInBackground { streamTopPending = true } else { scrollStreamTop() }
     }
 
@@ -346,7 +346,8 @@ extension AppModel {
         streamTopPending = false
         // before the publish selects a booking: its day becomes the marker's day (#593)
         scrollFocusDay = nil
-        streamTopRequest &+= 1
+        streamTopRequest.all &+= 1
+        if !streamTopKeepsFilters { streamTopRequest.selections &+= 1 }
     }
 
     /// The load is slow: the column switches to the new selection with an empty

@@ -76,6 +76,14 @@ enum SidebarItem: Hashable {
     }
 }
 
+/// Counts the requests to scroll the booking stream to its top (`AppModel.requestStreamTop`).
+struct StreamTopRequest: Equatable {
+    var all = 0
+    /// Those for another sidebar selection. Without one, only the period is new: on iPhone and iPad, where the
+    /// header scrolls along, the filter row stays on screen.
+    var selections = 0
+}
+
 /// What the main window's booking column shows for a sidebar selection
 /// (`AppModel.mainColumn`). Accounts, groups and categories all show bookings
 /// (or a depot / Sachwerte view, decided by `AccountColumn`).
