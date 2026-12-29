@@ -771,6 +771,18 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertEqual(DepotPosition.filtered(afterSearch, keys: ["gone"], inventory: positions).count, 1)
     }
 
+    /// A filter the card cannot show (position sold, of another owner, or worth nothing) filters nothing: the tables and
+    /// „Filter aufheben“ go by the same.
+    func testAFilterTheCardCannotShowIsNone() {
+        let (held, worthless) = (asset(holding("A", qty: 1, price: 100, cost: 50)), asset(holding("B", qty: 1, price: 0, cost: 50)))
+        let (a, b) = (DepotComposition.key(held.holding), DepotComposition.key(worthless.holding))
+        for (filter, shown) in [([a], [a]), ([a, "gone"], [a, "gone"]), (["gone"], nil), ([b], nil), (nil, nil)] as [(Set<String>?, Set<String>?)] {
+            XCTAssertEqual(DepotComposition.effective(filter, in: [held, worthless]), shown)
+            let slices = DepotComposition.groups([held, worthless], mode: .position)
+            XCTAssertEqual(SliceCompositionCard<EmptyView, EmptyView>.filters(filter, slices), shown != nil, "the button says the same")
+        }
+    }
+
     func testTreemapWithManyTilesFormsRowsAndColumns() {
         let values = (1...9).map { Double(100 - $0 * 5) }
         let rect = CGRect(x: 0, y: 0, width: 1000, height: 210)

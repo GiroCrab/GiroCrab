@@ -39,7 +39,7 @@ private struct SelectableText: View {
     }
 
     var body: some View {
-        Text(text).fontWeight(.semibold).hidden()
+        Text(text).fontWeight(.semibold).hidden().accessibilityHidden(true)
             .overlay(alignment: alignment) { Text(text).fontWeight(isSelected ? .semibold : .regular) }
     }
 }
