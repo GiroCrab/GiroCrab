@@ -1084,7 +1084,7 @@ pub struct BookingPage {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_cents: i64,
-    /// The same for each currency `net_cents` leaves out (#569), sorted by currency.
+    /// The same for each currency `net_cents` leaves out (#569), sorted by currency; none that adds up to zero.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_other_currencies: Vec<CurrencyAmount>,
