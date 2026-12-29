@@ -157,9 +157,12 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         XCTAssertEqual(model.categoryHistoryCurrency, "USD")
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition(), "timed out")
+    private func waitUntil(_ condition: () throws -> Bool) async throws {
+        for _ in 0..<500 {
+            if try condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("timed out")
     }
 
     func testCategoryPieFollowsTheAccountFilter() async throws {
@@ -329,8 +332,9 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         try await assertDrawn(show(MerchantHistoryCard(booking: booking), height: 260), money(123_45, "USD"), not: "€")
         let simple = show(SimpleInspector(booking: booking), height: 700)
         try await assertDrawn(simple, money(123_45, "USD"), not: "€")
-        let amounts = try await text(of: simple, until: money(123_45, "USD")).components(separatedBy: money(123_45, "USD")).count - 1
-        XCTAssertEqual(amounts, 2, "the booking and the history at its merchant")
+        // twice: the booking and the history at its merchant
+        try await waitUntil { try self.readable(simple).replacingOccurrences(of: "\\s", with: "", options: .regularExpression)
+            .components(separatedBy: self.money(123_45, "USD")).count == 3 }
         // the same merchant in a euro account: both, each with its sign
         try book(-80_08, "Hotel", on: try XCTUnwrap(model.offlineAccounts.first { $0.name == "Bargeld" }).id)
         try await waitUntil { self.model.merchantFigures(for: booking)?.all?.count == 1 }

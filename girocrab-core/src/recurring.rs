@@ -778,16 +778,20 @@ fn ignored_series(bookings: &[Booking], stored: &HashMap<String, Stored>) -> Vec
 }
 
 /// The currency of the month's totals: EUR for several accounts, for a single one `own`, its currency.
-/// A loan shows the rates paid from other accounts: without a series in its own currency, it is theirs.
+/// Without a series in that currency it is one the series have, EUR first: a loan shows the rates
+/// paid from other accounts.
 fn sums_currency(series: &[RecurringSeries], own: Option<&str>) -> String {
     let own = match own.map(str::trim) {
         None | Some("") => return "EUR".into(),
         Some(own) => own.to_ascii_uppercase(),
     };
-    let has = |c: &str| series.iter().any(|s| s.currency == c);
-    match series.first() {
-        Some(first) if !has(&own) => if has("EUR") { "EUR" } else { &first.currency }.into(),
-        _ => own,
+    let found: std::collections::BTreeSet<&str> = series.iter().map(|s| &*s.currency).collect();
+    if found.is_empty() || found.contains(&*own) {
+        own
+    } else if found.contains("EUR") {
+        "EUR".into()
+    } else {
+        found.first().map_or(own, |c| c.to_string())
     }
 }
 
@@ -1990,13 +1994,13 @@ mod tests {
             ("StreamBox", "USD"),
         ];
         assert_eq!(named, want);
-        // Multi-account (account_count = 0): only EUR counts in the totals
+        // Several accounts: only EUR counts in the totals
         let multi = month_items(&s, &v, 2026, 11, None);
         assert_eq!(multi.currency, "EUR");
         assert_eq!(multi.booked_expense_cents, 1_000);
         assert_eq!(multi.open_expense_cents, 0);
         assert_eq!(multi.open_income_cents, 0);
-        // Single account (account_count = 1): USD bookings on that account count
+        // Single account: USD bookings on that account count
         let mixed = month_items(&s, &v, 2026, 11, Some("USD"));
         assert_eq!(
             mixed.booked_expense_cents, 2_500,

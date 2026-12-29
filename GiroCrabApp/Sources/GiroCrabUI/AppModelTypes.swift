@@ -7,7 +7,7 @@ import GiroCrabCore
 struct MerchantFigures {
     /// Over all accounts, in euros; nil when there is only the account's own history in another currency.
     let all: MerchantStats?
-    /// Of the booking's account; nil when it says the same as `all`.
+    /// Of the booking's account; nil when it says the same as `all` or, in another currency, has no bookings.
     let account: MerchantStats?
     let accountCurrency: String
 
