@@ -26,6 +26,7 @@ enum CommerzbankCardsScripts {
       const contextPath = api + 'card-service/card/card-context-by-id';
       // the portal asks for 15 bookings a page; history is tried from the longest range down
       const size = 15, maxPages = 200, ranges = [400, 90, 30], pause = 150;
+      let stopped = false;   // the window was closed: send nothing more
       let captured = null;   // {headers} of the portal's latest successful booking-list request
       const pathOf = url => {
         try { const u = new URL(url, location.href); return u.origin === origin ? u.pathname : null; } catch { return null; }
@@ -71,6 +72,7 @@ enum CommerzbankCardsScripts {
       });
       const json = async (cap, method, path, body) => {
         if (location.origin !== origin || !cap) throw new Error(relogin);
+        if (stopped) throw new Error(prefix + 'Abruf abgebrochen.');
         const r = await call(cap, method, path, body);
         if (r.status < 200 || r.status >= 300) {
           if (r.status === 401 || r.status === 403) captured = null;
@@ -136,13 +138,15 @@ enum CommerzbankCardsScripts {
         return {index: index, id: i?.panAlias, last4: i?.card?.pan, status: i?.validityStatus, currency: 'EUR',
           spent: i?.spentCard ?? null, limit: i?.usageLimit ?? null};
       };
-      // A lost session ends the run; any other failure concerns one card only.
-      const lost = error => error.status === 401 || error.status === 403;
+      // A lost session or a closed window ends the run; any other failure concerns one card only.
+      const lost = error => stopped || error.status === 401 || error.status === 403;
       window.__gcCobaCards = {
         ready: () => !!captured,
+        stop: () => { stopped = true; },
         collect: async () => {
           // pinned at the start: a request the portal sends meanwhile does not change this run
           const cap = captured;
+          stopped = false;
           if (!cap) throw new Error(relogin);
           const status = await json(cap, 'GET', statusPath);
           const listed = status?.userInfo?.cards;
@@ -263,7 +267,7 @@ struct CommerzbankCardsWebSheet: View {
             PortalWebView(browser: browser).sensitive([.personal, .amounts]).macFrame(minWidth: 760, minHeight: 620)
             Divider()
             HStack {
-                Button("Schließen", role: .cancel) { task?.cancel(); close() }.keyboardShortcut(.cancelAction)
+                Button("Schließen", role: .cancel) { stop(); close() }.keyboardShortcut(.cancelAction)
                 Button("Neu anmelden") { signInAgain() }.disabled(running)
                 Spacer()
                 Button("Umsätze abrufen") { start() }.buttonStyle(.borderedProminent).disabled(!ready || running)
@@ -286,12 +290,18 @@ struct CommerzbankCardsWebSheet: View {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
-        .onDisappear { task?.cancel(); browser.teardown() }
+        .onDisappear { stop(); browser.teardown() }
         .interactiveDismissDisabled(running)
     }
 
     private func holds(_ script: String) async -> Bool {
         (try? await browser.webView.evaluateJavaScript(script)) as? Bool ?? false
+    }
+
+    /// Also ends the collection in the page: the running task keeps the vault open until then.
+    private func stop() {
+        task?.cancel()
+        browser.webView.evaluateJavaScript("window.__gcCobaCards?.stop()", completionHandler: nil)
     }
 
     private func signInAgain() {

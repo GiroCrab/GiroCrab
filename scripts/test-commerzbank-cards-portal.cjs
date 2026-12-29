@@ -202,6 +202,23 @@ test('a list longer than the page limit is an error, not a shorter history', asy
   assert.equal(lists(p).length, 200, 'no shorter range is tried');
 });
 
+test('a closed window ends the collection after the request under way', async () => {
+  let p, seen = 0;
+  const answer = server({rows: rows(33), cards: [{id: 0, pan: '0001'}, {id: 1, pan: '0002'}, {id: 2, pan: '0003'}]});
+  p = page(request => {
+    if (request.path === 'transaction/transactions' && request.body.cardId === 1 && ++seen === 2) p.window.__gcCobaCards.stop();
+    return answer(request);
+  });
+  await p.portalLoadsList({Authorization: TOKEN});
+  p.log.length = 0;
+  await assert.rejects(p.window.__gcCobaCards.collect(), /abgebrochen/);
+  assert.equal(lists(p).length, 2, 'neither the next page nor the next card is asked for');
+  assert.equal(p.log.at(-1).path, 'transaction/transactions');
+  // the next collection starts anew
+  seen = 2;
+  assert.equal((await p.collect()).cards[1].transactions.length, 33);
+});
+
 test('installs nothing outside the portal', () => {
   const foreign = page(server({rows: []}), 'https://example.com');
   assert.equal(foreign.window.__gcCobaCards, undefined);
