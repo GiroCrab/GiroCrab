@@ -1643,6 +1643,51 @@ mod tests {
     }
 
     #[test]
+    fn several_categories_count_together_and_a_parent_with_its_child_once() {
+        let (v, dir) = vault();
+        let car = cat(&v, "Test-Auto", None);
+        let fuel = cat(&v, "Test-Tanken", Some(car));
+        let parking = cat(&v, "Test-Parken", Some(car));
+        let trip = cat(&v, "Test-Reise", None);
+        tx(&v, "1", "2025-03-05", -7_00, Some(car));
+        tx(&v, "2", "2025-03-06", -70_00, Some(fuel));
+        tx(&v, "3", "2025-03-07", 5_00, Some(fuel)); // refund
+        tx(&v, "4", "2025-03-08", -9_00, Some(trip));
+        let split = tx(&v, "5", "2025-03-09", -20_00, None);
+        let part = |category_id, amount_cents| TransactionSplitInput {
+            uuid: None,
+            category_id: Some(category_id),
+            amount_cents,
+            note: String::new(),
+        };
+        v.set_transaction_splits(split, vec![part(parking, -8_00), part(trip, -12_00)])
+            .unwrap();
+        let sums = |category_id, category_ids, include_subcategories| {
+            let page = v
+                .list_transactions(BookingFilter {
+                    category_id,
+                    category_ids,
+                    include_subcategories,
+                    limit: 1, // the sum is not the one of the page
+                    ..Default::default()
+                })
+                .unwrap();
+            (page.total_count, page.net_cents)
+        };
+        assert_eq!(sums(None, vec![fuel, parking], true), (3, -73_00));
+        // a split booking with parts in both counts once, with both parts
+        assert_eq!(sums(None, vec![parking, trip], true), (2, -29_00));
+        for picked in [vec![car, fuel], vec![fuel, car], vec![car, car]] {
+            assert_eq!(sums(None, picked, true), (4, -80_00));
+        }
+        assert_eq!(sums(None, vec![car, parking], false), (2, -15_00));
+        assert_eq!(sums(Some(car), vec![trip], true), (5, -101_00));
+        assert_eq!(sums(None, vec![], true), (5, -101_00));
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn category_history_without_an_end_fills_empty_periods_up_to_today() {
         let (v, dir) = vault();
         let ins = cat(&v, "Test-Versicherung", None);

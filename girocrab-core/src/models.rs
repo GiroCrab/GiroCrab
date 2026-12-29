@@ -1031,6 +1031,11 @@ pub struct BookingFilter {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub cursor: Option<BookingCursor>,
+    /// Several categories at once: entries in any of them or in `category_id`, with
+    /// `include_subcategories` also below them. A parent next to its child counts once.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_ids: Vec<i64>,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1072,6 +1077,11 @@ pub struct BookingPage {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub next_cursor: Option<BookingCursor>,
+    /// Net sum of every matching booking, transfers included: what the sidebar shows for a
+    /// category, for any selection.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_cents: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]

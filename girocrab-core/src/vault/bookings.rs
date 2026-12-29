@@ -927,16 +927,23 @@ impl Vault {
         // to the categories of its parts (never to its own category).
         let cat_match: Option<String> = if filter.uncategorized_only {
             Some("IS NULL".into())
-        } else if let Some(cat) = filter.category_id {
-            args.push(Box::new(cat));
-            let n = args.len();
+        } else if narrows_by_category(filter) {
+            let picked: Vec<i64> = filter
+                .category_ids
+                .iter()
+                .copied()
+                .chain(filter.category_id)
+                .collect();
             if filter.include_subcategories {
+                // UNION, not UNION ALL: a category picked next to its parent is there once
+                let picked: Vec<String> = picked.iter().map(|id| format!("({id})")).collect();
                 cte = format!(
-                    "WITH RECURSIVE sub(id) AS (SELECT ?{n} UNION ALL SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id WHERE c.deleted_ms IS NULL) "
+                    "WITH RECURSIVE sub(id) AS (VALUES {} UNION SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id WHERE c.deleted_ms IS NULL) ",
+                    picked.join(",")
                 );
                 Some("IN (SELECT id FROM sub)".into())
             } else {
-                Some(format!("= ?{n}"))
+                Some(format!("IN ({})", sql_int_list(&picked)))
             }
         } else {
             None
@@ -1587,10 +1594,15 @@ fn narrows_by_tags(filter: &BookingFilter) -> bool {
     !filter.tag_ids.is_empty() || filter.untagged_only
 }
 
+/// Whether `filter` names one or several categories.
+fn narrows_by_category(filter: &BookingFilter) -> bool {
+    filter.category_id.is_some() || !filter.category_ids.is_empty()
+}
+
 /// Whether `filter` names a condition a part of a split booking must meet by itself
 /// (category or tags), so a loan link on another part of it does not count (#2345, #2773).
 fn narrows_parts(filter: &BookingFilter) -> bool {
-    filter.category_id.is_some() || narrows_by_tags(filter)
+    narrows_by_category(filter) || narrows_by_tags(filter)
 }
 
 /// Whether `ids` contains at least one live loan account (#2345).
@@ -2154,6 +2166,7 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
+    net: i64,
     flow: SelectionFlow,
 }
 
@@ -2171,6 +2184,7 @@ impl PageSums {
             FlowKind::Investment => self.investment += share,
             _ => {}
         }
+        self.net += share;
         self.flow.add(flow, share);
     }
 
@@ -2182,6 +2196,7 @@ impl PageSums {
             expense_cents: self.expense,
             consumption_cents: self.consumption,
             investment_cents: self.investment,
+            net_cents: self.net,
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
@@ -2882,7 +2897,7 @@ impl Vault {
         request: crate::export::BookingCsvRequest,
     ) -> Result<crate::export::BookingCsvFile, CoreError> {
         let db = self.db()?;
-        let parts_filtered = request.filter.category_id.is_some()
+        let parts_filtered = narrows_by_category(&request.filter)
             || request.filter.uncategorized_only
             || request.filter.scope != BookingScope::All
             || narrows_by_tags(&request.filter);
@@ -2989,6 +3004,7 @@ impl Vault {
         let narrowed = BookingFilter {
             account_ids: filter.account_ids,
             category_id: filter.category_id,
+            category_ids: filter.category_ids,
             include_subcategories: filter.include_subcategories,
             uncategorized_only: filter.uncategorized_only,
             scope: filter.scope,
