@@ -203,15 +203,17 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
             crate::tags::normalize_part_tags(conn, Some(k))?;
         }
         // the tags of parts either booking had before stay known, the newest per part (#3974);
-        // those the whole duplicate had only with its parts: they would replace the tags here
+        // those the whole duplicate had only with its parts: they would replace the tags here.
+        // Equal stamps: the larger set by value, as `merge_part_tags` decides; without its closing
+        // bracket the text of a sorted list compares like the set.
         conn.execute(
             "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
              SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags
               WHERE transaction_id = ?2 AND (part_uuid != '' OR ?3)
              ON CONFLICT(transaction_id, part_uuid) DO UPDATE
                 SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
-              WHERE (excluded.tags_ms, excluded.tag_uuids)
-                    > (hidden_part_tags.tags_ms, hidden_part_tags.tag_uuids)",
+              WHERE (excluded.tags_ms, rtrim(excluded.tag_uuids, ']'))
+                    > (hidden_part_tags.tags_ms, rtrim(hidden_part_tags.tag_uuids, ']'))",
             params![k, o, becomes_split],
         )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
@@ -2029,6 +2031,47 @@ mod tests {
                 [(expected, format!(r#"["t{expected}"]"#))],
                 "both split: {both_split}, stamps: {stamps:?}"
             );
+        }
+    }
+
+    /// Equal stamps: the same tags win as when two devices merge them (`merge_part_tags`).
+    #[test]
+    fn dedup_settles_equal_hidden_stamps_like_the_sync() {
+        let sets = [r#"[]"#, r#"["a"]"#, r#"["a","b"]"#, r#"["ab"]"#, r#"["b"]"#];
+        let set = |s: &str| serde_json::from_str::<std::collections::BTreeSet<String>>(s).unwrap();
+        for a in sets {
+            for b in sets {
+                let dir = crate::test_support::TempDir::new("dedup-hidden-equal");
+                let path = dir.join("v.db").to_string_lossy().to_string();
+                let v = Vault::open(path, vec![4u8; 32]).unwrap();
+                {
+                    let db = v.db().unwrap();
+                    db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                        .unwrap();
+                    for (id, tags) in [(900i64, a), (901, b)] {
+                        db.execute("INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES (?1, 'fints:52090000', 'VB', '1234567890')", [id]).unwrap();
+                        db.execute("INSERT INTO accounts(id, connection_id, group_id, external_ref, name) VALUES (?1, ?1, 900, 'DE1', 'Giro')", [id]).unwrap();
+                        db.execute("INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents) VALUES (?1, ?1, 'x1', '2026-11-01', -100)", [id]).unwrap();
+                        db.execute(
+                            "INSERT INTO hidden_part_tags VALUES (?1, 'old', 200, ?2)",
+                            params![id, tags],
+                        )
+                        .unwrap();
+                    }
+                }
+                assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+                let kept: String = v
+                    .db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT h.tag_uuids FROM hidden_part_tags h JOIN transactions t ON t.id = h.transaction_id
+                          WHERE h.part_uuid = 'old' AND t.deleted_ms IS NULL AND t.external_id = 'x1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(set(&kept), set(a).max(set(b)), "{a} / {b}");
+            }
         }
     }
 

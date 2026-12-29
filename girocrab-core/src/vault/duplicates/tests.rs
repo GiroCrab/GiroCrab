@@ -993,13 +993,16 @@ fn reservations_are_no_bank_twins() {
 #[test]
 fn merged_tags_are_newer_than_the_hidden_ones_of_both_rows() {
     let ahead = 1i64 << 50;
-    for hidden_on_bank in [true, false] {
+    // `tagged`: false = nobody has touched the tags of either row, they stay open to the rules
+    for (hidden_on_bank, tagged) in [(true, true), (false, true), (true, false), (false, false)] {
         let (_d, v) = vault();
         let acc = account(&v);
         let bank = row(&v, acc, "fints-1", "2026-01-12", -200, "UBER", "");
         let mm = row(&v, acc, "mm-1", "2026-01-12", -200, "UBER", "");
-        let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
-        v.set_booking_tags(bank, vec![tag]).unwrap();
+        if tagged {
+            let tag = v.create_tag("Fahrt".into(), String::new()).unwrap().id;
+            v.set_booking_tags(bank, vec![tag]).unwrap();
+        }
         let hidden_on = if hidden_on_bank { bank } else { mm };
         v.db()
             .unwrap()
@@ -1018,6 +1021,10 @@ fn merged_tags_are_newer_than_the_hidden_ones_of_both_rows() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(stamp, ahead + 1, "hidden on the bank row: {hidden_on_bank}");
+        assert_eq!(
+            stamp,
+            ahead + 1,
+            "on the bank row: {hidden_on_bank}, {tagged}"
+        );
     }
 }

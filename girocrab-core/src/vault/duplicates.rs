@@ -407,10 +407,14 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;
-    // the merge stamp for the tags too, unless the rules stamped them already
+    // the merge stamp for the tags too, unless the rules stamped them already; in any case later
+    // than what either booking only remembers (#3974)
     tx.execute(
-        "UPDATE transactions SET tags_ms = next_version_stamp(tags_ms) WHERE id = ?1 AND tags_ms = 0",
-        [imported_id],
+        "UPDATE transactions SET tags_ms = next_version_stamp(h.ms)
+           FROM (SELECT COALESCE(MAX(tags_ms), 0) AS ms FROM hidden_part_tags
+                  WHERE transaction_id IN (?1, ?2)) AS h
+          WHERE transactions.id = ?1 AND transactions.tags_ms <= h.ms",
+        [imported_id, bank_id],
     )?;
     tx.commit()?;
     Ok(())
