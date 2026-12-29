@@ -132,7 +132,9 @@ Regeln:
 - **Filter**: Klick/Tipp auf ein Segment, einen Balken, eine Legendenzeile oder eine Kachel filtert die darunter
   stehende Positionstabelle auf die Positionen dieses Segments (`DepotSlice.memberKeys`). Nochmaliges Klicken
   oder „Filter aufheben“ in der Titelzeile (bei wenig Platz nur das Symbol) der Karte hebt den Filter auf; die Karte ändert dabei ihre Größe nicht. Wechsel von Gruppierung oder Darstellung setzt ihn zurück.
-  Ein veralteter Filter (Schlüssel existieren nicht mehr) wird ignoriert, die Liste wird nie leer.
+  Der Filter gilt nur, solange die Karte das gewählte Segment zeichnet: Ist die Position verkauft, ohne positiven Wert oder in keinem
+  gezeigten Depot, sind Tabelle, „Verkaufte Positionen“ und CSV-Export ungefiltert, ebenso die Karten der Anlageklassen, wenn ihre Klasse
+  keinen positiven Wert hat.
 - Die Auswahl der Darstellung wird je Ansicht gemerkt (`@AppStorage`: `depotCompositionDisplay`,
   `tangibleCompositionDisplay`, `wealthSecuritiesCompositionDisplay`, `wealthTangiblesCompositionDisplay`).
 - Dieselbe Karte (`SliceCompositionCard`) zeigen auch „Alles“ und „Cash“ in Vermögen, mit Kreis/Balken/Kacheln

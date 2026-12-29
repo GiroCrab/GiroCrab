@@ -783,6 +783,15 @@ final class DepotMetricsTests: XCTestCase {
         }
     }
 
+    /// By class: a class whose value fell to 0 has no slice, so it filters nothing.
+    func testAClassWithoutASliceFiltersNothing() {
+        let assets = { (price: Int64) in [self.asset(self.holding("A", qty: 1, price: price, cost: 50))] }
+        let drawn = DepotComposition.groups(assets(100), mode: .assetClass), id = drawn[0].id
+        XCTAssertEqual(DepotComposition.effective(id, among: drawn), id)
+        XCTAssertEqual(DepotComposition.effective(id, among: DepotComposition.groups(assets(0), mode: .assetClass)), "all")
+        XCTAssertEqual(DepotComposition.effective("all", among: drawn), "all")
+    }
+
     func testTreemapWithManyTilesFormsRowsAndColumns() {
         let values = (1...9).map { Double(100 - $0 * 5) }
         let rect = CGRect(x: 0, y: 0, width: 1000, height: 210)

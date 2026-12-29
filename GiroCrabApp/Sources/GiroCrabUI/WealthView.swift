@@ -542,11 +542,11 @@ struct WealthView: View {
         }
     }
 
-    /// The chart filters only while visible and its selected class still exists.
+    /// The class filter in effect: the chart filters only while it is visible and draws a slice for the class.
     private func activeFilter(_ d: Derived) -> String {
-        guard showsDiagrams,
-              d.classRows.contains(where: { $0.group(by: grouping).key == classFilter }) else { return "all" }
-        return classFilter
+        guard showsDiagrams, classMode, classFilter != "all" else { return "all" }
+        return DepotComposition.effective(classFilter, among: sharedHoldingsScope
+            ? DepotComposition.groups(heldAssets(d), mode: compositionMode.wrappedValue) : compositionSlices(d.summary, d))
     }
 
     var body: some View {
@@ -631,7 +631,7 @@ struct WealthView: View {
         #endif
         .onChange(of: scope) { (classFilter, compositionFilter) = ("all", nil) }
         .onChange(of: ownerFilter) { (classFilter, compositionFilter) = ("all", nil) }
-        .onChange(of: storedGrouping) { classFilter = "all" }
+        .onChange(of: storedGrouping) { (classFilter, compositionFilter) = ("all", nil) }
         .onChange(of: cashGrouping) { classFilter = "all" }
         .onChange(of: hideDirectProperty) { classFilter = "all" }
         // "Nur Summe" has no series to pick: a picked one is lifted
@@ -1496,20 +1496,24 @@ struct WealthView: View {
         return out
     }
 
+    /// What the card of "Alles" and "Cash" draws.
+    private func compositionSlices(_ s: WealthSummary, _ d: Derived) -> [DepotSlice] {
+        // Only the cash tab "Nach Konto" names single accounts, and account names are personal.
+        // The names of account kinds are not (Cash never has a class view, so `classMode` is no factor).
+        let personal = scope == .cash && grouping == .account
+        return slices(s, d).slices.filter { $0.cents > 0 && !(classMode && hideUnclassifiedInChart && $0.id == Self.unclassifiedKey) }.map {
+            DepotSlice(id: $0.id, label: $0.label, cents: $0.cents, count: 1, color: $0.color,
+                       unclassified: classMode && $0.id == Self.unclassifiedKey, personal: personal, memberKeys: [$0.id])
+        }
+    }
+
     /// "Alles" and "Cash": the same card as the depot and Sachwerte, drawn from the tab's slices. A click
     /// on a slice is the tab's filter (`classFilter`).
     private func compositionCard(_ s: WealthSummary, _ d: Derived) -> some View {
         let (title, allParts) = slices(s, d)
-        let parts = classMode && hideUnclassifiedInChart ? allParts.filter { $0.id != Self.unclassifiedKey } : allParts
-        // Only the cash tab "Nach Konto" names single accounts, and account names are personal.
-        // The names of account kinds are not (Cash never has a class view, so `classMode` is no factor).
-        let personal = scope == .cash && grouping == .account
-        let depotSlices = parts.filter { $0.cents > 0 }.map {
-            DepotSlice(id: $0.id, label: $0.label, cents: $0.cents, count: 1, color: $0.color,
-                       unclassified: classMode && $0.id == Self.unclassifiedKey, personal: personal, memberKeys: [$0.id])
-        }
+        let depotSlices = compositionSlices(s, d)
         let filter = Binding<Set<String>?>(
-            get: { parts.contains { $0.id == classFilter } ? [classFilter] : nil },
+            get: { depotSlices.contains { $0.id == classFilter } ? [classFilter] : nil },
             set: { classFilter = $0?.first ?? "all" })
         return SliceCompositionCard(
             slices: depotSlices, currency: "EUR", foldsRing: !classMode, filter: filter,
