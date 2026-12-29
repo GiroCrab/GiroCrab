@@ -58,9 +58,8 @@ final class AdvanziaAddState {
         guard !username.isEmpty, !secret.isEmpty else { return nil }
         do {
             let result = try await pin.run { vault -> (BankConnection, AdvanziaProfile) in
-                let id = try vault.addBankConnection(connector: .advanzia, displayName: "", loginName: username)
+                let id = try vault.addAdvanziaConnection(loginName: username, portal: portal)
                 try AppModel.requestNewLoginHistory(history, for: id, in: vault)
-                try vault.setAdvanziaPortal(connectionId: id, portal: portal)
                 try vault.setAdvanziaAuthMethod(connectionId: id, method: method)
                 let profile = try vault.advanziaProfile(connectionId: id)
                 guard let connection = try vault.listBankConnections().first(where: { $0.id == id }) else { throw AdvanziaBrowserError(code: "ACCOUNT") }

@@ -422,7 +422,10 @@ struct SidebarView: View {
                         .buttonStyle(.borderless)
                 } else {
                     Image(systemName: "lock.fill")
-                    Text("Verschlüsselt · \(model.lastSyncText)")
+                    // redrawn every minute: the text ages without any change in the model (#4295)
+                    TimelineView(.everyMinute) { _ in
+                        Text("Verschlüsselt · \(model.lastSyncText)")
+                    }
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)

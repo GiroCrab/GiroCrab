@@ -118,7 +118,10 @@ final class CardAvailabilityTests: XCTestCase {
         })
         assertCleared()
         defaults.set("3", forKey: key)
-        try UsedCreditDisplay.withVaultReplacement(defaults: defaults) { assertCleared() }
+        // nothing was replaced (the data had changed): the account IDs still fit
+        XCTAssertFalse(try UsedCreditDisplay.withVaultReplacement(defaults: defaults) { assertCleared(); return false })
+        XCTAssertEqual(defaults.string(forKey: key), "3")
+        XCTAssertTrue(try UsedCreditDisplay.withVaultReplacement(defaults: defaults) { assertCleared(); return true })
         assertCleared()
     }
 
