@@ -77,7 +77,6 @@ private func planColor(_ index: Int) -> Color { WealthPalette.color(index) }
 /// Header of the "Sparpläne" tab, below the depot's name and value: what was paid in over the period,
 /// the period chips and the paid-in amount of each month, stacked by plan.
 struct DepotPlansChart: View {
-    @Environment(\.chartAreaHeight) private var chartAreaHeight
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
     let dashboard: InvestmentDashboard?
@@ -140,17 +139,17 @@ struct DepotPlansChart: View {
 
     /// Without a legend: the card names the plans of a month, the card "Anteil an der Sparrate" the colours of the active ones.
     func chart(_ d: InvestmentDashboard) -> some View {
-        let running = String(DateText.iso(Date()).prefix(7))
+        let running = String(DateText.iso(Date()).prefix(7)), names = Self.names(d.plans)
         return PeriodColumns(
             periods: d.months.map { .init(key: $0, title: DateText.monthLabel($0), isRunning: $0 == running) },
             pieces: d.plans.enumerated().flatMap { i, plan in
                 plan.executions.filter { $0.amountCents > 0 }.map {
-                    .init(period: $0.month, cents: $0.amountCents, color: planColor(i))
+                    .init(period: $0.month, name: names[i], cents: $0.amountCents, color: planColor(i))
                 }
             },
             currency: currency, pointer: pointer
         )
-        .frame(height: chartAreaHeight)
+        .columnChartHeight()
         .accessibilityLabel("Eingezahlt je Monat")
         .accessibilityChartDescriptor(BarChartDescriptor(
             title: String(localized: "Eingezahlt je Monat"),
@@ -158,20 +157,30 @@ struct DepotPlansChart: View {
             categories: d.months.map(DateText.monthLabel),
             valueTitle: String(localized: "Betrag"),
             currency: currency,
-            series: d.plans.map { plan in
+            series: zip(names, d.plans).map { name, plan in
                 let paid = Dictionary(plan.executions.map { ($0.month, $0.amountCents) }, uniquingKeysWith: +)
-                return .init(name: plan.merchant.name, values: d.months.map { Double(paid[$0] ?? 0) / 100 })
+                return .init(name: name, values: d.months.map { Double(paid[$0] ?? 0) / 100 })
             }
         ))
         .sensitive(.amounts)
     }
 
+    /// Funds the app knows only by their issuer all have its name: then the ISIN tells them apart.
+    static func names(_ plans: [SavingsPlan]) -> [String] {
+        let count = Dictionary(plans.map { ($0.merchant.name, 1) }, uniquingKeysWith: +)
+        return plans.map { plan in
+            let m = plan.merchant
+            return count[m.name, default: 0] > 1 && !m.isin.isEmpty ? "\(m.name) \(m.isin)" : m.name
+        }
+    }
+
     /// What each plan paid in that month, in the order of the grid below.
     static func hint(_ d: InvestmentDashboard, month: String, currency: String) -> DistributionHint? {
+        let names = names(d.plans)
         let paid = d.plans.enumerated().compactMap { i, plan -> (cents: Int64, line: DistributionHint.Line)? in
             let cents = plan.executions.filter { $0.month == month }.reduce(0) { $0 + $1.amountCents }
             guard cents > 0 else { return nil }
-            return (cents, .init(label: plan.merchant.name, value: Money.format(cents, currency: currency), color: planColor(i), kind: .labels))
+            return (cents, .init(label: names[i], value: Money.format(cents, currency: currency), color: planColor(i), kind: .labels))
         }
         guard !paid.isEmpty else { return nil }
         let sum = DistributionHint.Line(label: String(localized: "Summe"), value: Money.format(paid.reduce(0) { $0 + $1.cents }, currency: currency), strong: true)

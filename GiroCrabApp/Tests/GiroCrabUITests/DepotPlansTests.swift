@@ -115,6 +115,15 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertNotEqual(DepotPlans.key(("2026-01-01", nil)), DepotPlans.key((nil, "2026-01-01")))
     }
 
+    func testPlansOfOneNameAreToldApart() throws {
+        var d = try plans()
+        XCTAssertEqual(DepotPlansChart.names(d.plans), d.plans.map(\.merchant.name), "different names stay as they are")
+        d.plans[1].merchant.name = d.plans[0].merchant.name
+        let names = DepotPlansChart.names(d.plans)
+        XCTAssertNotEqual(names[0], names[1])
+        for (name, plan) in zip(names, d.plans) { XCTAssertTrue(name.hasSuffix(plan.merchant.isin), name) }
+    }
+
     /// Which plan paid how much stands nowhere else in the chart.
     func testTheCardOfAMonthNamesWhatEachPlanPaid() throws {
         var d = try plans()
@@ -126,6 +135,11 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertEqual(both.lines.prefix(2).map(\.label), d.plans.map(\.merchant.name))
         XCTAssertEqual(DepotPlansChart.hint(d, month: other, currency: "USD")?.lines.count, 1, "one plan needs no sum")
         XCTAssertNil(DepotPlansChart.hint(d, month: "1999-01", currency: "USD"), "nothing paid, no card")
+        // a long name wraps, the amount stays on an iPhone's screen
+        let long = DistributionHintCard(hint: .init(title: "", lines: [.init(label: "Emerging Markets World Climate Paris Aligned UCITS ETF USD (Acc)", value: "12.345,67 €", color: .red)]))
+        let drawn = try DrawnContent(long.fixedSize())
+        XCTAssertLessThan(drawn.size.width, 340)
+        XCTAssertTrue(drawn.contains("12.345,67 €"), drawn.text)
         let hidden = try DrawnContent(DistributionHintCard(hint: both).environment(\.reportRedaction, .labels))
         for plan in d.plans { XCTAssertFalse(hidden.contains(plan.merchant.name), hidden.text) }
     }

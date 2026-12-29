@@ -69,7 +69,10 @@ struct DistributionHint: Equatable {
 struct DistributionHintLines: View {
     let hint: DistributionHint
     /// In the card at the pointer the labels keep their full width; the grid alone measures their column too narrow.
+    /// A long name wraps, so that the amount beside it stays on an iPhone's screen.
     var card = false
+    @Environment(\.textScale) private var textScale
+    private static let longestLabel: CGFloat = 180
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -79,7 +82,9 @@ struct DistributionHintLines: View {
                     GridRow {
                         HStack(spacing: 5) {
                             if let color = line.color { Circle().fill(color).frame(width: 7, height: 7) }
-                            Text(line.label).sensitive(line.kind).lineLimit(1).fixedSize(horizontal: card, vertical: false)
+                            Text(line.label).sensitive(line.kind).lineLimit(card ? 2 : 1)
+                                .frame(maxWidth: card ? Self.longestLabel * textScale : nil, alignment: .leading)
+                                .fixedSize(horizontal: card, vertical: card)
                         }
                         Text(line.value).sensitive(.amounts).monospacedDigit().fixedSize().gridColumnAlignment(.trailing)
                     }
@@ -97,6 +102,8 @@ struct DistributionHintCard: View {
 
     var body: some View {
         DistributionHintLines(hint: hint, card: true)
+            // larger text would not fit on the screen
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .hoverCard()
     }
 }
