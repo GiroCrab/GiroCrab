@@ -2377,6 +2377,71 @@ fn one_hold_replaces_one_of_two_equal_transfers() {
     assert_eq!(c.sent().len(), 1);
 }
 
+/// Two equal transfers to one recipient on one day: the bank's booking of the first stands for
+/// that one only, also when the bank reported it as a hold before.
+#[test]
+fn a_booking_settles_only_one_of_two_equal_transfers() {
+    let booked = |n: u32| RemoteTransaction {
+        external_id: format!("camt:BOOKED-{n}"),
+        ..HoldCase::hold(n, 100, HOLD_RECIPIENT, "")
+    };
+    let hold = |n: u32| HoldCase::hold(n, 100, HOLD_RECIPIENT, "");
+    let second = vec!["pending-E2E2".to_string()];
+    for (first, then) in [
+        // booked before the second is sent
+        (vec![booked(1)], vec![booked(1)]),
+        // reported as a hold before the second is sent, booked after
+        (vec![hold(1)], vec![booked(1)]),
+    ] {
+        let c = HoldCase::new();
+        c.send("E2E1", "Überweisung (vorgemerkt)");
+        c.fetch(first);
+        assert!(c.sent().is_empty());
+        c.send("E2E2", "Überweisung (vorgemerkt)");
+        for _ in 0..2 {
+            c.fetch(then.clone());
+            assert_eq!(c.sent(), second);
+        }
+        c.fetch(vec![booked(1), booked(2)]);
+        assert!(c.sent().is_empty());
+    }
+    // both sent before the first is booked
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    for _ in 0..2 {
+        c.fetch(vec![booked(1)]);
+        assert_eq!(c.sent(), second);
+    }
+    c.fetch(vec![booked(1), booked(2)]);
+    assert!(c.sent().is_empty());
+}
+
+/// The bank refused a transfer, the user deletes it and sends it again: the booking is the new one's.
+#[test]
+fn a_transfer_the_user_deleted_does_not_keep_the_next_one_open() {
+    let c = HoldCase::new();
+    c.send("E2E1", "Überweisung (vorgemerkt)");
+    let sql = "SELECT id FROM transactions WHERE external_id = 'pending-E2E1'";
+    let id = c.v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    // a card payment of the same amount says nothing about the transfer
+    c.fetch(vec![RemoteTransaction {
+        external_id: "camt:CARD".into(),
+        ..HoldCase::hold(9, 100, "", "")
+    }]);
+    c.v.delete_bookings(vec![id]).unwrap();
+    // a minute ago: the bank's answer comes later
+    let sql = "UPDATE transactions SET imported_unix = imported_unix - 60, deleted_ms = deleted_ms - 60000
+                WHERE id = ?1";
+    c.v.db().unwrap().execute(sql, [id]).unwrap();
+    c.send("E2E2", "Überweisung (vorgemerkt)");
+    c.fetch(vec![RemoteTransaction {
+        external_id: "camt:BOOKED-1".into(),
+        ..HoldCase::hold(1, 100, HOLD_RECIPIENT, "")
+    }]);
+    assert!(c.sent().is_empty());
+}
+
 /// An order with an unclear outcome keeps its marker until the bank books it: a hold
 /// of another order must not make it look as if it had not gone through.
 #[test]
