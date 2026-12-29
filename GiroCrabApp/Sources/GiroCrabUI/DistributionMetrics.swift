@@ -192,19 +192,83 @@ struct DistributionMonthBar: Identifiable, Equatable {
     }
 }
 
-/// One month of the chosen year's chart with the sum of the same month a year before.
+/// One month of the chosen year's chart, as one bar or stacked by security, with the sum of the same month a year before.
 struct DistributionYearMonth: Identifiable, Equatable {
+    struct Part: Identifiable, Equatable {
+        /// Security key, or `DistributionYearMonth.restKey` / `wholeKey`.
+        let id: String
+        let cents: Int64
+    }
     /// 1…12
     let month: Int
-    let cents: Int64
+    let parts: [Part]
     let before: Int64
+    var cents: Int64 { parts.reduce(0) { $0 + $1.cents } }
     var id: Int { month }
 
-    static func make(_ data: DistributionData, year: Int) -> [DistributionYearMonth] {
-        let net = data.netByMonth
-        return (1...12).map { m in
-            DistributionYearMonth(month: m, cents: net[DistributionData.monthKey(year, m)] ?? 0, before: net[DistributionData.monthKey(year - 1, m)] ?? 0)
+    static let restKey = "\u{1}rest"
+    /// The only part of a month that is not split.
+    static let wholeKey = "\u{1}whole"
+    /// Securities with a colour of their own; the others are folded.
+    static let namedCount = 5
+
+    /// The securities with a colour of their own: the largest over every payment, whatever year is shown, so each
+    /// keeps its colour from year to year.
+    static func named(_ data: DistributionData) -> [String] {
+        var sums: [String: Int64] = [:]
+        for cell in data.primaryAll?.cells ?? [] { sums[cell.securityKey, default: 0] += cell.amounts.netCents }
+        return sums.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(namedCount).map(\.key)
+    }
+
+    /// `split`: by security, else one part per month with payments.
+    static func make(_ data: DistributionData, year: Int, split: Bool) -> [DistributionYearMonth] {
+        guard split else {
+            let net = data.netByMonth
+            return (1...12).map { m in
+                DistributionYearMonth(month: m, parts: net[DistributionData.monthKey(year, m)].map { [Part(id: wholeKey, cents: $0)] } ?? [],
+                                       before: net[DistributionData.monthKey(year - 1, m)] ?? 0)
+            }
         }
+        let order = named(data), known = Set(order), byMonth = data.netByMonth
+        var sums: [String: [String: Int64]] = [:]
+        for cell in data.primaryAll?.cells ?? [] where cell.month.hasPrefix("\(year)-") {
+            sums[cell.month, default: [:]][known.contains(cell.securityKey) ? cell.securityKey : restKey, default: 0] += cell.amounts.netCents
+        }
+        return (1...12).map { m in
+            let own = sums[DistributionData.monthKey(year, m)] ?? [:]
+            return DistributionYearMonth(month: m, parts: (order + [restKey]).compactMap { k in own[k].map { Part(id: k, cents: $0) } },
+                                          before: byMonth[DistributionData.monthKey(year - 1, m)] ?? 0)
+        }
+    }
+}
+
+/// The payments of one security in one month and one currency: one line of a month card.
+struct DistributionMonthLine: Identifiable, Equatable {
+    let currency: String
+    let key: String
+    /// Oldest first.
+    let payments: [SecurityTransaction]
+    /// Every payment with its sign: nothing is paired or left out.
+    var cents: Int64 { payments.reduce(0) { $0 + $1.netCents } }
+    var name: String { payments.last.map { $0.name.isEmpty ? key : $0.name } ?? key }
+    var id: String { currency + "|" + key }
+
+    /// Euro first, within a currency the largest first. Also over several depots: a security is one line.
+    static func make(_ payments: [SecurityTransaction]) -> [DistributionMonthLine] {
+        Dictionary(grouping: payments) { $0.currency + "|" + DistributionPayment.key($0) }.values.map { list in
+            DistributionMonthLine(currency: list[0].currency, key: DistributionPayment.key(list[0]),
+                                  payments: list.sorted { ($0.bookingDate, $0.id) < ($1.bookingDate, $1.id) })
+        }
+        .sorted { a, b in
+            if a.currency != b.currency { return a.currency == "EUR" || (b.currency != "EUR" && a.currency < b.currency) }
+            return a.cents != b.cents ? a.cents > b.cents : a.key < b.key
+        }
+    }
+
+    /// The lines a card has room for, and how many are left for "… weitere": that takes the place of one line, so a
+    /// full card is as high as one with `most` lines.
+    static func capped(_ lines: [DistributionMonthLine], most: Int) -> (shown: [DistributionMonthLine], more: Int) {
+        lines.count <= most ? (lines, 0) : (Array(lines.prefix(most - 1)), lines.count - most + 1)
     }
 }
 
@@ -400,7 +464,7 @@ struct DistributionPayment: Identifiable, Equatable {
         }
     }
 
-    /// Payments of `month` (`YYYY-MM`) among `transactions`, by day.
+    /// Payments of `month` (`YYYY-MM`) among `transactions`, those of a security together (`DistributionMonthLine`), by day.
     static func month(_ month: String, in transactions: [SecurityTransaction]) -> [DistributionPayment] {
         let paid = transactions.filter { $0.direction == .dividend && !$0.bookingDate.isEmpty }
         // one event per security, currency and day: the bookings of one depot add up (regular and special
@@ -415,7 +479,7 @@ struct DistributionPayment: Identifiable, Equatable {
                     .max()
             }
         }
-        return paid.filter { $0.bookingDate.hasPrefix(month + "-") }.sorted { ($0.bookingDate, $0.id) < ($1.bookingDate, $1.id) }.map { t in
+        return DistributionMonthLine.make(paid.filter { $0.bookingDate.hasPrefix(month + "-") }).flatMap(\.payments).map { t in
             let days = events["\(key(t))|\(t.currency)|\(t.netOnly)"] ?? [:]
             let change: Double? = {
                 guard let now = days[t.bookingDate], let date = DateText.date(t.bookingDate),

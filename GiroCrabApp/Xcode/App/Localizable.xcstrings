@@ -196,6 +196,28 @@
         }
       }
     },
+    "%@ Stück × %@ brutto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ shares × %2$@ gross"
+          }
+        }
+      }
+    },
+    "%@ Stück × %@ netto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ shares × %2$@ net"
+          }
+        }
+      }
+    },
     "%@ Tageskurse nachgeladen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1794,6 +1816,17 @@
         }
       }
     },
+    "%lld Tags wurden nicht entfernt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tags were not removed"
+          }
+        }
+      }
+    },
     "%lld Treffer" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2588,6 +2621,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld more – narrow the search"
+          }
+        }
+      }
+    },
+    "%lld weitere …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld more …"
           }
         }
       }
@@ -3565,6 +3609,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1 day missing"
+          }
+        }
+      }
+    },
+    "1 Tag wurde nicht entfernt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 tag was not removed"
           }
         }
       }
@@ -5727,6 +5782,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "All connections are in use. Try again in a moment."
+          }
+        }
+      }
+    },
+    "Alle Zahlungen des Monats zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all payments of the month"
           }
         }
       }
@@ -16230,13 +16296,13 @@
         }
       }
     },
-    "Diese Tags sind keiner Buchung zugeordnet." : {
+    "Diese Tags sind keiner Buchung zugeordnet und stehen in keiner Regel." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "These tags are not on any booking."
+            "value" : "These tags are not on any booking and not in any rule."
           }
         }
       }
@@ -25163,6 +25229,17 @@
         }
       }
     },
+    "Inzwischen in einer Buchung oder Regel verwendet:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Now used in a booking or rule:"
+          }
+        }
+      }
+    },
     "Issue auf GitHub öffnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31513,6 +31590,17 @@
         }
       }
     },
+    "Nach Wertpapier aufteilen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split by security"
+          }
+        }
+      }
+    },
     "Nach dem Fensterschließen bleibt GiroCrab im Dock. Bei aktiver Menüleiste läuft es auch mit ausgeschaltetem Dock-Symbol weiter." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32044,6 +32132,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net per month in %@. Tap a year to show or hide it, a month to see the payments."
+          }
+        }
+      }
+    },
+    "Netto je Wertpapier. Ein Klick auf einen Monat zeigt jede Zahlung einzeln." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net per security. A click on a month shows every single payment."
+          }
+        }
+      }
+    },
+    "Netto je Wertpapier. Tippen auf einen Monat zeigt jede Zahlung einzeln." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net per security. A tap on a month shows every single payment."
           }
         }
       }
@@ -39583,6 +39693,17 @@
         }
       }
     },
+    "Stapelt die Balken der Monate nach Wertpapier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stacks the bars of the months by security"
+          }
+        }
+      }
+    },
     "Starten Sie die Freigabe bei der Bank. Im eingeschränkten Modus sieht Ihre Enable-Banking-Anwendung nur verknüpfte Konten – falls diese Konten noch nicht verknüpft sind, holen Sie das auf enablebanking.com nach." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40443,6 +40564,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sum per day"
+          }
+        }
+      }
+    },
+    "Summe netto" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net total"
           }
         }
       }

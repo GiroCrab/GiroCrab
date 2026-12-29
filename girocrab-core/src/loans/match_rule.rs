@@ -83,7 +83,8 @@ impl Vault {
     }
 
     /// Stores the search expression of a bank or offline loan account; "" clears it. A manual
-    /// loan's is part of its setup. Unchanged values write nothing; the links are derived anew either way.
+    /// loan's is part of its setup. Unchanged values write nothing; the links are derived anew either way,
+    /// except those of an archived loan, which stay until it is saved again while active.
     pub fn set_loan_match_expr(
         &self,
         account_id: i64,
@@ -111,10 +112,7 @@ impl Vault {
             )?;
         }
         // the expression changed: re-derive this loan's rule links
-        tx.execute(
-            "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'",
-            [account_id],
-        )?;
+        super::drop_rule_links(&tx, account_id)?;
         super::apply_loan_rules(&tx)?;
         tx.commit()?;
         Ok(())

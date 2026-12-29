@@ -609,7 +609,7 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
         ), w.currency)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
             Triple("Kredite", w.loans, GiroColors.Liabilities),
-            Triple("Kreditkarten", w.creditCards, Color(0xFFEF6C00)),
+            Triple("Kreditkarten", w.creditCards, GiroColors.WealthCreditCard),
         ), w.currency)
         // Silently dropping money in another currency would look like a complete total.
         if (w.foreignCurrencies.isNotEmpty() && !masked) {
