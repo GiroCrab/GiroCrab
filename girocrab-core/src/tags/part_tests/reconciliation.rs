@@ -3,6 +3,7 @@ use super::{BookingFilter, Connection, TempDir, Vault, part_names, totals};
 use std::path::Path;
 
 mod hidden;
+mod logins;
 
 const KEY: [u8; 32] = [0x47; 32];
 const BOOKING: i64 = 70001;

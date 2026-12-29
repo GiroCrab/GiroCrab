@@ -186,21 +186,33 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         let keep_has_splits = crate::planning::is_split(conn, k)?;
         let source_had_splits = crate::planning::is_split(conn, o)?;
         let splits_moved = same_amount && !keep_has_splits;
-        if splits_moved {
+        let becomes_split = splits_moved && source_had_splits;
+        if becomes_split {
+            // as if split here: its own tags go to the parts, whose stamps stay as new (#3974)
+            crate::tags::hide_entries(conn, k, &[String::new()])?;
             conn.execute(
                 "UPDATE transaction_splits SET transaction_id = ?1 WHERE transaction_id = ?2",
                 params![k, o],
             )?;
+            conn.execute(
+                "UPDATE transactions
+                    SET tags_ms = MAX(tags_ms, (SELECT tags_ms FROM transactions WHERE id = ?2))
+                  WHERE id = ?1",
+                params![k, o],
+            )?;
+            crate::tags::normalize_part_tags(conn, Some(k))?;
         }
-        // the tags of parts either booking had before stay known, the newest per part (#3974)
+        // the tags of parts either booking had before stay known, the newest per part (#3974);
+        // those the whole duplicate had only with its parts: they would replace the tags here
         conn.execute(
             "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
-             SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags WHERE transaction_id = ?2
+             SELECT ?1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags
+              WHERE transaction_id = ?2 AND (part_uuid != '' OR ?3)
              ON CONFLICT(transaction_id, part_uuid) DO UPDATE
                 SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
               WHERE (excluded.tags_ms, excluded.tag_uuids)
                     > (hidden_part_tags.tags_ms, hidden_part_tags.tag_uuids)",
-            params![k, o],
+            params![k, o, becomes_split],
         )?;
         crate::refunds::fold_booking(conn, o, k, same_amount, source_had_splits)?;
         crate::offline::loan_payments::retire_source(conn, o, k)?;
