@@ -172,9 +172,9 @@ fn is_securities(entry: &Value) -> bool {
 }
 
 /// The account a listed archive document belongs to. Securities documents go
-/// to the depot the entry names. One naming another depot, or none in a login
-/// with depots, stays without an account: not the only depot, not the clearing
-/// account (#4112). Other documents go to the
+/// to the one depot of the login the entry names. One naming several of them,
+/// another depot, or none in a login with depots, stays without an account: not
+/// the only depot, not the clearing account (#4112). Other documents go to the
 /// account in `accountno`, owner-level documents (`accountno` 0: tax
 /// certificates, terms) to the owner's clearing account. `None` = no match.
 pub(crate) fn assign<'a>(
@@ -190,7 +190,14 @@ pub(crate) fn assign<'a>(
             .filter_map(Value::as_str)
             .filter(|n| !n.trim().is_empty() && norm(n) != "0")
             .collect();
-        let own_depot = named.iter().copied().find_map(find);
+        let mut own: Vec<&RemoteAccount> = named.iter().copied().filter_map(find).collect();
+        // the same depot named twice is still one
+        own.sort_by_key(|a| std::ptr::from_ref(*a) as usize);
+        own.dedup_by(|a, b| std::ptr::eq(*a, *b));
+        let own_depot = match own.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        };
         let has_depot = accounts.iter().any(|a| a.kind == AccountKind::Brokerage);
         if own_depot.is_some() || !named.is_empty() || has_depot {
             return own_depot;
@@ -1083,6 +1090,15 @@ mod tests {
             &["555555555"],
         );
         assert!(assign(&trade, &all).is_none());
+        // two depots of the login named: unclear, no account
+        let dep2 = account(AccountKind::Brokerage, "333333333", "");
+        let both = entry(
+            "DIVIDENDENGUTSCHRIFT",
+            "111111111",
+            "111111111",
+            &["222222222", "333333333"],
+        );
+        assert!(assign(&both, &[&kto, &dep, &dep2]).is_none());
         // no depot named at all: no account either
         let plain = entry("DIVIDENDENGUTSCHRIFT", "111111111", "111111111", &[]);
         assert!(assign(&plain, &all).is_none());
