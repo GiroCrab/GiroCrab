@@ -18,7 +18,7 @@ final class DistributionMetricsTests: XCTestCase {
             months: months.keys.sorted().map { DistributionMonth(month: $0, amounts: amounts(months[$0]!)) },
             cells: cells.map { DistributionCell(month: $0.0, securityKey: $0.1, amounts: amounts($0.2)) },
             securities: [])
-        return DistributionData(all: [eur], period: [eur], lastYear: [eur])
+        return DistributionData(all: [eur], lastYear: [eur])
     }
 
     private func day(_ s: String) -> Date { DateText.date(s)! }
@@ -27,21 +27,150 @@ final class DistributionMetricsTests: XCTestCase {
         DistributionCurrency(currency: code, amounts: amounts(net), months: [], cells: [], securities: [])
     }
 
-    func testYearBarsReachTheRunningYearAndFoldTheSmallestSecurities() {
-        let cells = (1...7).map { ("202\($0 % 3 + 3)-05", "S\($0)", Int64($0) * 100) }
-        let (bars, named) = DistributionBar.years(data(cells), currentYear: 2026)
-        XCTAssertEqual(bars.map(\.id), ["2023", "2024", "2025", "2026"])
-        XCTAssertEqual(named, ["S7", "S6", "S5", "S4", "S3"])
-        XCTAssertEqual(bars.map(\.totalCents), [Int64(900), 1200, 700, 0])
-        XCTAssertEqual(bars[0].parts, [.init(id: "S6", cents: 600), .init(id: "S3", cents: 300)])
-        XCTAssertEqual(bars[1].parts.last, .init(id: DistributionBar.restKey, cents: 100))
+    func testYearBarsReachFromTheFirstPaymentToTheRunningYear() {
+        var d = data([("2013-05", "A", 100), ("2015-05", "A", 150), ("2025-05", "A", 200), ("2026-05", "A", 300), ("2026-05", "B", 60)])
+        d.spanNow = [currency("EUR", net: 360)]
+        d.spanBefore = [currency("EUR", net: 240)]
+        let bars = DistributionYearBar.make(d, today: day("2026-06-15"))
+        XCTAssertEqual(bars.map(\.year), Array(2013...2026), "every year, also those without a payment")
+        XCTAssertEqual(bars.last?.cents, 360)
+        XCTAssertEqual(bars.last?.before, 240, "the running year against the same days of the year before")
+        XCTAssertEqual(bars.last?.change ?? 0, 50, accuracy: 0.001)
+        XCTAssertNil(bars[0].change, "nothing before the first year")
+        XCTAssertNil(bars[12].change, "2024 paid nothing")
     }
 
-    func testYearBarsShowTheNewestFiveYearsOnly() {
-        let (five, fiveNamed) = DistributionBar.years(data([("2019-03", "Old", 9_000), ("2025-05", "A", 100)]), currentYear: 2026)
-        XCTAssertEqual(five.map(\.id), ["2022", "2023", "2024", "2025", "2026"])
-        XCTAssertEqual(fiveNamed, ["A"], "a security only paid in older years gets no colour")
-        XCTAssertEqual(five.map(\.totalCents), [Int64(0), 0, 0, 100, 0])
+    func testLongAgoEndedPaymentsLeaveNoEmptyYearsBehind() {
+        XCTAssertEqual(DistributionYears.span(data([("2015-02", "A", 1), ("2017-05", "A", 1)]), currentYear: 2026), [2015, 2016, 2017])
+        XCTAssertEqual(DistributionYears.span(data([("2024-05", "A", 1)]), currentYear: 2026), [2024, 2025, 2026])
+        XCTAssertEqual(DistributionYears.span(DistributionData(), currentYear: 2026), [])
+    }
+
+    func testThePageStartsWithTheRunningYearNotCompared() {
+        XCTAssertFalse(DistributionSettings().compares)
+        func shown(_ paid: [String], running: Int, pick: Int? = 2026) -> (Int?, compares: Bool) {
+            var d = data(paid.map { ($0, "A", 1) })
+            d.running = running
+            let year = d.shownYear(pick)
+            return (year, d.canCompare(year))
+        }
+        XCTAssertTrue(shown(["2025-02", "2026-05"], running: 2026) == (2026, true))
+        XCTAssertTrue(shown(["2024-02", "2025-05"], running: 2026) == (2026, true), "nothing yet, but the year before paid")
+        XCTAssertTrue(shown(["2023-02", "2024-05"], running: 2026) == (2024, true), "else the last year that paid")
+        XCTAssertTrue(shown(["2026-05"], running: 2026) == (2026, false), "the only year there is")
+        XCTAssertTrue(shown(["2025-05"], running: 2026) == (2026, true))
+        XCTAssertTrue(shown(["2024-05"], running: 2026, pick: nil) == (2024, false), "the only year there is")
+        XCTAssertTrue(shown(["2022-05", "2023-05"], running: 2024) == (2024, true), "at a Stichtag its own year")
+        XCTAssertTrue(shown(["2024-05", "2026-05"], running: 2026, pick: nil) == (nil, true), "every year only when chosen")
+    }
+
+    func testOnlyAYearWithPaymentsTheYearBeforeCanBeCompared() {
+        let d = data([("2023-02", "A", 1), ("2025-05", "A", 1), ("2026-05", "A", 1)])
+        XCTAssertTrue(d.canCompare(nil))
+        XCTAssertTrue(d.canCompare(2026))
+        XCTAssertFalse(d.canCompare(2025))
+        XCTAssertFalse(d.canCompare(2023))
+        XCTAssertFalse(data([("2026-05", "A", 1)]).canCompare(nil))
+    }
+
+    func testAComparedYearKeepsItsColourWhileOthersComeAndGo() {
+        let years = Array(2013...2026)
+        let start = DistributionYears.slots(nil, years: years)
+        XCTAssertEqual(start, [2026, 2025, 2024, nil])
+        let four = DistributionYears.toggling(2015, in: start)
+        XCTAssertEqual(four, [2026, 2025, 2024, 2015])
+        XCTAssertEqual(DistributionYears.toggling(2016, in: four), four, "four at once")
+        XCTAssertEqual(DistributionYears.toggling(2025, in: four), [2026, nil, 2024, 2015])
+        XCTAssertEqual(DistributionYears.toggling(2026, in: [2026, nil, nil, nil]), [2026, nil, nil, nil], "the last one stays")
+        let offered = DistributionYears.offered(years, slots: four)
+        XCTAssertEqual(offered.near, [2015, 2022, 2023, 2024, 2025, 2026])
+        XCTAssertEqual(offered.more, [2021, 2020, 2019, 2018, 2017, 2016, 2014, 2013])
+    }
+
+    func testComparedYearsOfAnotherDepotFallBackToTheNewestOnes() {
+        XCTAssertEqual(DistributionYears.slots([2026, nil, nil, nil], years: [2017, 2018]), [2018, 2017, nil, nil])
+        XCTAssertEqual(DistributionYears.slots([2026, 2018, nil, nil], years: [2017, 2018]), [nil, 2018, nil, nil])
+    }
+
+    func testTheTableAddsUpEveryYearButNotTwoComparedOnes() {
+        var d = data([("2025-02", "A", 1_200), ("2025-05", "A", 1_200), ("2026-02", "A", 600)])
+        d.byYear[2026] = d.all + [currency("USD", net: 77)]
+        let today = day("2026-06-15")
+        let rows = DistributionMonthRow.make(d, years: [2025, 2026], total: true, today: today)
+        XCTAssertEqual(rows.map(\.year), [2025, 2026, nil])
+        XCTAssertEqual(rows.map(\.cents), [2_400, 600, 3_000])
+        XCTAssertEqual(rows.map(\.average), [200, 100, 166], "the running year by its six months begun")
+        XCTAssertEqual(rows[2].months[1], 1_800)
+        XCTAssertNil(rows[2].months[0], "no payment in any January")
+        XCTAssertEqual(rows.map(\.others), [[:], ["USD": 77], ["USD": 77]], "a column of its own, not in the sums")
+        XCTAssertEqual(DistributionMonthRow.make(d, years: [2025, 2026], total: false, today: today).count, 2)
+    }
+
+    func testTheYearsOfTheTableStartWithTheOldestAndTurnRoundAboveTheirSum() {
+        let d = data([("2024-02", "A", 1), ("2025-02", "A", 1), ("2026-02", "A", 1)])
+        let today = day("2026-06-15")
+        let ascending = DistributionSettings().yearsAscending
+        func years(_ ascending: Bool) -> [Int?] {
+            DistributionMonthRow.make(d, years: [2024, 2025, 2026], total: true, ascending: ascending, today: today).map(\.year)
+        }
+        XCTAssertEqual(years(ascending), [2024, 2025, 2026, nil])
+        XCTAssertEqual(years(!ascending), [2026, 2025, 2024, nil], "the sum stays below")
+    }
+
+    @MainActor
+    func testAMonthPaidOnlyInAnotherCurrencyIsNotEmptyInTheTable() {
+        var d = data([("2025-05", "A", 100), ("2026-05", "A", 200)])
+        d.all.append(DistributionCurrency(currency: "USD", amounts: amounts(300), months: [
+            DistributionMonth(month: "2025-08", amounts: amounts(120)), DistributionMonth(month: "2026-05", amounts: amounts(180)),
+        ], cells: [], securities: []))
+        let today = day("2026-12-15")
+        let rows = DistributionMonthRow.make(d, years: [2025, 2026], total: true, today: today)
+        XCTAssertNil(rows[0].months[7], "never part of the euro column")
+        XCTAssertEqual(rows[0].monthOthers[7], ["USD": 120])
+        XCTAssertEqual(rows[1].monthOthers[4], ["USD": 180])
+        let table = DistributionMonthTable(rows: rows, currency: "EUR", others: ["USD"], today: today, picked: nil, ascending: .constant(true)) { _ in }
+        XCTAssertEqual(table.hint("2025-08")?.lines.map(\.value), ["+ " + Money.format(120, currency: "USD")])
+        XCTAssertEqual(table.hint("2026-05")?.lines.first?.value, Money.format(200) + ", + " + Money.format(180, currency: "USD"))
+        XCTAssertNil(table.hint("2025-09"), "nothing paid")
+        XCTAssertEqual(DistributionMonthTable.spoken(nil, others: [:], currency: "EUR"), "")
+    }
+
+    func testARoundedMonthNeverLooksLikeNothing() {
+        XCTAssertEqual(DistributionMonthTable.whole(1_249), "12")
+        XCTAssertEqual(DistributionMonthTable.whole(50), Money.plain(50))
+        XCTAssertEqual(DistributionMonthTable.whole(0), "0")
+    }
+
+    func testTheColumnsOfTheTableFillItsWidthButNeverCutAnAmount() {
+        XCTAssertEqual(DistributionTableLayout.filled([10, 40, 10], to: 60), [10, 40, 10], "just fits")
+        XCTAssertEqual(DistributionTableLayout.filled([10, 40, 20], to: 90), [25, 40, 25], "the narrow ones first")
+        XCTAssertEqual(DistributionTableLayout.filled([10, 40, 10], to: 150), [50, 50, 50])
+    }
+
+    func testAMonthHasItsSumAndThatOfTheYearBefore() {
+        let months = DistributionYearMonth.make(data([("2026-02", "S1", 5), ("2026-02", "S2", 40), ("2025-02", "S3", 30)]), year: 2026)
+        XCTAssertEqual(months.map(\.month), Array(1...12))
+        XCTAssertEqual(months[1], .init(month: 2, cents: 45, before: 30))
+        XCTAssertEqual(months[0], .init(month: 1, cents: 0, before: 0))
+    }
+
+    @MainActor
+    func testTheHintNamesTheChangeOnlyOfAFinishedMonth() {
+        let d = data([("2025-02", "S1", 100), ("2026-02", "S1", 150), ("2025-06", "S1", 100), ("2026-06", "S1", 50)])
+        func labels(_ month: Int) -> [String] {
+            let chart = DistributionYearMonthsChart(data: d, year: 2026, today: day("2026-06-15"), compares: true, wide: true, picked: nil) { _ in }
+            return chart.hint(DistributionYearMonth.make(d, year: 2026)[month - 1]).lines.map(\.label)
+        }
+        XCTAssertEqual(labels(2), ["2026", "2025", String(localized: "Veränderung")])
+        XCTAssertEqual(labels(6), ["2026", "2025"], "June is not over")
+    }
+
+    func testAClickedMonthIsThatOfTheBarElseOfTheNewestYearThatPaid() {
+        let d = data([("2024-02", "A", 1), ("2025-02", "A", 1), ("2026-05", "A", 1)])
+        let years = [2024, 2025, 2026]
+        XCTAssertEqual(DistributionMonthBar.payingMonth(2, years: years, preferred: 2024, in: d), "2024-02")
+        XCTAssertEqual(DistributionMonthBar.payingMonth(2, years: years, preferred: 2026, in: d), "2025-02")
+        XCTAssertNil(DistributionMonthBar.payingMonth(3, years: years, preferred: nil, in: d))
     }
 
     func testMonthBarsHaveTwelveMonthsPerShownYear() {
@@ -51,13 +180,6 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertEqual(bars[1], DistributionMonthBar(year: 2025, month: 2, cents: 100))
         XCTAssertEqual(bars[13], DistributionMonthBar(year: 2026, month: 2, cents: 200))
         XCTAssertEqual(bars[12].cents, 0)
-    }
-
-    func testTheNewestThreeYearsAreShownFirst() {
-        let span = DistributionYears.span(data([("2021-02", "A", 1), ("2024-05", "A", 1)]), currentYear: 2026)
-        XCTAssertEqual(span, [2022, 2023, 2024, 2025, 2026], "the newest five, years without payments up to the running year count")
-        XCTAssertEqual(DistributionYears.defaultShown(span), [2024, 2025, 2026])
-        XCTAssertEqual(DistributionYears.span(DistributionData(), currentYear: 2026), [])
     }
 
     func testTheRunningYearIsComparedUpToTheSameDayOfTheYearBefore() {
@@ -77,14 +199,15 @@ final class DistributionMetricsTests: XCTestCase {
     }
 
     func testTheChangeNeedsAPaymentBefore() {
-        var d = DistributionData()
+        let today = day("2026-06-15")
+        var d = DistributionData(all: [currency("EUR", net: 0)])
         d.spanNow = [currency("EUR", net: 150)]
         d.spanBefore = [currency("EUR", net: 100), currency("USD", net: 900)]
-        XCTAssertEqual(d.growth?.now, 150)
-        XCTAssertEqual(d.growth?.before, 100, "euro only")
-        XCTAssertEqual(d.growth?.percent ?? 0, 50, accuracy: 0.001)
+        XCTAssertEqual(d.growth(2026, today: today)?.now, 150)
+        XCTAssertEqual(d.growth(2026, today: today)?.before, 100, "euro only")
+        XCTAssertEqual(d.growth(2026, today: today)?.percent ?? 0, 50, accuracy: 0.001)
         d.spanBefore = []
-        XCTAssertNil(d.growth)
+        XCTAssertNil(d.growth(2026, today: today))
     }
 
     func testTheAveragePerMonthCountsTheMonthsBegun() {
@@ -157,16 +280,17 @@ final class DistributionMetricsTests: XCTestCase {
         ]
         let months = DistributionPayment.byMonth(year: 2026, in: list)
         XCTAssertEqual(months.keys.sorted(), [5, 11])
-        XCTAssertEqual(months[5]?.map(\.id), [3, 2]) // largest net first, the dollar payment kept apart by its currency
+        XCTAssertEqual(months[5]?.map(\.id), [2, 3])
         XCTAssertNil(months[6])
     }
 
     func testOtherCurrenciesStayApart() {
         let usd = DistributionCurrency(currency: "USD", amounts: amounts(498), months: [], cells: [], securities: [])
         var d = data([("2026-01", "A", 100)])
-        d.period.append(usd)
-        XCTAssertEqual(d.otherCurrencies.map(\.currency), ["USD"])
-        XCTAssertEqual(d.primaryPeriod?.amounts.netCents, 100)
+        d.byYear[2026] = d.all + [usd]
+        XCTAssertEqual(d.otherCurrencies(2026).map(\.currency), ["USD"])
+        XCTAssertEqual(d.primaryPeriod(2026)?.amounts.netCents, 100)
+        XCTAssertEqual(d.otherCurrencies(2025).count, 0)
     }
 
     @MainActor
@@ -184,11 +308,6 @@ final class DistributionMetricsTests: XCTestCase {
         var changed = t
         changed.priceCents = 90
         XCTAssertNotEqual(DistributionData.revision(of: [t]), DistributionData.revision(of: [changed]))
-    }
-
-    func testSavedYearsOutsideTheSpanFallBackToTheNewestOnes() {
-        XCTAssertEqual(DistributionYears.shown(pick: [2026], span: [2017, 2018, 2019], chosen: nil), [2017, 2018, 2019])
-        XCTAssertEqual(DistributionYears.shown(pick: [2018, 2026], span: [2017, 2018, 2019], chosen: nil), [2018])
     }
 
     func testNoYieldWhileADepotsPositionsAreUnknown() {
