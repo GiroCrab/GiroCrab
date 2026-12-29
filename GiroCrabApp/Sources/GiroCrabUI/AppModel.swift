@@ -2448,11 +2448,12 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
             isLeavingDemo = true
             await MenuBarTracking.closeOpenMenu()
             isLeavingDemo = false
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false

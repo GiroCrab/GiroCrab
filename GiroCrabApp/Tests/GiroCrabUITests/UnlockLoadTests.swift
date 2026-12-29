@@ -106,9 +106,9 @@ final class UnlockLoadTests: XCTestCase {
         model.pendingOwnVaultAction = { ranAction = true }
 
         model.vaultState = .unlocking
-        model.onOpeningOwnVault = {
-            XCTAssertNil(model.ownVault)
-            model.lock()
+        model.onOpeningOwnVault = { [weak model] in
+            XCTAssertNil(model?.ownVault)
+            model?.lock()
         }
         let shown = try await model.openOwnVault(path: url.path, key: key) != nil
         model.stopAutoSync()
@@ -135,7 +135,7 @@ final class UnlockLoadTests: XCTestCase {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         AppDefaults.store.set(false, forKey: realDataKey)
         model.vaultState = .unlocking
-        model.onOpeningOwnVault = { model.lock() }
+        model.onOpeningOwnVault = { [weak model] in model?.lock() }
         _ = try await model.openOwnVault(path: url.path, key: Data(repeating: 7, count: 32))
         XCTAssertTrue(model.isDemo)
         XCTAssertTrue(model.hasOwnVault)
@@ -223,6 +223,28 @@ final class UnlockLoadTests: XCTestCase {
         await load.value
         XCTAssertEqual(model.vaultState, .locked)
         XCTAssertFalse(MacAutoLock.armed(model))
+    }
+
+    /// Locked and unlocked again while the menu closes: the first unlock must not show the vault
+    /// before the second one was authenticated.
+    func testLockingAndUnlockingWhileTheMenuClosesWaitsForTheSecondUnlock() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let v = try makeVault()
+        let menu = installFakeMenu()
+        menu.closes = false
+        menu.open()
+        model.vaultState = .unlocking
+        let load = Task { await model.adoptOpenedOwnVault(v, isEmpty: false) }
+        try await waitForCancel(menu)
+        model.lock()
+        XCTAssertEqual(model.vaultState, .locked)
+        model.vaultState = .unlocking // Touch ID asks again
+        menu.close()
+        await load.value
+        model.stopAutoSync()
+        XCTAssertEqual(model.vaultState, .unlocking)
+        XCTAssertNil(model.ownVault)
+        XCTAssertFalse(model.vault === v)
     }
 
     func testLockWhileTheMenuClosesKeepsTheLockScreen() async throws {

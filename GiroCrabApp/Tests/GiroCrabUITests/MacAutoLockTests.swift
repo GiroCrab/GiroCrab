@@ -49,7 +49,8 @@ final class MacAutoLockTests: XCTestCase {
         model.vaultState = .unlocking // Touch ID is still asking
         XCTAssertFalse(MacAutoLock.armed(model))
         var armed = false
-        model.onOpeningOwnVault = {
+        model.onOpeningOwnVault = { [weak model] in
+            guard let model else { return }
             armed = MacAutoLock.armed(model)
             model.lock()
         }
