@@ -7809,7 +7809,7 @@ class AppViewModel(
                 }.getOrDefault(false),
                 documentsFetchEnabled = runCatching {
                     vault.documentsFetchEnabled(row.id)
-                }.getOrDefault(true),
+                }.getOrDefault(false),
             )
         }
 
