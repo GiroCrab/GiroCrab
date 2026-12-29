@@ -28,7 +28,7 @@ Sheet {
         spacing: 0
         RowLayout {
             Layout.fillWidth: true
-            Text { text: qsTr("Mögliche Doppel"); font.pixelSize: Theme.body + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
+            Text { text: qsTr("Mögliche Duplikate"); font.pixelSize: Theme.body + 2; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true }
             Button { text: qsTr("Fertig"); highlighted: true; onClicked: sheet.close() }
         }
         Text {
@@ -58,7 +58,7 @@ Sheet {
                     Layout.fillWidth: true
                     font.pixelSize: Theme.body
                     color: Theme.secondary
-                    text: Duplicates.loading ? qsTr("Suchen …") : qsTr("Keine möglichen Doppel gefunden.")
+                    text: Duplicates.loading ? qsTr("Suchen …") : qsTr("Keine möglichen Duplikate gefunden.")
                 }
                 Repeater {
                     model: Duplicates.pairs
@@ -95,7 +95,7 @@ Sheet {
                         RowLayout {
                             Layout.fillWidth: true
                             Item { Layout.fillWidth: true }
-                            Button { text: qsTr("Kein Doppel"); onClicked: Duplicates.dismiss(row.modelData) }
+                            Button { text: qsTr("Kein Duplikat"); onClicked: Duplicates.dismiss(row.modelData) }
                             Button { text: qsTr("Zusammenführen"); highlighted: true; onClicked: Duplicates.merge(row.modelData, row.keepBank) }
                         }
                     }

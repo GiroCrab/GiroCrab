@@ -12,9 +12,6 @@ struct InspectorView: View {
 
     /// Einfach is `SimpleInspector`; „Anpassen“ belongs to Erweitert.
     private var detail: InspectorDetail { InspectorDetail(rawValue: detailValue) ?? .advanced }
-    private var detailBinding: Binding<InspectorDetail> {
-        Binding(get: { detail }, set: { detailValue = $0.rawValue; editingLayout = false })
-    }
     private var layout: InspectorLayout { InspectorLayout(storageValue: layoutValue) }
 
     private func updateLayout(_ change: (inout InspectorLayout) -> Void) {
@@ -27,8 +24,8 @@ struct InspectorView: View {
         // The bar sits above the scroll view instead of in a `safeAreaInset` or as its first row:
         // there it got no clicks, and clicks below it landed a row too low (macOS 27, #448, #492).
         VStack(spacing: 0) {
-            if showsBookingCards {
-                InspectorLayoutBar(editing: $editingLayout, detail: detailBinding, canReset: !layout.isStandard) {
+            if showsBookingCards && detail == .advanced {
+                InspectorLayoutBar(editing: $editingLayout, canReset: !layout.isStandard) {
                     updateLayout { $0 = .standard }
                 }
             }
@@ -99,6 +96,9 @@ struct InspectorView: View {
                     if revealedNoteBookingID != selectedID { revealedNoteBookingID = nil }
                 }
                 .onChange(of: detailValue) { _, _ in editingLayout = false }
+                #if os(macOS)
+                .onChange(of: model.inspectorLayoutRequest) { _, _ in editingLayout = detail == .advanced }
+                #endif
                 .onChange(of: editingLayout) { _, editing in
                     if editing { revealedNoteBookingID = nil }
                 }
@@ -161,7 +161,7 @@ struct ReceiptCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     let booking: Booking
-    /// The standard Mac inspector shows `ReceiptControls` below the receipt's own scroll area.
+    /// The standard Mac inspector shows `ReceiptControls` below the receipt's minimum height.
     var includesControls = true
 
     /// Name des eigenen Kontos hinter der Gegenkonto-IBAN (#2211) — nur der Grund `OwnAccount`
@@ -278,7 +278,7 @@ struct ReceiptCard: View {
                 }
                 Text(Money.signed(booking.amountCents, currency: booking.currency))
                     .sensitive(.amounts)
-                    .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                    .appFont(.largeTitle, weight: .semibold, monospacedDigit: true)
                     .foregroundStyle(Money.ink(booking.amountCents))
                 HStack(spacing: 6) {
                     Image(systemName: "calendar").foregroundStyle(Theme.tertiary)
@@ -541,7 +541,7 @@ struct MerchantDomainRow: View {
             HStack(spacing: 4) {
                 Image(systemName: "globe").appFont(.caption2)
                 Text(merchant.domain.isEmpty ? (merchant.isPerson ? String(localized: "Privatperson – kein Logo") : String(localized: "Domain festlegen")) : merchant.domain)
-                    .appFont(.caption, design: .monospaced)
+                    .appFont(.caption)
                     // a guessed domain spells out the (redacted) counterparty; dictionary brands show their logo anyway
                     .sensitive(merchant.domain.isEmpty || merchant.domainSource == "dictionary" ? [] : .personal)
                 if !merchant.domain.isEmpty {
@@ -873,7 +873,7 @@ struct CategoryGridCard: View {
         let path = openPath ?? currentPath
         VStack(alignment: .leading, spacing: 8) {
             InspectorValueRow("Kategorie") { currentValue }
-            Text("Taste C").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+            Text("Taste C").appFont(.caption2).foregroundStyle(Theme.tertiary)
             #if !os(macOS)
             suggestionBox
             #endif
@@ -911,7 +911,7 @@ struct CategoryGridCard: View {
         .onChange(of: booking.id) { _, _ in openPath = nil; query = ""; showAll = false }
     }
 
-    /// The assigned category with its symbol, or the empty state.
+    /// The assigned category with its symbol, the split, or the empty state.
     @ViewBuilder private var currentValue: some View {
         if let c = current {
             HStack(spacing: 5) {
@@ -920,6 +920,9 @@ struct CategoryGridCard: View {
                     .accessibilityHidden(true)
                 Text(c.path).sensitive(.labels)
             }
+        } else if booking.splitCount > 0 {
+            // the parts have the categories, listed below (#1662)
+            Text("Aufgeteilt in \(Int(booking.splitCount)) Teile").foregroundStyle(Theme.secondary)
         } else {
             Text("Ohne Kategorie").foregroundStyle(Theme.secondary)
         }
@@ -1328,7 +1331,7 @@ struct ReceiptControls: View {
                         Text("Geprüft").appFont(.callout, weight: .medium)
                         #if os(macOS)
                         // keyboard shortcut hint: only meaningful on the Mac
-                        Text(verbatim: "⇧⌘U").appFont(.caption2, design: .monospaced).foregroundStyle(Theme.tertiary)
+                        Text(verbatim: "⇧⌘U").appFont(.caption2).foregroundStyle(Theme.tertiary)
                             .accessibilityHidden(true)
                         pendingBadge
                         #else

@@ -60,6 +60,7 @@ extension AppModel {
                 }
             } catch {
                 Self.debugLog("enablebanking key adopt failed: \(error)")
+                AppLog.recordInBackground(.keySyncFailed(cause: .of(error)))
             }
         case .upload(let app):
             uploadEnableBankingKey(app, vault: vault)
@@ -90,6 +91,7 @@ extension AppModel {
         } catch {
             // no iCloud Keychain here: the setting itself is stored anyway
             Self.debugLog("enablebanking key upload failed: \(error)")
+            AppLog.recordInBackground(.keySyncFailed(cause: .of(error)))
         }
     }
 }

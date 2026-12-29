@@ -147,6 +147,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
             <key>UTTypeDescription</key><string>GiroCrab Buchungen</string>
             <key>UTTypeConformsTo</key><array><string>public.json</string></array>
         </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>de.girocrab.backup</string>
+            <key>UTTypeDescription</key><string>GiroCrab-Sicherung</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>girocrab-backup</string></array></dict>
+        </dict>
     </array>
 ${ICON_KEY}
 ${SPARKLE_KEYS}

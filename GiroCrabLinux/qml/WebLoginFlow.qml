@@ -50,6 +50,8 @@ RowLayout {
     function cancel() { AppModel.closeWebLogin() }
     /// A page finished loading in the main frame.
     function pageLoaded(url) {}
+    /// The main frame could not be loaded (no connection, server gone).
+    function pageFailed() {}
     /// A JSON response captured by the traffic hook (main frame of the portal).
     function captured(body, url) {}
 

@@ -1,4 +1,3 @@
-// test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
 import WebKit
 import GiroCrabCore
@@ -23,9 +22,7 @@ final class UnlockLoadTests: XCTestCase {
     }
 
     private func makeVault() throws -> Vault {
-        let v = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
-        _ = try v.seedDemoData()
-        return v
+        try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 7, count: 32))
     }
 
     func testMainViewAppearsOnlyWithTheLoadedLists() async throws {
@@ -124,6 +121,11 @@ final class UnlockLoadTests: XCTestCase {
         return menu
     }
 
+    /// Waits until the unlock asked the menu to close (a busy machine takes its time).
+    private func waitForCancel(_ menu: FakeMainMenu) async throws {
+        for _ in 0..<500 where menu.cancelCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
     /// #3055: an open menu is closed before the vault is swapped under the menu bar.
     func testUnlockClosesAnOpenMenuBeforeSwappingTheVault() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -133,7 +135,7 @@ final class UnlockLoadTests: XCTestCase {
         menu.open()
         model.vaultState = .unlocking
         let load = Task { await model.useOwnVaultAfterUnlock(v, hop: Task {}) }
-        try await Task.sleep(for: .milliseconds(60))
+        try await waitForCancel(menu)
         XCTAssertEqual(menu.cancelCount, 1)
         XCTAssertFalse(model.vault === v, "the vault waits for the menu")
         menu.close()
@@ -164,7 +166,7 @@ final class UnlockLoadTests: XCTestCase {
         menu.open()
         model.vaultState = .unlocking
         let load = Task { await model.useOwnVaultAfterUnlock(v, hop: Task {}) }
-        try await Task.sleep(for: .milliseconds(60))
+        try await waitForCancel(menu)
         model.vaultState = .locked
         menu.close()
         await load.value

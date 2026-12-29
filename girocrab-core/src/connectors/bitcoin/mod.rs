@@ -627,6 +627,7 @@ pub fn to_fetch(
                 }
                 .into(),
                 cash_transaction_id: None,
+                net_only: false,
             },
         });
     }

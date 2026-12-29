@@ -7,6 +7,7 @@ import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 import uniffi.girocrab_core.BookingDirection
 import uniffi.girocrab_core.BookingFilter as CoreFilter
@@ -39,17 +40,16 @@ import uniffi.girocrab_core.UserGroup as CoreUserGroup
  * Only names and units are translated here: categorisation, rule application, balances and sums
  * stay in Rust. Nothing in this file decides what a booking is — it copies what the core says.
  *
- * The pages are read in one go for now; cursor paging over `listTransactions` is 3.3, and the
- * analysis sums from the core's balance history are 3.4. Until then this mapper must not grow a
- * second opinion about money.
+ * The pages are read leaf-wise over the core's keyset cursor (3.3); the analysis sums from the
+ * core's balance history are 3.4. Until then this mapper must not grow a second opinion about
+ * money.
  */
 object VaultSnapshotMapper {
 
     /**
-     * Rows per query, not the size of the list: [BookingsPaging] reads page after page until the
-     * core's own count is covered. The size stays fixed so that memory and query cost per step
-     * are predictable; a vault above [BookingsPaging.MAX_PAGES] pages says what is missing
-     * instead of truncating silently.
+     * Rows per query, not the size of the list: [BookingsPaging] follows the core's cursor until
+     * every row is read. The size stays fixed so that memory and query cost per step are
+     * predictable, and no page cap cuts off large vaults.
      */
     const val PAGE_SIZE: UInt = 1000u
 
@@ -75,6 +75,14 @@ object VaultSnapshotMapper {
         // hand back more rows than PAGE_SIZE — and the truncation notice would stay silent.
         wholeDays = false,
     )
+
+    /**
+     * Keyset filter for one snapshot page: no offset, no day split, and the position of the last
+     * row of the previous page when continuing the read. Passing both a cursor and a non-zero
+     * offset is rejected by the core.
+     */
+    fun pageFilter(cursor: CoreCursor? = null, limit: UInt = PAGE_SIZE): CoreFilter =
+        firstPageFilter(offset = 0, limit = limit).copy(cursor = cursor)
 
     /**
      * Filter für die Kernabfrage hinter der Teilbetragsanzeige der Splitbuchung (#3148): nur die Konten der Ansicht

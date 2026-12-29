@@ -32,4 +32,18 @@ final class PortalDownloadsTests: XCTestCase {
         XCTAssertFalse(portalRecord("de", belongsTo: hosts))
         XCTAssertFalse(portalRecord("example.com", belongsTo: hosts))
     }
+
+    /// A record whose name merely contains a portal host (e.g. `openbankpay.com.evil.io`)
+    /// is a different site and must never have its data deleted with the portal's session.
+    func testPortalRecordsMatchOnlyOnLabelBoundaries() {
+        let hosts = ["openbankpay.com", "www.schwaebisch-hall.de"]
+        XCTAssertTrue(portalRecord("openbankpay.com", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("KUNDEN.OPENBANKPAY.COM", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("schwaebisch-hall.de", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("openbankpay.com.evil.io", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("notopenbankpay.com", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("evil-openbankpay.com", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("schwaebisch-hall.de.evil.io", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("hall.de", belongsTo: hosts))
+    }
 }

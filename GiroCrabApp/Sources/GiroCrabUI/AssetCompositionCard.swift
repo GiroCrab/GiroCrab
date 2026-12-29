@@ -7,11 +7,14 @@ import GiroCrabCore
 struct AssetSectionCard<Content: View>: View {
     let title: LocalizedStringKey
     @AppStorage private var expanded: Bool
+    /// Offered while the card is folded: ends the filter its drawing set, so nothing works unseen.
+    private let clearFilter: (() -> Void)?
     let content: () -> Content
 
-    init(title: LocalizedStringKey, expandedKey: String, defaultExpanded: Bool = true,
+    init(title: LocalizedStringKey, expandedKey: String, defaultExpanded: Bool = true, clearFilter: (() -> Void)? = nil,
          @ViewBuilder content: @escaping () -> Content) {
         self.title = title
+        self.clearFilter = clearFilter
         self._expanded = AppStorage(wrappedValue: defaultExpanded, expandedKey)
         self.content = content
     }
@@ -37,11 +40,22 @@ struct AssetSectionCard<Content: View>: View {
             .accessibilityValue(expanded ? Text("Ausgeklappt") : Text("Eingeklappt"))
             if expanded {
                 content()
+            } else if let clearFilter {
+                ShowAllSlicesButton(action: clearFilter)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(CompositionSurface())
+    }
+}
+
+private struct ShowAllSlicesButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("Alle anzeigen", systemImage: "xmark.circle.fill") }
+            .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
     }
 }
 
@@ -80,6 +94,8 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
     @AppStorage private var displayRaw: String
     /// "Alle anzeigen": the "Weitere (n)" slice is unfolded into its positions.
     @State private var showAll = false
+    /// Sharing the picture is an export: not in privacy mode or with a locked vault.
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
@@ -104,10 +120,19 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
         Binding(get: { CompositionDisplay(rawValue: displayRaw) ?? .ring }, set: { displayRaw = $0.rawValue })
     }
 
+    /// The other view may have the card folded: a filter set before the switch can still be ended.
+    private var clearWhileFolded: (() -> Void)? {
+        #if os(macOS)
+        filter != nil ? { filter = nil } : nil
+        #else
+        nil
+        #endif
+    }
+
     var body: some View {
         let all = slices
         let total = all.reduce(Int64(0)) { $0 + $1.cents }
-        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey) {
+        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey, clearFilter: clearWhileFolded) {
             controls
             if let note {
                 Text(note).appFont(.caption).foregroundStyle(BandText.secondary)
@@ -128,10 +153,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                     .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
                 }
                 if filter != nil {
-                    Button { filter = nil } label: {
-                        Label("Alle anzeigen", systemImage: "xmark.circle.fill")
-                    }
-                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
+                    ShowAllSlicesButton { filter = nil }
                 }
             } else {
                 Text(emptyText).appFont(.caption).foregroundStyle(BandText.secondary)
@@ -180,8 +202,11 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
             let drawing = CompositionDrawing(display: display.wrappedValue, all: all, total: total, currency: currency,
                                              foldsRing: foldsRing, showAll: showAll)
             let (scheme, scale, redaction) = (colorScheme, textScale, redaction)
+            let model = model
             ShareLink(item: CompositionSnapshot(render: {
-                CompositionSnapshot.png(of: drawing, scheme: scheme, textScale: scale, redaction: redaction)
+                // checked again here: privacy mode may have started while the share sheet was open
+                guard model?.exportAllowed == true else { return nil }
+                return CompositionSnapshot.png(of: drawing, scheme: scheme, textScale: scale, redaction: redaction)
             }), preview: SharePreview("Zusammensetzung")) {
                 Image(systemName: "square.and.arrow.up")
                     #if os(iOS)
@@ -189,6 +214,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                     #endif
             }
             .buttonStyle(.borderless)
+            .disabled(model?.exportAllowed != true)
             .help("Grafik als Bild teilen")
             .accessibilityLabel("Grafik als Bild teilen")
         }

@@ -98,6 +98,7 @@ pub mod text;
 pub mod user_groups;
 pub mod vault;
 pub mod vault_manager;
+pub mod wealth_history;
 pub mod wealth_optimizer;
 pub mod wealth_snapshot;
 

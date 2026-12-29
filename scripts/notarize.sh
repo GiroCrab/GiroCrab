@@ -407,6 +407,28 @@ else
   echo "warning: building WITHOUT GiroCrab's FinTS product ID ($CHANNEL): users must enter their own." >&2
 fi
 
+# Android alpha APK with the stable local key (#3159): builds beside the Apple builds (own
+# target and Gradle directories), joined before notarization. It writes outside dist/, which
+# package-macos-app.sh wipes.
+if [ "$BUILD_ANDROID" -eq 1 ]; then
+  echo "==> Android alpha APK (stable signing key) builds in the background"
+  ANDROID_TMP="$(mktemp -d)"
+  ANDROID_PID=""
+  cleanup_android() {
+    if [ -n "$ANDROID_PID" ]; then
+      kill -- "-$ANDROID_PID" 2>/dev/null || true
+      wait "$ANDROID_PID" 2>/dev/null || true
+    fi
+    rm -rf "$ANDROID_TMP"
+  }
+  trap cleanup_android EXIT
+  set -m  # own process group, so an abort also stops cargo and Gradle
+  GIROCRAB_ANDROID_APK="$ANDROID_TMP/GiroCrab-Android-alpha.apk" \
+    GiroCrabAndroid/scripts/signing.sh build </dev/null >"$ANDROID_TMP/build.log" 2>&1 &
+  ANDROID_PID=$!
+  set +m
+fi
+
 # iOS: bump the build number and make sure the XCFramework exists BEFORE either
 # job starts (no race on generated/ or project.pbxproj; package-macos-app.sh
 # then finds a current XCFramework and skips its own build).
@@ -430,15 +452,23 @@ fi
 echo "==> Build (xcframework + swift release + bundle) via package-macos-app.sh"
 ./package-macos-app.sh
 
-# Android alpha APK with the stable local key (#3159); fails before notarization, not after.
+# Fails before notarization, not after.
 if [ "$BUILD_ANDROID" -eq 1 ]; then
-  echo "==> Android alpha APK (stable signing key)"
-  GiroCrabAndroid/scripts/signing.sh build
+  echo "==> Waiting for the Android APK"
+  ANDROID_RC=0
+  wait "$ANDROID_PID" || ANDROID_RC=$?
+  ANDROID_PID=""
+  sed 's/^/[Android] /' "$ANDROID_TMP/build.log"
+  [ "$ANDROID_RC" -eq 0 ] || { echo "error: Android build FAILED (exit $ANDROID_RC)" >&2; exit 1; }
+  mkdir -p dist
+  cp "$ANDROID_TMP/GiroCrab-Android-alpha.apk" dist/GiroCrab-Android-alpha.apk
+  cleanup_android
+  trap - EXIT
 fi
 attach_android() { # <release tag>
   if [ "$BUILD_ANDROID" -ne 1 ]; then
     echo "warning: no --android: $1 gets NO Android APK (CI no longer attaches one, its debug key changed per build, #3159)." >&2
-    echo "         Add --android, or attach it later: GiroCrabAndroid/scripts/signing.sh build && gh release upload $1 dist/GiroCrab-Android-alpha.apk --clobber" >&2
+    echo "         Add --android, or attach it later: GIROCRAB_ANDROID_APK= GiroCrabAndroid/scripts/signing.sh build && gh release upload $1 dist/GiroCrab-Android-alpha.apk --clobber" >&2
     return 0
   fi
   gh release upload "$1" dist/GiroCrab-Android-alpha.apk --clobber

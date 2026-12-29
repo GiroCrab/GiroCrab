@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -18,6 +19,9 @@ final class PrivacyModeTests: XCTestCase {
         XCTAssertTrue(BugReport.Options().redaction(demo: false).contains(.tagNames))
         XCTAssertTrue(PrivacyMode.redaction(enabled: true, scope: PrivacyMode.defaultScope).contains(.tagNames))
         XCTAssertFalse(ReportRedaction.labels.contains(.tagNames))
+        XCTAssertEqual(ReportRedaction.categoryNames, .labels)
+        XCTAssertEqual(ReportRedaction.groupNames, .labels)
+        XCTAssertEqual(ReportRedaction.securityNames, .labels)
     }
 
     func testPrivacyModeRedaction() {
@@ -60,5 +64,28 @@ final class PrivacyModeTests: XCTestCase {
 
         let allPersonal = LaunchOptions(arguments: ["app", "--privacy=all"])
         XCTAssertEqual(allPersonal.redaction, [.personal, .amounts])
+    }
+
+    @MainActor
+    func testOpaqueMonochromeContentIsDistinguishableFromTheMask() throws {
+        let marker = Color.black.frame(width: 40, height: 20).sensitive(.labels)
+        XCTAssertTrue(try drawsColor(marker, .opaqueInk))
+        try assertMasked(marker.environment(\.reportRedaction, .labels))
+    }
+
+    /// Hidden content is not drawn at all, neither its text nor its colours. The tests of the views rely on it.
+    @MainActor
+    func testSensitiveContentIsNotDrawnWhileHidden() throws {
+        func drawsContent(_ kind: ReportRedaction, _ redaction: ReportRedaction) throws -> (text: Bool, color: Bool) {
+            let view = Text(verbatim: "Geheim").padding().background(MarkerColor.red)
+                .sensitive(kind).environment(\.reportRedaction, redaction)
+            return (try DrawnContent(view).contains("Geheim"), try drawsColor(view))
+        }
+        for kind: ReportRedaction in [.personal, .amounts, .labels] {
+            XCTAssertTrue(try drawsContent(kind, []) == (text: true, color: true))
+            XCTAssertTrue(try drawsContent(kind, kind) == (text: false, color: false))
+        }
+        XCTAssertTrue(try drawsContent(.amounts, .personal) == (text: false, color: false), "hiding names hides amounts too")
+        XCTAssertTrue(try drawsContent(.amounts, .labels) == (text: true, color: true))
     }
 }

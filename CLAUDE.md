@@ -21,7 +21,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
-- `girocrab-core/src/security_prices.rs` – daily prices per ISIN (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `edit.rs` (a price typed in or deleted by the user), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
+- `girocrab-core/src/security_prices.rs` – daily prices per ISIN or coin (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `edit.rs` (a price typed in or deleted by the user), `coins.rs` (key `crypto:BTC`, which positions are that coin), `load.rs` (missing prices of a coin on request), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
 - `girocrab-core/src/recipients.rs` – known recipients of the transfer form (one per IBAN, cached), hidden IBANs + merge (#978)
 - `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
 - `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
@@ -81,6 +81,8 @@ When introducing or changing a [recurring UI pattern](DESIGN.md#wiederkehrende-u
   --workflow <name>` (other open PRs red on the same job = main's fault). Report it in the PR instead of "fixing" it there.
   Logs of a run that is still going: `gh api repos/GiroCrab/GiroCrab/actions/jobs/<job id>/logs --allow-escape-sequences`
   (`gh run view --log-failed` waits for the whole run).
+- **Never push an empty commit to restart CI** (it runs everything again): comment `/rerun` (all failed jobs) or `/rerun <job>` on the PR
+  (`.github/workflows/pr-rerun.yml`; PR author and collaborators). It tests the same commit; for a fix on `main`, merge `main`.
 - Every `uniffi::Record` / `uniffi::Enum` in `girocrab-core` carries `#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]` right below its `#[derive(…)]` (front ends without UniFFI, e.g. Linux, exchange JSON). `scripts/lint-serde-feature.sh` checks it (CI) and `cargo check -q -p girocrab-core --features serde` must build; run both before pushing Rust changes.
 
 ## User-visible texts (no third-party brands)
@@ -111,7 +113,9 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
     planned, direct debits and subscriptions open (not every `--view` value), the sidebar opens, the settings menu is reachable and the booking list scrolls. iPhone ~7 min; needs the iOS
     simulator slice (`./build-xcframework.sh`, not `--no-sim`). A new tab or page gets a test in `NavigationTests.swift`
-    (helpers in `NavigationSupport.swift`).
+    (helpers in `NavigationSupport.swift`). Exit code 1 = a test failed, 2 = setup, 3 = no simulator, 4 = no test ran, 64 = wrong call; results and full logs in `build/ui-nav-check/`.
+  - The package tests must also build for iOS: `cd GiroCrabApp && xcodebuild build-for-testing -scheme GiroCrabApp-Package -destination 'generic/platform=iOS Simulator' ARCHS=arm64`.
+    Tests of macOS-only types or tools (`Process`, `NSWindow`) go into `#if os(macOS)`.
   - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
     `--demo-seed --view <alle|vermoegen|vermoegen-cash|vermoegen-wertpapiere|vermoegen-ausschuettungen|vermoegen-sachwerte|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
     `--pick <merchant|document|asset|pending|split>`, `--demo-sheet` (`sidebar`: iPad with the sidebar open), `--demo-logos <duckduckgo|google>` (logo provider on), `--demo-filter`, `--select <account>`, `--demo-sync` (TAN sheets), `--demo-settings` (`general|banks|merchants|security` also on
@@ -120,8 +124,9 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   - iPhone/iPad screenshots (before/after for PRs): recipe in `docs/ui-audit.md` › iPhone (separate bundle id, announcements off).
 - Swift: `cd GiroCrabApp && swift test -q --filter <Suite>`; whole suite ~30 s. `AppModel` tests
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
-  pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.
-- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
+  pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing. Every demo vault of a test run is
+  its own copy of one seeded file (`AppModel.openSeededDemoVault`): build a model per test, don't share one between tests.
+- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). In der parallelen Phase teilen sich die Tests einer Klasse einen Prozess; stören sie sich dabei, bekommt die Datei `// test: own-process`. Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.
@@ -150,6 +155,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 - **PR size & schema splitting:** Keep each PR to one focused concern (~15–20 files max). Oversized multi-feature PRs are
   automatically put on `hold` by the review gate. If a feature needs a schema migration, land the schema step + core model
   in a small standalone PR first so parallel PRs do not collide on `STEPS` numbers.
+- **Code that moves money** (transfers, standing orders, direct debits): follow the nine rules in `CONTRIBUTING.md` ›
+  "Code, der Geld bewegt" in new code and code you change anyway; do not refactor other code for them.
 - An edit must either reload synchronously or declare what it invalidates (`rulesStale`,
   `dashboardStale`, `categoryRefreshTask`). A cancelled background load must never be the only
   thing that would have refreshed a view.
@@ -210,6 +217,13 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   or `--privacy` / `--privacy=all` (privacy mode).
   A dialog in the picture: `--demo-seed --demo-sheet report:<sheet>` (e.g. `report:transfer`, `report:category`)
   opens the report over that demo sheet.
+- Tests of redaction and layout read what a view draws: `DrawnContent(view)` (texts, their places, size) and `drawsColor(view)`
+  in `Tests/GiroCrabUITests/DrawnContent.swift`. Check that the text is there while visible, then that it is gone while hidden.
+  An empty PDF selection can also mean rasterization. Keep a nonsensitive label readable in the hidden state or use
+  `assertMasked` for isolated content on a transparent surface. Test bars, backgrounds and icons separately with
+  visible controls (`assertHidesColor`, `drawsColor`). Only opt into `PlainDisclosureGroupStyle` for text extraction
+  when the standard style rasterizes the page. It changes layout. Use localized strings and the app formatter.
+  Never compare two pictures byte for byte. CI checks common picture APIs (`scripts/lint-picture-tests.sh`).
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.
@@ -249,12 +263,20 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
 - **Merge without waiting for the slow runners:** when the relevant local checks (`cargo test`, `swift test`, `scripts/lint-*.sh`)
   already passed on this Mac and `card` is green, do NOT wait for the cloud `CI / swift` / `CI / rust` runs: merge immediately with
   `gh pr merge <N> --squash --delete-branch --admin`.
+- **Every submitted PR gets a CodeRabbit review:** watch the PR until its current head is reviewed (what counts: `CONTRIBUTING.md` ›
+  "Draft until CodeRabbit review is complete"); the merge shortcuts above apply only after that. Drafts are not reviewed automatically:
+  comment `@coderabbitai review`. The free limit is currently 2 reviews per hour per PR author, automatic reviews after a push included.
+  On "Review limit reached", wait as long as that comment says, then comment `@coderabbitai review` again.
+- **Never push to a PR while its CI is running:** the push cancels the run (`cancel-in-progress` in `ci.yml`). Check `gh pr checks <N>` first;
+  if anything is pending, wait until it has finished, collect CI and review fixes meanwhile and push them together.
+- Do both waits in the background (scheduled wake-up, no `--watch`), not by blocking the session.
 - CI is one workflow (`ci.yml`); its `changes` job sets per-job flags from the changed files (PR: against the base, push to main: against the
   previous head, manual run: everything). Linux (`qt-minimum`, `debian`) runs for `GiroCrabLinux/**`, `girocrab-core/**` (not `*.md`) and
   `**/Localizable.xcstrings`; Flatpak for `GiroCrabLinux/**` and `girocrab-core/Cargo.toml`; `windows-core` for the core only; `windows-app` for
   `GiroCrabWindows/**` and the core, its release build + installer for `GiroCrabWindows/**`/`scripts/package-windows.ps1` only; `swift` for
   `GiroCrabApp/**` and the core. The cheap lint steps of `rust` always run. In PRs Debian/Flatpak build only amd64/x86_64 (arm64/aarch64 on main).
 - `rust` (fmt, lints, clippy, `cargo test --workspace`) runs on Ubuntu; the macOS-only branches of the local API are tested in `swift`.
+  The macOS caches of `swift` (XCFramework, Rust dependencies) are written by `macos-rust-cache.yml` on main; its cache keys must match `ci.yml`.
   Only `main` writes the Rust cache (`save-if`), PRs restore it: the repository's 10 GB Actions cache is small, branch caches evicted main's.
   `cache-cleanup.yml` deletes a PR's caches (`refs/pull/<N>/merge`) when it is closed or merged. Check the size: `gh api repos/GiroCrab/GiroCrab/actions/cache/usage`.
 - Branch from `upstream/main`, push to `origin` (fork), PR against `GiroCrab/GiroCrab`. PR title
@@ -281,7 +303,7 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 ## Third-party notices (dependencies)
 - **Rule:** whenever dependencies in `Cargo.toml` (any workspace crate), `Cargo.lock` or `GiroCrabApp/Package.swift` are added, removed or upgraded (and before every release), `THIRD_PARTY_NOTICES.md` MUST be updated in the same commit/PR (name, version, exact license, repository).
 - Linux: whenever `girocrab-core/Cargo.toml` dependencies or versions change, also sync `GiroCrabLinux/Cargo.lock` (`cargo update -w --manifest-path GiroCrabLinux/Cargo.toml`) and `GiroCrabLinux/packaging/flatpak/cargo-sources.json` (`GiroCrabLinux/packaging/flatpak/update-cargo-sources.sh`) so Flatpak CI (`--locked --offline`) stays green.
-- Dependabot's nightly Cargo patch group gets that commit from `.github/workflows/dependabot-patch-automerge.yml` (`update-cargo-sources.sh` + `scripts/update-notice-versions.py`, which only follows patch versions) and is merged once the required checks pass.
+- Dependabot's Cargo PRs get both as one commit from `.github/workflows/dependabot-cargo.yml` (`update-cargo-sources.sh` + `scripts/update-notice-versions.py`), which then starts CI. Versions the script leaves (another license, several candidates) fail `update-notice-versions.py --check` in CI: correct them by hand. Merging is manual.
 - Swift packages in `GiroCrabApp/Package.swift` use `exact:` versions (no `Package.resolved` in the repo); upgrade one only on purpose, together with its notices row.
 - Check: `scripts/check-third-party-notices.sh` fails if a direct crate or Swift package is missing from the notices, or a Swift package is not pinned with `exact:` to the version in its row (also runs in CI). Run it before pushing and before `scripts/notarize.sh`.
 
