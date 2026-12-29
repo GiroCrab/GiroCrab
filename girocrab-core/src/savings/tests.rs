@@ -801,3 +801,91 @@ fn equal_stamp_terms_merge_deterministically_both_ways() {
     assert_eq!(setup_a.rate_ppm, 30_000);
     assert_eq!(setup_a.interval, SavingsInterval::Yearly);
 }
+
+/// Interest the user corrected on one device: the correction wins, not the larger amount.
+#[test]
+fn a_corrected_credit_keeps_its_amount_after_a_merge() {
+    for (parts, other_has_parts) in [
+        (None, false),
+        (Some([700, 100]), false),
+        (Some([700, 100]), true),
+    ] {
+        let (a, dir) = temp_vault("savings-merge-corrected");
+        let key = vec![7u8; 32];
+        let b_path = dir.path().join("b.db").to_string_lossy().to_string();
+        let b = Vault::open(b_path.clone(), key.clone()).unwrap();
+        let id = a
+            .create_offline_account(
+                "Tagesgeld".into(),
+                AccountKind::Savings,
+                "EUR".into(),
+                1_000_000,
+            )
+            .unwrap();
+        let start = iso(add_days(today(), -400).unwrap());
+        a.update_savings_setup(id, setup(30_000, SavingsInterval::Yearly, &start))
+            .unwrap();
+        a.book_savings_interest(Some(id)).unwrap();
+        let a_path = a.file_path();
+        b.merge_other_vault(a_path.clone(), key.clone()).unwrap();
+        let credits = credit_rows(&a, id, true);
+        let (ext, date, booked) = credits[0].clone();
+        assert!(booked > 800);
+        let credit: i64 = a
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM transactions WHERE external_id = ?1",
+                [&ext],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let split = |amount_cents| crate::models::TransactionSplitInput {
+            uuid: None,
+            category_id: None,
+            amount_cents,
+            note: String::new(),
+        };
+        if other_has_parts {
+            let db = b.db().unwrap();
+            let sql = "SELECT id FROM transactions WHERE external_id = ?1";
+            let theirs: i64 = db.query_row(sql, [&ext], |r| r.get(0)).unwrap();
+            drop(db);
+            b.set_transaction_splits(theirs, vec![split(1), split(booked - 1)])
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        a.save_manual_booking_with_splits(
+            id,
+            Some(credit),
+            crate::offline::ManualBookingSetup {
+                booking_date: date,
+                amount_cents: 800,
+                counterparty: "Bank".into(),
+                purpose: String::new(),
+                category_id: None,
+                note: String::new(),
+            },
+            parts.map(|p| p.map(split).to_vec()),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            b.merge_other_vault(a_path.clone(), key.clone()).unwrap();
+            a.merge_other_vault(b_path.clone(), key.clone()).unwrap();
+        }
+        for v in [&a, &b] {
+            let (amount, sum): (i64, Option<i64>) = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT amount_cents, (SELECT SUM(s.amount_cents) FROM transaction_splits s
+                                            WHERE s.transaction_id = t.id)
+                       FROM transactions t WHERE external_id = ?1",
+                    [&ext],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((amount, sum), (800, parts.map(|_| 800)));
+        }
+    }
+}

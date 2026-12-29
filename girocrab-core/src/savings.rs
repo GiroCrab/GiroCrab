@@ -668,6 +668,8 @@ struct MergeCredit {
     key: String,
     date: Date,
     amount_cents: i64,
+    /// when the user last changed the amount or its parts (`splits_ms`)
+    ms: i64,
     live: bool,
 }
 
@@ -709,15 +711,22 @@ fn load_merge_sides(
         }
     }
     let mut st = conn.prepare(&format!(
-        "SELECT account_id, external_id, booking_date, amount_cents, deleted_ms IS NULL
+        "SELECT account_id, external_id, booking_date, amount_cents, splits_ms, deleted_ms IS NULL
            FROM {schema}.transactions WHERE external_id LIKE 'savings-interest-%'"
     ))?;
-    let rows: Vec<(i64, String, String, i64, bool)> = st
+    let rows: Vec<(i64, String, String, i64, i64, bool)> = st
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<Result<_, _>>()?;
-    for (oid, key, date, amount_cents, live) in rows {
+    for (oid, key, date, amount_cents, ms, live) in rows {
         let Some(id) = map_id(oid) else { continue };
         let Some(date) = parse_iso(&date) else {
             continue;
@@ -726,6 +735,7 @@ fn load_merge_sides(
             key,
             date,
             amount_cents,
+            ms,
             live,
         });
     }
@@ -811,8 +821,8 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
         } else {
             None
         };
-        // One row per account and day: differing amounts converge on the
-        // winning schedule's amount, or on the larger one without a winner.
+        // One row per account and day: differing amounts converge on the one the user changed
+        // last, then on the winning schedule's amount, or on the larger one without a winner.
         for l in local.credits.iter().filter(|c| c.live) {
             let Some(o) = other.credits.iter().find(|c| c.live && c.key == l.key) else {
                 continue;
@@ -821,6 +831,8 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                 continue;
             }
             let amount = match winner_loser {
+                _ if l.ms > o.ms => l.amount_cents,
+                _ if o.ms > l.ms => o.amount_cents,
                 Some((winner, _)) => winner
                     .credits
                     .iter()
@@ -828,12 +840,19 @@ fn resolve_merged_credits(conn: &Connection, sides: &MergeSides) -> CoreResult<(
                     .map_or(l.amount_cents.max(o.amount_cents), |w| w.amount_cents),
                 None => l.amount_cents.max(o.amount_cents),
             };
-            conn.execute(
-                "UPDATE transactions SET amount_cents = ?3
-                  WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL
-                    AND amount_cents <> ?3",
-                params![acc, l.key, amount],
-            )?;
+            let changed: Option<i64> = conn
+                .query_row(
+                    "UPDATE transactions SET amount_cents = ?3
+                      WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL
+                        AND amount_cents <> ?3
+                      RETURNING id",
+                    params![acc, l.key, amount],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = changed {
+                crate::planning::drop_unfit_parts(conn, id)?;
+            }
         }
         if let Some((winner, loser)) = winner_loser {
             let winner_live: Vec<(Date, Date)> = winner
