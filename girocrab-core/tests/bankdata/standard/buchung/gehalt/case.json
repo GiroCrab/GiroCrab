@@ -1,0 +1,68 @@
+{
+  "connector": "fints",
+  "description": "Standardfall Gehalt (#3042, Anwendungsfall „Gehalt“): vier Gutschriften per camt. Zwei Gehälter tragen den Zweckcode SALA, eines davon mit dem Buchungstext „Übertrag / Überweisung“ (#395), der sonst eine Umbuchung anzeigt. Das dritte hat keinen Zweckcode, nur „LOHN / GEHALT“ im Verwendungszweck. Dazu eine Überweisung einer Privatperson. Erwartet: Alle vier sind Einnahmen, nur die ersten drei zählen als Gehalt. Das zweite bekommt keine Kategorie, weil weder Text noch Buchungstext „Gehalt“ nennen (heutiges Verhalten). Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 912480,
+          "balance_date": "2026-11-30"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GH-1",
+          "booking_date": "2026-09-30",
+          "value_date": "2026-09-30",
+          "amount_cents": 254160,
+          "currency": "EUR",
+          "counterparty": "Musterwerk GmbH",
+          "purpose": "Entgelt September 2026",
+          "booking_text": "GEHALT/RENTE",
+          "purpose_code": "SALA",
+          "gvc": "153"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GH-2",
+          "booking_date": "2026-10-30",
+          "value_date": "2026-10-30",
+          "amount_cents": 254160,
+          "currency": "EUR",
+          "counterparty": "Musterwerk GmbH",
+          "purpose": "Entgelt Oktober 2026",
+          "booking_text": "Übertrag / Überweisung",
+          "purpose_code": "SALA"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GH-3",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": 254160,
+          "currency": "EUR",
+          "counterparty": "Musterwerk GmbH",
+          "purpose": "LOHN / GEHALT 11/26",
+          "booking_text": "Übertrag / Überweisung"
+        },
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:GH-4",
+          "booking_date": "2026-11-30",
+          "value_date": "2026-11-30",
+          "amount_cents": 4500,
+          "currency": "EUR",
+          "counterparty": "Erika Muster",
+          "purpose": "Anteil Geschenk Oma",
+          "booking_text": "GUTSCHRIFT",
+          "gvc": "166"
+        }
+      ]
+    }
+  ]
+}

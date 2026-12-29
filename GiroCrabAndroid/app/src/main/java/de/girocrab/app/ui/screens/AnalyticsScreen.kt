@@ -72,8 +72,7 @@ import kotlin.math.abs
 private val IncomeColor: Color @Composable get() = LocalGiroColors.current.positive
 private val ExpenseColor: Color @Composable get() = LocalGiroColors.current.outflow
 private val NegativeColor: Color @Composable get() = LocalGiroColors.current.negative
-private val WarningColor: Color @Composable get() =
-    if (isSystemInDarkTheme()) Color(0xFFF59E0B) else Color(0xFFA84D08)
+private val WarningColor: Color @Composable get() = LocalGiroColors.current.warning
 private val NetColor: Color @Composable get() = LocalGiroColors.current.accent
 
 private data class MonthFlow(val month: YearMonth, val incomeCents: Long, val expenseCents: Long) {
@@ -131,11 +130,9 @@ private fun shortEur(cents: Long): String {
     return if (v >= 1000) String.format(Locale.GERMANY, "%.1fk", v / 1000.0) else v.toString()
 }
 
-private val LightChartPalette = listOf(0xFF2563EB, 0xFF5856D6, 0xFF047655, 0xFFD97706, 0xFF9333EA, 0xFF0284C7).map { Color(it) }
-private val DarkChartPalette = listOf(0xFF60A5FA, 0xFF818CF8, 0xFF34D399, 0xFFFBBF24, 0xFFC084FC, 0xFF38BDF8).map { Color(it) }
 private fun parseColor(hex: Long) = Color(hex)
 private fun paletteColor(i: Int, darkTheme: Boolean) =
-    (if (darkTheme) DarkChartPalette else LightChartPalette)[i % LightChartPalette.size]
+    (if (darkTheme) GiroColors.ChartPaletteDark else GiroColors.ChartPaletteLight)[i % GiroColors.ChartPaletteLight.size]
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
