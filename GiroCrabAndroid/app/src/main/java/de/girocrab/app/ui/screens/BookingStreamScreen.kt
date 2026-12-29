@@ -1237,8 +1237,13 @@ private fun CompactFilterChip(
 ) {
     val contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
     else MaterialTheme.colorScheme.onSurfaceVariant
+    val interaction = if (isDropdown) {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    } else {
+        Modifier.selectable(selected = selected, role = Role.Checkbox, onClick = onClick)
+    }
     Box(
-        modifier.heightIn(min = 48.dp).clickable(onClick = onClick),
+        modifier.heightIn(min = 48.dp).then(interaction),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
