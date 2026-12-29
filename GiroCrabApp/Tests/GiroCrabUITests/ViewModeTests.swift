@@ -74,17 +74,16 @@ final class ViewModeTests: XCTestCase {
         }
     }
 
-    /// „Zusammensetzung“ and the table of the distributions store that they are open.
+    /// „Zusammensetzung“ stores that it is open.
     static let expandedKeys = [ViewLayout.depotCompositionKey, ViewLayout.tangibleCompositionKey,
                                ViewLayout.wealthSecuritiesCompositionKey, ViewLayout.wealthTangiblesCompositionKey,
-                               ViewLayout.wealthCompositionKey(.all), ViewLayout.wealthCompositionKey(.cash),
-                               ViewLayout.distributionTableKey]
+                               ViewLayout.wealthCompositionKey(.all), ViewLayout.wealthCompositionKey(.cash)]
 
     /// The keys as they were before the views, so that nobody's choice gets lost.
     func testSectionsStartFoldedInTheSimpleViewAndEachViewRemembersThem() {
         XCTAssertEqual(Self.expandedKeys, ["depotAnalysisExpanded", "tangibleAnalysisExpanded", "wealthSecuritiesCompositionExpanded",
                                            "wealthTangiblesCompositionExpanded", "wealth.allCompositionExpanded",
-                                           "wealth.cashCompositionExpanded", "distributions.table"])
+                                           "wealth.cashCompositionExpanded"])
         for key in Self.expandedKeys {
             sets.switchTo(.simple)
             XCTAssertEqual(defaults.object(forKey: key) as? Bool, false, key)

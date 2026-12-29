@@ -52,6 +52,23 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.allAccounts.count, before)
     }
 
+    func testLockingDuringARestoreStaysLocked() async throws {
+        let (url, _) = try demoBackup()
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: password)
+        }
+        // same actor: once this goes on, the restore holds the vault and works in the background
+        while !started { await Task.yield() }
+        model.lock()
+        let restored = await restore.value
+        XCTAssertTrue(restored, "the restore itself went through")
+        XCTAssertEqual(model.vaultState, .locked)
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertTrue(model.allAccounts.isEmpty)
+    }
+
     func testOwnBackupOpensOnAnotherDevice() async throws {
         let (url, _) = try demoBackup()
         _ = await model.restoreBackup(from: url, password: password)
@@ -71,6 +88,32 @@ final class VaultBackupTests: XCTestCase {
         defer { if sync.isEnabled != was { sync.isEnabled = was } }
         if sync.isEnabled { sync.isEnabled = false }
         XCTAssertFalse(model.syncNow())
+    }
+
+    /// The automatic sync writes this device's state after a completed restore only (#4049).
+    func testOnlyACompletedRestoreIsSynced() async throws {
+        let (url, _) = try demoBackup()
+        let first = await model.restoreBackup(from: url, password: password)
+        XCTAssertTrue(first)
+        let folder = temp("sync"), broken = temp("broken")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 8192).write(to: broken)
+        let sync = CloudSyncManager.shared
+        sync.setFolderForTesting(folder)
+        defer { sync.setFolderForTesting(nil); sync.stopAutoSync() }
+        sync.prepareAutoSyncForTesting(vault: try XCTUnwrap(model.ownVault))
+        let written = { try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+
+        for (file, password) in [(url, "falsch"), (broken, password)] {
+            let restored = await model.restoreBackup(from: file, password: password)
+            XCTAssertFalse(restored)
+            await sync.flushForTesting()
+            XCTAssertEqual(try written(), [])
+        }
+        let restored = await model.restoreBackup(from: url, password: password)
+        XCTAssertTrue(restored)
+        await sync.flushForTesting()
+        XCTAssertFalse(try written().isEmpty)
     }
 
     func testPasswordRules() {

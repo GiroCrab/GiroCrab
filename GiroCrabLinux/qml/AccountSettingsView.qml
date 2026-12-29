@@ -254,15 +254,9 @@ Sheet {
                 spacing: 4
                 ScrollView {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 80
+                    Layout.preferredHeight: noteField.Layout.minimumHeight
                     ScrollBar.vertical: ScrollViewBar {}
-                    TextArea {
-                        id: noteField
-                        wrapMode: TextEdit.Wrap
-                        font.pixelSize: Theme.body
-                        background: Rectangle { radius: 6; color: "transparent"; border.color: Theme.withAlpha(Theme.tertiary, 0.5) }
-                        Sensitive {}
-                    }
+                    LinesField { id: noteField; Accessible.name: qsTr("Konto-Notiz") }
                 }
                 Text { text: qsTr("Erscheint unter dem Kontonamen in der Kontoansicht."); font.pixelSize: Theme.caption; color: Theme.tertiary
                        wrapMode: Text.WordWrap; Layout.fillWidth: true }

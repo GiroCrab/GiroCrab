@@ -44,14 +44,13 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.util.Currency
 import java.util.Locale
 import kotlin.math.abs
 
-private val GainGreen = Color(0xFF15803D)
-private val LossRed = Color(0xFFB91C1C)
 private const val MASK = "•••••"
 
 private fun money(cents: Long, currency: String = "EUR", masked: Boolean = false): String {
@@ -124,7 +123,8 @@ private fun DepotTab(
     val cost = holdings.sumOf { it.costBasisCents }
     val gain = value - cost
     val gainPct = if (cost > 0) gain * 100.0 / cost else 0.0
-    val gainColor = if (gain >= 0) GainGreen else LossRed
+    val colors = LocalGiroColors.current
+    val gainColor = if (gain >= 0) colors.positive else colors.negative
 
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -179,7 +179,8 @@ private fun Kpi(title: String, value: String, modifier: Modifier = Modifier, val
 
 @Composable
 private fun HoldingRow(h: Holding, masked: Boolean) {
-    val color = if (h.gainCents >= 0) GainGreen else LossRed
+    val colors = LocalGiroColors.current
+    val color = if (h.gainCents >= 0) colors.positive else colors.negative
     val ids = listOf(h.isin, h.wkn).filter { it.isNotBlank() }.joinToString(" · ")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -243,7 +244,7 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan) -> Unit, onDelete
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(money(-l.remainingCents, masked = m), color = LossRed, fontWeight = FontWeight.SemiBold)
+                        Text(money(-l.remainingCents, masked = m), color = LocalGiroColors.current.negative, fontWeight = FontWeight.SemiBold)
                     }
                     val repaid = l.repaid
                     if (repaid != null) {

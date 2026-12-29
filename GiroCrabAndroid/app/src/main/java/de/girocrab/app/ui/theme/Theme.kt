@@ -64,6 +64,7 @@ object GiroColors {
     val WealthCash = Color(0xFF1976D2)
     val WealthDepot = Color(0xFF7B1FA2)
     val WealthTangible = Color(0xFFF9A825)
+    val WealthCreditCard = Color(0xFFEF6C00)
     // Category chart fallback palettes (light & dark mode adapted).
     val ChartPaletteLight = listOf(
         Color(0xFF2563EB),

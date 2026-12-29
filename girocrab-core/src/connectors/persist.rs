@@ -1816,11 +1816,10 @@ fn store_fetch_inner(
                     continue;
                 }
                 if crate::sync_merge::retire_deleted_account(&tx, id)? {
-                    retired_after = tx.query_row(
-                        "SELECT deleted_ms + 1 FROM accounts WHERE id = ?1",
-                        [id],
-                        |r| r.get(0),
-                    )?;
+                    retired_after =
+                        tx.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
+                            r.get(0)
+                        })?;
                     existing = if kind == ConnectorKind::Dab && stored == Some(id) {
                         // The canonical reference is now free. A uniquely matching
                         // offline import takes its place without reviving the deleted row.
@@ -2014,7 +2013,7 @@ fn store_fetch_inner(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::now_ms().max(retired_after), include_in_total],
+                                crate::dates::next_version_stamp(retired_after), include_in_total],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;
@@ -2035,7 +2034,7 @@ fn store_fetch_inner(
                     ) && !is_amex_name(&acc.name)
                         && !is_amex_name(&bank_name)))
             {
-                crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
+                crate::bank_balance::record(&tx, id)?;
             }
             let credit_limit = data
                 .credit_limits
@@ -5421,8 +5420,8 @@ impl Vault {
             if job.sequence == SequenceType::Final {
                 // the switch-off is an edit: the stamp lets a vault merge carry it over
                 tx.execute(
-                    "UPDATE mandates SET active = 0, updated_ms = ?2 WHERE id = ?1",
-                    params![id, crate::dates::now_ms()],
+                    "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+                    [id],
                 )?;
             }
         }
@@ -5500,13 +5499,11 @@ fn adopt_past_deleted_twin(
         params![format!("{}#deleted-{deleted}", acc.external_ref), deleted],
     )?;
     tx.execute(
-        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
-        params![
-            connection_id,
-            acc.external_ref,
-            crate::dates::now_ms(),
-            twin
-        ],
+        // later than the deletion under this key, also one made by a clock ahead
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms =
+                (SELECT next_version_stamp(IFNULL(d.deleted_ms, 0)) FROM accounts d WHERE d.id = ?3)
+          WHERE id = ?4",
+        params![connection_id, acc.external_ref, deleted, twin],
     )?;
     Ok(Some(twin))
 }
