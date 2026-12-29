@@ -789,6 +789,18 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** 4.7: classification of one depot holding including the core override key. */
+data class HoldingClassificationRow(
+    val holdingIsin: String,
+    val holdingWkn: String,
+    val holdingName: String,
+    val securityKey: String?,
+    val assetClass: String,
+    val assetClassSource: String,
+    val instrument: String,
+    val instrumentSource: String,
+)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,
