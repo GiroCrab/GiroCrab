@@ -95,7 +95,10 @@ object SearchQueryParser {
 
     fun categoryOnly(query: String, categories: List<Category>): Category? {
         val words = tokens(query).filter { it.lowercase(Locale.ROOT) !in fillerWords }
-        if (words.isEmpty() || words.size > 2) return null
+        if (words.isEmpty()) return null
+        val phrase = phraseKey(words.joinToString(" "))
+        categories.firstOrNull { phraseKey(it.name) == phrase }?.let { return it }
+        if (words.size > 2) return null
         val ids = mutableSetOf<String>()
         for (word in words) {
             val lower = word.lowercase(Locale.ROOT)
@@ -254,6 +257,7 @@ object SearchQueryParser {
         if (queryWords.isEmpty()) return true
         val text = fold(fields.joinToString(" "))
         val words = text.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+            .flatMap { word -> listOf(word) + listOfNotNull(splitBookingCompound(word)?.first) }
         return queryWords.all { token ->
             if (text.contains(token)) return@all true
             if (token.length < 4 || token.any { it.isDigit() }) return@all false
@@ -280,6 +284,9 @@ object SearchQueryParser {
         }
         return d[a.length][b.length]
     }
+
+    private fun phraseKey(value: String): String =
+        fold(value).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
     private fun tokens(raw: String): List<String> =
         raw.split(Regex("[\\s,;:]+")).map { it.trim { c -> c.isWhitespace() || c in ".\"!?'„“”‚‘’»«" } }

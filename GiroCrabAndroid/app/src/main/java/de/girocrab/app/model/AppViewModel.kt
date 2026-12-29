@@ -175,6 +175,8 @@ data class AppUiState(
     val scope: Scope = Scope.All,
     val search: String = "",
     val filter: BookingFilter = BookingFilter(),
+    /** Category that the current search text itself selected; cleared again when the text stops naming it. */
+    val searchAppliedCategoryId: String? = null,
     /** Ausdrücklich gewählte Buchungs-Ids der Mehrfachauswahl (Long-Press in der Liste). */
     val selectedBookingIds: Set<String> = emptySet(),
     val error: String? = null,
@@ -3013,20 +3015,25 @@ class AppViewModel(
     }
 
     fun setSearch(text: String) {
-        val intent = SearchQueryParser.analyze(text, _state.value.data.categories)
+        val state = _state.value
+        val derived = SearchQueryParser.analyze(text, state.data.categories).categoryId
+        val applied = state.searchAppliedCategoryId
+        val userCategory = applied == null && state.filter.categoryId != null
+        val nextCategory = when {
+            userCategory -> state.filter.categoryId
+            else -> derived
+        }
+        val nextApplied = if (nextCategory != null && nextCategory == derived) derived else null
         _state.update { s ->
-            if (intent.categoryId != null) {
-                s.copy(
-                    search = intent.keyword,
-                    filter = s.filter.copy(categoryId = intent.categoryId),
-                    selectedBookingIds = emptySet(),
-                )
-            } else {
-                s.copy(search = intent.keyword, selectedBookingIds = emptySet())
-            }
+            s.copy(
+                search = text,
+                filter = if (nextCategory != s.filter.categoryId) s.filter.copy(categoryId = nextCategory) else s.filter,
+                searchAppliedCategoryId = nextApplied,
+                selectedBookingIds = emptySet(),
+            )
         }
         refreshSelectionKpi()
-        if (intent.categoryId != null) {
+        if (nextCategory != state.filter.categoryId) {
             reloadFlowTotals()
             reloadSplitShownCents()
         }
@@ -3036,14 +3043,20 @@ class AppViewModel(
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
     fun setFilter(filter: BookingFilter) {
-        _state.update { it.copy(filter = filter, selectedBookingIds = emptySet()) }
+        _state.update {
+            it.copy(
+                filter = filter,
+                searchAppliedCategoryId = if (it.filter.categoryId == filter.categoryId) it.searchAppliedCategoryId else null,
+                selectedBookingIds = emptySet(),
+            )
+        }
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun resetFilter() {
-        _state.update { it.copy(filter = BookingFilter(), search = "", selectedBookingIds = emptySet()) }
+        _state.update { it.copy(filter = BookingFilter(), search = "", searchAppliedCategoryId = null, selectedBookingIds = emptySet()) }
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
@@ -9348,7 +9361,7 @@ class AppViewModel(
             val f = s.filter
             val intent = SearchQueryParser.analyze(s.search, s.data.categories)
             val q = intent.keyword.trim()
-            val categoryId = f.categoryId ?: intent.categoryId
+            val categoryId = f.categoryId ?: s.searchAppliedCategoryId ?: intent.categoryId
             return s.data.bookings.asSequence()
                 .filter { it.accountId in ids }
                 .filter { b ->

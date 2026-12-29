@@ -99,4 +99,18 @@ class SearchQueryParserTest {
         assertTrue(SearchQueryParser.matches("DE89370400440532013000", fields))
         assertTrue(SearchQueryParser.matches("amazon", listOf("Amazon")))
     }
+
+    @Test fun fullCategoryNamesSurvivePunctuationAndTokenLimit() {
+        val cats = listOf(cat("1", "Strom & Internet"), cat("2", "Kredite & Darlehen"), cat("3", "Wohnen & Miete"))
+        assertEquals("1", SearchQueryParser.categoryOnly("Strom & Internet", cats)?.id)
+        assertEquals("2", SearchQueryParser.categoryOnly("zeige alle Kredite & Darlehen", cats)?.id)
+        assertEquals("3", SearchQueryParser.categoryOnly("Wohnen & Miete", cats)?.id)
+        assertEquals("Strom & Internet", SearchQueryParser.analyze("Strom & Internet", cats).categoryId?.let { id -> cats.first { it.id == id }.name })
+    }
+
+    @Test fun literalPhraseStillMatchesInflectedBookingText() {
+        assertTrue(SearchQueryParser.matches("Deutsche Bahn", listOf("Deutsche Bahn")))
+        assertTrue(SearchQueryParser.matches("Deutsch Bahn", listOf("Deutsche Bahn")))
+        assertTrue(SearchQueryParser.matches(SearchQueryParser.literalSearchTerm("Miete"), listOf("Mietzahlung")))
+    }
 }
