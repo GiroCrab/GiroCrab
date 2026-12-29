@@ -53,6 +53,10 @@ const REFUSED: &str =
 const INDIFFERENT: &str =
     "HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9000::Status indifferent.'";
 
+/// "Doppeleinreichung": the bank already has the order (#4252).
+const DUPLICATE: &str =
+    "HIRMG:2:2+9050::Die Nachricht enthaelt Fehler.'HIRMS:3:2:3+9390::Doppeleinreichung.'";
+
 /// Confirmed and refused at once.
 const CONTRADICTORY: &str =
     "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.+9210::Auftrag abgelehnt.'";
@@ -314,6 +318,7 @@ async fn after_the_tan_only_a_confirmation_counts_as_accepted() {
             (ONLY_3060, Unclear),
             (NO_CODES, Unclear),
             (INDIFFERENT, Unclear),
+            (DUPLICATE, Unclear),
             // asked for again instead of confirmed
             (ASK_TAN, Unclear),
             (ASK_APP, Unclear),
@@ -349,6 +354,7 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
             (ONLY_3060, Waiting),
             (NO_CODES, Waiting),
             (INDIFFERENT, Unclear),
+            (DUPLICATE, Unclear),
             (CONTRADICTORY, Unclear),
             (CONTRADICTORY_MESSAGE, Unclear),
             // no HITAN
@@ -359,6 +365,28 @@ async fn an_app_approval_stays_open_until_the_bank_answers_for_the_order() {
         ],
     )
     .await;
+}
+
+/// The bank already has the order: no order may be offered or sent again. Direct debits stay refused,
+/// because the run keeps its files, but the refusal warns that the bank may have the collection.
+#[tokio::test]
+async fn a_duplicate_is_unclear_and_never_a_plain_refusal() {
+    for order in [Transfer, Instant, Batch, Standing] {
+        assert_eq!(status(order, &[DUPLICATE]).await, Unclear, "{order:?}");
+    }
+    assert_eq!(status(Debit, &[DUPLICATE]).await, Refused);
+    // next to a refused TAN as well
+    for instant in [false, true] {
+        let answer =
+            "HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9390::Doppeleinreichung.+9941::TAN ungueltig.'";
+        let bank = reply(answer.as_bytes());
+        for got in [
+            classify_submit_reply(&bank, instant, 3),
+            classify_approval_reply(&bank, instant),
+        ] {
+            assert!(matches!(got, OrderReply::Unknown(_)), "{got:?}");
+        }
+    }
 }
 
 /// Postbank after the approval of an instant transfer (#1121): no 0xxx, but the bank has taken the

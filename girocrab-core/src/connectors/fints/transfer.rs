@@ -66,15 +66,19 @@ pub(super) fn is_auth_error(code: &str) -> bool {
 /// "Status indifferent": the bank does not know itself whether it processed the order.
 const STATUS_INDIFFERENT: &str = "9000";
 
+/// "Doppeleinreichung": the bank says that it already has this order. GiroCrab sends it once, so
+/// the first one may be on its way (#4252).
+const DUPLICATE: &str = "9390";
+
 /// Message-level codes that say nothing about the order itself.
 fn is_generic_error(code: &str) -> bool {
     matches!(code, "9010" | "9050" | "9800")
 }
 
 /// Order-specific rejections that unambiguously mean "not executed"
-/// (invalid order, limit exceeded, account does not allow it / is blocked).
+/// (invalid order, limit exceeded, account is blocked).
 fn is_clear_rejection(code: &str) -> bool {
-    matches!(code, "9210" | "9380" | "9390" | "9391")
+    matches!(code, "9210" | "9380" | "9391")
 }
 
 /// Codes that leave an order open, or say that it came to nothing: 0031 withdrawn; 3042 recipient's
@@ -224,6 +228,10 @@ pub(super) fn classify_submit_reply_for(
     {
         return OrderReply::Unknown(reason_text(reply));
     }
+    // A direct-debit group stays a refusal, with a warning, for the reason given below.
+    if !debit && reply.has(DUPLICATE) {
+        return OrderReply::Unknown(reason_text(reply));
+    }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
         return OrderReply::Rejected;
     }
@@ -271,7 +279,7 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
         .codes
         .iter()
         .any(|c| is_executed(&c.0, instant) && !c.1.is_some_and(signature));
-    if executed || reply.has(STATUS_INDIFFERENT) {
+    if executed || reply.has(STATUS_INDIFFERENT) || reply.has(DUPLICATE) {
         return OrderReply::Unknown(reason_text(reply));
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
@@ -637,7 +645,9 @@ fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> Stri
         "9210" => tr("Der Auftrag wurde abgelehnt (Daten ungültig oder nicht erlaubt)."),
         "9340" => tr("Der Auftrag ist ungültig; bitte IBAN, Betrag und Name prüfen."),
         "9380" => tr("Der Betrag überschreitet das Limit des Kontos."),
-        "9390" => tr("Das Konto lässt diese Überweisung nicht zu."),
+        DUPLICATE => tr(
+            "Die Bank meldet eine Doppeleinreichung; der Auftrag liegt ihr vielleicht schon vor.",
+        ),
         "9391" => tr("Das Konto ist für Überweisungen gesperrt."),
         "9931" | "9942" => tr("PIN oder Zugangsdaten wurden abgelehnt."),
         "9941" => tr("Die TAN ist ungültig oder abgelaufen."),

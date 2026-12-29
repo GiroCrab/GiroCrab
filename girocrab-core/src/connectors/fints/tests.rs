@@ -6091,11 +6091,14 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     let day = crate::connectors::tests::direct_debit_unclear::day(10);
     let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
     let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
+    let duplicate = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9390::Doppeleinreichung.'";
     // the caller still hears a refusal (the run keeps its files)
-    assert_eq!(
-        refused_debit(open, false).await,
-        (true, false, Some(day), false)
-    );
+    for answer in [open, duplicate] {
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (true, false, Some(day.clone()), false)
+        );
+    }
     assert_eq!(refused_debit(open, true).await, (true, true, None, false));
     assert_eq!(
         refused_debit(plain, false).await,
