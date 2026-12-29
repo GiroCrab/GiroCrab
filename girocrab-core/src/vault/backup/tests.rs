@@ -933,10 +933,10 @@ fn what_is_kept_in_memory_stays_right_after_a_broken_off_replacement() {
     let backup = temp_path("bak");
     src.write_backup(path(&backup), PASSWORD.into()).unwrap();
 
-    let (dst, _) = filled(2);
-    let read = || {
+    let (dst, dst_path) = filled(2);
+    let read = |dst: &Vault| {
         let recipients = dst.list_known_recipients(String::new()).unwrap();
-        (account_names(&dst), bookings(&dst), recipients.len())
+        (account_names(dst), bookings(dst), recipients.len())
     };
     {
         // room for some pages more than the vault has, and hardly any in memory
@@ -951,12 +951,17 @@ fn what_is_kept_in_memory_stays_right_after_a_broken_off_replacement() {
         )
         .unwrap();
     }
-    let before = read();
+    let before = read(&dst);
     let kept = dst.recipients.current().unwrap();
     dst.restore_backup(path(&backup), PASSWORD.into())
         .unwrap_err();
-    assert_eq!(read(), before);
+    assert_eq!(read(&dst), before);
     assert!(Arc::ptr_eq(&kept, &dst.recipients.current().unwrap()));
+
+    // and so does the file
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!(read(&dst), before);
 }
 
 #[test]
