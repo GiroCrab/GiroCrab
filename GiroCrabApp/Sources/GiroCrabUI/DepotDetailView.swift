@@ -92,7 +92,7 @@ struct DepotDetailView: View {
     let account: Account
 
     @State private var load: DepotLoadState = .loading
-    /// Year of the distributions tab (nil: every year); its own, not the depot period.
+    /// Year of the distributions tab (nil: every year), at first the running one; its own, not the depot period.
     @State private var distributionYear: Int? = DistributionData.year(of: Date())
     @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0

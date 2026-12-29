@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// VoiceOver / Audio Graph description of a bar chart with named categories on the x axis and one
-/// or more value series (euros) on the y axis (#571). Values are read with the app's money format.
+/// or more value series on the y axis (#571). Values are read with the app's money format.
 struct BarChartDescriptor: AXChartDescriptorRepresentable {
     struct Series {
         let name: String
@@ -13,6 +13,8 @@ struct BarChartDescriptor: AXChartDescriptorRepresentable {
     let categoryTitle: String
     let categories: [String]
     let valueTitle: String
+    /// Of all values; spoken with each of them.
+    let currency: String
     let series: [Series]
 
     func makeChartDescriptor() -> AXChartDescriptor {
@@ -21,7 +23,7 @@ struct BarChartDescriptor: AXChartDescriptorRepresentable {
         let hi = max(all.max() ?? 1, lo + 1)
         let x = AXCategoricalDataAxisDescriptor(title: categoryTitle, categoryOrder: categories)
         let y = AXNumericDataAxisDescriptor(title: valueTitle, range: lo...hi, gridlinePositions: []) {
-            Money.format(Int64(($0 * 100).rounded()))
+            Money.format(Int64(($0 * 100).rounded()), currency: currency)
         }
         let data = series.map { s in
             AXDataSeriesDescriptor(
