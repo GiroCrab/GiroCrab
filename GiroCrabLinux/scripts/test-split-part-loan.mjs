@@ -110,7 +110,7 @@ const hasPartLoanLinks = bodyAfter("function hasPartLoanLinks(b)", model);
 function remove(stored) {
     const saved = [];
     const s = {
-        sheet: { booking: booking(), splitState: "read", confirmRemoveSplit: false, error: "", closed: false, close() { this.closed = true } },
+        sheet: { booking: booking(), splitState: "read", loadGeneration: 1, confirmRemoveSplit: false, error: "", closed: false, close() { this.closed = true } },
         AppModel: {
             freshBooking: () => stored,
             saveSplits: (parts, b, state) => { saved.push([parts, b.id, state]); return "" },
@@ -147,7 +147,7 @@ test("removing a split without stored links removes it at once", () => {
 /// Saves over a split whose state in the vault is `stored` by now (null: it can't be read).
 function storeOver(stored, refusal) {
     const s = {
-        booking: booking(), splitState: "read", ready: true, outdated: false, error: "", closed: false,
+        booking: booking(), splitState: "read", ready: true, loadGeneration: 1, outdated: false, error: "", closed: false,
         close() { s.closed = true },
         AppModel: {
             splitBookingID: 7,
@@ -171,10 +171,10 @@ test("saving a split that another edit changed keeps the sheet open and offers t
     assert.match(sheet, /visible: sheet\.outdated && !sheet\.gone/);
 });
 
-test("another error offers no reload", () => {
+test("another error offers no reload, unless the stored split can't be read", () => {
     for (const stored of ["read", null]) {
         const s = storeOver(stored, "refused");
-        assert.equal(s.outdated, false);
+        assert.equal(s.outdated, stored === null);
         assert.equal(s.closed, false);
     }
 });

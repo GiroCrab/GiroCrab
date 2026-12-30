@@ -25,8 +25,11 @@ Sheet {
     property bool ready: false
     /// What the stored split looked like when it was read; the core saves only while it still does.
     property string splitState: ""
-    /// Saving was refused because the stored split is another one by now (#4049, e.g. a connected program).
+    /// The stored split is another one by now (#4049, e.g. a connected program) or could not be
+    /// read: only loading again helps.
     property bool outdated: false
+    /// Counts the loads: an answer to an older one is dropped.
+    property int loadGeneration: 0
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
     /// first part shows the rest instead of what was stored (#1663), so the sheet says so.
     property bool storedPartsDiffer: false
@@ -77,16 +80,17 @@ Sheet {
     function load() {
         bookingChangedDuringRead = false
         ready = false; error = ""; outdated = false; splitState = ""; hasSplits = false; storedPartsDiffer = false; ignoredShare = ""; confirmRemoveSplit = false; parts = []
+        const generation = ++loadGeneration
         const b = booking
         // not known (any more): nothing to read; `canWrite` keeps the sheet from saving
         if (!b) return
         AppModel.splitEditorData(b, data => {
-            if (AppModel.splitBookingID !== b.id) return
+            if (AppModel.splitBookingID !== b.id || generation !== loadGeneration) return
             if (data === null) {
                 // a booking deleted meanwhile says so (`gone`) instead of a read error
                 AppModel.refreshHeldBookings()
                 // never offer a fresh split over one that could not be read
-                if (!gone) error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden.")
+                if (!gone) { error = qsTr("Die bestehende Aufteilung konnte nicht geladen werden."); outdated = true }
                 return
             }
             bookingCents = data.booking_cents
@@ -110,6 +114,8 @@ Sheet {
             if (bookingChangedDuringRead) followBooking()
         })
     }
+    /// The held booking first: another program may have changed its category too.
+    function reload() { AppModel.refreshHeldBookings(); load() }
     /// The held booking changed while a read ran (`followBooking` waits for its answer).
     property bool bookingChangedDuringRead: false
     function followBooking() {
@@ -123,12 +129,12 @@ Sheet {
     /// sheet has not shown.
     readonly property bool canWrite: booking !== null && !gone && !outdated
     function store(inputs) {
-        const b = booking
+        const b = booking, generation = loadGeneration
         error = AppModel.saveSplits(inputs, b, splitState)
         if (error === "") { close(); return }
-        // refused because of another edit: only loading again helps
+        // refused because of another edit?
         AppModel.splitEditorData(b, data => {
-            if (AppModel.splitBookingID === b.id && data !== null && ready) outdated = data.split_state !== splitState
+            if (AppModel.splitBookingID === b.id && generation === loadGeneration) outdated = data === null || data.split_state !== splitState
         })
     }
     function save() {
@@ -295,8 +301,8 @@ Sheet {
             visible: sheet.outdated && !sheet.gone
             Layout.fillWidth: true
             spacing: 8
-            Text { text: qsTr("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren."); font.pixelSize: Theme.callout + 1; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            Button { text: qsTr("Aufteilung neu laden"); onClicked: sheet.load() }
+            Text { text: sheet.ready ? qsTr("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren.") : ""; font.pixelSize: Theme.callout + 1; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Button { text: qsTr("Aufteilung neu laden"); onClicked: sheet.reload() }
         }
         RowLayout {
             Layout.fillWidth: true
