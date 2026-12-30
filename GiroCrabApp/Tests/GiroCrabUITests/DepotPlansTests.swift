@@ -160,6 +160,22 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertNil(DepotPlansChart.hint(d, month: "1999-01", currency: "USD"), "nothing paid, no card")
         let hidden = try DrawnContent(DistributionHintCard(hint: both).environment(\.reportRedaction, .labels))
         for plan in d.plans { XCTAssertFalse(hidden.contains(plan.merchant.name), hidden.text) }
+
+        // names told apart by their ISIN hide it as personal, plain names stay
+        let personal = { (d: InvestmentDashboard) in
+            try DrawnContent(DistributionHintCard(hint: XCTUnwrap(DepotPlansChart.hint(d, month: month, currency: "USD")))
+                .environment(\.reportRedaction, .personal)).text
+        }
+        let plain = try personal(d)
+        for plan in d.plans { XCTAssertTrue(plain.contains(plan.merchant.name), plain) }
+        let isins = ["IE00BK5BQT80", "IE00B3RBWM25"]
+        for (i, isin) in isins.enumerated() {
+            d.plans[i].merchant.name = "Vanguard"
+            d.plans[i].merchant.key = "security:\(isin)"
+        }
+        XCTAssertEqual(DepotPlansChart.hint(d, month: month, currency: "USD")?.lines.prefix(2).map(\.label), isins.map { "Vanguard \($0)" })
+        let twins = try personal(d)
+        for isin in isins { XCTAssertFalse(twins.contains(isin), twins) }
     }
 
     /// The ISIN is the security's own, as in the list of positions, and personal like there.

@@ -183,7 +183,9 @@ struct DepotPlansChart: View {
         let paid = d.plans.enumerated().compactMap { i, plan -> (cents: Int64, line: DistributionHint.Line)? in
             let cents = plan.executions.filter { $0.month == month }.reduce(0) { $0 + $1.amountCents }
             guard cents > 0 else { return nil }
-            return (cents, .init(label: names[i], value: Money.format(cents, currency: currency), color: planColor(i), kind: .labels))
+            // a name told apart by its ISIN is personal like the ISIN
+            let kind: ReportRedaction = names[i] == plan.merchant.name ? .labels : [.personal, .labels]
+            return (cents, .init(label: names[i], value: Money.format(cents, currency: currency), color: planColor(i), kind: kind))
         }
         guard !paid.isEmpty else { return nil }
         let sum = DistributionHint.Line(label: String(localized: "Summe"), value: Money.format(paid.reduce(0) { $0 + $1.cents }, currency: currency), strong: true)
