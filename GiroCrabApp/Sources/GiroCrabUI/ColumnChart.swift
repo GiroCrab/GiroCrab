@@ -18,6 +18,12 @@ enum ColumnChart {
     /// The least height with room for two lines below the columns; less leaves out „bis heute“.
     static func leastHeight(_ textScale: CGFloat) -> CGFloat { 56 + 28 * textScale }
 
+    /// The height on the iPhone and iPad. `least` is meant for the standard text size: larger names (two lines and the gap above
+    /// them) come on top, so that the columns keep their height.
+    static func height(area: CGFloat, least: CGFloat, textScale: CGFloat) -> CGFloat {
+        max(area, leastHeight(textScale), least > 0 ? least + 35 * max(0, textScale - 1) : 0)
+    }
+
     /// Whether amounts above the columns, and with `sides` 2 also below them, leave the columns enough height beside two lines of names.
     static func hasRoomForSums(height: CGFloat, sides: CGFloat, textScale: CGFloat) -> Bool {
         height - (28 + sides * sumRoom) * textScale >= 38
@@ -141,7 +147,7 @@ private struct ColumnChartHeight: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        content.frame(height: max(chartAreaHeight, least, ColumnChart.leastHeight(textScale)))
+        content.frame(height: ColumnChart.height(area: chartAreaHeight, least: least, textScale: textScale))
         #else
         content.frame(height: max(chartAreaHeight, least))
         #endif

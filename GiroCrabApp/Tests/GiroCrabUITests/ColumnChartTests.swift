@@ -238,6 +238,22 @@ final class ColumnChartTests: XCTestCase {
         }
     }
 
+    /// The cashflow on the iPhone and iPad: larger names make the chart higher, not the columns lower.
+    @MainActor func testLargeTextKeepsTheHeightOfTheColumns() throws {
+        for (textScale, width) in [(1, 340), (1.9, 340), (2.6, 340), (3.6, 340), (2.6, 700), (3.6, 700)] as [(CGFloat, CGFloat)] {
+            let height = ColumnChart.height(area: 92, least: 124, textScale: textScale)
+            let periods = (7...12).map { PeriodColumns.Period(key: "2026-\($0)", title: "Sept. 26", isRunning: $0 == 12) }
+            let drawn = try DrawnContent(PeriodColumns(periods: periods, pieces: periods.map { self.piece($0.key, 7_000) }, currency: "EUR", pointer: ColumnPointer())
+                .environment(\.textScale, textScale).frame(width: width, height: height).padding(40))
+            // the amounts of the scale stand in the middle of their lines
+            let lines = drawn.lines.filter { $0.text.contains("€") }.map(\.frame.midY)
+            let columns = try XCTUnwrap(lines.max()) - (try XCTUnwrap(lines.min()))
+            XCTAssertGreaterThan(columns, 70, "\(textScale), \(width) pt wide, \(height) pt high")
+        }
+        XCTAssertEqual(ColumnChart.height(area: 92, least: 124, textScale: 1), 124)
+        XCTAssertEqual(ColumnChart.height(area: 92, least: 0, textScale: 1), 92, "a chart above the list leaves it its room")
+    }
+
     @MainActor func testVoiceOverReadsEveryPeriod() {
         let chart = PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb", isRunning: true)],
                                   pieces: [.init(period: "b", name: "World", cents: 5000, color: .red), .init(period: "b", name: "Japan", cents: 2500, color: .blue)],
