@@ -279,9 +279,11 @@ final class DirectDebitTests: XCTestCase {
         let files = model.collectionFiles.count
         XCTAssertGreaterThan(files, 0)
         // the core refuses a year with five digits
+        model.droppedFilesMayBeHandedIn = true
         model.markCollected(model.collectionFiles, dueDate: Date(timeIntervalSince1970: 300_000_000_000))
         await settle()
         XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn, "the files are still there")
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertEqual(model.collectionFiles.count, files)
 
