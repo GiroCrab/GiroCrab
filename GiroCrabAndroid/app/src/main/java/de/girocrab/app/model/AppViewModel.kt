@@ -1,5 +1,6 @@
 package de.girocrab.app.model
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -51,6 +52,7 @@ import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
@@ -3196,7 +3198,7 @@ class AppViewModel(
             val flow = try {
                 vault.selectionFlow(ids, from, to)
             } catch (e: Exception) {
-                // Kein Fehlerbanner: die Ansicht fällt auf die lokale Summe zurück; ein
+                // Kein Fehlerbanner: die Ansicht sagt, dass die Summen fehlen; ein
                 // abgebrochener/alternativer Handle darf keine alten Werte publizieren.
                 null
             }
@@ -3792,6 +3794,60 @@ class AppViewModel(
             if (!doc.seen) markDocumentsSeen(listOf(doc.id), true)
         }
         documentPreviewLoad = job
+        return job
+    }
+
+    /**
+     * 4.1: Export stored documents into a folder tree chosen through SAF. The core writes the
+     * year/document structure into a private cache directory; the cache is then copied into the
+     * chosen tree and deleted. Links/references are skipped by the core because they have no file.
+     */
+    fun exportDocuments(app: Context, treeUri: Uri, docIds: List<Long>, subfolder: String): Job? {
+        val state = _state.value
+        if (state.vaultState != VaultState.Own) return null
+        val vault = ownVault ?: return null
+        if (state.privacyMode || state.backgroundLocked) {
+            _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht exportiert.") }
+            return null
+        }
+        val label = subfolder.trim()
+        val job = viewModelScope.launch {
+            val dir = File(app.cacheDir, "document-export").let { root ->
+                File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+            }
+            try {
+                val exported = withContext(ioDispatcher) {
+                    val current = _state.value
+                    if (
+                        ownVault !== vault || current.vaultState != VaultState.Own ||
+                        current.privacyMode || current.backgroundLocked
+                    ) {
+                        throw IllegalStateException("Export nicht mehr erlaubt.")
+                    }
+                    val count = vault.exportDocuments(dir.absolutePath, docIds, label)
+                    val copied = copyDocumentTree(app.contentResolver, treeUri, dir)
+                    if (copied.toLong() != count) {
+                        throw IOException("Export unvollständig: $copied von $count Dateien kopiert.")
+                    }
+                    count
+                }
+                val target = if (label.isEmpty()) "" else " nach „$label“"
+                _state.update { it.copy(notice = "$exported Belege$target exportiert.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val current = _state.value
+                if (ownVault === vault && current.vaultState == VaultState.Own) {
+                    _state.update { it.copy(notice = errorText("Belege exportieren", e)) }
+                }
+            } finally {
+                runCatching { dir.deleteRecursively() }
+                dir.parentFile?.let { parent ->
+                    if (parent.list().isNullOrEmpty()) runCatching { parent.delete() }
+                }
+            }
+        }
+        lastWrite = job
         return job
     }
 
@@ -7796,6 +7852,18 @@ class AppViewModel(
      * Öffnet „TAN-Verfahren" eines FinTS-Zugangs (#2047): liest die Verfahren aus dem letzten Abruf
      * und die gespeicherte Wahl. Eine Wahl, die die Bank nicht mehr anbietet, zeigt „Automatisch".
      */
+    /** Enables/disables automatic document fetching for one bank connection. */
+    fun setBankDocumentsFetch(connectionId: Long, enabled: Boolean) {
+        val vault = bankVault()
+        if (vault == null) {
+            _state.update { it.copy(error = "Ein Bankzugang braucht einen geöffneten Tresor.") }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            runBankWrite("Dokumente abrufen", vault) { it.setDocumentsFetch(connectionId, enabled) }
+        }
+    }
+
     fun openTanChoice(conn: BankConnection) {
         val vault = bankVault()
         if (vault == null) {
@@ -7974,14 +8042,26 @@ class AppViewModel(
      * überschreiben. Veröffentlicht wird nur in den eigenen Modus: der Demo-Modus darf keine
      * echten Zugänge zeigen, auch wenn das Lesen vor dem Umschalten begann.
      */
+    /** Reads bank connections plus each connection's document-fetch support/preference. */
+    private fun mapBankConnections(vault: OwnVault): List<BankConnection> =
+        vault.listBankConnections().map { row ->
+            val base = VaultSnapshotMapper.bankConnection(row)
+            base.copy(
+                documentsFetchSupported = runCatching {
+                    vault.documentsFetchSupported(row.id)
+                }.getOrDefault(false),
+                documentsFetchEnabled = runCatching {
+                    vault.documentsFetchEnabled(row.id)
+                }.getOrDefault(false),
+            )
+        }
+
     private fun reloadBankConnections(vault: OwnVault) {
         banksLoad = viewModelScope.launch {
             writeLock.withLock {
                 val rows = withContext(Dispatchers.IO) {
                     try {
-                        Result.success(
-                            vault.listBankConnections().map(VaultSnapshotMapper::bankConnection),
-                        )
+                        Result.success(mapBankConnections(vault))
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -8082,8 +8162,7 @@ class AppViewModel(
                     Result.success(
                         BankLists(
                             snapshot = vault.snapshot(),
-                            connections = vault.listBankConnections()
-                                .map(VaultSnapshotMapper::bankConnection),
+                            connections = mapBankConnections(vault),
                         ),
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -9812,4 +9891,70 @@ internal fun applyBatchCategoryOutcome(
         categorySuggestions
     }
     return remainingSelected to updatedSuggestions
+}
+
+/** Copies the directory structure written by the core into a SAF document tree. */
+private fun copyDocumentTree(resolver: ContentResolver, treeUri: Uri, source: File): Int {
+    val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+    val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
+    return copyTreeDirectory(resolver, treeUri, rootUri, source)
+}
+
+private fun copyTreeDirectory(
+    resolver: ContentResolver,
+    treeUri: Uri,
+    parentUri: Uri,
+    source: File,
+): Int {
+    var count = 0
+    val children = source.listFiles()?.sortedBy { it.name } ?: return 0
+    for (child in children) {
+        if (child.isDirectory) {
+            val target = findTreeChild(
+                resolver, treeUri, parentUri, child.name, DocumentsContract.Document.MIME_TYPE_DIR,
+            ) ?: DocumentsContract.createDocument(
+                resolver, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, child.name,
+            ) ?: throw IOException("Ordner ${child.name} konnte nicht angelegt werden")
+            count += copyTreeDirectory(resolver, treeUri, target, child)
+        } else if (child.isFile) {
+            val mime = java.net.URLConnection.guessContentTypeFromName(child.name)
+                ?: "application/octet-stream"
+            val target = findTreeChild(resolver, treeUri, parentUri, child.name, mime)
+                ?: DocumentsContract.createDocument(resolver, parentUri, mime, child.name)
+                ?: throw IOException("Datei ${child.name} konnte nicht angelegt werden")
+            resolver.openOutputStream(target, "wt")?.use { output ->
+                child.inputStream().use { it.copyTo(output) }
+            } ?: throw IOException("Datei ${child.name} konnte nicht geschrieben werden")
+            count++
+        }
+    }
+    return count
+}
+
+private fun findTreeChild(
+    resolver: ContentResolver,
+    treeUri: Uri,
+    parentUri: Uri,
+    name: String,
+    mime: String,
+): Uri? {
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+        treeUri, DocumentsContract.getDocumentId(parentUri),
+    )
+    val projection = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+    )
+    resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        while (cursor.moveToNext()) {
+            if (cursor.getString(1) != name) continue
+            val foundMime = cursor.getString(2)
+            if (foundMime != mime) {
+                throw IOException("Ziel enthält bereits „$name“ mit anderem Typ")
+            }
+            return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0))
+        }
+    }
+    return null
 }

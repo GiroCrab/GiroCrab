@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use crate::app_log::{AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::secret::raw_key_sql;
 
@@ -216,6 +217,13 @@ impl Vault {
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         let mut stats = res?;
         stats.changes = conn.total_changes() - before;
+        if let Some(ms) = crate::clock::clock_off_ms() {
+            let minutes_ahead = ms / 60_000;
+            record_beside(
+                &self.path,
+                AppLogEvent::SyncedWithWrongClock { minutes_ahead },
+            );
+        }
         Ok(stats)
     }
 }

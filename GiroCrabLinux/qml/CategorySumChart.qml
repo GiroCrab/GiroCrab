@@ -251,6 +251,8 @@ Item {
                    Sensitive { amounts: true } }
         }
     }
+    // the height of the bars gives the amounts away
+    Sensitive { amounts: true }
     // CategorySumChart.swift › Descriptor (#571, #674): title, a whole sentence per unit as the
     // summary (flipped bars = expenses), and the hovered bar like the tooltip (no amount while hidden).
     readonly property string accessibleSummary: {
