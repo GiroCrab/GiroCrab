@@ -833,12 +833,17 @@ impl Vault {
         let mut rows = match &shown_terms {
             None => page(after.as_ref(), limit + 1)?,
             Some(terms) => {
+                let own_numbers = own_numbers(&db)?;
                 let (mut hits, mut after) = (Vec::new(), after);
                 loop {
                     let batch = page(after.as_ref(), MAX_PAGE)?;
                     let more = batch.len() == MAX_PAGE as usize;
                     after = batch.last().map(|t| (t.booking_date.clone(), t.id));
-                    hits.extend(batch.into_iter().filter(|t| shown_match(scope, t, terms)));
+                    hits.extend(
+                        batch
+                            .into_iter()
+                            .filter(|t| shown_match(scope, t, &own_numbers, terms)),
+                    );
                     if !more || hits.len() > limit as usize {
                         break hits;
                     }
@@ -1110,9 +1115,9 @@ fn shares_every_text(scope: &ShareScope) -> bool {
 }
 
 /// The different words of a search in lower case, each with the amount it can stand for.
-fn search_terms(search: &str) -> ApiResult<BTreeMap<String, Option<i64>>> {
+fn search_terms(search: &str) -> ApiResult<BTreeMap<String, Option<u64>>> {
     let amount = |s: &str| {
-        let cents = crate::money::parse_cents(s).ok()?.abs();
+        let cents = crate::money::parse_cents(s).ok()?.unsigned_abs();
         s.contains(|c: char| c.is_ascii_digit()).then_some(cents)
     };
     let terms: BTreeMap<_, _> = search
@@ -1127,10 +1132,26 @@ fn search_terms(search: &str) -> ApiResult<BTreeMap<String, Option<i64>>> {
     Ok(terms)
 }
 
+/// IBAN and account number of every account.
+fn own_numbers(db: &rusqlite::Connection) -> ApiResult<HashMap<i64, [String; 2]>> {
+    let mut stmt = db
+        .prepare("SELECT id, IFNULL(iban, ''), IFNULL(account_number, '') FROM accounts")
+        .map_err(CoreError::from)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?])))
+        .map_err(CoreError::from)?;
+    Ok(rows.collect::<Result<_, _>>().map_err(CoreError::from)?)
+}
+
 /// Whether every one of the lower-case `terms` is in a text of the booking as the client gets
 /// it, or is its amount. Only what [`api_transaction`] and `accounts` show may be looked at
 /// here: anything else could be read back by searching for it.
-fn shown_match(scope: &ShareScope, t: &Booking, terms: &BTreeMap<String, Option<i64>>) -> bool {
+fn shown_match(
+    scope: &ShareScope,
+    t: &Booking,
+    own_numbers: &HashMap<i64, [String; 2]>,
+    terms: &BTreeMap<String, Option<u64>>,
+) -> bool {
     let shown = |on: bool, text: &str| shared_text(scope, on, text).unwrap_or_default();
     let mut texts = vec![
         shown(scope.share_counterparty, &t.counterparty),
@@ -1146,6 +1167,13 @@ fn shown_match(scope: &ShareScope, t: &Booking, terms: &BTreeMap<String, Option<
     ];
     if scope.share_account_numbers {
         texts.push(t.counterparty_iban.clone());
+        texts.extend(
+            own_numbers
+                .get(&t.account_id)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
     }
     for part in &t.parts {
         texts.push(shown(scope.share_notes, &part.note));
@@ -1153,7 +1181,8 @@ fn shown_match(scope: &ShareScope, t: &Booking, terms: &BTreeMap<String, Option<
     }
     texts.iter_mut().for_each(|s| *s = s.to_lowercase());
     terms.iter().all(|(term, amount)| {
-        texts.iter().any(|s| s.contains(term.as_str())) || *amount == Some(t.amount_cents.abs())
+        texts.iter().any(|s| s.contains(term.as_str()))
+            || *amount == Some(t.amount_cents.unsigned_abs())
     })
 }
 

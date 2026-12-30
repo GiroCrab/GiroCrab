@@ -136,8 +136,8 @@ der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechn
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
 für die Lebensdauer einer Buchung gleich. Die Suche (`search`) findet nur, was das Programm
 auch lesen darf: Felder, die nicht geteilt sind, und unkenntlich gemachte Nummern durchsucht sie nicht. Alle
-Suchwörter müssen vorkommen, in einem oder mehreren Texten der Buchung (auch in Kategorie, Kontoname und den
-Notizen ihrer Teile) oder als Betrag. Sind alle vier Felder geteilt, sucht eine reine Ziffernfolge ab sechs Stellen
+Suchwörter müssen vorkommen, in einem oder mehreren Texten der Buchung (auch in Kategorie, Name, IBAN
+und Nummer des Kontos und den Notizen ihrer Teile) oder als Betrag. Sind alle vier Felder geteilt, sucht eine reine Ziffernfolge ab sechs Stellen
 oder eine ganze IBAN nur in IBANs und Kontonummern; sonst sind höchstens 50 verschiedene Wörter möglich.
 
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern

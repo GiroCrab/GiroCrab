@@ -407,7 +407,8 @@ fn searchable(v: &Vault) -> (i64, i64) {
     let giro = account_id(v, "Musterbank Girokonto");
     let db = v.db().unwrap();
     db.execute(
-        "UPDATE accounts SET name = 'Zebrakonto 55556666' WHERE id = ?1",
+        "UPDATE accounts SET name = 'Zebrakonto 55556666', iban = 'DE75512108001245126199',
+                             account_number = '77778888' WHERE id = ?1",
         [giro],
     )
     .unwrap();
@@ -452,6 +453,8 @@ fn search_cannot_probe_hidden_fields() {
         "DE02120300000000202051",
         "20205",
         "55556666",
+        "DE75512108001245126199", // the account's own
+        "77778888",
     ];
     type Edit = fn(&mut ShareScope);
     let cases: [(Edit, &[&str]); 4] = [
@@ -501,6 +504,8 @@ fn a_hit_shows_what_was_searched() {
     );
     assert!(!finds(&v, "Zebrazweck Flusspferd", id));
     assert!(finds(&v, "47,11", id), "the amount");
+    // the smallest number an amount can be read as
+    assert!(!finds(&v, "-92233720368547758,08", id));
     let mut hits = 0;
     for q in ["Miete", "Zebrakonto", "rewe", "DE", "[IBAN]", "12", "INGB"] {
         for t in all_pages(&v, json!({ "search": q }), 7) {
