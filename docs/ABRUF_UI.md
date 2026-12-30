@@ -68,7 +68,9 @@ Fenster und Hinweise.
   „Alle abbrechen“ beendet auch ihn.
 - „Abruf unterbrechen“ in einem Auftragsformular beendet den Lauf und nimmt das Fenster weg. Ist das
   Formular zu und der Ausgang des Auftrags gelesen, kommt es wieder und holt nur die Zugänge, die noch
-  fehlen. Ein eigener Abruf oder das Sperren des Tresors verwirft diese Wiederholung.
+  fehlen. Ein Abruf, den der Nutzer selbst startet oder abbricht, oder das Sperren des Tresors verwirft
+  diese Wiederholung. Ein Abruf, den die App von sich aus startet (nach einem neuen Dauerauftrag oder
+  Bankzugang), tut das nicht.
 
 ## Was es ersetzt
 

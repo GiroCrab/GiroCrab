@@ -175,7 +175,8 @@ extension AppModel {
     private func fetchAfterNewStandingOrder(_ accountID: Int64?) {
         guard !isDemo, let account = allAccounts.first(where: { $0.id == accountID }),
               let cid = account.connectionId, connectionStatus(cid)?.hasPin == true else { return }
-        requestSyncAccount(account)
+        if stoppedFetch?.whole.contains(cid) == true { return }  // its repeat brings this account too
+        requestSyncAccount(account, by: .app)
     }
 
     /// The bank may have executed it: no retry, say so.

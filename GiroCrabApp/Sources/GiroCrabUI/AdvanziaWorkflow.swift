@@ -349,7 +349,7 @@ final class AdvanziaWorkflow {
     func pause(in model: AppModel) -> @MainActor () -> Void {
         cancel()
         return { [weak model, connection, statementAccount, months, refreshAccountID] in
-            model?.startAdvanzia(connection, statementAccount: statementAccount, months: months,
+            model?.startAdvanzia(connection, by: .app, statementAccount: statementAccount, months: months,
                                  refreshAccountID: refreshAccountID)
         }
     }

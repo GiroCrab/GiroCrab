@@ -1307,10 +1307,20 @@ struct BandFigure: Equatable {
     var extra: String?
 }
 
+/// Who asked for a fetch; every call says so.
+enum FetchOrigin {
+    /// The user, instead of a stopped one: that is not repeated any more.
+    case user
+    /// The app, going on by itself: after an order, a new login, an answered prompt, a retry. A stopped one stays.
+    case app
+}
+
 /// What „Abruf unterbrechen“ ended (`pauseFetch`), to be asked for again once.
 struct StoppedFetch {
     /// One per fetch, in order, with its login (nil: a run that had not begun).
     var starts: [(login: Int64?, start: @MainActor () -> Void)]
+    /// The logins among them that are fetched with all their accounts.
+    var whole: Set<Int64> = []
     /// The window of a stopped run, kept with the logins it has fetched.
     var run: SyncRun?
     /// The login of a scheduled fetch: only the schedule starts it again.
@@ -1325,4 +1335,7 @@ struct SyncTargets {
     var postboxConnectionID: Int64?
     var syncAccountID: Int64?
     var strictConnectionID: Int64?
+
+    /// The bookings of all accounts of the login.
+    var wholeLogin: Bool { statementsAccountID == nil && postboxConnectionID == nil && syncAccountID == nil }
 }

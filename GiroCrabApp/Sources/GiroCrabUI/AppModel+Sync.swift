@@ -8,7 +8,7 @@ extension AppModel {
     /// Starts a sync (or the login it needs) once the banking policy is fresh
     /// and allows this login; otherwise explains why not. Without `targets` it goes on with
     /// those in the model (a retry, an answered prompt).
-    func requestSync(_ connection: BankConnection, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
+    func requestSync(_ connection: BankConnection, by origin: FetchOrigin, selectedAccountID: Int64? = nil, targets: SyncTargets? = nil) {
         // kept here: another request may replace those in the model before this one starts
         let targets = targets ?? syncTargets
         // iOS: the main view presents what a sync asks or reports (PIN, TAN, setup form,
@@ -22,7 +22,7 @@ extension AppModel {
                 guard let self, let current, self.vault === current,
                       let c = self.connections.first(where: { $0.id == id }) else { return }
                 if self.syncingConnectionID == nil { self.syncTargets = targets }  // as below
-                self.requestSync(c, selectedAccountID: selectedAccountID, targets: targets)
+                self.requestSync(c, by: origin, selectedAccountID: selectedAccountID, targets: targets)
             }
             showSettings = false
             return
@@ -39,7 +39,7 @@ extension AppModel {
             // a run that began meanwhile fetches its logins whole and takes none from outside
             return !syncRunActive || inRun
         }
-        startFetch(connection, if: stillWanted) { [self] in
+        startFetch(connection, by: origin, if: stillWanted) { [self] in
             if let selectedAccountID {
                 guard let selected = selectedAccountForSync, selected.id == selectedAccountID,
                       selected.connectionId == connection.id else { return }
@@ -85,13 +85,13 @@ extension AppModel {
     /// Waits for the banking policy with a fetch asked for by hand: not beside an order, neither now nor after the wait.
     /// `connection`: nil for "Alle abrufen". `stillWanted` is asked after the wait and first: a request that is void
     /// says nothing and leaves what others asked for alone.
-    private func startFetch(_ connection: BankConnection?, if stillWanted: @escaping @MainActor () -> Bool = { true },
+    private func startFetch(_ connection: BankConnection?, by origin: FetchOrigin, if stillWanted: @escaping @MainActor () -> Bool = { true },
                             _ action: @escaping @MainActor () -> Void) {
         let refused = { [self] in refusesFetch(connection) || (connection == nil && refusesRunBehindOrderForm()) }
         if refused() { return }
-        stoppedFetch = nil
+        if origin == .user { stoppedFetch = nil }
         let id = UUID()
-        fetchesStarting.append((id, connection?.id, { [weak self] in self?.startFetch(connection, if: stillWanted, action) }))
+        fetchesStarting.append((id, connection?.id, { [weak self] in self?.startFetch(connection, by: .app, if: stillWanted, action) }))
         withFreshBankingPolicy { [self] in
             guard let i = fetchesStarting.firstIndex(where: { $0.id == id }) else { return }  // stopped (`pauseFetch`)
             fetchesStarting.remove(at: i)
@@ -171,7 +171,7 @@ extension AppModel {
                 syncNextInQueue()
                 return
             }
-            startAdvanzia(connection, refreshAccountID: selectedAccountID)
+            startAdvanzia(connection, by: .app, refreshAccountID: selectedAccountID)  // `startFetch` knows who asked
             return
         }
         // Finpension: no sync, the export file is imported from the connection's sheet.
@@ -234,15 +234,15 @@ extension AppModel {
     /// "<Konto> abrufen" of it ended in an error.
     func requestFullSync(_ connection: BankConnection) {
         syncAccountID = nil
-        requestSync(connection, targets: SyncTargets())
+        requestSync(connection, by: .user, targets: SyncTargets())
     }
 
     /// "<Konto> abrufen": only this account of its login (#1124). Login
     /// prompts and retries of this sync keep to it.
-    func requestSyncAccount(_ account: Account) {
+    func requestSyncAccount(_ account: Account, by origin: FetchOrigin) {
         guard syncingConnectionID == nil, !account.isArchived, let cid = account.connectionId,
               let connection = connections.first(where: { $0.id == cid }) else { return }
-        requestSync(connection, targets: SyncTargets(syncAccountID: supportsAccountSync(connection) ? account.id : nil))
+        requestSync(connection, by: origin, targets: SyncTargets(syncAccountID: supportsAccountSync(connection) ? account.id : nil))
     }
 
     /// Both macOS entry points require a real single-account fetch. The sidebar
@@ -303,7 +303,7 @@ extension AppModel {
         guard let account = selectedAccountForSync,
               expectedAccountID == nil || account.id == expectedAccountID,
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
-        requestSync(connection, selectedAccountID: account.id)
+        requestSync(connection, by: .user, selectedAccountID: account.id)
     }
 
     /// Logins with their own flow (web portal, file import, Advanzia) fetch
@@ -488,7 +488,7 @@ extension AppModel {
         case .none: return
         case .account(let id):
             guard let account = accountsByID[id] else { return }
-            requestSyncAccount(account)
+            requestSyncAccount(account, by: .user)
         case .group(let uuid):
             guard let g = userGroups.first(where: { $0.uuid == uuid }) else { return }
             requestSyncGroup(g)
@@ -528,7 +528,7 @@ extension AppModel {
             return
         }
         refreshAssetPrices()
-        startFetch(nil) { [self] in
+        startFetch(nil, by: .user) { [self] in
             guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
@@ -807,7 +807,7 @@ extension AppModel {
 
     private func syncNextInQueue() {
         guard syncQueue.isEmpty else {
-            requestSync(syncQueue.removeFirst(), targets: syncRunActive ? SyncTargets() : queuedSyncTargets)
+            requestSync(syncQueue.removeFirst(), by: .app, targets: syncRunActive ? SyncTargets() : queuedSyncTargets)
             return
         }
         // run over: the window stays with its summary until "Fertig"
@@ -888,9 +888,8 @@ extension AppModel {
 
     func startSync(_ connection: BankConnection, secret: String) {
         guard let vault, !refusesFetch(connection), !waitsForBankDialog(connection, syncTargets) else { return }
-        if quietSyncConnectionID != connection.id { stoppedFetch = nil }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
-            startAdvanzia(connection); return
+            startAdvanzia(connection, by: .app); return
         }
         let strict = quietSyncConnectionID != connection.id && strictAccountSyncConnectionID == connection.id
         if usesPortal(connection) {
@@ -1302,9 +1301,11 @@ extension AppModel {
     /// once the order is over (`repeatStoppedFetch`). Never sends the order.
     func pauseFetch() {
         guard canPauseFetch else { return }
-        var stopped = StoppedFetch(starts: stoppedFetch?.starts ?? [], quiet: quietSyncConnectionID ?? stoppedFetch?.quiet)
+        var stopped = stoppedFetch ?? StoppedFetch(starts: [])
+        stopped.quiet = quietSyncConnectionID ?? stopped.quiet
         if let flow = advanziaWorkflow, flow.usesBank { stopped.starts.append((flow.connection.id, flow.pause(in: self))) }
         if let run = syncRun, syncRunActive {
+            stopped.whole.formUnion(run.entries.filter(\.isOpen).map(\.connectionID))
             stopped.starts += run.entries.filter(\.isOpen).map { e in
                 (e.connectionID, { [weak self] in self?.retryInSyncRun(e.connectionID) })
             }
@@ -1312,7 +1313,10 @@ extension AppModel {
             portalBatchConnectionID = nil  // as in cancelAllSync
             webLoginConnection = nil
         } else {
-            if let id = syncingConnectionID, quietSyncConnectionID != id { stopped.starts.append(fetch(id, syncTargets)) }
+            if let id = syncingConnectionID, quietSyncConnectionID != id {
+                stopped.starts.append(fetch(id, syncTargets))
+                if syncTargets.wholeLogin { stopped.whole.insert(id) }
+            }
             if let next = syncQueue.first { stopped.starts.append(fetch(next.id, queuedSyncTargets)) }
             stopped.starts += fetchesStarting.map { ($0.login, $0.start) }
         }
@@ -1326,7 +1330,7 @@ extension AppModel {
     private func fetch(_ id: Int64, _ targets: SyncTargets) -> (Int64?, @MainActor () -> Void) {
         (id, { [weak self] in
             guard let self, let c = connections.first(where: { $0.id == id }) else { return }
-            requestSync(c, targets: targets)
+            requestSync(c, by: .app, targets: targets)
         })
     }
 
@@ -1334,6 +1338,7 @@ extension AppModel {
     private func fetchPaused(stored: Int64? = nil) {
         guard var stopped = stoppedFetch else { return }  // dropped meanwhile
         if let stored {
+            stopped.whole.remove(stored)
             if stopped.quiet == stored { stopped.quiet = nil } else { stopped.starts.removeAll { $0.login == stored } }
         }
         if let id = stopped.quiet { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(id)) }  // due again
@@ -1537,7 +1542,7 @@ extension AppModel {
             // Never a setup form for the optional FinTS registration: it would be an empty,
             // seemingly mandatory field. Fall back to GiroCrab's registration (once), else offer the own ID.
             if let vault, recoverFromMissingProductID(vault) {
-                requestSync(conn)
+                requestSync(conn, by: .app)
                 return
             }
             if syncRunActive {
@@ -1567,7 +1572,7 @@ extension AppModel {
         if let conn = connections.first(where: { $0.id == syncingConnectionIDBeforeError }) {
             showSingleSyncError(String(localized: "Abruf von „\(conn.displayName)“ fehlgeschlagen"), describe(error)) { [weak self] in
                 guard let self, let c = self.connections.first(where: { $0.id == conn.id }) else { return }
-                self.requestSync(c)
+                self.requestSync(c, by: .app)
             }
             errorAlternatives = productIDAlternatives(for: conn, error: error, secret: retrySecret)
         } else {

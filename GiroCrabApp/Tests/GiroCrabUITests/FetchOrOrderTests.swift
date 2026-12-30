@@ -133,7 +133,7 @@ final class FetchOrOrderTests: XCTestCase {
             ("Advanzia", {
                 self.model.showAddBank = true  // a workflow that did get through is not started then
                 self.model.demoActive = false
-                self.model.startAdvanzia(c)
+                self.model.startAdvanzia(c, by: .user)
                 self.model.demoActive = true
                 self.model.showAddBank = false
             }),
@@ -628,6 +628,66 @@ final class FetchOrOrderTests: XCTestCase {
         }
     }
 
+    /// The app fetches the account of a new standing order, and a login just added: not what the user asked for.
+    func testAFetchOfTheAppKeepsTheStoppedOne() async throws {
+        let c = try login, other = try XCTUnwrap(model.syncAllConnections().last)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        XCTAssertTrue(c.id != other.id && model.setConnectionPin(c.id, "12345"))
+        for (standingOrder, all) in [(true, false), (true, true), (false, false)] {
+            let before = fetches.count
+            if all { model.requestSyncAll() } else { model.requestSync(other) }
+            try await waitUntil("the fetch") { fetches.count == before + 1 }
+            if all { model.syncRun?.skip(c.id, reason: "") }  // else its repeat brings the account
+            try await refuseAndPause()
+            closeForm()
+            if standingOrder {
+                model.demoActive = false  // the demo has no bank to ask
+                acceptStandingOrder(for: account)
+                model.demoActive = true
+            } else {
+                model.finishAddingPsd2Connection(c.id)
+            }
+            try await waitUntil("the app's own fetch") { fetches.count == before + 2 }
+            XCTAssertTrue(standingOrder ? fetches[before + 1].account == account.id : fetches[before + 1].login == c.id)
+            try await end(fetches[before + 1], .finished)
+            model.toast = nil
+            try await waitUntil("the repeat (standing order: \(standingOrder), all: \(all))") { fetches.count == before + 3 }
+            XCTAssertEqual(fetches[before + 2].login, fetches[before].login)
+            XCTAssertEqual(model.syncRunActive, all)
+            if all { model.cancelAllSync() } else { try await end(fetches[before + 2], .finished) }
+            try await waitUntil("the end") { !model.fetchUsesBankDialog }
+            model.closeSyncRun()
+            model.toast = nil
+        }
+    }
+
+    /// The repeat brings the account of the new standing order with the rest of its login.
+    func testANewStandingOrderDoesNotFetchTheSameLoginTwice() async throws {
+        let c = try login
+        let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
+        XCTAssertTrue(model.setConnectionPin(c.id, "12345"))
+        _ = try await runFetch()
+        try await refuseAndPause()
+        closeForm()
+        model.demoActive = false
+        acceptStandingOrder(for: account)
+        model.demoActive = true
+        try await noRepeat("the notice is unread", fetches: 1)
+        model.toast = nil
+        try await waitUntil("the repeat") { fetches.count == 2 }
+        XCTAssertTrue(fetches[1].login == c.id && fetches[1].account == nil)
+        try await end(fetches[1], .finished)
+        model.toast = nil
+        try await noRepeat("again", fetches: 2)
+    }
+
+    private func acceptStandingOrder(for account: Account) {
+        model.standingDraft = StandingDraft()
+        model.standingDraft.accountID = account.id
+        model.standingDraft.action = .create
+        model.finishStandingOrder()
+    }
+
     /// It stays silent, and no other one starts before the form is gone.
     func testAScheduledFetchIsRepeatedByTheSchedule() async throws {
         let c = try login
@@ -805,6 +865,12 @@ final class FetchOrOrderTests: XCTestCase {
         try await settle()
         XCTAssertTrue(fetch.cancels == 1 && order.cancels == 0 && model.activeTransfer === order)
     }
+}
+
+extension AppModel {
+    /// As the user asks for it.
+    func requestSync(_ connection: BankConnection, targets: SyncTargets? = nil) { requestSync(connection, by: .user, targets: targets) }
+    func requestSyncAccount(_ account: Account) { requestSyncAccount(account, by: .user) }
 }
 
 /// A value a scripted session waits for.

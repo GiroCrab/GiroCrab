@@ -36,7 +36,7 @@ final class AdvanziaAddState {
                 self.password = ""
                 // Start is deferred until the add sheet has dismissed, so the first
                 // native challenge uses exactly the same presenter as a later sync.
-                model.startAdvanzia(connection, password: secret)
+                model.startAdvanzia(connection, by: .app, password: secret)
                 onAdded()
             }
         }

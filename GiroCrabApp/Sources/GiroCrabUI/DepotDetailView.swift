@@ -391,7 +391,7 @@ extension DepotDetailView {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Weiter abrufen") { model.requestSync(connection) }
+                Button("Weiter abrufen") { model.requestSync(connection, by: .user) }
                     .disabled(model.syncingConnectionID != nil)
             }
             .padding(10)

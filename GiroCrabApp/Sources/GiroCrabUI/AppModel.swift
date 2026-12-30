@@ -1273,7 +1273,7 @@ public final class AppModel {
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`), each with its login (nil: a run) and how to ask again.
     var fetchesStarting: [(id: UUID, login: Int64?, start: @MainActor () -> Void)] = []
-    /// Dropped by whatever else starts or ends a fetch, and with the vault.
+    /// Dropped by a fetch the user asks for or cancels, and with the vault.
     var stoppedFetch: StoppedFetch?
     /// The click in the form on screen was refused because of a fetch (`orderRefusal`).
     var orderRefused = false
@@ -1718,7 +1718,7 @@ public final class AppModel {
         case "error":
             if let c = connections.first {
                 showError(String(localized: "Abruf von „\(c.displayName)“ fehlgeschlagen"),
-                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c) }
+                          String(localized: "Die Bank hat nicht geantwortet (Zeitüberschreitung).")) { [weak self] in self?.requestSync(c, by: .app) }
             }
         case "payee-match", "payee-close", "payee-nomatch":
             guard let connection = connections.first else { break }

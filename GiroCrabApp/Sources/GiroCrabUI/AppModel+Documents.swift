@@ -109,7 +109,7 @@ extension AppModel {
     /// "Postbox jetzt abrufen": syncs the login with the Postbox, however recent the last fetch.
     func fetchComdirectPostbox(_ connection: BankConnection) {
         guard syncingConnectionID == nil else { return }
-        requestSync(connection, targets: SyncTargets(postboxConnectionID: connection.id))
+        requestSync(connection, by: .user, targets: SyncTargets(postboxConnectionID: connection.id))
     }
 
     // MARK: - Belege & Postbox
@@ -222,14 +222,14 @@ extension AppModel {
                 guard isCurrent(pin) else { return }
                 if let gate = bankingGate(for: connection) { showError(gate.title, gate.detail) }
                 else if advanziaWorkflow == nil && syncingConnectionID == nil {
-                    startAdvanzia(connection, statementAccount: account.id, months: months)
+                    startAdvanzia(connection, by: .user, statementAccount: account.id, months: months)
                 }
             }
             return
         }
         statementsAccountID = account.id  // its button is off from now on
-        requestSync(connection, targets: SyncTargets(statementsAccountID: account.id,
-                                                     statementsCountBefore: accountDocuments(account.id).count))
+        requestSync(connection, by: .user, targets: SyncTargets(statementsAccountID: account.id,
+                                                                statementsCountBefore: accountDocuments(account.id).count))
     }
 
     /// Private folder (0700) for the decrypted QuickLook copies.
