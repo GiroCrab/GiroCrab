@@ -841,11 +841,12 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("setCreditorId läuft hier nicht über den Kern")
 
     /**
-     * Marks mandates as collected outside the app's submission path
-     * (`Vault::mark_collected`), so their next collection is a follow-up (`RCUR`).
+     * After [files] were handed to the bank outside the app's submission path (`Vault::mark_files_collected`):
+     * the next collection of their mandates is a follow-up (`RCUR`), after the last one (`FNAL`) the core
+     * switches the mandate off. It stores all of it or nothing.
      */
-    fun markCollected(mandateIds: List<Long>, dueDate: String): Unit =
-        throw UnsupportedOperationException("markCollected läuft hier nicht über den Kern")
+    fun markFilesCollected(files: List<DebitFile>, dueDate: String): Unit =
+        throw UnsupportedOperationException("markFilesCollected läuft hier nicht über den Kern")
 
     /**
      * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
@@ -2385,8 +2386,23 @@ class NativeVaultOpener {
             callWith("setCreditorId", accountId, creditorId)
         }
 
-        override fun markCollected(mandateIds: List<Long>, dueDate: String) {
-            callWith("markCollected", mandateIds, dueDate)
+        override fun markFilesCollected(files: List<DebitFile>, dueDate: String) {
+            val coreFiles = files.map {
+                CoreDebitFile(
+                    fileName = it.fileName,
+                    scheme = when (it.scheme) {
+                        MandateScheme.Core -> CoreMandateScheme.CORE
+                        MandateScheme.Cor1 -> CoreMandateScheme.COR1
+                        MandateScheme.B2b -> CoreMandateScheme.B2B
+                    },
+                    sequence = it.sequence,
+                    count = it.count.toUInt(),
+                    totalCents = it.totalCents,
+                    xml = it.xml,
+                    mandateIds = it.mandateIds,
+                )
+            }
+            callWith("markFilesCollected", coreFiles, dueDate)
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
