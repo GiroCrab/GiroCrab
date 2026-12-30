@@ -50,6 +50,7 @@ fun syncLogOutcomeLabel(outcome: SyncLogOutcome): String = when (outcome) {
     SyncLogOutcome.PARTIAL -> "Teilweise"
     SyncLogOutcome.ERROR -> "Fehler"
     SyncLogOutcome.CANCELLED -> "Abgebrochen"
+    SyncLogOutcome.SKIPPED -> "Übersprungen"
 }
 
 /**

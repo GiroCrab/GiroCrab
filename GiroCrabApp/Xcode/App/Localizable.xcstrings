@@ -13079,6 +13079,17 @@
         }
       }
     },
+    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil diese App-Version ihn nicht erreicht. Liegt dort ein Schlüssel, bleibt er erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because this version of the app cannot reach it. If a key is stored there, it is kept."
+          }
+        }
+      }
+    },
     "Das Teilen über den iCloud-Schlüsselbund benötigt ein signiertes Release-Build von GiroCrab und ist in dieser Version nicht verfügbar. Die Option bleibt aus. Kopieren Sie den Tresor-Schlüssel stattdessen manuell („Tresor-Schlüssel kopieren“) und fügen Sie ihn auf dem anderen Gerät ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13988,6 +13999,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Advanzia retrieval needs your attention."
+          }
+        }
+      }
+    },
+    "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia retrieval is not finished yet. This order was not sent. Please close the form, finish or cancel the retrieval, and then approve the order again."
           }
         }
       }
@@ -21781,6 +21803,17 @@
         }
       }
     },
+    "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A fetch is running. This order was not sent. Please approve it again afterwards."
+          }
+        }
+      }
+    },
     "Gerätecode" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26427,6 +26460,17 @@
         }
       }
     },
+    "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No fetch while an order form is open. Please fetch again afterwards."
+          }
+        }
+      }
+    },
     "Kein Code in der App? Code per SMS anfordern." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29918,6 +29962,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Delivery"
+          }
+        }
+      }
+    },
+    "Liegt der Schlüssel dieses Geräts im iCloud-Schlüsselbund, wird er dort für alle Geräte entfernt; hier bleibt er gespeichert. Ein anderer Schlüssel bleibt dort liegen. Andere Geräte mit einer eigenen Kopie öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If this device’s key is in iCloud Keychain, it is removed there for all devices; it stays stored here. A different key there is left alone. Other devices with their own copy still open their vault. A device that only has it from iCloud needs it again: paste it there with “Paste key…”, or switch sharing on again here."
           }
         }
       }
@@ -33576,6 +33631,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No longer in the depot since"
+          }
+        }
+      }
+    },
+    "Nicht mehr teilen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Sharing"
           }
         }
       }
@@ -42433,6 +42499,17 @@
         }
       }
     },
+    "Tresor-Schlüssel nicht mehr teilen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing the vault key?"
+          }
+        }
+      }
+    },
     "Tresor-Schlüssel über iCloud-Schlüsselbund teilen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46397,6 +46474,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The access method can't be switched while a fetch is running."
+          }
+        }
+      }
+    },
+    "Während eines Auftrags ist kein Abruf möglich. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetching isn't possible while an order is in progress. Please fetch again afterwards."
           }
         }
       }

@@ -273,14 +273,14 @@ extension AppModel {
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
     /// - its flag is in the condition of the overlay in `RootView`.
     func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
-        guard waitingOrderStart == nil, activeTransfer == nil, !orderEnding else { return }
+        guard !orderUsesBankDialog, !refusesOrder() else { return }
         // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
         // This click is told so here instead of sending; a later one sends.
         let now = uptime()
         if let notice = transferCancelNotice {
             transferCancelNotice = nil
             noticeToldAt = now
-            if showCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
+            tellInOrderForm(notice.formMessage)
             return
         }
         // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
@@ -296,8 +296,32 @@ extension AppModel {
             guard let click = waitingOrderStart, click.id == id else { return }
             waitingOrderStart = nil
             transferBusy = false  // `action` sets it again when the order goes out
+            if refusesOrder() { return }  // a fetch may have started during the wait
+            advanziaWorkflow?.showPrompt = false  // a failed one: it would come up before the order's TAN prompt
             click.action()
         }
+    }
+
+    /// No order beside a fetch: says so in the form, which stays filled. A warning already there stays too
+    /// (files of a collection that went out before this one).
+    private func refusesOrder() -> Bool {
+        guard fetchUsesBankDialog else { return false }
+        // After a rejected login it waits for the user without a time limit, behind this form: "danach" may never come.
+        let text = advanziaWorkflow?.usesBank == true
+            ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
+            : String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
+        let shown = (collectionFormInFront ? mandateError : transferError) ?? ""
+        if !shown.contains(text) { tellInOrderForm(shown.isEmpty ? text : shown + " " + text) }
+        return true
+    }
+
+    /// `showCollectionSheet` alone can be true without a form on screen (its page was left): another form comes first.
+    private var collectionFormInFront: Bool {
+        showCollectionSheet && !showTransferSheet && !showBatchSheet && !showStandingSheet
+    }
+
+    private func tellInOrderForm(_ message: String) {
+        if collectionFormInFront { mandateError = message } else { transferError = message }
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
@@ -365,12 +389,12 @@ extension AppModel {
             activeChallenge = nil
             payeeCheck = PendingPayeeCheck(connection: connection, check: check)
         case .needsChallenge(let c):
-            activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false)
+            activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: false, forOrder: true)
             activeChallenge?.orderApproval = activeTransfer?.awaitsOrderApproval() == true
             if c.kind == .decoupledPush || c.kind == .progress { schedulePoll(connection: connection, interval: c.pollIntervalSeconds) }
         case .stillWaiting(let c):
             if activeChallenge == nil {
-                activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true)
+                activeChallenge = ActiveChallenge(connection: connection, challenge: c, waiting: true, forOrder: true)
             } else {
                 activeChallenge?.waiting = true
                 activeChallenge?.busy = false

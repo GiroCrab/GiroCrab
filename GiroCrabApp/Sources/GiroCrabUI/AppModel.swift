@@ -50,6 +50,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                ruleSaveError = nil
                 reloadSecuritySymbols()
             }
             showRuleEditor = false
@@ -911,13 +912,22 @@ public final class AppModel {
         didSet { AppDefaults.store.set(Array(expandedCategories), forKey: Self.expandedCategoriesKey(demo: demoActive)) }
     }
     var showRuleEditor = false {
-        didSet { if showRuleEditor, rulesStale { reloadRules() } }
+        didSet {
+            if showRuleEditor, rulesStale { reloadRules() }
+            // an error that came while the editor was closing: its alert went down with it
+            if !showRuleEditor, let error = ruleSaveError {
+                ruleSaveError = nil
+                showError(error.title, error.message)
+            }
+        }
     }
     /// Rule match counts / investment dashboard are out of date (category change);
     /// reloaded when the rule editor opens or the Investments scope is shown.
     @ObservationIgnored var rulesStale = false
     @ObservationIgnored var dashboardStale = false
     var ruleDraft: Rule?
+    /// A failed save the rule editor still has to show; cleared by its „OK“ (`ruleSaveFailed`).
+    var ruleSaveError: (title: String, message: String)?
     #if os(macOS)
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0
@@ -1001,6 +1011,11 @@ public final class AppModel {
                 if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
                 return
             }
+            if let c = webLoginConnection, orderUsesBankDialog {
+                webLoginConnection = nil
+                _ = refusesFetch(c)
+                return
+            }
             // a portal login of "Alle Konten abrufen" closed: on with the next login once
             // its sheet is gone (RootView's onDismiss), so the next window is not opened
             // while this one is still being dismissed
@@ -1049,8 +1064,13 @@ public final class AppModel {
     /// Logins whose application was changed here and on another device (#962).
     /// Observed: the bank login sheet enables "Speichern" for them.
     var enableBankingLoginConflicts: Set<Int64> = []
+    /// The logins' keys in the store as of the last sync: a login can be forgotten there even
+    /// when the vault cannot list them while it is deleted.
+    @ObservationIgnored var enableBankingSyncKeys: [Int64: String] = [:]
     /// Closed on lock/reset so no running upload writes after it (#962).
     @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
+    /// How often each login (sync key) was deleted here since the app started (`forgetEnableBankingLogin`).
+    @ObservationIgnored var enableBankingForgetRequests: [String: Int] = [:]
     /// The personal vault while demo data is shown (nil if never unlocked).
     private(set) var ownVault: Vault? {
         didSet { if oldValue !== ownVault { reconcileLocalApiServer() } }
@@ -1245,6 +1265,15 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Fetches waiting for the banking policy (`startFetch`).
+    @ObservationIgnored var fetchesStarting = 0
+    /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
+    /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
+    /// Advanzia has a dialog of its own; it counts all the same.
+    var fetchUsesBankDialog: Bool {
+        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
+    var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
     /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
     @ObservationIgnored var queuedSyncTargets = SyncTargets()
@@ -1259,6 +1288,8 @@ public final class AppModel {
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// How often a fetch of each login told the state of its history (`rememberHistory`).
+    @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Requests in `withFreshBankingPolicy` that have not started yet.
