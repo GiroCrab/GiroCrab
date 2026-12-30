@@ -14,14 +14,14 @@ status_url=${STATUS_URL-https://jaygi-bimobezo.v6node.cloud/status.json}
 # job, pool, label, workflow, switched on. Within a run the upper ones get the free places first: big before small.
 jobs=${JOBS-'
 windows-app           u26     girocrab-u26      ci.yml       yes
-rust                  u26     girocrab-u26      ci.yml       no
-qt-minimum            u24     girocrab-u24      ci.yml       no
-debian                deb13   girocrab-deb13    ci.yml       no
-flatpak               deb13   girocrab-deb13    ci.yml       no
-android-apk           u26     girocrab-u26      android.yml  no
-audit                 u26     girocrab-u26      ci.yml       no
-deny                  u26     girocrab-u26      ci.yml       no
-flatpak-cargo-sources u24     girocrab-u24      ci.yml       no
+rust                  u26     girocrab-u26      ci.yml       yes
+qt-minimum            u24     girocrab-u24      ci.yml       yes
+debian                deb13   girocrab-deb13    ci.yml       yes
+flatpak               deb13   girocrab-deb13    ci.yml       yes
+android-apk           u26     girocrab-u26      android.yml  yes
+audit                 u26     girocrab-u26      ci.yml       yes
+deny                  u26     girocrab-u26      ci.yml       yes
+flatpak-cargo-sources u24     girocrab-u24      ci.yml       yes
 '}
 
 if [ "${1:-}" = --watch ]; then
