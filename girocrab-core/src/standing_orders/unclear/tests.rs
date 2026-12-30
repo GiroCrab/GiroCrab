@@ -202,9 +202,12 @@ fn what_is_no_note_stops_neither_the_opening_nor_a_merge() {
 }
 
 /// A bank that shows the name check, may already wait for the approval in its app, and may refuse.
+#[derive(Default)]
 struct AsksName {
     app: bool,
     refuses: bool,
+    /// Vault and copy: the file is copied while the order is on its way.
+    copies: Option<(String, String)>,
 }
 
 #[async_trait]
@@ -226,6 +229,11 @@ impl BankConnector for AsksName {
         _: &ConnectContext,
         job: &StandingOrderJob,
     ) -> CoreResult<Phase> {
+        if let Some((vault, copy)) = &self.copies {
+            for part in ["", "-wal"] {
+                let _ = std::fs::copy(format!("{vault}{part}"), format!("{copy}{part}"));
+            }
+        }
         Ok(Phase::ConfirmPayee(PayeeCheck {
             result: PayeeMatch::NoMatch,
             entered_name: job.recipient_name.clone(),
@@ -243,10 +251,15 @@ impl BankConnector for AsksName {
     }
 }
 
-fn session(v: &Arc<Vault>, app: bool, refuses: bool) -> TransferSession {
-    let bank = Box::new(AsksName { app, refuses });
+fn session(v: &Arc<Vault>, bank: AsksName) -> TransferSession {
     let order = OrderKind::Standing(job());
-    TransferSession::new(v.clone(), bank, ConnectContext::default(), order, 5)
+    TransferSession::new(
+        v.clone(),
+        Box::new(bank),
+        ConnectContext::default(),
+        order,
+        5,
+    )
 }
 
 /// The bank waits for the user's word on the name, unless its app already asks for the approval.
@@ -255,7 +268,13 @@ async fn an_order_given_up_at_the_name_check_is_unclear_only_if_the_app_asks_for
     for app in [false, true] {
         let dir = TempDir::new("standing-unclear-name");
         let v = device(&dir, "a", 5);
-        let s = session(&v, app, false);
+        let s = session(
+            &v,
+            AsksName {
+                app,
+                ..Default::default()
+            },
+        );
         s.start().await.unwrap();
         assert_eq!(read(&v.db().unwrap(), "main").unwrap().len(), app as usize);
         assert_eq!(s.cancel().await != CancelOutcome::Cancelled, app);
@@ -263,19 +282,37 @@ async fn an_order_given_up_at_the_name_check_is_unclear_only_if_the_app_asks_for
     }
 }
 
-/// A backup restored meanwhile takes the running order for unclear.
+/// A copy of the vault made while the order is on its way, such as a backup, takes it for unclear. The
+/// clear end counts, whether the copy is merged before or after it.
 #[tokio::test]
-async fn a_clear_answer_settles_a_note_that_is_already_open() {
-    for refuses in [false, true] {
-        let dir = TempDir::new("standing-unclear-restored");
-        let v = device(&dir, "a", 5);
-        let s = session(&v, true, refuses);
-        s.start().await.unwrap();
-        recover_sending(&v.db().unwrap()).unwrap();
-        assert_eq!(unclear(&v).len(), 1);
-        assert_eq!(s.confirm_payee().await.is_err(), refuses);
-        assert_eq!(unclear(&v), []);
-        // kept as settled: it may be on another device already
-        assert_eq!(read(&v.db().unwrap(), "main").unwrap().len(), 1);
+async fn an_opened_copy_does_not_bring_a_clear_order_back() {
+    for end in ["accepted", "refused", "cancelled", "dropped"] {
+        for merged_first in [true, false] {
+            let case = format!("{end}, merged first: {merged_first}");
+            let dir = TempDir::new("standing-unclear-copy");
+            let v = device(&dir, "a", 5);
+            let path = dir.join("copy").to_string_lossy().to_string();
+            let bank = AsksName {
+                refuses: end == "refused",
+                copies: Some((v.file_path(), path.clone())),
+                ..Default::default()
+            };
+            let s = session(&v, bank);
+            s.start().await.unwrap();
+            let copy = Vault::open(path, KEY.to_vec()).unwrap();
+            assert_eq!(unclear(&copy).len(), 1, "{case}");
+            if merged_first {
+                merge(&v, &copy);
+                assert_eq!(unclear(&v).len(), 1, "{case}");
+            }
+            match end {
+                "cancelled" => assert_eq!(s.cancel().await, CancelOutcome::Cancelled),
+                "dropped" => drop(s),
+                _ => assert_eq!(s.confirm_payee().await.is_err(), end == "refused"),
+            }
+            merge(&v, &copy);
+            merge(&copy, &v);
+            assert_eq!([unclear(&v), unclear(&copy)], [vec![], vec![]], "{case}");
+        }
     }
 }

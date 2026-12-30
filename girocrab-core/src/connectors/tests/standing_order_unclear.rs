@@ -57,13 +57,13 @@ fn unclear(v: &Vault) -> Vec<serde_json::Value> {
 /// Every point of a dialog at which the app or the user can end it.
 #[tokio::test(start_paused = true)]
 async fn an_order_is_unclear_exactly_if_the_bank_may_have_it() {
-    for (point, bank, steps, open) in [
-        ("not started", Bank::AsksPush, 0, false),
-        ("login approval", Bank::LoginPush, 1, false),
-        ("order on its way", Bank::HangsOnOrder, 1, true),
-        ("TAN asked", Bank::AsksTan, 1, false),
-        ("TAN on its way", Bank::HangsOnTan, 2, true),
-        ("app approval", Bank::AsksPush, 1, true),
+    for (point, bank, steps, sent, open) in [
+        ("not started", Bank::AsksPush, 0, false, false),
+        ("login approval", Bank::LoginPush, 1, false, false),
+        ("order on its way", Bank::HangsOnOrder, 1, true, true),
+        ("TAN asked", Bank::AsksTan, 1, true, false),
+        ("TAN on its way", Bank::HangsOnTan, 2, true, true),
+        ("app approval", Bank::AsksPush, 1, true, true),
     ] {
         for end in ["killed", "dropped", "cancelled"] {
             let case = format!("{point}, {end}");
@@ -94,7 +94,9 @@ async fn an_order_is_unclear_exactly_if_the_bank_may_have_it() {
             assert_eq!(unclear(&v).len(), usize::from(known), "{case}: at once");
             let (next, _dir) = after_a_kill(&v);
             assert_eq!(unclear(&next).len(), usize::from(open), "{case}");
-            assert_eq!(notes(&next).len(), usize::from(open), "{case}: no trace");
+            if !sent {
+                assert_eq!(notes(&next).len(), 0, "{case}: no trace");
+            }
         }
     }
 }
@@ -129,7 +131,7 @@ async fn an_unclear_answer_is_remembered_after_a_restart_and_counts_nowhere() {
 }
 
 #[tokio::test]
-async fn a_clear_answer_leaves_no_note() {
+async fn a_clear_answer_settles_the_order_at_once() {
     for (bank, accepted) in [
         (Bank::Accepts, true),
         (Bank::AsksTan, true),
@@ -148,7 +150,8 @@ async fn a_clear_answer_leaves_no_note() {
         assert_eq!(step.is_err(), !accepted);
         drop(s);
         let (next, _dir) = after_a_kill(&v);
-        assert_eq!(notes(&next).len(), 0);
+        // a mark without the order: a copy of the vault may still call it unclear
+        assert_eq!(notes(&next), [serde_json::json!({"state": "settled"})]);
         let listed = next.list_standing_orders(vec![]).unwrap().len();
         assert_eq!(listed, before + usize::from(accepted));
     }
@@ -163,7 +166,7 @@ async fn an_accepted_order_is_stored_before_the_dialog_ends() {
     s.start().await.unwrap();
     cut(s.poll()).await;
     let (next, _dir) = after_a_kill(&v);
-    assert_eq!(notes(&next).len(), 0);
+    assert_eq!(unclear(&next).len(), 0);
     assert_eq!(next.list_standing_orders(vec![]).unwrap().len(), before + 1);
 }
 

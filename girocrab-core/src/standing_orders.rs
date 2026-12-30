@@ -371,7 +371,7 @@ impl Vault {
 
     /// After the bank accepted the order: mirror it locally until the next fetch
     /// replaces the account's orders. A new order is not editable before that
-    /// (the bank's order id is not known yet); its note `note_id` goes in the same step.
+    /// (the bank's order id is not known yet); its note `note_id` is settled in the same step.
     pub(crate) fn record_standing_order(
         &self,
         account_id: i64,
@@ -441,7 +441,7 @@ impl Vault {
                         crate::dates::now_ms()
                     ],
                 )?;
-                unclear::answered(&tx, note_id)?;
+                unclear::record(&tx, account_id, note_id, job, unclear::State::Settled)?;
                 tx.commit()?;
             }
         }

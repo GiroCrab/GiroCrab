@@ -129,20 +129,37 @@ impl TransferState {
     fn note(&self, vault: &Vault, note: Note) -> CoreResult<()> {
         match (&self.order, note) {
             (OrderKind::Debit(d), Note::Sending) => vault.record_sending_debit(d),
-            (OrderKind::Debit(d), Note::Waiting | Note::NotTaken) => {
-                vault.withdraw_sending_debit(d)
-            }
+            (OrderKind::Debit(d), Note::Waiting) => vault.withdraw_sending_debit(d),
             (OrderKind::Debit(d), Note::Unclear) => vault.record_unclear_debit(d),
             (OrderKind::Standing(o), note) if self.order.is_noted() => {
                 let state = match note {
                     Note::Waiting => return vault.withdraw_standing_order(&self.note_id),
-                    Note::NotTaken => return vault.standing_order_not_taken(&self.note_id),
                     Note::Sending => State::Sending,
+                    Note::NotTaken => State::Settled,
                     Note::Unclear => State::Open,
                 };
                 vault.note_standing_order(self.account_id, &self.note_id, o, state)
             }
             _ => Ok(()),
+        }
+    }
+
+    /// The bank executes nothing before the next step from here.
+    fn withdraw_in_flight(&mut self, vault: &Vault) {
+        if std::mem::take(&mut self.in_flight)
+            && let Err(e) = self.note(vault, Note::Waiting)
+        {
+            eprintln!("transfer: order not sent, still recorded: {e}");
+        }
+    }
+
+    /// The bank certainly does not have the order, and will not get it.
+    fn not_taken(&mut self, vault: &Vault) {
+        self.withdraw_in_flight(vault);
+        if self.stage == Stage::Submitted
+            && let Err(e) = self.note(vault, Note::NotTaken)
+        {
+            eprintln!("transfer: order not taken, not recorded: {e}");
         }
     }
 }
@@ -237,6 +254,7 @@ impl TransferSession {
                 "Der Dauerauftrag wurde nicht angelegt, weil GiroCrab ihn vorher nicht speichern konnte.",
             ),
         };
+        st.not_taken(&self.vault);
         st.stage = Stage::Closed;
         st.connector.finish(&st.ctx).await;
         // not `BankingBlocked`: nothing about the order changed, the form keeps its files
@@ -249,19 +267,10 @@ impl TransferSession {
         })
     }
 
-    /// `note`: [`Note::Waiting`] or [`Note::NotTaken`].
-    fn withdraw_in_flight(&self, st: &mut TransferState, note: Note) {
-        if std::mem::take(&mut st.in_flight)
-            && let Err(e) = st.note(&self.vault, note)
-        {
-            eprintln!("transfer: order not sent, still recorded: {e}");
-        }
-    }
-
     /// Only an approval in the bank's app can complete the order without another step from here.
     fn asked(&self, st: &mut TransferState, c: &Challenge) {
         if c.kind != ChallengeKind::DecoupledPush {
-            self.withdraw_in_flight(st, Note::Waiting);
+            st.withdraw_in_flight(&self.vault);
         }
     }
 
@@ -315,7 +324,7 @@ impl TransferSession {
                         && st.connector.order_submitted()
                         && error_leaves_outcome_unknown(&e);
                     if !unknown {
-                        self.withdraw_in_flight(st, Note::NotTaken);
+                        st.not_taken(&self.vault);
                     }
                     st.connector.finish(&st.ctx).await;
                     if unknown {
@@ -334,7 +343,7 @@ impl TransferSession {
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
                     if !st.connector.approval_open_in_app() {
-                        self.withdraw_in_flight(st, Note::Waiting);
+                        st.withdraw_in_flight(&self.vault);
                     }
                     st.payee_check = Some(check.clone());
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
@@ -512,15 +521,10 @@ impl TransferSession {
 impl Drop for TransferSession {
     fn drop(&mut self) {
         let st = self.state.get_mut();
-        if st.in_flight {
-            let note = if st.connector.order_submitted() {
-                Note::Unclear
-            } else {
-                Note::NotTaken
-            };
-            if let Err(e) = st.note(&self.vault, note) {
-                eprintln!("transfer: order given up, not recorded: {e}");
-            }
+        if !st.in_flight || !st.connector.order_submitted() {
+            st.not_taken(&self.vault);
+        } else if let Err(e) = st.note(&self.vault, Note::Unclear) {
+            eprintln!("transfer: order given up, not recorded: {e}");
         }
     }
 }
@@ -599,7 +603,7 @@ impl TransferSession {
         let executed = matches!(outcome, CancelOutcome::CancellationFailed { .. })
             && !connector.has_open_order();
         if outcome == CancelOutcome::Cancelled {
-            self.withdraw_in_flight(&mut st, Note::NotTaken);
+            st.not_taken(&self.vault);
             st.stage = Stage::Cancelled;
         } else if executed {
             st.stage = Stage::Executed;

@@ -7,14 +7,16 @@
 //!
 //! A note only moves on, `sending` → `open` → `settled`, so the vault merge needs no stamps: the later
 //! state wins. `sending` says that the order is at the bank and its answer is missing. No front end
-//! sees it and the merge leaves it alone, so it is removed once the bank has answered. If the app ends
-//! before that, the next `Vault::open` makes it `open`: the vault lock rules out a session still
-//! running. A restored backup does the same, even while the order is still on its way. An `open` note
-//! may be on other devices: it is never removed, only marked as `settled`, or the next merge would
-//! bring it back.
+//! sees it and the merge leaves it alone, so it is removed while the bank waits for a TAN typed here
+//! and executes nothing. If the app ends before the answer, the next `Vault::open` makes it `open`: the
+//! vault lock rules out a session still running.
 //!
-//! The user settles an `open` note, or a clear answer of the bank that arrives after all. A fetch does
-//! not: an identical order that existed before would look like the confirmation.
+//! An opened copy of the vault, such as a restored backup, makes it `open` too, even while the order is
+//! still on its way. So a note is never removed at the end, only marked as `settled`, or the next merge
+//! would bring the `open` one back.
+//!
+//! A clear answer of the bank settles a note, or the user. A fetch does not: an identical order that
+//! existed before would look like the confirmation.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -38,7 +40,9 @@ pub(crate) enum State {
 #[derive(Serialize, Deserialize)]
 struct Note {
     state: State,
-    order: SentStandingOrder,
+    /// Dropped once settled: the merge needs only the state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order: Option<SentStandingOrder>,
 }
 
 /// A new standing order as it was sent to the bank.
@@ -111,6 +115,9 @@ fn move_to(db: &Connection, mut n: Stored, state: State) -> CoreResult<()> {
         return Ok(());
     }
     n.note.state = state;
+    if state == State::Settled {
+        n.note.order = None;
+    }
     write(db, &n)
 }
 
@@ -124,28 +131,46 @@ pub(crate) fn recover_sending(db: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Nothing is on its way any more. An `open` note stays.
-fn forget_sending(db: &Connection, id: &str) -> CoreResult<()> {
-    if let Some(n) = find(db, id)?.filter(|n| n.note.state == State::Sending) {
-        db.execute(
-            "DELETE FROM main.settings WHERE key = ?1",
-            [key(n.account_id, id)],
-        )?;
+/// Notes the new standing order `id` of this account as `state`.
+pub(super) fn record(
+    db: &Connection,
+    account_id: i64,
+    id: &str,
+    job: &StandingOrderJob,
+    state: State,
+) -> CoreResult<()> {
+    if let Some(n) = find(db, id)? {
+        return move_to(db, n, state);
     }
-    Ok(())
-}
-
-fn settle(db: &Connection, id: &str) -> CoreResult<()> {
-    match find(db, id)? {
-        Some(n) if n.note.state == State::Open => move_to(db, n, State::Settled),
-        _ => Ok(()),
-    }
-}
-
-/// The bank has clearly answered, or will never get the order.
-pub(super) fn answered(db: &Connection, id: &str) -> CoreResult<()> {
-    forget_sending(db, id)?;
-    settle(db, id)
+    // the account may have become part of another one while the bank asked for the TAN
+    let account_id = db
+        .query_row(
+            "SELECT id FROM accounts
+             WHERE deleted_ms IS NULL AND (id = ?1 OR iban = nullif(?2, ''))
+             ORDER BY id != ?1, id LIMIT 1",
+            params![account_id, job.source_iban],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(account_id);
+    let order = (state != State::Settled).then(|| SentStandingOrder {
+        sent_ms: crate::dates::now_ms(),
+        recipient_name: job.recipient_name.clone(),
+        recipient_iban: job.recipient_iban.clone(),
+        amount_cents: job.amount_cents,
+        purpose: job.purpose.clone(),
+        first_date: job.first_date.clone(),
+        last_date: job.last_date.clone(),
+        time_unit: job.time_unit.clone(),
+        interval: job.interval,
+        exec_day: job.exec_day,
+    });
+    let n = Stored {
+        account_id,
+        id: id.into(),
+        note: Note { state, order },
+    };
+    write(db, &n)
 }
 
 /// The account `from` becomes part of `to`: its notes go with it.
@@ -185,7 +210,7 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
 }
 
 impl Vault {
-    /// Notes the new standing order `id` of this account as `state`.
+    /// See [`record`].
     pub(crate) fn note_standing_order(
         &self,
         account_id: i64,
@@ -194,50 +219,20 @@ impl Vault {
         state: State,
     ) -> CoreResult<()> {
         let db = self.db()?;
-        if let Some(n) = find(&db, id)? {
-            return move_to(&db, n, state);
-        }
-        // the account may have become part of another one while the bank asked for the TAN
-        let account_id = db
-            .query_row(
-                "SELECT id FROM accounts
-                 WHERE deleted_ms IS NULL AND (id = ?1 OR iban = nullif(?2, ''))
-                 ORDER BY id != ?1, id LIMIT 1",
-                params![account_id, job.source_iban],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(account_id);
-        let order = SentStandingOrder {
-            sent_ms: crate::dates::now_ms(),
-            recipient_name: job.recipient_name.clone(),
-            recipient_iban: job.recipient_iban.clone(),
-            amount_cents: job.amount_cents,
-            purpose: job.purpose.clone(),
-            first_date: job.first_date.clone(),
-            last_date: job.last_date.clone(),
-            time_unit: job.time_unit.clone(),
-            interval: job.interval,
-            exec_day: job.exec_day,
-        };
-        let n = Stored {
-            account_id,
-            id: id.into(),
-            note: Note { state, order },
-        };
-        write(&db, &n)
+        record(&db, account_id, id, job, state)
     }
 
-    /// The bank does not create the new standing order `id` before the next step from here.
+    /// The bank does not create the new standing order `id` before the next step from here. An `open`
+    /// note stays.
     pub(crate) fn withdraw_standing_order(&self, id: &str) -> CoreResult<()> {
         let db = self.db()?;
-        forget_sending(&db, id)
-    }
-
-    /// The bank certainly does not have the new standing order `id`, and will not get it.
-    pub(crate) fn standing_order_not_taken(&self, id: &str) -> CoreResult<()> {
-        let db = self.db()?;
-        answered(&db, id)
+        if let Some(n) = find(&db, id)?.filter(|n| n.note.state == State::Sending) {
+            db.execute(
+                "DELETE FROM main.settings WHERE key = ?1",
+                [key(n.account_id, id)],
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -258,10 +253,12 @@ impl Vault {
             .into_iter()
             .filter(|n| n.note.state == State::Open && live.contains(&n.account_id))
             .filter(|n| account_ids.is_empty() || account_ids.contains(&n.account_id))
-            .map(|n| UnclearStandingOrder {
-                id: n.id,
-                account_id: n.account_id,
-                order: n.note.order,
+            .filter_map(|n| {
+                Some(UnclearStandingOrder {
+                    id: n.id,
+                    account_id: n.account_id,
+                    order: n.note.order?,
+                })
             })
             .collect();
         open.sort_by(|a, b| (a.order.sent_ms, &a.id).cmp(&(b.order.sent_ms, &b.id)));
@@ -272,7 +269,10 @@ impl Vault {
     /// does not come back from another device.
     pub fn settle_unclear_standing_order(&self, id: String) -> Result<(), CoreError> {
         let db = self.db()?;
-        settle(&db, &id)
+        match find(&db, &id)? {
+            Some(n) if n.note.state == State::Open => move_to(&db, n, State::Settled),
+            _ => Ok(()),
+        }
     }
 }
 
