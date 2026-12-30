@@ -324,16 +324,13 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
         (Some(keep_ms), Some(dup_ms)) => {
             // a third copy may still be in use: then the bookings deleted together with either
             // of these two come back, and the account counts as created after both deletions
-            let mut newer = keep_ms.max(dup_ms);
-            // not the stamp of a booking deleted on its own in the other copy: it stays deleted
-            while conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_ms = ?1
-                    AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5)))",
+            let newer = keep_ms.max(dup_ms);
+            // a booking deleted on its own at that very moment in the other copy stays deleted
+            conn.execute(
+                "UPDATE transactions SET deleted_ms = ?1 + 1 WHERE deleted_ms = ?1
+                    AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5))",
                 params![newer, keep, keep_ms, dup, dup_ms],
-                |r| r.get(0),
-            )? {
-                newer += 1;
-            }
+            )?;
             for (id, ms) in [(keep, keep_ms), (dup, dup_ms)] {
                 conn.execute(
                     "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
@@ -2144,6 +2141,14 @@ mod tests {
             add(&peer, second, Some(ahead));
             assert_eq!(v.deduplicate_bank_connections().unwrap(), 2);
             assert_eq!(shown(&v), all, "live {live}");
+            // no later than needed: another device may have created it again right after
+            let created = "SELECT created_ms FROM accounts WHERE deleted_ms IS NULL";
+            let created: i64 = v
+                .db()
+                .unwrap()
+                .query_row(created, [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(created, ahead + 1, "live {live}");
             v.merge_other_vault(peer.file_path(), vec![9u8; 32])
                 .unwrap();
             peer.merge_other_vault(v.file_path(), vec![9u8; 32])
