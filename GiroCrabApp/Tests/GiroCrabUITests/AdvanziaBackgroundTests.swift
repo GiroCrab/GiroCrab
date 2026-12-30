@@ -256,7 +256,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
     }
     // MARK: never beside an order
 
-    private let notSent = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
+    private let notSent = String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
     /// No key: no download, an order starts at once. Held: it waits until `fetcher` is released.
     private func usePolicy(_ fetcher: HeldFetcher? = nil, key: Curve25519.Signing.PrivateKey? = nil) {
         model.bankingPolicy = BankingPolicy(publicKeys: key.map { [$0.publicKey.rawRepresentation.base64EncodedString()] } ?? [],
@@ -320,6 +320,22 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(job.phase, .finished)
         XCTAssertTrue(orderGoesOut())
         XCTAssertNil(model.transferError)
+    }
+    /// It waits for a password without a time limit: the form must not only ask to wait, and there is a way out.
+    func testARejectedLoginKeepsOrdersOutUntilItIsCancelled() async throws {
+        usePolicy()
+        fake.authentication = .rejected
+        let job = try await started()
+        await job.advance()
+        job.showPrompt = false
+        fake.authentication = .credentials
+        for _ in 0..<130 { await job.advance() }
+        XCTAssertEqual(job.phase, .credentials)
+        checkEveryFormRefuses("rejected login")
+        job.showPrompt = true
+        XCTAssertTrue(job.canSubmitPassword, "it can be shown and continued")
+        job.cancel()
+        XCTAssertTrue(orderGoesOut())
     }
     func testAnOrderGoesOutAfterACancelledAdvanziaFetch() async throws {
         usePolicy()

@@ -306,7 +306,10 @@ extension AppModel {
     /// (files of a collection that went out before this one).
     private func refusesOrder() -> Bool {
         guard fetchUsesBankDialog else { return false }
-        let text = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
+        // After a rejected login it waits for the user without a time limit, behind this form: "danach" may never come.
+        let text = advanziaWorkflow?.usesBank == true
+            ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben.")
+            : String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben.")
         let shown = (collectionFormInFront ? mandateError : transferError) ?? ""
         if !shown.contains(text) { tellInOrderForm(shown.isEmpty ? text : shown + " " + text) }
         return true
