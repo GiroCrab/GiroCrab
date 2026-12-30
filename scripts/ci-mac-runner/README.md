@@ -6,6 +6,9 @@ Ein zusätzlicher Platz für den CI-Job `swift`: pro Job eine frische Tart-VM, d
 **Risiko:** Das Repository ist öffentlich. Wer ohne Freigabe einen Workflow starten darf, kann
 Code in der VM ausführen, auch mit eigenem `runs-on`. Den Mac deshalb in ein eigenes Netz stellen.
 
+Nach einem Merge läuft `swift` auf `main` nicht noch einmal, wenn die Merge-Queue ihn für genau
+diesen Commit schon grün hatte (`swift-tested.sh`). Im Zweifel läuft er; von Hand gestartet immer.
+
 ## Einrichten
 
 1. Auf dem Mac: `tart`, `softnet` (Kopie in `/opt/softnet-root`, sudo-Regel nur dafür), Image

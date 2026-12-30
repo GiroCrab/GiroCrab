@@ -79,6 +79,9 @@ data class SyncSummary(
 
     /** Die Zeile für die Meldung auch dann, wenn nichts kam — die Oberfläche braucht immer Text. */
     fun notice(): String = describe() ?: "Abruf beendet, ohne dass sich etwas geändert hat."
+
+    /** Der Protokolleintrag: „Teilweise“ braucht auch den Grund und was der Nutzer tun kann (#1788). */
+    fun logMessage(): String = (listOf(notice()) + warnings + hints).joinToString(" · ")
 }
 
 /** Fortschritt des Abrufs, ein Typ je `SyncStep` des Kerns. */

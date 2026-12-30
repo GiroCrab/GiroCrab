@@ -677,6 +677,9 @@ extension AppModel {
     /// The rule editor on `draft` (nil: the rule list).
     func openRuleEditor(draft: Rule?) {
         ruleDraft = draft
+        // iOS: the rules cannot present over the detail sheet they were opened from; the selection
+        // stays. (macOS has no detail sheet, so no effect there.)
+        showBookingSheet = false
         showRuleEditor = true
         #if os(macOS)
         ruleEditorRequest &+= 1
@@ -704,6 +707,11 @@ extension AppModel {
         guard isCurrent(pin) else { return nil }
         reloadAll()
         return result
+    }
+
+    /// A save goes on after the editor was closed: its error then shows in the main view.
+    func ruleSaveFailed(_ title: String, _ message: String) {
+        if showRuleEditor { ruleSaveError = (title, message) } else { showError(title, message) }
     }
 
     func deleteRule(_ id: Int64) {

@@ -578,7 +578,8 @@ struct StreamHeaderCard: View {
     #endif
 
     /// The period menu (also above Sachwerte charts).
-    private var periodMenu: some View { PeriodMenuButton().filterPill(active: model.period == .custom) }
+    /// Never coloured: a period of one's own is no more a filter than a month, and ‹ leads from „30 Tage“ to one.
+    private var periodMenu: some View { PeriodMenuButton(steps: true).filterPill(active: false) }
 
     /// Category views: only the bookings of the chosen accounts (GitHub #406).
     private var categoryAccountMenu: some View {
@@ -1209,10 +1210,42 @@ struct PeriodMenuButton: View {
     var forDepot = false
     /// Next to the chart's period chips (`ChartPeriodChips`): only the calendar while a chip names the period.
     var iconOnly = false
+    /// ‹ › before the name. Only where the row can scroll: beside the chart's period chips they would squeeze the chips.
+    var steps = false
 
     var body: some View {
+        HStack(spacing: 2) {
+            // both before the name: its length changes from month to month, and › would move away under the pointer
+            step(-1, "chevron.left", "Vorheriger Zeitraum")
+            step(1, "chevron.right", "Nächster Zeitraum")
+            menu
+        }
+    }
+
+    /// Always there, so that the row does not change with the period; switched off where nothing lies before or after it.
+    @ViewBuilder
+    private func step(_ n: Int, _ symbol: String, _ name: LocalizedStringKey) -> some View {
+        if steps {
+            let next = model.requestedPeriod.stepped(by: n), hasNeighbours = model.requestedPeriod.stepped(by: -1) != nil
+            Button { if let next { model.showPeriod(next) } } label: {
+                Image(systemName: symbol).frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #else
+                    .padding(.vertical, -2) // the button stays as low as its neighbours
+                    #endif
+            }
+            .buttonStyle(.plain)
+            .disabled(next == nil)
+            .help(hasNeighbours ? name : "Zum Blättern einen Zeitraum mit Anfang und Ende wählen, z. B. einen Monat")
+            .accessibilityLabel(name)
+            .accessibilityValue(model.requestedPeriod.title)
+        }
+    }
+
+    private var menu: some View {
         @Bindable var model = model
-        Menu {
+        return Menu {
             // sections as in the usual period menus (#382), each an inline picker on the same selection
             ForEach(Array(Period.menu().enumerated()), id: \.offset) { _, section in
                 Picker("Zeitraum", selection: $model.interactivePeriod) {

@@ -1281,7 +1281,10 @@ pub(crate) fn enforce_split_rules_on(
 
 /// A part or a booking never gets a deleted category: its row stays, so the foreign key alone
 /// lets it pass (CodeRabbit #1855).
-fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<(), CoreError> {
+pub(crate) fn ensure_live_category(
+    conn: &rusqlite::Connection,
+    category: i64,
+) -> Result<(), CoreError> {
     let live: bool = conn
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
@@ -1655,6 +1658,24 @@ mod tests {
         assert!(v.list_transaction_splits(id).unwrap().is_empty());
         v.set_transaction_splits(id, vec![part(None, -40), part(None, -60)])
             .unwrap();
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// It would count as set by hand without showing a category, and rules would skip it.
+    #[test]
+    fn a_booking_never_gets_a_deleted_category() {
+        let (v, dir) = vault();
+        let kept = cat(&v, "Test-Bleibt", None);
+        let gone = cat(&v, "Test-Weg", None);
+        let id = tx(&v, "deleted-cat", "2025-01-01", -100, None);
+        v.set_transaction_category(id, Some(kept)).unwrap();
+        v.delete_category(gone).unwrap();
+        assert!(v.set_transaction_category(id, Some(gone)).is_err());
+        let list = v.list_transactions(BookingFilter::default()).unwrap();
+        let booking = list.transactions.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(booking.category_id, Some(kept), "keeps what it had");
+        v.set_transaction_category(id, None).unwrap();
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
     }
