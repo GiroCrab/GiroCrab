@@ -1867,19 +1867,30 @@ impl Vault {
         })
     }
 
-    /// The KPI tiles of the currencies other than EUR (#1049) for the same filter: what the page
-    /// sums leave out. Empty for a single account; no scan when no booking has another currency.
+    /// The KPI tiles of the other currencies (#1049) for the same filter: what the page sums
+    /// leave out. Those are in EUR, for a single account in its own currency (`account_currency`).
+    /// Empty for a single loan; no scan when there is no booking in another currency.
     /// In a totals context (#337) only the effective total set contributes.
     pub fn flow_other_currencies(
         &self,
         filter: BookingFilter,
     ) -> Result<Vec<CurrencyFlow>, CoreError> {
-        if filter.account_ids.len() == 1 {
-            return Ok(Vec::new());
-        }
         // one guard for both reads, so eligibility and bookings stay consistent
         let db = self.db()?;
-        if !crate::planning::has_other_currencies(&db)? {
+        let any = match (
+            account_currency(&db, &filter)?,
+            filter.account_ids.as_slice(),
+        ) {
+            (Some(own), [id, ..]) => db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM transactions WHERE account_id = ?1
+                     AND deleted_ms IS NULL AND upper(currency) NOT IN ('', upper(?2)))",
+                params![id, own],
+                |r| r.get(0),
+            )?,
+            (None, [_]) => false,
+            _ => crate::planning::has_other_currencies(&db)?,
+        };
+        if !any {
             return Ok(Vec::new());
         }
         // the same effective set as the EUR page sums (#337); what they leave out is added here
@@ -1998,6 +2009,8 @@ pub(crate) struct SumsScope {
     /// `None`: every account.
     pub(crate) accounts: Option<HashSet<i64>>,
     account_count: usize,
+    /// The only currency added up (`account_currency`); `None`: as `planning::counts_in_sums`.
+    currency: Option<String>,
 }
 
 impl SumsScope {
@@ -2006,6 +2019,7 @@ impl SumsScope {
         Self {
             accounts: None,
             account_count,
+            currency: None,
         }
     }
 
@@ -2016,7 +2030,10 @@ impl SumsScope {
 
     /// Whether amounts in `currency` are added over the selection (#1049, #569).
     pub(crate) fn counts_currency(&self, currency: &str) -> bool {
-        crate::planning::counts_in_sums(self.account_count, currency)
+        match &self.currency {
+            Some(only) => currency.is_empty() || currency.eq_ignore_ascii_case(only),
+            None => crate::planning::counts_in_sums(self.account_count, currency),
+        }
     }
 
     /// Whether an account of any currency is in the scope.
@@ -2624,7 +2641,7 @@ impl Vault {
             let Some(class) = classes.get(&id) else {
                 return Ok(None);
             };
-            // Sums skip other currencies unless one account is selected (#1049),
+            // Sums skip other currencies (`SumsScope::counts_currency`, #1049),
             // and only accounts of the totals set (#337) contribute to the sums;
             let counts = scope.counts(account_id, &currency);
             let ours =
@@ -2752,13 +2769,42 @@ impl Vault {
     }
 }
 
-/// The accounts whose bookings enter the sums (#337). Behind `BookingFilter.respect_in_total`:
-/// every account for a proof context (the default). An explicit `account_ids`
-/// selection narrows the set — an empty result means "none" (zero sums),
-/// never "all accounts".
+/// The currency of the account if `filter` chooses exactly one: its sums hold nothing else (#569).
+/// `None` for several, and for a loan: it counts the instalments booked on other accounts,
+/// whatever their currency.
+fn account_currency(
+    db: &rusqlite::Connection,
+    filter: &BookingFilter,
+) -> Result<Option<String>, CoreError> {
+    use rusqlite::OptionalExtension;
+    let Some((id, rest)) = filter.account_ids.split_first() else {
+        return Ok(None);
+    };
+    // the same id twice is one account (`sum_account_count`)
+    if rest.iter().any(|other| other != id) {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT COALESCE(NULLIF(currency, ''), 'EUR') FROM accounts
+             WHERE id = ?1 AND kind <> 'loan'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The accounts whose bookings enter the sums (#337), and the currency of a single one.
+/// Behind `BookingFilter.respect_in_total`: every account for a proof context (the default).
+/// An explicit `account_ids` selection narrows the set — an empty result means "none" (zero
+/// sums), never "all accounts".
 fn totals_set(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<SumsScope, CoreError> {
+    let currency = account_currency(db, filter)?;
     if !filter.respect_in_total {
-        return Ok(SumsScope::every_booking(filter.account_ids.len()));
+        return Ok(SumsScope {
+            currency,
+            ..SumsScope::every_booking(filter.account_ids.len())
+        });
     }
     let allowed = crate::user_groups::total_account_ids(db)?;
     let accounts = if filter.account_ids.is_empty() {
@@ -2770,6 +2816,7 @@ fn totals_set(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<SumsS
     Ok(SumsScope {
         accounts: Some(accounts),
         account_count: filter.account_ids.len(),
+        currency,
     })
 }
 
@@ -2782,6 +2829,7 @@ pub(crate) fn sums_over_totals(
     Ok(SumsScope {
         accounts: Some(crate::user_groups::total_account_ids(db)?),
         account_count,
+        currency: None,
     })
 }
 
