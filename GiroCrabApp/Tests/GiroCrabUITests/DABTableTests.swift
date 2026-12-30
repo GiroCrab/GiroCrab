@@ -1,0 +1,204 @@
+#if os(macOS)
+import XCTest
+import Foundation
+import JavaScriptCore
+@testable import GiroCrabUI
+
+// Synthetic fixtures only. No account, network access or WebKit session required.
+final class DABTableTests: XCTestCase {
+    func testProductReferences() {
+        let cash = DABTable.productRef("cash:000000001234")
+        XCTAssertEqual(cash, "cash:000000001234")
+        XCTAssertEqual(cash, DABTable.productRef("cash:USD:000000001234"))
+        XCTAssertNil(DABTable.productRef("unrelated:000000001234"))
+        XCTAssertEqual(DABTable.productRef("depot:000000009876"), "depot:000000009876")
+        XCTAssertNil(DABTable.productRef("cash:12345"))
+    }
+
+    func testAllowedOrigin() {
+        XCTAssertTrue(DABTable.allowed(URL(string: "https://b2b.dab-bank.de/Tradingcenter/")))
+        XCTAssertTrue(DABTable.allowed(URL(string: "https://b2b.dab-bank.de:443/Tradingcenter/")))
+        XCTAssertFalse(DABTable.allowed(URL(string: "http://b2b.dab-bank.de/Tradingcenter/")))
+        XCTAssertFalse(DABTable.allowed(URL(string: "https://b2b.dab-bank.de:444/")))
+        XCTAssertFalse(DABTable.allowed(URL(string: "https://b2b.dab-bank.de.invalid.example/")))
+        XCTAssertFalse(DABTable.allowed(URL(string: "https://example@b2b.dab-bank.de/")))
+        XCTAssertFalse(DABTable.allowed(nil))
+    }
+
+    func testSelectedProductRequiresRealPayload() {
+        let number = "000000001234"
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"cash":NSNull()]))
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"depot":NSNull()]))
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"depot":["error":"D01"]]))
+        let depot: [String:Any] = ["positions":[[String]](),"total":"0,00 EUR"]
+        XCTAssertEqual(DABTable.selectedProductRef(["number":number,"cash":NSNull(),"depot":depot]), "depot:" + number)
+        let cash = [["Saldo per 09.01.2026","12,34","EUR"],["Buchungssaldo per 01.01.2026","12,34","EUR"]]
+        XCTAssertEqual(DABTable.selectedProductRef(["number":number,"cash":cash,"depot":NSNull()]), "cash:" + number)
+        XCTAssertNil(DABTable.selectedProductRef(["number":number,"cash":cash,"depot":depot]))
+    }
+
+    func testBalancesAndCurrencies() throws {
+        let header = ["Buchungstag Valuta","Buchungstext Auftraggeber / Empfänger","Verwendungszweck","Betrag in EUR","Aktion"]
+        let top = ["Saldo per 09.01.2026","1.124,56","EUR"]
+        let bottom = ["Buchungssaldo per 01.01.2026","-100,00","EUR"]
+        let a = ["08.01.2026\n09.01.2026","Ertrag\nTest AG","Text; Test","1.234,56",""]
+        let b = ["07.01.2026\n07.01.2026","Entgelt","Test","−10,00",""]
+        let fixture = [top,header,a,b,bottom]
+        let expected = try XCTUnwrap(DABTable.bookings(fixture))
+        XCTAssertEqual(expected, [
+            ["08.01.2026","1.234,56","Text; Test","09.01.2026","Test AG","Ertrag"],
+            ["07.01.2026","−10,00","Test","07.01.2026","","Entgelt"]
+        ])
+        func fxFixture(_ code: String) -> [[String]] {
+            fixture.map { $0.map { $0.replacingOccurrences(of:"EUR",with:code) } }
+        }
+        for code in ["CHF","USD","GBP","CAD","EUR"] {
+            let foreign = fxFixture(code)
+            XCTAssertTrue(DABTable.cashCurrency(foreign) == code)
+            let booked = DABTable.bookings(foreign)!
+            XCTAssertTrue(booked == expected)
+            var mismatch = foreign
+            mismatch[1][3] = "Betrag in NZD"
+            XCTAssertTrue(DABTable.bookings(mismatch) == nil)
+        }
+        XCTAssertTrue(DABTable.bookings(fxFixture("ZZZ")) == nil)
+
+        for code in ["EUR","CHF","USD"] {
+            let end = ["Saldo per 09.01.2026","12,34",code]
+            let start = ["Buchungssaldo per 01.01.2026","12,34",code]
+            let head = fxFixture(code)[1]
+            for example in [[end,head,start],[end,head,["Keine Umsätze vorhanden."],start],[end,["Für den gewählten Zeitraum liegen keine Buchungen vor."],start],[end,start]] {
+                XCTAssertTrue(DABTable.bookings(example)?.isEmpty == true)
+                XCTAssertTrue(DABTable.cashCurrency(DABTable.cashTable(example)) == code)
+            }
+            XCTAssertTrue(DABTable.bookings([end,head,["Umsätze konnten nicht geladen werden"],start]) == nil)
+            XCTAssertTrue(DABTable.bookings([end,head,["Buchungssaldo per 01.01.2026","12,33",code]]) == nil)
+            XCTAssertTrue(DABTable.bookings([end,head,["Buchungssaldo per 01.01.2026","12,34","GBP"]]) == nil)
+            XCTAssertTrue(DABTable.bookings([end,head]) == nil)
+        }
+    }
+
+    func testCashPageReadsVisibleRowsAndIgnoresActionCells() {
+        let js = JSContext()!
+        js.evaluateScript("""
+        const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/Konto/Kontouebersicht/"};
+        const getComputedStyle=e=>({visibility:e.hidden?"hidden":"visible"});
+        const show=extra=>({...extra,getClientRects:()=>[1],hidden:false});
+        const cell=innerText=>({innerText});
+        const row=values=>show({cells:values.map(cell)});
+        const hidden=row(["ignored"]);
+        hidden.hidden=true;
+        const table=show({rows:[
+          row(["Saldo per 09.01.2026","12,34","EUR"]),
+          row(["Buchungstag Valuta","Buchungstext Auftraggeber / Empfänger","Verwendungszweck","Betrag in EUR","Aktion"]),
+          row(["08.01.2026","Ertrag","Beispiel","12,34","not part of booking"]),
+          hidden,
+          row(["Buchungssaldo per 01.01.2026","0,00","EUR"])
+        ]});
+        const tables=[table];
+        const document={querySelectorAll:s=>s==="table"?tables:[]};
+        """)
+        func rows() -> [[String]]? {
+            js.evaluateScript(DABTable.script)?.toArray() as? [[String]]
+        }
+        let result = rows()
+        XCTAssertEqual(result?.count, 4)
+        XCTAssertEqual(result?[1][4], "Aktion")
+        XCTAssertEqual(result?[2][4], "")
+        js.evaluateScript("tables.push(table)")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+        js.evaluateScript("tables.pop();table.hidden=true")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+        js.evaluateScript("table.hidden=false;location.pathname='/Other/'")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+        js.evaluateScript("location.pathname='/Tradingcenter/';location.origin='https://invalid.example'")
+        XCTAssertTrue(js.evaluateScript(DABTable.script)!.isNull)
+    }
+
+    func testSnapshotUsesOnlyVisibleProductTables() {
+        let js = JSContext()!
+        js.evaluateScript("""
+        const location={origin:"https://b2b.dab-bank.de",pathname:"/Tradingcenter/Konto/Kontouebersicht/"};
+        const getComputedStyle=e=>({visibility:e.hidden?"hidden":"visible"});
+        const show=(extra={})=>({...extra,getClientRects:()=>[1],hidden:false});
+        const cell=innerText=>({innerText});
+        const cash=show({rows:[
+          show({cells:["Saldo per 01.03.2026","0,00","EUR"].map(cell)}),
+          show({cells:["Buchungssaldo per 01.02.2026","0,00","EUR"].map(cell)})
+        ]});
+        const depot=show({rows:[]});
+        depot.hidden=true;
+        const cashSelector=show({id:"accountNo:selectedItem",textContent:"000000001234"});
+        const depotSelector=show({id:"secAccountNo:selectedItem",textContent:"000000005678"});
+        depotSelector.hidden=true;
+        const document={querySelectorAll:s=>s==="table#depotOverviewTable"?[depot]:
+            s==="table"?[cash,depot]:[cashSelector,depotSelector]};
+        """)
+        func result() -> [AnyHashable:Any]? {
+            js.evaluateScript(DABTable.snapshotScript)?.toDictionary()
+        }
+        XCTAssertEqual(result()?["number"] as? String, "000000001234")
+        XCTAssertNotNil(result()?["cash"] as? [[String]])
+        js.evaluateScript("depot.hidden=false")
+        XCTAssertTrue(js.evaluateScript(DABTable.snapshotScript)!.isNull)
+        js.evaluateScript("cash.hidden=true;cashSelector.hidden=true;depotSelector.hidden=false")
+        XCTAssertEqual(result()?["number"] as? String, "000000005678")
+        XCTAssertEqual((result()?["depot"] as? [String:Any])?["error"] as? String, "D03")
+        js.evaluateScript("depot.hidden=true")
+        XCTAssertTrue(js.evaluateScript(DABTable.snapshotScript)!.isNull)
+    }
+
+    func testPortfolio() throws {
+        let depot = JSContext()!
+        depot.evaluateScript("""
+        const location = {origin:"https://b2b.dab-bank.de", pathname:"/Tradingcenter/Depot/Depotuebersicht/index.xhtml"};
+        const node = textContent => ({textContent});
+        const cell = map => ({querySelectorAll:s=>(map[s]||[]).map(node),querySelector:s=>node((map[s]||[])[0])});
+        const pos = (id,amount,ccy) => ({classList:{contains:()=>false},cells:[
+         cell({".bestand_cols .link_pfeil":["Beispiel AG"],".bestand_cols .bez":[id,"10 Stück"]}),
+         cell({".inakt":[ccy,"01.01.2020","Aktie"],".betrag":["10,50","105,00"]}),
+         cell({".inakt":[ccy],".betrag strong":["14,00"]}),
+         cell({".betrag":[amount,"+35,00","+33,33%"]}), {}]});
+        const footer = {classList:{contains:s=>s==="saldo_btm"},cells:[node("Summe in Wertpapierart (Alle):")],querySelectorAll:s=>[node("240,00 EUR")]};
+        const rows=[{querySelector:()=>true},pos("TEST01","140,00","EUR"),pos("TEST02","100,00","CAD"),footer];
+        const getComputedStyle = el => ({visibility:el.hidden ? "hidden" : "visible"});
+        const table = {rows,getClientRects:()=>[1],hidden:false};
+        const document={querySelectorAll:()=>[table]};
+        """)
+        func snapshot() -> [[String]]? {
+            (depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["positions"] as? [[String]])
+        }
+        let positions = snapshot()!
+        XCTAssertTrue(positions.count == 2 && positions[1][9] == "CAD" && positions[1][10] == "100,00")
+        for change in ["rows[2]=pos('TEST02','100,01','CAD')","rows[2]=pos('TEST01','100,00','CAD')","rows[2]=pos('TEST02','100,00','CAD');rows.pop()","rows.push(footer);location.origin='https://invalid.example'"] {
+            depot.evaluateScript(change)
+            XCTAssertTrue(snapshot() == nil)
+        }
+
+        depot.evaluateScript("location.origin='https://b2b.dab-bank.de'")
+
+        depot.evaluateScript("""
+        const nominalTest = (units,kind) => {
+          rows[1]=pos('BOND01','140,00','EUR');
+          rows[1].cells[0]=cell({".bestand_cols .link_pfeil":["Test bond"],".bestand_cols .bez":["BOND01",units]});
+          rows[1].cells[1]=cell({".inakt":["EUR","01.01.2020",kind],".betrag":["20,00","200,00"]});
+        };
+        nominalTest('1.000 EUR','Anleihe');
+        """)
+        XCTAssertTrue(snapshot()?[0][2] == "1.000 EUR" && snapshot()?[1][2] == "10")
+        for change in ["nominalTest('10 EUR','Aktie')","nominalTest('10 USD','Anleihe')","nominalTest('10.00 EUR','Anleihe')"] {
+            depot.evaluateScript(change)
+            XCTAssertTrue(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String == "D09")
+        }
+
+        // An explicitly empty, reconciled inventory is valid; a nonzero or
+        // missing total still cannot erase already stored holdings.
+        depot.evaluateScript("rows.splice(1,rows.length-1,footer);footer.querySelectorAll=()=>[node('0,00 EUR')]")
+        XCTAssertTrue(snapshot()?.isEmpty == true)
+        depot.evaluateScript("footer.querySelectorAll=()=>[node('1,00 EUR')]")
+        XCTAssertNil(snapshot())
+        depot.evaluateScript("rows.pop()")
+        XCTAssertNil(snapshot())
+    }
+}
+#endif
