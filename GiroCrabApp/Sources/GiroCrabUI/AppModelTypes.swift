@@ -663,6 +663,8 @@ struct ActiveChallenge: Identifiable {
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).
     var orderApproval = false
+    /// Asked by the running order, not by a fetch: an answer, a cancel or the end of the other one leaves it alone.
+    var forOrder = false
 }
 
 /// Missing FinTS product ID / API keys for a bank: shown as a setup form.

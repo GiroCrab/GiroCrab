@@ -50,6 +50,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                ruleSaveError = nil
                 reloadSecuritySymbols()
             }
             showRuleEditor = false
@@ -911,13 +912,22 @@ public final class AppModel {
         didSet { AppDefaults.store.set(Array(expandedCategories), forKey: Self.expandedCategoriesKey(demo: demoActive)) }
     }
     var showRuleEditor = false {
-        didSet { if showRuleEditor, rulesStale { reloadRules() } }
+        didSet {
+            if showRuleEditor, rulesStale { reloadRules() }
+            // an error that came while the editor was closing: its alert went down with it
+            if !showRuleEditor, let error = ruleSaveError {
+                ruleSaveError = nil
+                showError(error.title, error.message)
+            }
+        }
     }
     /// Rule match counts / investment dashboard are out of date (category change);
     /// reloaded when the rule editor opens or the Investments scope is shown.
     @ObservationIgnored var rulesStale = false
     @ObservationIgnored var dashboardStale = false
     var ruleDraft: Rule?
+    /// A failed save the rule editor still has to show; cleared by its „OK“ (`ruleSaveFailed`).
+    var ruleSaveError: (title: String, message: String)?
     #if os(macOS)
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0
@@ -999,6 +1009,11 @@ public final class AppModel {
                 if inBatch { portalBatchConnectionID = nil }
                 webLoginConnection = nil
                 if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
+                return
+            }
+            if let c = webLoginConnection, orderUsesBankDialog {
+                webLoginConnection = nil
+                _ = refusesFetch(c)
                 return
             }
             // a portal login of "Alle Konten abrufen" closed: on with the next login once
@@ -1250,6 +1265,15 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Fetches waiting for the banking policy (`startFetch`).
+    @ObservationIgnored var fetchesStarting = 0
+    /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
+    /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
+    /// Advanzia has a dialog of its own; it counts all the same.
+    var fetchUsesBankDialog: Bool {
+        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
+    var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
     /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
     @ObservationIgnored var queuedSyncTargets = SyncTargets()

@@ -37,7 +37,7 @@ Fenster und Hinweise.
 | wartet | leerer Kreis | „Wartet“ |
 | läuft | Aktivitätsanzeige | „Wird abgerufen …“, „Wartet auf Freigabe“, „TAN erforderlich“, „Anmeldung erforderlich“, „Angaben fehlen“, „Anmeldung im Browser-Fenster“ |
 | fertig | grüner Haken | „12 neue Buchungen“ und, falls vorhanden, was sonst der Hinweis nach dem Abruf sagt (neue Konten, unvollständige Historie, Postbox) |
-| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
+| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, „Während eines Auftrags ist kein Abruf möglich …“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
 | Fehler | rotes Kreuz | Fehlermeldung (auswählbar) |
 
 ## Fehler, Abbruch, Wiederholen
