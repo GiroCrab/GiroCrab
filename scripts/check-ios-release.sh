@@ -31,9 +31,9 @@ sha="$(git rev-parse HEAD)"
 # itself writes, also in a run that failed later: the TestFlight texts, and in project.pbxproj the
 # version and build number.
 project=GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj
-changed="$(git status --porcelain -- GiroCrabApp girocrab-core uniffi-bindgen .cargo Cargo.toml Cargo.lock \
+changed="$(git status --porcelain --untracked-files=all -- GiroCrabApp girocrab-core uniffi-bindgen .cargo Cargo.toml Cargo.lock \
   rust-toolchain.toml build-xcframework.sh ':!GiroCrabApp/TestFlight' ":!$project")"
-settings="$(git diff --no-ext-diff --no-color -U0 HEAD -- "$project" | grep -E '^[-+]' | grep -vE '^(---|\+\+\+) |MARKETING_VERSION|CURRENT_PROJECT_VERSION' || true)"
+settings="$(git diff --no-ext-diff --no-color -U0 HEAD -- "$project" | grep -E '^[-+]' | grep -vE '^(---|\+\+\+) |^[-+][[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION) = [0-9.]+;$' || true)"
 [ -z "$settings" ] || changed="$changed${changed:+$'\n'} $project:"$'\n'"$settings"
 if [ -n "$changed" ]; then
   echo "error: uncommitted changes would be built, but no iPhone/iPad check has seen them:" >&2

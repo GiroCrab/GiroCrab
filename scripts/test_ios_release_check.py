@@ -196,7 +196,20 @@ class GateTests(unittest.TestCase):
         code, _, err = self.gate(passed)
         self.assertEqual(code, 1)
         self.assertIn("ENABLE_HARDENED_RUNTIME = NO", err)
+        # nor was one that only uses a version number
+        name = 'INFOPLIST_KEY_CFBundleDisplayName = "GiroCrab $(MARKETING_VERSION)";'
+        self.write(f"{self.repo}/{PROJECT}", f"CURRENT_PROJECT_VERSION = 2;\nMARKETING_VERSION = 1.1;\nENABLE_HARDENED_RUNTIME = YES;\n{name}\n")
+        code, _, err = self.gate(passed)
+        self.assertEqual(code, 1)
+        self.assertIn(name, err)
         self.git("checkout", "--", PROJECT)
+        # a new file counts, even if this Mac does not show them
+        self.git("config", "status.showUntrackedFiles", "no")
+        self.write(f"{self.repo}/GiroCrabApp/new.swift", "new")
+        code, _, err = self.gate(passed)
+        self.assertEqual(code, 1)
+        self.assertIn("GiroCrabApp/new.swift", err)
+        os.remove(f"{self.repo}/GiroCrabApp/new.swift")
         self.write(f"{self.repo}/GiroCrabApp/a.swift", "new")
         code, _, err = self.gate(passed)
         self.assertEqual(code, 1)
