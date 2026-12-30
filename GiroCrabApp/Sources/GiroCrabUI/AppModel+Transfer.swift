@@ -522,7 +522,10 @@ extension AppModel {
     /// `cancel()` returns, which waits for the bank call that is running: until then no other order can be
     /// approved (`orderEnding`), and only then its form comes back, or is emptied. `message`, `bankName`: for the form.
     func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil) {
-        let ranIn = vault
+        endOrder(session, message: message, bankName: bankName, ranIn: vault)
+    }
+
+    func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil, ranIn: Vault?) {
         unclearOrder = nil
         orderEnding = true  // before `activeTransfer`, whose end lets a waiting payment link look again
         activeTransfer = nil

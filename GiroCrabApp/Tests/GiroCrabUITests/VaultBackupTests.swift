@@ -88,6 +88,33 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.allAccounts.count, Int(accounts))
     }
 
+    /// An open form is not lost to a restore, and one opened meanwhile does not act on the restored contents.
+    func testARestoreAndAnOpenForm() async throws {
+        let (url, _) = try demoBackup()
+        let shown = await model.restorePreview()
+        let preview = try XCTUnwrap(shown)
+        model.showCollectionSheet = true
+        let refused = await model.restoreBackup(from: url, password: password, confirmed: preview)
+        XCTAssertEqual(refused, .failed)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertNotNil(model.toast)
+        model.showCollectionSheet = false
+
+        var started = false
+        let restore = Task {
+            started = true
+            return await model.restoreBackup(from: url, password: password, confirmed: preview)
+        }
+        while !started { await Task.yield() }
+        model.mandateDraft = MandateDraft(accountID: 1)
+        model.showCollectionSheet = true
+        model.showTransferSheet = true
+        let outcome = await restore.value
+        XCTAssertEqual(outcome, .restored)
+        XCTAssertNil(model.mandateDraft)
+        XCTAssertFalse(model.orderFormShown)
+    }
+
     func testLockingDuringARestoreStaysLocked() async throws {
         let (url, _) = try demoBackup()
         let shown = await model.restorePreview()

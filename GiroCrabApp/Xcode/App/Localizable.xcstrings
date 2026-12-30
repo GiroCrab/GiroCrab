@@ -11653,6 +11653,17 @@
         }
       }
     },
+    "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please close the open form first, also under “Direct Debits”, or finish the running order."
+          }
+        }
+      }
+    },
     "Blau" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -55,6 +55,11 @@ public final class AppModel {
             }
             showRuleEditor = false
             ruleDraft = nil
+            // an unlock opens the same file again
+            if let file = vault?.filePath(), file != formsFile {
+                if formsFile != nil { dropForms() }
+                formsFile = file
+            }
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
@@ -64,6 +69,8 @@ public final class AppModel {
             if vault != nil { refreshSidebarCounts() }
         }
     }
+    /// The vault file whose accounts, orders and mandates the open forms name (`dropForms`).
+    @ObservationIgnored private var formsFile: String?
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
     @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
@@ -1756,6 +1763,7 @@ public final class AppModel {
     /// Loads (or reloads) the throw-away demo vault with fictitious data for all banks,
     /// including the simulated sync / TAN / transfer flows. Own data stays untouched.
     func loadDemoData() {
+        guard demoActive || !waitsForOpenForm() else { return }
         openDemoVault()
     }
     var hasOwnVault: Bool { ownVault != nil }
@@ -2487,7 +2495,7 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil || refundGroupIDs != nil
+            || showBatchSheet || showStandingSheet || showCollectionSheet || mandateDraft != nil || refundPickerBookingID != nil || refundGroupIDs != nil
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
@@ -2687,7 +2695,7 @@ public final class AppModel {
     /// Switch to the demo data (own vault stays unlocked in the background).
     func showDemo() {
         guard !demoActive else { return }
-        openDemoVault()
+        loadDemoData()
     }
 
     /// Switch back to the personal vault (unlocks it first if needed).
@@ -2824,7 +2832,7 @@ public final class AppModel {
         pollTask = nil
         let session = activeSession
         activeSession = nil
-        if let activeTransfer { endOrder(activeTransfer) }
+        closeOrders(ranIn: vault)
         transferCancelNotice?.leaveVault()
         activeChallenge = nil
         payeeCheck = nil
@@ -2842,16 +2850,42 @@ public final class AppModel {
         syncGeneration &+= 1
         resetSyncBatch()
         transferBusy = false
+        debitRun = nil
+        Task { await session?.cancel() }
+    }
+
+    /// Ends the running order and closes the order forms. `ranIn`: the vault in which its form may come back.
+    private func closeOrders(ranIn: Vault?) {
+        if let activeTransfer {
+            pollTask?.cancel()  // its next poll would find a fetch of the other vault
+            endOrder(activeTransfer, ranIn: ranIn)
+        }
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
-        debitRun = nil
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = TransferDraft()
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task { await session?.cancel() }
+    }
+
+    /// Another vault, or other contents of this one: ids of accounts, standing orders and mandates repeat, so a form
+    /// that stays open would act on others here. After a lock the collection form stays: its files may be at the bank.
+    func dropForms() {
+        closeOrders(ranIn: nil)
+        batchDraft = BatchDraft()
+        dropMandateForms()
+    }
+
+    /// The own vault is not replaced while a form or an order is open: its files may be at the bank already, and the
+    /// order's outcome belongs to it. Says so. (⇧⌘D and the settings window work over a sheet.)
+    func waitsForOpenForm() -> Bool {
+        guard orderFormShown || mandateDraft != nil || activeTransfer != nil || orderEnding else { return false }
+        showToast(String(localized: "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden."),
+                  notice: true)
+        showSettings = false  // iPhone: the sheet with the button would cover the notice
+        return true
     }
 
     // MARK: - Off-main vault access

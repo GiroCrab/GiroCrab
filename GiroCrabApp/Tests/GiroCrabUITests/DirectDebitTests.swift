@@ -65,6 +65,73 @@ final class DirectDebitTests: XCTestCase {
     }
     #endif
 
+    /// A vault of its own with made-up data, for the switch from the demo.
+    private func secondVault() throws -> Vault {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Mandate-\(UUID().uuidString)")
+        addTeardownBlock { for s in ["", "-wal", "-shm", ".lock"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+        return try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 9, count: 32))
+    }
+
+    /// Mandate and account ids repeat across vaults: files of the demo must not mark mandates of the own vault.
+    func testAnotherVaultDropsTheFormAndItsFiles() async throws {
+        let own = try secondVault()
+        await model.reloadMandates()
+        let shown = try XCTUnwrap(model.effectiveMandateAccount?.id)
+        // in the own vault the same ids are mandates of an account that the page does not show
+        let accounts = try own.listAccounts().filter { $0.iban.isEmpty && $0.id != shown }.map(\.id)
+        for (id, iban) in zip(accounts, ["DE93999999990000000001", "DE66999999990000000002"]) {
+            try own.setAccountKind(accountId: id, kind: .checking)
+            try own.setAccountIban(accountId: id, iban: iban)
+        }
+        for m in try own.listMandates(accountId: shown) {
+            var draft = MandateDraft(m)
+            draft.accountID = accounts[1]
+            _ = try own.saveMandate(id: m.id, input: draft.input)
+        }
+        let before = try own.listMandates(accountId: accounts[1])
+
+        model.openCollection()
+        for i in model.collectionLines.indices { model.collectionLines[i].lastCollection = true }
+        model.buildCollection(dueDate: Date())
+        await settle()
+        XCTAssertTrue(model.collectionFiles.contains { $0.sequence == "FNAL" })
+        model.editMandate(try XCTUnwrap(model.mandates.first))
+
+        model.useVault(own, demo: false)  // as `showOwnVault()` does
+        model.stopAutoSync()
+        model.mandateAccountID = accounts[0]
+        await model.reloadMandates()
+        XCTAssertFalse(model.showCollectionSheet)
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertNil(model.mandateDraft)
+        // what the buttons of the two forms do with what is left
+        if !model.collectionFiles.isEmpty { model.markCollected(model.collectionFiles, dueDate: Date()) }
+        model.saveMandateDraft()
+        await settle()
+        XCTAssertEqual(try own.listMandates(accountId: accounts[1]), before)
+    }
+
+    /// The files of the own vault may be at the bank already: the demo does not take their place unasked.
+    func testTheDemoWaitsForAnOpenForm() async throws {
+        model.demoActive = false
+        await model.reloadMandates()
+        let own = model.vault
+        for open in [{ self.model.openCollection() }, { self.model.editMandate(self.model.mandates[0]) }] {
+            open()
+            model.toast = nil
+            model.showSettings = true
+            model.loadDemoData()  // iPhone: „Demo-Daten laden“ in the settings
+            XCTAssertFalse(model.showSettings)
+            model.showDemo()
+            XCTAssertTrue(model.vault === own)
+            XCTAssertNotNil(model.toast)
+            model.showCollectionSheet = false
+            model.mandateDraft = nil
+        }
+        model.showDemo()
+        XCTAssertFalse(model.vault === own, "control")
+    }
+
     func testSavingADraftAddsAMandateAndRejectsBadInput() async throws {
         await model.reloadMandates()
         model.newMandate()

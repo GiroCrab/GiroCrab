@@ -21,6 +21,7 @@ extension AppModel {
             }
         }
         releaseVaultState()
+        dropForms()
         keySharingNotice = nil
         allAccountsCollapsed = false
         expandedCategories = []

@@ -280,6 +280,17 @@ extension AppModel {
 
     // MARK: Einzug
 
+    /// See `dropForms`: these two would come back with the page.
+    func dropMandateForms() {
+        mandates = []
+        mandateDraft = nil
+        mandateError = nil
+        showCollectionSheet = false
+        collectionLines = []
+        collectionFiles = []
+        droppedFilesMayBeHandedIn = false
+    }
+
     /// Not during a running collection: it still needs its lines and date.
     var canOpenCollection: Bool { mandates.contains(where: \.active) && !orderEnding && debitRun == nil }
 

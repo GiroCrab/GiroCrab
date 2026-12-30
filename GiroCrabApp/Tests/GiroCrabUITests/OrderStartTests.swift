@@ -881,12 +881,13 @@ final class OrderStartTests: XCTestCase {
         addTeardownBlock { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         let other = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
         _ = try other.seedDemoData()
+        let account = model.transferDraft.accountID
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.useVault(other, demo: true)
         XCTAssertNil(model.waitingOrderStart, "over at the switch, not when the download returns")
         XCTAssertFalse(model.transferBusy)
-        XCTAssertTrue(model.canSendTransfer(from: model.transferDraft.accountID), "the account id exists there too")
+        XCTAssertTrue(model.canSendTransfer(from: account), "the account id exists there too")
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty)
         XCTAssertFalse(model.transferBusy)
