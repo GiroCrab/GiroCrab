@@ -1080,7 +1080,7 @@ private struct SidebarSelectionList<Content: View>: View {
                          sectionWidths.max() ?? 0,
                          model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree),
                          model.tagsCollapsed || !model.showsInSidebar(.tags) ? 0
-                             : model.tagSums.values.map { amountWidth($0.sumCents, currency: model.tagSumCurrency) }.max() ?? 0)
+                             : model.tagSums.values.map { amountWidth($0.netCents, currency: model.tagSumCurrency) }.max() ?? 0)
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
@@ -2169,8 +2169,8 @@ private struct SidebarTagRow: View {
     let tag: GiroCrabCore.Tag
 
     var body: some View {
-        let total = model.tagSums[tag.id], sum = total?.sumCents ?? 0
-        let other = (total?.otherCurrencies ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+        let total = model.tagSums[tag.id], sum = total?.netCents ?? 0
+        let other = (total?.netOtherCurrencies ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
         HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             SidebarLeadingSlot()
             HStack(alignment: .sidebarTreeTitle, spacing: CategoryRow.symbolGap) {

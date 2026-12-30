@@ -52,8 +52,8 @@ final class SidebarTagsTests: XCTestCase {
             XCTAssertFalse(model.bookings.isEmpty)
             XCTAssertTrue(model.bookings.allSatisfy { $0.tags.contains { $0.id == id } })
             XCTAssertEqual(model.bookingCountLabel, Int(row.bookingCount))
-            XCTAssertEqual(row.sumCents, listed(model), name)
-            XCTAssertEqual(model.headerBalance?.cents, row.sumCents)
+            XCTAssertEqual(row.netCents, listed(model), name)
+            XCTAssertEqual(model.headerBalance?.cents, row.netCents)
         }
     }
 
@@ -74,7 +74,7 @@ final class SidebarTagsTests: XCTestCase {
         model.sidebarSelection = .tag(trip)
         await model.loadTagSums()
         XCTAssertEqual(model.bookings.map(\.id), [booking])
-        XCTAssertEqual(model.tagSums[trip]?.sumCents, -10_00)
+        XCTAssertEqual(model.tagSums[trip]?.netCents, -10_00)
         XCTAssertEqual(model.headerBalance?.cents, -10_00)
     }
 
@@ -123,11 +123,41 @@ final class SidebarTagsTests: XCTestCase {
         model.sidebarSelection = .tag(auto)
         await model.loadTagSums()
         let row = try XCTUnwrap(model.tagSums[auto])
-        XCTAssertEqual(row.sumCents, listed(model))
-        XCTAssertEqual(row.otherCurrencies.map(\.currency), ["USD"])
-        XCTAssertEqual(row.otherCurrencies.map(\.cents), [listed(model, "USD")])
-        XCTAssertEqual(model.headerBalance?.cents, row.sumCents)
+        XCTAssertEqual(row.netCents, listed(model))
+        XCTAssertEqual(row.netOtherCurrencies.map(\.currency), ["USD"])
+        XCTAssertEqual(row.netOtherCurrencies.map(\.cents), [listed(model, "USD")])
+        XCTAssertEqual(model.headerBalance?.cents, row.netCents)
         XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-12_34])
+    }
+
+    /// The list of a loan in francs shows the rates another account pays: the sum is in francs, the euros stand beside it.
+    func testALoanInAnotherCurrencyNamesTheRatesInEuros() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), cash = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let loan = try vault.createOfflineLoan(name: "Kredit", currency: "CHF", originalCents: 1_000_00, remainingCents: 900_00)
+        let iban = "DE02120300000000202051"
+        try vault.setAccountIban(accountId: loan, iban: iban)
+        let francs = try vault.createOfflineAccount(name: "Franken", kind: .cash, currency: "CHF", openingCents: 0)
+        let trip = try vault.createTag(name: "Reise", colorHex: "").id
+        for (account, cents) in [(cash.id, -500_00), (francs, -300_00)] as [(Int64, Int64)] {
+            let rate = try vault.saveManualBooking(accountId: account, bookingId: nil, setup: setup(cents, purpose: "Rate \(iban)"))
+            try vault.setBookingTags(bookingId: rate, tagIds: [trip])
+        }
+        model.offlineStore.accountIDs.formUnion([loan, francs])
+        model.reloadAccounts()
+        model.reloadTags()
+        model.tagsCollapsed = false
+        model.sidebarSelection = .tag(trip)
+        model.categoryAccountFilter = [loan]
+        await awaitList(model)
+        await model.loadTagSums()
+        let row = try XCTUnwrap(model.tagSums[trip])
+        XCTAssertEqual(row.netCents, -300_00)
+        XCTAssertEqual(row.netOtherCurrencies.map(\.cents), [-500_00])
+        XCTAssertEqual(model.headerBalance?.cents, row.netCents)
+        XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-500_00])
+        XCTAssertEqual(model.tagSumCurrency, "CHF")
+        XCTAssertEqual(model.balanceCurrency, "CHF")
     }
 
     /// Two vaults can use the same ids for different tags.
@@ -179,18 +209,18 @@ final class SidebarTagsTests: XCTestCase {
             model.addPartTag(named: "Reise", to: part, of: booking)
             await model.loadTagSums()
             XCTAssertEqual(model.tags.first { $0.id == trip }?.bookingCount, 1)
-            XCTAssertEqual(model.tagSums[trip]?.sumCents, sum)
+            XCTAssertEqual(model.tagSums[trip]?.netCents, sum)
         }
         model.removePartTag(trip, from: booking.parts[0], of: booking)
         model.addTag(trip, to: [first])
         await model.loadTagSums()
-        XCTAssertEqual(model.tagSums[trip]?.sumCents, -15_00)
+        XCTAssertEqual(model.tagSums[trip]?.netCents, -15_00)
         model.tagsCollapsed = true
         model.removeTag(trip, from: [first])
         model.addTag(trip, to: [other])
         model.tagsCollapsed = false
         await model.loadTagSums()
-        XCTAssertEqual(model.tagSums[trip]?.sumCents, -17_00, "edited while folded")
+        XCTAssertEqual(model.tagSums[trip]?.netCents, -17_00, "edited while folded")
     }
 
     /// The figures above the list count the list: after a tag edit and during a search.
@@ -254,12 +284,12 @@ final class SidebarTagsTests: XCTestCase {
         model.sidebarSelection = .tag(trip)
         await awaitList(model)
         await model.loadTagSums()
-        XCTAssertEqual(model.tagSums[trip]?.sumCents, -20_00)
+        XCTAssertEqual(model.tagSums[trip]?.netCents, -20_00)
         XCTAssertEqual(model.headerBalance?.cents, -20_00)
     }
 
-    private func setup(_ cents: Int64) -> ManualBookingSetup {
-        ManualBookingSetup(bookingDate: DateText.iso(Date()), amountCents: cents, counterparty: "Laden", purpose: "",
+    private func setup(_ cents: Int64, purpose: String = "") -> ManualBookingSetup {
+        ManualBookingSetup(bookingDate: DateText.iso(Date()), amountCents: cents, counterparty: "Laden", purpose: purpose,
                            categoryId: nil, note: "")
     }
 
@@ -285,7 +315,7 @@ final class SidebarTagsTests: XCTestCase {
         model.sidebarSelection = .tag(auto)
         XCTAssertEqual(model.directionFilter, .expense)
         await model.loadTagSums()
-        XCTAssertEqual(model.headerBalance?.cents, model.tagSums[auto]?.sumCents)
+        XCTAssertEqual(model.headerBalance?.cents, model.tagSums[auto]?.netCents)
         XCTAssertFalse(model.showsCategorySumsPin)
         let pinned = model.pinnedCategoryKeys
         model.toggleCategoryPin()
@@ -303,7 +333,7 @@ final class SidebarTagsTests: XCTestCase {
             model.sidebarSelection = .tag(tag.id)
             model.scope = .everyday
             await model.loadTagSums()
-            XCTAssertEqual(model.headerBalance?.cents ?? 0, model.tagSums[tag.id]?.sumCents ?? 0, tag.name)
+            XCTAssertEqual(model.headerBalance?.cents ?? 0, model.tagSums[tag.id]?.netCents ?? 0, tag.name)
             XCTAssertEqual(model.bookingCountLabel, Int(model.tagSums[tag.id]?.bookingCount ?? 0), tag.name)
         }
     }

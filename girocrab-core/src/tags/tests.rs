@@ -1102,7 +1102,7 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
 
-    // what the EUR sums leave out, per tag; a single account leaves nothing out
+    // what the sums leave out, per tag
     let others = |account_ids: Vec<i64>| -> Vec<Vec<(String, i64)>> {
         let filter = BookingFilter {
             account_ids,
@@ -1110,7 +1110,7 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         };
         let rows = v.tag_totals(filter).unwrap();
         rows.into_iter()
-            .map(|t| t.other_currencies.into_iter())
+            .map(|t| t.net_other_currencies.into_iter())
             .map(|c| c.map(|c| (c.currency, c.cents)).collect())
             .collect()
     };
@@ -1121,4 +1121,40 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
     assert_eq!(others(vec![]), usd_sums);
     assert_eq!(others(vec![eur, usd]), usd_sums);
     assert_eq!(others(vec![usd]), [vec![], vec![]]);
+
+    // a loan's list shows the rates that name its number: euros are not in its sum but beside
+    // it, in the row as in the sum of the list
+    let iban = "DE02120300000000202051";
+    let loan = v
+        .create_offline_loan("Kredit".into(), "CHF".into(), 1_000_00, 900_00)
+        .unwrap();
+    v.set_account_iban(loan, iban.into()).unwrap();
+    let rate = crate::offline::ManualBookingSetup {
+        booking_date: "2026-10-11".into(),
+        amount_cents: -500_00,
+        counterparty: "Bank".into(),
+        purpose: format!("Rate {iban}"),
+        category_id: None,
+        note: String::new(),
+    };
+    let rate = v.save_manual_booking(eur, None, rate).unwrap();
+    v.set_booking_tags(rate, vec![trip]).unwrap();
+    let filter = BookingFilter {
+        account_ids: vec![loan],
+        tag_ids: vec![trip],
+        ..Default::default()
+    };
+    let page = v.list_transactions(filter.clone()).unwrap();
+    assert_eq!((page.total_count, page.net_cents), (1, 0));
+    let row = &v.tag_totals(filter).unwrap()[0];
+    assert_eq!((row.net_cents, row.booking_count), (0, 1));
+    // `sum_cents` takes every currency of the one account: front ends without the net sums show it
+    assert_eq!(row.sum_cents, -500_00);
+    let euros = [("EUR".to_string(), -500_00)];
+    assert_eq!(others(vec![loan])[0], euros);
+    let beside = page.net_other_currencies.into_iter();
+    assert_eq!(
+        beside.map(|c| (c.currency, c.cents)).collect::<Vec<_>>(),
+        euros
+    );
 }

@@ -74,7 +74,7 @@ struct TagFilterPopover: View {
 
     /// On opening, and again when a sync changes the bookings while the choice is open.
     private func loadTotals() async {
-        let loadedCurrency = model.flowCurrency(forAccounts: model.currentFilter.accountIds)
+        let loadedCurrency = model.sumCurrency(forAccounts: model.currentFilter.accountIds)
         let loaded = await model.loadTagTotals()
         if !Task.isCancelled { (totals, currency) = (loaded, loadedCurrency) }
     }
@@ -183,6 +183,13 @@ struct TagFilterPopover: View {
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
+    /// The sum and what is booked in other currencies (#569); „0,00 €“ only where there is nothing else.
+    private func amounts(_ total: TagTotal) -> String {
+        let others = total.netOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }
+        let own = total.netCents == 0 && !others.isEmpty ? [] : [Money.format(total.netCents, currency: currency)]
+        return (own + others).joined(separator: " · ")
+    }
+
     @ViewBuilder
     private func figures(_ total: TagTotal?) -> some View {
         if totals == nil {
@@ -192,7 +199,7 @@ struct TagFilterPopover: View {
             let number = Text(count, format: .number)
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
-            let sum = Text(total.map { Money.format($0.sumCents, currency: currency) } ?? "–")
+            let sum = Text(total.map(amounts) ?? "–")
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
             if stacksFigures {

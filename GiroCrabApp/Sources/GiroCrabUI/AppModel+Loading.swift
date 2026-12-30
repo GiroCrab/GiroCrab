@@ -1133,7 +1133,7 @@ extension AppModel {
         return "EUR"
     }
 
-    /// Currency of the cashflow and the tag sums. A loan without bookings of its own counts the rates paid from other
+    /// Currency of the cashflow. A loan without bookings of its own counts the rates paid from other
     /// accounts, whose currency the core does not tell: EUR, as in the other apps.
     func flowCurrency(forAccounts ids: [Int64]) -> String {
         ids.count == 1 && account(for: ids[0])?.kind == .loan ? "EUR" : sumCurrency(forAccounts: ids)
@@ -1141,7 +1141,7 @@ extension AppModel {
 
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
     var categorySumCurrency: String { sumCurrency(forAccounts: categorySumFilter.accounts) }
-    var tagSumCurrency: String { flowCurrency(forAccounts: tagSumsQuery.filter.accounts) }
+    var tagSumCurrency: String { sumCurrency(forAccounts: tagSumsQuery.filter.accounts) }
 
     /// Currency of the running balances and KPIs (also as a pie): that of the accounts the list shows
     /// (one account, also a group or filter that narrows to one, its own; else the EUR sum).
@@ -1149,7 +1149,6 @@ extension AppModel {
     var balanceCurrency: String {
         switch sidebarSelection {
         case .documents, .planned, .directDebits, .subscriptions, .wealth, .none: return "EUR"
-        case .tag: return flowCurrency(forAccounts: currentFilter.accountIds)
         default: return sumCurrency(forAccounts: currentFilter.accountIds)
         }
     }

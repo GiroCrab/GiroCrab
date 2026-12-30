@@ -1906,14 +1906,13 @@ impl Vault {
     /// a filter (tag totals, #228): an unsplit booking once with part `""`, a split booking
     /// with each part the filter's category and tags match (#1662, #2773). Where the filter
     /// `filters_by_class` or names a loan, the parts SQL can't apply (`keeps`) come from
-    /// `booking_classes` per entry. Entries of one booking follow each other. Bookings in
-    /// other currencies stay kept; those `counts_in_sums` excludes name theirs (#569, #2335),
-    /// for the others it is `None`.
+    /// `booking_classes` per entry. Entries of one booking follow each other. Bookings of
+    /// every currency are kept; what a sum counts is up to the caller (#569, #2335).
     pub(crate) fn kept_entries(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
-    ) -> Result<Vec<(i64, String, i64, Option<String>)>, CoreError> {
+    ) -> Result<Vec<(i64, String, i64, String)>, CoreError> {
         let classes = if filters_by_class(filter) || has_loan_account(db, &filter.account_ids)? {
             Some(self.booking_classes(db)?)
         } else {
@@ -1938,7 +1937,6 @@ impl Vault {
                 r.get::<_, String>(2)?,
             ))
         })?;
-        let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
         let mut out = Vec::new();
         // whether `filter` keeps the entry (part `None`: the whole booking) by its class
         let kept = |id: i64, part: Option<&str>| -> bool {
@@ -1962,16 +1960,15 @@ impl Vault {
         };
         for row in rows {
             let (id, share, currency) = row?;
-            let other = (!scope.counts_currency(&currency)).then_some(currency);
             if !split_ids.contains(&id) {
                 if kept(id, None) {
-                    out.push((id, String::new(), share, other));
+                    out.push((id, String::new(), share, currency));
                 }
                 continue;
             }
             for p in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
                 if kept(id, Some(&p.uuid)) {
-                    out.push((id, p.uuid.clone(), p.share, other.clone()));
+                    out.push((id, p.uuid.clone(), p.share, currency.clone()));
                 }
             }
         }
@@ -2784,9 +2781,12 @@ impl Vault {
     }
 }
 
-/// The currency `BookingPage::net_cents` is in: the one of the account if exactly one is
+/// The currency `BookingPage::net_cents` and `TagTotal::net_cents` are in: the one of the account if exactly one is
 /// chosen, else EUR.
-fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
+pub(crate) fn net_currency(
+    db: &rusqlite::Connection,
+    filter: &BookingFilter,
+) -> Result<String, CoreError> {
     use rusqlite::OptionalExtension;
     let currency: Option<String> = match filter.account_ids.split_first() {
         // the same id twice is one account (`sum_account_count`)

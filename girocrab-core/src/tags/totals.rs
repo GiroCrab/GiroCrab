@@ -12,6 +12,7 @@ use rusqlite::params_from_iter;
 use crate::error::CoreError;
 use crate::models::{BookingFilter, CurrencyAmount};
 use crate::vault::Vault;
+use crate::vault::bookings::{SumsScope, net_currency, sum_account_count};
 
 /// Bookings and their sum for one tag (or for the untagged bookings).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -24,10 +25,15 @@ pub struct TagTotal {
     /// carry the tag (#2773), with a category filter only those of that category,
     /// like the list's sums.
     pub sum_cents: i64,
-    /// The same for each currency `sum_cents` leaves out (#569), sorted by currency; none that adds up to zero.
+    /// The same as `BookingPage::net_cents`: only bookings in the account's currency if exactly one
+    /// is chosen, else in EUR. `sum_cents` also takes other currencies booked on that one account.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
-    pub other_currencies: Vec<CurrencyAmount>,
+    pub net_cents: i64,
+    /// What `net_cents` leaves out, per currency (#569), sorted by it; none that adds up to zero.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_other_currencies: Vec<CurrencyAmount>,
 }
 
 /// A tag's live bookings on one account.
@@ -68,7 +74,8 @@ impl Vault {
         // booking counts by the parts the filter keeps (loan views: only the linked ones, #2345;
         // with a category filter only that category's), each under its own tags (#2773).
         let kept = self.kept_entries(&db, &filter)?;
-        totals_of(&db, kept)
+        let scope = SumsScope::every_booking(sum_account_count(&filter.account_ids));
+        totals_of(&db, kept, &scope, &net_currency(&db, &filter)?)
     }
 
     /// The live bookings of tag `tag_id` per account, most bookings first; these
@@ -139,7 +146,9 @@ impl Vault {
 /// one booking next to each other), plus the untagged row; one pass over the live tags' links.
 fn totals_of(
     db: &rusqlite::Connection,
-    kept: Vec<(i64, String, i64, Option<String>)>,
+    kept: Vec<(i64, String, i64, String)>,
+    scope: &SumsScope,
+    net_currency: &str,
 ) -> Result<Vec<TagTotal>, CoreError> {
     // booking -> (part uuid, tag) of its live tags
     let mut links: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
@@ -162,7 +171,7 @@ fn totals_of(
     // this booking's sum per tag (`None` = its entries without a tag), reused
     let mut sums: Vec<(Option<i64>, i64)> = Vec::new();
     let mut entries = kept.into_iter().peekable();
-    while let Some((id, part, share, other)) = entries.next() {
+    while let Some((id, part, share, currency)) = entries.next() {
         let tags = links.get(&id).map(Vec::as_slice).unwrap_or_default();
         let mut add = |part: &str, share: i64| {
             let mut tagged = false;
@@ -178,15 +187,21 @@ fn totals_of(
         while let Some((_, part, share, _)) = entries.next_if(|e| e.0 == id) {
             add(&part, share);
         }
+        // a booking has one currency, also for its parts
+        let counts = scope.counts_currency(&currency);
+        let is_net = currency.is_empty() || currency.eq_ignore_ascii_case(net_currency);
         for (tag, sum) in sums.drain(..) {
             let tally = per_tag.entry(tag).or_default();
             tally.count += 1;
-            // a booking has one currency, also for its parts
-            let total = match &other {
-                None => &mut tally.sum,
-                Some(currency) => tally.others.entry(currency.to_uppercase()).or_default(),
+            if counts {
+                tally.sum = tally.sum.saturating_add(sum);
+            }
+            let net = if is_net {
+                &mut tally.net
+            } else {
+                tally.others.entry(currency.to_uppercase()).or_default()
             };
-            *total = total.saturating_add(sum);
+            *net = net.saturating_add(sum);
         }
     }
     let mut out: Vec<TagTotal> = per_tag
@@ -195,7 +210,8 @@ fn totals_of(
             tag_id,
             booking_count: tally.count,
             sum_cents: tally.sum,
-            other_currencies: tally
+            net_cents: tally.net,
+            net_other_currencies: tally
                 .others
                 .into_iter()
                 .filter(|(_, cents)| *cents != 0)
@@ -212,6 +228,7 @@ fn totals_of(
 struct Tally {
     count: u32,
     sum: i64,
+    net: i64,
     others: BTreeMap<String, i64>,
 }
 
