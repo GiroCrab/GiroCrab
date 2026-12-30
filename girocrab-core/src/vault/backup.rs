@@ -456,6 +456,10 @@ impl Vault {
         Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None)?;
         // the pages changed without moving the change count
         self.data_replaced();
+        #[cfg(test)]
+        {
+            main.replaced = true;
+        }
         Self::repair(&main);
         Ok(true)
     }

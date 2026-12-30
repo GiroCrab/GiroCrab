@@ -239,6 +239,28 @@ fn only_newly_broken_rows_are_reported() {
 }
 
 #[test]
+fn a_restore_of_broken_rows_is_reported_at_the_restore() {
+    let (dir, v) = crate::test_support::open("vault-check-restore");
+    let kind = crate::models::AccountKind::Checking;
+    let account =
+        crate::test_support::insert_account(&v, "Konto", kind, "EUR", 0, "2026-01-01", None);
+    crate::test_support::insert_tx(&v, account, "2026-01-01", -100, "EUR", false);
+    let set_source = |source: &str| {
+        let sql = "UPDATE transactions SET category_source = ?1";
+        v.db().unwrap().execute(sql, [source]).unwrap();
+    };
+    set_source("manual");
+    let backup = dir.join("broken.backup").display().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    set_source("none");
+    let restore = || v.restore_backup(backup, "password-123".into());
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(restore)).unwrap_err();
+    let message = failed.downcast_ref::<String>().unwrap();
+    assert!(message.contains("backup.rs"), "{message}");
+}
+
+#[test]
 fn test_code_is_told_from_app_code() {
     assert!(is_test_code(file!(), line!()));
     assert!(is_test_code("girocrab-core/src/tags/tests.rs", 1));

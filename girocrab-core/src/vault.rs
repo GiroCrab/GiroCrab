@@ -382,6 +382,9 @@ pub(crate) struct DbGuard<'a> {
     caller: &'static Location<'static>,
     #[cfg(test)]
     check_seen: &'a Mutex<crate::vault_check::BrokenRows>,
+    /// A restore replaced the pages, which does not count as changes.
+    #[cfg(test)]
+    replaced: bool,
 }
 
 impl Deref for DbGuard<'_> {
@@ -429,7 +432,7 @@ impl Drop for DbGuard<'_> {
             );
         }
         #[cfg(test)]
-        if wrote > 0 {
+        if wrote > 0 || self.replaced {
             // a failed check poisons the mutex: the vault stays usable, like the connection
             let mut seen = self
                 .check_seen
@@ -465,6 +468,8 @@ impl Vault {
             caller,
             #[cfg(test)]
             check_seen: &self.check_seen,
+            #[cfg(test)]
+            replaced: false,
         })
     }
 
