@@ -213,6 +213,16 @@ final class FetchOrOrderTests: XCTestCase {
             try await end(order, ending ? .cancelled : .finished)
         }
         model.demoActive = false
+        let forms: [ReferenceWritableKeyPath<AppModel, Bool>] = [\.showTransferSheet, \.showBatchSheet, \.showStandingSheet, \.showCollectionSheet]
+        model.showTransferSheet = false
+        model.sidebarSelection = .directDebits
+        for form in forms {
+            model[keyPath: form] = true
+            model.autoSyncTick(now: now)
+            try await settle()
+            XCTAssertTrue(fetches.isEmpty && AppDefaults.store.object(forKey: key) == nil, "behind \(form)")
+            model[keyPath: form] = false
+        }
         model.autoSyncTick(now: now)
         try await waitUntil("the scheduled fetch") { fetches.count == 1 }
         XCTAssertEqual(model.quietSyncConnectionID, c.id)
