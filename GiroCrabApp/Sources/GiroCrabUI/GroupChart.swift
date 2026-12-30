@@ -11,7 +11,8 @@ struct GroupSlices {
 
     init(_ page: GroupedPage, uncategorized: String) {
         let drawn = page.groups.groups.filter { $0.sumCents > 0 }
-        // the largest ones get a colour of their own that comes from the group, not from its rank
+        // the largest ones get a colour of their own. It starts from the group, not from its rank; where two would
+        // share one, one steps aside, so another set of largest groups can change a colour. The others are grey.
         let colors = DepotColors.colors(for: drawn.filter { $0.key != .uncategorized }.prefix(DepotColors.palette.count).map { Self.id($0.key) })
         slices = drawn.map {
             let id = Self.id($0.key), isRest = $0.key == .uncategorized
