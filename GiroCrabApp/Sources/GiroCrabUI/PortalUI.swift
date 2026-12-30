@@ -391,6 +391,17 @@ func removePortalDataStore(_ id: UUID) async -> Bool {
     }
 }
 
+/// What the clean-up of deleted logins removes outside the vault; tests pass their own.
+struct PortalCleanupTools {
+    /// nil: leave the keychain alone (unit tests never touch the user's).
+    var keychain: AdvanziaKeychainClient? = AppModel.runningUnitTests ? nil : .system
+    var removeStore: @MainActor (UUID) async -> Bool = { await removePortalDataStore($0) }
+    var migrateDABQueue: @Sendable (Vault) throws -> Void = { try $0.migrateDabCleanupQueue() }
+    /// Optional fake for tests. The real removal rechecks the pinned vault
+    /// under the same lock as a credential save.
+    var removeDABKeychain: (@MainActor (UUID) async -> Bool)? = nil
+}
+
 // MARK: - Own session per login (#3001)
 
 extension AppModel {
@@ -466,21 +477,35 @@ extension AppModel {
 
     private static var portalCleanupRunning = false
     private static var portalCleanupAgain = false
+    /// Saves of a password under way, and the clean-up that came up meanwhile.
+    private static var portalCleanupHolds = 0
+    private static var heldPortalCleanup: PortalCleanupTools?
+    /// The clean-up made up for after a save, for tests to wait for.
+    private(set) static var heldPortalCleanupTask: Task<Void, Never>?
+
+    /// Runs a save that may write a password, and holds the clean-up of deleted logins until it
+    /// is through. A login deleted meanwhile stays listed, so its password is still found if the
+    /// save cannot check on it any more. `save` makes sure that the login exists before it writes.
+    func holdingPortalCleanup<T>(during save: () async -> T) async -> T {
+        Self.portalCleanupHolds += 1
+        let result = await save()
+        Self.portalCleanupHolds -= 1
+        if Self.portalCleanupHolds == 0, let tools = Self.heldPortalCleanup {
+            Self.heldPortalCleanup = nil
+            // Not awaited: the save's caller still holds the vault open, and its file lock must be
+            // free if the user locks and unlocks while WebKit removes a store.
+            Self.heldPortalCleanupTask = Task { await removeDeletedPortalStores(using: tools) }
+        }
+        return result
+    }
 
     /// One run at a time: WebKit crashes when two calls remove the same store at once (#3210).
     /// A call during a run only asks it for another pass.
-    func removeDeletedPortalStores(
-        removePortalStore: @MainActor (UUID) async -> Bool = removePortalDataStore,
-        migrateDABQueue: @escaping @Sendable (Vault) throws -> Void = { try $0.migrateDabCleanupQueue() },
-        removeDABKeychain: @MainActor (UUID) async -> Bool = { id in
-            #if os(macOS)
-            do { try await Task.detached { try DABSecrets.delete(id) }.value; return true }
-            catch { return false }
-            #else
-            return true
-            #endif
+    func removeDeletedPortalStores(using tools: PortalCleanupTools = PortalCleanupTools()) async {
+        guard Self.portalCleanupHolds == 0 else {
+            Self.heldPortalCleanup = tools
+            return
         }
-    ) async {
         if Self.portalCleanupRunning {
             Self.portalCleanupAgain = true
             return
@@ -491,44 +516,124 @@ extension AppModel {
             Self.portalCleanupAgain = false
             let revision = vaultRevision
             let acknowledgePortal: Bool
-            // The vault migration is platform independent. An iOS device
-            // must preserve legacy DAB obligations for subsequent Mac cleanup.
-            do { try await requireVaultOffMain(migrateDABQueue); acknowledgePortal = true }
+            // Preserve possible legacy DAB work even on iOS. Browser data can
+            // still be removed on a migration failure, but keep its list.
+            do { try await requireVaultOffMain(tools.migrateDABQueue); acknowledgePortal = true }
             catch { acknowledgePortal = false }
-            // On migration failure still remove WebKit data, but keep the
-            // legacy list until any DAB obligations can be classified safely.
             guard vaultRevision == revision else {
                 Self.portalCleanupAgain = true
                 continue
             }
-            await removeListedStores(dabKeychain: false, revision: revision, acknowledge: acknowledgePortal, remove: removePortalStore)
+            await removeListedPortalStores(using: tools, revision: revision, acknowledge: acknowledgePortal)
             #if os(macOS)
-            // A Keychain failure retains only the Keychain obligation, never
-            // a previously completed WebKit cleanup or a non-DAB login.
-            await removeListedStores(dabKeychain: true, revision: revision, remove: removeDABKeychain)
+            await removeListedDABKeychains(using: tools, revision: revision)
             #endif
-            // A revision can also change while removal or acknowledgement awaits.
             if vaultRevision != revision { Self.portalCleanupAgain = true }
         } while Self.portalCleanupAgain
     }
 
-    /// Do not hold the vault open while waiting for WebKit or the Keychain.
-    /// Bind the removal list and acknowledgement to the same vault session.
-    private func removeListedStores(dabKeychain: Bool, revision: Int, acknowledge: Bool = true, remove: @MainActor (UUID) async -> Bool) async {
-        let key = dabKeychain ? Self.removedDABKeychainsKey : Self.removedPortalStoresKey
+    /// The DAB cleanup tests supply the same tools as a normal pass.
+    func removeDeletedPortalStores(
+        removePortalStore: @escaping @MainActor (UUID) async -> Bool,
+        migrateDABQueue: @escaping @Sendable (Vault) throws -> Void = { try $0.migrateDabCleanupQueue() },
+        removeDABKeychain: @escaping @MainActor (UUID) async -> Bool = { _ in true }
+    ) async {
+        await removeDeletedPortalStores(using: PortalCleanupTools(removeStore: removePortalStore,
+            migrateDABQueue: migrateDABQueue, removeDABKeychain: removeDABKeychain))
+    }
+
+    /// Removes the stores of deleted logins (and a password kept with one) and takes
+    /// them off the list. A store WebKit
+    /// still uses, and identifiers listed meanwhile, stay for the next time (after a
+    /// deletion and when a vault opens).
+    private func removeListedPortalStores(using tools: PortalCleanupTools, revision: Int, acknowledge: Bool) async {
+        // Read without holding the vault open across WebKit calls: the vault's file lock
+        // must be free if the user locks and immediately unlocks while a store is removed.
+        // `vaultRevision` binds the list and its acknowledgement to the same vault session.
         guard vaultRevision == revision,
-              let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
-        var done: [String] = []
-        for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
+              let listed = try? await vaultOffMain({ try $0.portalStoreRemovals() }) else { return }
+        var done: [PortalStoreRemoval] = []
+        for entry in listed {
+            // A vault switch (lock/unlock, demo, restore) ends this pass: a store that the
+            // restored vault now maps again must not be removed on the old list's orders.
             guard vaultRevision == revision else { return }
-            if let uuid = UUID(uuidString: id), !(await remove(uuid)) { continue }
-            done.append(id)
+            guard Self.portalCleanupHolds == 0 else {
+                Self.heldPortalCleanup = tools
+                break
+            }
+            if let uuid = UUID(uuidString: entry.storeId) {
+                // A restore or sync takes a login that is back off the list: ask right before
+                // each delete, the list read above may be old by then.
+                let stillListed: @Sendable (Vault) throws -> Bool = { v in
+                    try v.portalStoreRemovals().contains(entry)
+                }
+                // no pin here: it would hold the vault open across the WebKit call
+                guard (try? await vaultOffMain(stillListed)) == true else { continue }
+                guard vaultRevision == revision else { return }
+                let dataGone = await tools.removeStore(uuid)
+                guard vaultRevision == revision else { return }
+                // An Advanzia login keeps its password in the keychain under the same
+                // identifier; for any other login there is none to delete.
+                // Last, so that a password written meanwhile goes as well, and not while WebKit
+                // still keeps the data: until both can go, the login may come back with both.
+                // The entry leaves the list only once both are gone.
+                guard dataGone else { continue }
+                if let keychain = tools.keychain {
+                    guard let pin = pinVault() else { return }
+                    let passwordGone = try? await pin.run { v in
+                        guard try stillListed(v) else { return false }
+                        try AdvanziaLocalSecrets.delete(entry.storeId, using: keychain)
+                        return true
+                    }
+                    guard passwordGone == true else { continue }
+                }
+            }
+            done.append(entry)
         }
         guard acknowledge, !done.isEmpty, vaultRevision == revision, let pin = pinVault() else { return }
-        _ = try? await pin.run { [done] v in
-            try v.acknowledgeRemovedPortalStores(dabKeychain: dabKeychain, removed: done)
+        // Acknowledge on the vault that supplied the list; if it was switched meanwhile the
+        // completed entries stay listed and a later pass (already-removed stores return true)
+        // cleans them, as after an error. The core keeps an entry listed anew since it was read:
+        // by another deletion, or by a password written meanwhile (`keepsAdvanziaPassword`).
+        _ = try? await pin.run { [done] in try $0.acknowledgePortalStoreRemovals(removals: done) }
+    }
+
+    #if os(macOS)
+    /// A failed DAB Keychain deletion retains only its own obligation, not
+    /// already finished browser/Advanzia work. A restored live profile stays.
+    private func removeListedDABKeychains(using tools: PortalCleanupTools, revision: Int) async {
+        guard vaultRevision == revision,
+              let listed = try? await vaultOffMain({ try $0.dabKeychainRemovals() }) else { return }
+        var done: [String] = []
+        for id in listed {
+            guard vaultRevision == revision else { return }
+            guard Self.portalCleanupHolds == 0 else {
+                Self.heldPortalCleanup = tools
+                break
+            }
+            if let uuid = UUID(uuidString: id) {
+                guard (try? await vaultOffMain({ try $0.dabKeychainRemovals().contains(id) })) == true,
+                      vaultRevision == revision else { continue }
+                if let remove = tools.removeDABKeychain {
+                    guard await remove(uuid) else { continue }
+                } else if !AppModel.runningUnitTests {
+                    guard let pin = pinVault() else { return }
+                    let removed = try? await pin.run { v in
+                        try DABSecrets.delete(uuid, whileRetired: { try v.dabKeychainRemovals().contains(id) })
+                        return true
+                    }
+                    guard removed == true else { continue }
+                }
+                guard vaultRevision == revision else { return }
+            }
+            done.append(id)
+        }
+        guard !done.isEmpty, vaultRevision == revision, let pin = pinVault() else { return }
+        _ = try? await pin.run { [done] in
+            try $0.acknowledgeDabKeychainRemovals(removed: done)
         }
     }
+    #endif
 }
 
 /// `PortalWebSheet` in the login's own data store, once that is known (#3001).

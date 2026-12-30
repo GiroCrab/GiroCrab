@@ -25,7 +25,7 @@
 //! category); a tag merged into another (`merged_into`) moves its bookings to
 //! the survivor, on every device.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -463,7 +463,107 @@ fn tag_row(conn: &Connection, id: i64) -> CoreResult<Tag> {
     .ok_or_else(|| not_found(id))
 }
 
-/// Stamps the tag sets of `ids` as edited now.
+/// The entries booking `id` shows, and those it only remembers, with their stamps and tags.
+fn known_entries(conn: &Connection, id: i64) -> CoreResult<[merge::EntryTags; 2]> {
+    let mut known = [merge::EntryTags::new(), merge::EntryTags::new()];
+    let mut stmt = conn.prepare_cached(
+        "SELECT 0, e.part, e.ms, (SELECT json_group_array(g.uuid)
+                   FROM transaction_tags x JOIN tags g ON g.id = x.tag_id AND g.deleted_ms IS NULL
+                  WHERE x.transaction_id = ?1 AND x.part_uuid = e.part)
+           FROM (SELECT COALESCE(sp.uuid, '') AS part, COALESCE(sp.tags_ms, t.tags_ms) AS ms
+                   FROM transactions t LEFT JOIN transaction_splits sp ON sp.transaction_id = t.id
+                  WHERE t.id = ?1) e
+         UNION ALL
+         SELECT 1, part_uuid, tags_ms, tag_uuids FROM hidden_part_tags WHERE transaction_id = ?1",
+    )?;
+    let mut rows = stmt.query([id])?;
+    let mut ids = None; // few bookings remember tags
+    while let Some(r) = rows.next()? {
+        let (remembered, tags): (bool, String) = (r.get(0)?, r.get(3)?);
+        let tags = if remembered {
+            if ids.is_none() {
+                ids = Some(merge::TagIds::load(conn)?);
+            }
+            ids.as_ref().and_then(|ids| ids.resolve(&tags))
+        } else {
+            Some(serde_json::from_str(&tags)?)
+        };
+        if let Some(tags) = tags {
+            known[usize::from(remembered)].insert(r.get(1)?, (r.get(2)?, tags));
+        }
+    }
+    Ok(known)
+}
+
+/// Joins the tags of the duplicate `from` into booking `to`, before `from` goes (#2559). With
+/// `takes_parts` its parts are about to move to `to`, which has none: each keeps its own tags and
+/// gets those of `to` (#3974). Otherwise every entry of `to` gets all tags of `from` (#2773).
+///
+/// An entry that differs from what either booking knew about it, or about the whole booking, is
+/// stamped later than that, remembered tags included: an old copy would win the next merge. The
+/// other entries keep their stamp, and with it edits of them on other devices. The stamp follows
+/// the stored ones, not the clock: devices that join the same state get the same one, and an edit
+/// made since stays newer.
+pub(crate) fn join_duplicate(
+    conn: &Connection,
+    from: i64,
+    to: i64,
+    takes_parts: bool,
+) -> CoreResult<()> {
+    let booking_ms: i64 = conn.query_row(
+        "SELECT MAX(tags_ms) FROM transactions WHERE id IN (?1, ?2)",
+        [from, to],
+        |r| r.get(0),
+    )?;
+    let sides = [known_entries(conn, to)?, known_entries(conn, from)?];
+    let mut joined = merge::EntryTags::new();
+    for entry in sides[usize::from(takes_parts)][0].keys() {
+        // what each side says about the entry: its own state, or that of all it shows
+        let said = sides.each_ref().map(|[shown, _]| match shown.get(entry) {
+            Some(state) => vec![state],
+            None => shown.values().collect(),
+        });
+        let ms = said.iter().flatten().map(|s| s.0).max().unwrap_or(0);
+        let tags: BTreeSet<String> = said.iter().flatten().flat_map(|s| s.1.clone()).collect();
+        let remembered = (sides.iter()).flat_map(|[_, h]| [h.get(entry), h.get("")]);
+        let known = said.iter().flatten().copied().chain(remembered.flatten());
+        let loses = known.clone().any(|s| s.0 >= ms && s.1 != tags);
+        let later = known.map(|s| s.0).fold(ms, i64::max).saturating_add(1);
+        joined.insert(entry.clone(), (if loses { later } else { ms }, tags));
+    }
+    if takes_parts {
+        // as if split here (#3974)
+        hide_entries(conn, to, &[String::new()])?;
+    }
+    conn.execute(
+        "DELETE FROM transaction_tags WHERE transaction_id = ?1",
+        [to],
+    )?;
+    // a booking without parts has only the one stamp, which must be that of its tags
+    let tags_ms = match joined.get("") {
+        Some(whole) => whole.0,
+        None => joined.values().map(|s| s.0).fold(booking_ms, i64::max),
+    };
+    conn.execute(
+        "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1",
+        [to, tags_ms],
+    )?;
+    for (entry, (ms, tags)) in joined {
+        conn.execute(
+            "UPDATE transaction_splits SET tags_ms = NULLIF(?2, ?3) WHERE uuid = ?1",
+            params![entry, ms, tags_ms],
+        )?;
+        for tag in tags {
+            conn.execute(
+                "INSERT INTO transaction_tags(transaction_id, part_uuid, tag_id)
+                 SELECT ?1, ?2, id FROM tags WHERE uuid = ?3",
+                params![to, entry, tag],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Gives booking `to` the live tags of `from` it lacks (a duplicate that goes, #2559),
 /// whoever set them, and stamps `to` when its set changed, so sync carries it. Every
 /// entry of `to` gets them: on a split booking each part, so no tag is lost (#2773).

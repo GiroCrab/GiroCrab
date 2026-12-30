@@ -695,6 +695,8 @@ final class DABImportTests: XCTestCase {
         XCTAssertThrowsError(try DABSecrets.reserveAttempt(blocked, testID, using: fake))
         try DABSecrets.save(first, testID, using: fake)
         XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
+        XCTAssertThrowsError(try DABSecrets.delete(testID, using: fake, whileRetired: { false }))
+        XCTAssertEqual(try DABSecrets.read(testID, using: fake), first, "a restored live profile stays")
         try DABSecrets.delete(testID,using:fake)
         XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))
         XCTAssertTrue(fakeStore.isEmpty)

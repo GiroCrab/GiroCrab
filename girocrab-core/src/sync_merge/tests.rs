@@ -7993,6 +7993,25 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
     );
 }
 
+/// What the app still has to remove belongs to this device: a restore neither drops the
+/// list nor brings in the one of the backup.
+#[test]
+fn a_restore_keeps_the_stores_this_device_still_has_to_remove() {
+    let dir = temp_dir("portalrestore");
+    let key = || "web.portal_store.removed".to_string();
+    let v = open(&dir, "a.db");
+    v.set_setting(key(), "store-of-the-backup".into()).unwrap();
+    let backup = dir.join("a.bak").to_string_lossy().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "store-of-this-device".into()).unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("store-of-this-device")
+    );
+}
+
 /// Queueing and forgetting app-removed stores are single core calls on the same
 /// list the purge writes, so neither path overwrites an entry of the other.
 #[test]
@@ -8247,6 +8266,84 @@ fn dab_cleanup_classifies_legacy_before_adding_new_webkit_removal() {
 }
 
 #[test]
+fn dab_cleanup_migration_leaves_ordered_portal_work_separate() {
+    let dir = temp_dir("dab_cleanup_ordered_portal");
+    let v = open(&dir, "a.db");
+    let legacy = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let ordered = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    // A build of main with Advanzia's ordered cleanup can already have
+    // queued an entry before the first DAB-capable build is installed.
+    v.set_setting(
+        "web.portal_store.removed".into(),
+        format!("{legacy}\n{ordered}"),
+    )
+    .unwrap();
+    v.set_setting(
+        "web.portal_store.removed_orders".into(),
+        format!("{ordered} some-order"),
+    )
+    .unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![legacy]);
+    let portal = v.portal_store_removals().unwrap();
+    assert_eq!(portal.len(), 2);
+    assert_eq!(portal[1].store_id, ordered);
+    assert_eq!(portal[1].order.as_deref(), Some("some-order"));
+    // Renew an order during cleanup; the earlier acknowledgement cannot
+    // discard it (the DAB migration does not interfere with Advanzia).
+    v.queue_portal_store_removal(ordered.into()).unwrap();
+    v.acknowledge_portal_store_removals(portal).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap()[0].store_id, ordered);
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![legacy]);
+}
+
+#[test]
+fn dab_cleanup_restore_keeps_orphaned_obligations_not_a_live_profile() {
+    let dir = temp_dir("dab_cleanup_restore");
+    let v = open(&dir, "a.db");
+    let live = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let orphan = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    exec(
+        &v,
+        "INSERT INTO bank_connections(id,connector,display_name,login_name) VALUES (7,'dab','DAB','demo')",
+    );
+    v.set_setting("web.portal_store.7".into(), live.into())
+        .unwrap();
+    let backup = dir.join("a.bak").display().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.delete_bank_connection(7).unwrap();
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![live]);
+    v.set_setting(
+        "web.dab_keychain.removed".into(),
+        format!("{}\n{orphan}", live.to_lowercase()),
+    )
+    .unwrap();
+    v.set_setting("web.dab_keychain.cleanup_v1".into(), "1".into())
+        .unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(
+        v.get_setting("web.portal_store.7".into())
+            .unwrap()
+            .as_deref(),
+        Some(live)
+    );
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![orphan]);
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(orphan)
+    );
+    assert_eq!(
+        v.get_setting("web.dab_keychain.cleanup_v1".into())
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+}
+
+#[test]
 fn portal_cleanup_acknowledgement_preserves_new_deletions() {
     let dir = temp_dir("portal_cleanup_ack");
     let v = open(&dir, "a.db");
@@ -8265,6 +8362,7 @@ fn portal_cleanup_acknowledgement_preserves_new_deletions() {
         list(keychains).as_deref(),
         Some(format!("{earlier_dab}\n{legacy}").as_str())
     );
+    let old_portal = v.portal_store_removals().unwrap();
     // A worker has read the old lists. Deletions occurring while it removes
     // external stores must survive its later acknowledgement of completed IDs.
     exec(
@@ -8293,18 +8391,14 @@ fn portal_cleanup_acknowledgement_preserves_new_deletions() {
         list(keychains).as_deref(),
         Some(format!("{earlier_dab}\n{legacy}\n{new_dab}").as_str())
     );
-    v.acknowledge_removed_portal_stores(false, vec![legacy.into(), earlier_dab.into()])
-        .unwrap();
+    v.acknowledge_portal_store_removals(old_portal).unwrap();
     assert_eq!(list(portal).as_deref(), Some(new_portal));
     assert_eq!(
         list(keychains).as_deref(),
         Some(format!("{earlier_dab}\n{legacy}\n{new_dab}").as_str())
     );
-    v.acknowledge_removed_portal_stores(
-        true,
-        vec![earlier_dab.into(), legacy.into(), new_portal.into()],
-    )
-    .unwrap();
+    v.acknowledge_dab_keychain_removals(vec![earlier_dab.into(), legacy.into(), new_portal.into()])
+        .unwrap();
     assert_eq!(list(keychains).as_deref(), Some(new_dab));
     assert_eq!(list(portal).as_deref(), Some(new_portal));
 }

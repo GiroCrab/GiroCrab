@@ -2132,8 +2132,7 @@ mod tests {
                 .as_deref(),
             Some(old.as_str())
         );
-        v.acknowledge_removed_portal_stores(true, vec![old])
-            .unwrap();
+        v.acknowledge_dab_keychain_removals(vec![old]).unwrap();
         assert!(
             v.get_setting("web.dab_keychain.removed".into())
                 .unwrap()
