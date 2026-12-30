@@ -256,7 +256,9 @@ final class AdvanziaWorkflow {
         defer {
             if let model, model.isCurrent(pin), attempted || failed > 0 {
                 let outcome: SyncLogOutcome = failed == 0 ? .ok : (added > 0 ? .partial : .error)
-                model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : .cancelled,
+                // closed on the way: what was stored until then stays (#4114)
+                let interrupted: SyncLogOutcome = added > 0 ? .partial : .cancelled
+                model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : interrupted,
                               message: statementResult(added: added, failed: failed))
                 if added > 0 { model.documentsVersion += 1 }
             }
@@ -284,7 +286,6 @@ final class AdvanziaWorkflow {
                                 bankAccountId: account, profileId: profile, targetAccountId: target, statement: statement,
                                 pdfBase64: bytes) }
                             if stored { added += 1 }
-                            guard active, !Task.isCancelled else { return }
                         } catch is CancellationError { return }
                         catch let error as AdvanziaBrowserError where ["AUTH", "ACCOUNT", "TIMEOUT"].contains(error.code) {
                             failed += pending.count - index
@@ -295,11 +296,11 @@ final class AdvanziaWorkflow {
             }
         } catch is CancellationError { return }
         catch { failed += 1 }
+        completed = true // everything is loaded: closing the window now cancels nothing (#4114)
         guard active, !Task.isCancelled else { return }
         let result = attempted || failed > 0 ? statementResult(added: added, failed: failed) : nil
         model?.toast = [note, result ?? (note == nil ? String(localized: "Dokumentenabruf aus") : nil)]
             .compactMap { $0 }.joined(separator: " · ")
-        completed = true
         automatic.finish(success: true); phase = .finished
         cancel()
     }

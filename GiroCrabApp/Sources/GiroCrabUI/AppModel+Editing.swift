@@ -151,6 +151,8 @@ extension AppModel {
             heldTouched = true
         }
         if heldTouched { heldBookings = held }
+        // „Neue Umsätze“ hides a checked booking at once
+        if touched, isMultiSelection { pruneMultiSelection() }
     }
 
     func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {

@@ -141,6 +141,10 @@ pub struct Mandate {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub unclear_due: Option<String>,
+    /// All such due dates, earliest first; `unclear_due` is the last of them.
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unclear_dues: Vec<String>,
 }
 
 /// Sequence type of the next collection under a mandate.
@@ -207,6 +211,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
     let one_off: i64 = r.get(8)?;
     let last: Option<String> = r.get(13)?;
     let scheme: String = r.get(7)?;
+    let marker: Option<String> = r.get(14)?;
+    let unclear_dues = marker.map_or(vec![], |m| unclear::dues(&m, last.as_deref()));
     Ok(Mandate {
         id: r.get(0)?,
         account_id: r.get(1)?,
@@ -224,9 +230,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
         next_sequence: next_sequence(one_off != 0, last.as_deref())
             .code()
             .to_string(),
-        unclear_due: r
-            .get::<_, Option<String>>(14)?
-            .and_then(|marker| unclear::due(&marker, last.as_deref())),
+        unclear_due: unclear_dues.last().cloned(),
+        unclear_dues,
         last_collected: last,
     })
 }
