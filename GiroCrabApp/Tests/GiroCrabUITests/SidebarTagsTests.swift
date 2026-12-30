@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -379,6 +380,110 @@ final class SidebarTagsTests: XCTestCase {
         model.sidebarSelection = .tag(try XCTUnwrap(model.tags.first).id)
         XCTAssertEqual(model.offeredHeaderRows(rows), Array(rows.dropFirst(2)))
     }
+
+    /// The sums on screen keep their currency until the ones for the new filters are read.
+    func testTheSumsKeepTheirCurrencyUntilNewOnesAreRead() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault)
+        let francs = try vault.createOfflineAccount(name: "Franken", kind: .cash, currency: "CHF", openingCents: 0)
+        let auto = try tag("Auto", model)
+        let booking = try vault.saveManualBooking(accountId: francs, bookingId: nil, setup: setup(-7_00))
+        try vault.setBookingTags(bookingId: booking, tagIds: [auto])
+        model.reloadAccounts()
+        model.reloadTags()
+        model.tagsCollapsed = false
+        model.sidebarSelection = .tag(auto)
+        await model.loadTagSums()
+        let euros = try XCTUnwrap(model.tagSums[auto]?.netCents)
+        XCTAssertNotEqual(euros, -7_00)
+        XCTAssertEqual(model.tagSumCurrency, "EUR")
+        model.categoryAccountFilter = [francs]
+        await awaitList(model)
+        XCTAssertEqual(model.balanceCurrency, "CHF")
+        XCTAssertEqual(model.tagSums[auto]?.netCents, euros)
+        XCTAssertEqual(model.tagSumCurrency, "EUR", "still the euros")
+        await model.loadTagSums()
+        XCTAssertEqual(model.tagSums[auto]?.netCents, -7_00)
+        XCTAssertEqual(model.tagSumCurrency, "CHF")
+    }
+
+    /// „Sparpläne & Investitionen“ says what all plans cost a month; under the name of a tag stands the tag's sum.
+    func testTheBandShowsTheSumOfTheTagAmongInvestments() async throws {
+        let model = demo()
+        model.scope = .investments
+        model.sidebarSelection = .allAccounts
+        await awaitList(model)
+        XCTAssertTrue(model.showsInvestmentDashboard)
+        model.sidebarSelection = .tag(try tag("Auto", model))
+        model.scope = .investments
+        await awaitList(model)
+        XCTAssertEqual(model.bookingBandTitle, "Auto")
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(listed(model)))
+    }
+
+    /// A booking selected unasked would be marked as checked by the auto review.
+    func testNoOtherBookingIsSelectedWhenTheTagIsTakenOff() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        model.sidebarSelection = .tag(auto)
+        await awaitList(model)
+        let plain = model.bookings.filter { $0.splitCount == 0 }.map(\.id)
+        XCTAssertGreaterThan(plain.count, 4)
+        model.selectedBookingID = plain[1]
+        model.removeTag(auto, from: [plain[1]])
+        await awaitList(model)
+        XCTAssertFalse(model.bookings.contains { $0.id == plain[1] })
+        XCTAssertEqual(model.selectedBooking?.id, plain[1], "stays in the inspector")
+        model.addTag(family, to: [plain[1]])
+        XCTAssertEqual(model.selectedBooking?.tags.map(\.id).contains(family), true)
+        // the focused one of several leaves: the others stay selected
+        model.selectedBookingID = plain[2]
+        model.selectedBookingIDs = [plain[2], plain[3], plain[4]]
+        model.removeTag(auto, from: [plain[2]])
+        await awaitList(model)
+        XCTAssertEqual(model.selectedBookingIDs, [plain[3], plain[4]])
+        model.removeTag(auto, from: [plain[3], plain[4]])
+        await awaitList(model)
+        XCTAssertFalse(model.bookings.isEmpty)
+        XCTAssertNil(model.selectedBookingID)
+    }
+
+    func testAMergedTagOpensTheOneItWentInto() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), family = try tag("Familie", model)
+        model.sidebarSelection = .tag(auto)
+        model.mergeTags([auto], into: family)
+        await awaitList(model)
+        XCTAssertEqual(model.sidebarSelection, .tag(family))
+        XCTAssertEqual(model.title, "Familie")
+        XCTAssertFalse(model.bookings.isEmpty)
+    }
+
+    #if os(macOS)
+    /// The section reads its sums by itself: when it appears and after an edit.
+    func testTheSectionReadsItsSums() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model)
+        model.sidebarSelection = .tag(auto)
+        await awaitList(model)
+        let booking = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 }).id
+        model.tagsCollapsed = false
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: Color.clear.modifier(TagSumsLoader()).environment(model))
+        window.orderFront(nil)
+        defer { window.close() }
+        func wait(for count: UInt32) async throws {
+            for _ in 0..<500 where model.tagSums[auto]?.bookingCount != count { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(model.tagSums[auto]?.bookingCount, count)
+        }
+        let count = UInt32(model.bookingCountLabel)
+        try await wait(for: count)
+        model.removeTag(auto, from: [booking])
+        try await wait(for: count - 1)
+    }
+    #endif
 
     func testClickingATagReplacesTheSelection() {
         let tag = SidebarItem.tag(1)

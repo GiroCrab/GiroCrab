@@ -48,11 +48,17 @@ extension AppModel {
         tagSumsLoaded = request
         let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
         if sums != tagSums { tagSums = sums }
+        let currency = sumCurrency(forAccounts: request.filter.accountIds)
+        if currency != tagSumCurrency { tagSumCurrency = currency }
     }
 
-    /// The list of a tag holds other bookings after the tags of one changed. What stays of a multiple selection stays selected.
+    var isTagSelected: Bool { if case .tag = sidebarSelection { true } else { false } }
+
+    /// The list of a tag holds other bookings after the tags of one changed. What stays of a multiple selection stays
+    /// selected; a single booking that lost the tag stays in the inspector, where the next tag may follow.
     private func reloadListOfTag() {
-        guard case .tag = sidebarSelection else { return }
+        guard case .tag(let id) = sidebarSelection else { return }
+        if !isMultiSelection, let b = selectedBooking, !b.tags.contains(where: { $0.id == id }) { keepSticky(b) }
         if selectionLoadTask != nil { startSelectionLoad() } else { reloadScopeBookings() }
     }
 
@@ -549,7 +555,10 @@ extension AppModel {
     /// Every booking of `sources` carries `target` afterwards; the sources are gone.
     func mergeTags(_ sources: Set<Int64>, into target: Int64) {
         guard let vault else { return }
-        runCore { for s in sources where s != target { try vault.mergeTagInto(source: s, target: target) } }
+        runCore {
+            for s in sources where s != target { try vault.mergeTagInto(source: s, target: target) }
+            if case .tag(let id) = sidebarSelection, sources.contains(id) { sidebarSelection = .tag(target) }
+        }
         afterTagEdit()
     }
 

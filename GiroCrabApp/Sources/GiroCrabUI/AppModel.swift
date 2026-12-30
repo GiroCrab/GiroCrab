@@ -790,6 +790,8 @@ public final class AppModel {
     static func loadTagsCollapsed() -> Bool { AppDefaults.store.object(forKey: SidebarPart.tagsCollapsedKey) as? Bool ?? true }
     /// Sum per tag for the sidebar, as `loadTagSums` last read them.
     var tagSums: [Int64: TagTotal] = [:]
+    /// The currency they were read in: the filters can be ahead of them.
+    var tagSumCurrency = "EUR"
     @ObservationIgnored var tagSumsLoaded: TagSumsRequest?
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {

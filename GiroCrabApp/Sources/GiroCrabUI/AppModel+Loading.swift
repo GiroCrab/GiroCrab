@@ -1097,9 +1097,10 @@ extension AppModel {
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
         if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
-            if viewSwitchPending {
+            if viewSwitchPending || isTagSelected {
                 // a switch keeps what the new list still shows and otherwise selects nothing: a booking
-                // chosen unasked would start the auto review (#1808)
+                // chosen unasked would start the auto review (#1808). So does the list of a tag, which bookings
+                // leave with their tag.
                 selectedBookingID = bookings.first { selectedBookingIDs.contains($0.id) }?.id
             } else {
                 // „Neue Umsätze“: no booking selected unasked, auto review would check it
@@ -1141,7 +1142,6 @@ extension AppModel {
 
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
     var categorySumCurrency: String { sumCurrency(forAccounts: categorySumFilter.accounts) }
-    var tagSumCurrency: String { sumCurrency(forAccounts: tagSumsQuery.filter.accounts) }
 
     /// Currency of the running balances and KPIs (also as a pie): that of the accounts the list shows
     /// (one account, also a group or filter that narrows to one, its own; else the EUR sum).
@@ -1778,8 +1778,11 @@ extension AppModel {
 
     /// The analyses cards show the investment dashboard only for money
     /// selections: a pure order selection is an evidence context even in the
-    /// investments scope (#337).
-    var showsInvestmentDashboard: Bool { scope == .investments && !isOrderSelection }
+    /// investments scope (#337). A tag shows its own sum: the dashboard counts every plan.
+    var showsInvestmentDashboard: Bool {
+        if case .tag = shownSelection { return false }
+        return scope == .investments && !isOrderSelection
+    }
 
     /// Primary-currency evidence of the selection (EUR first, else the entry
     /// with the largest order value) — what the tiles and the header show.
