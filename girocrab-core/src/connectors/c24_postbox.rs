@@ -476,10 +476,10 @@ impl PostboxSource for C24Postbox {
         accounts: &[&'a RemoteAccount],
     ) -> Option<&'a RemoteAccount> {
         let (iban, number) = self.owners.get(&doc.source_url)?;
-        accounts.iter().copied().find(|a| {
-            (!iban.is_empty() && compact(&a.iban) == compact(iban))
-                || compact(&a.account_number) == compact(number)
-        })
+        let by_number = |a: &&RemoteAccount| compact(&a.account_number) == compact(number);
+        let by_iban = |a: &&RemoteAccount| !iban.is_empty() && compact(&a.iban) == compact(iban);
+        let mut all = accounts.iter().copied();
+        all.clone().find(by_number).or_else(|| all.find(by_iban))
     }
 }
 
@@ -556,5 +556,39 @@ mod tests {
     #[test]
     fn crc32_matches_the_reference() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn a_pocket_statement_stays_with_the_pocket_on_a_shared_iban() {
+        let account = |number: &str| RemoteAccount {
+            iban: "DE01".into(),
+            account_number: number.into(),
+            external_ref: number.into(),
+            name: String::new(),
+            owner: String::new(),
+            currency: "EUR".into(),
+            kind: crate::models::AccountKind::Checking,
+            balance_cents: 0,
+            balance_date: String::new(),
+        };
+        let (main, pocket) = (account("1"), account("11"));
+        let mut postbox = C24Postbox::new(HashSet::new(), false);
+        postbox
+            .owners
+            .insert("doc".into(), ("DE01".into(), "11".into()));
+        let doc = RemoteDocument {
+            account_ref: String::new(),
+            booking_external_id: None,
+            title: String::new(),
+            doc_type: String::new(),
+            mime_type: String::new(),
+            file_name: String::new(),
+            bytes: Vec::new(),
+            source_url: "doc".into(),
+            date: String::new(),
+            delivered: String::new(),
+        };
+        let found = postbox.assign(&doc, &[&main, &pocket]).unwrap();
+        assert_eq!(found.account_number, "11");
     }
 }
