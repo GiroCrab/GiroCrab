@@ -596,7 +596,7 @@ fun BalanceHeaderCard(
                 Spacer(Modifier.width(6.dp))
             }
             if (onMarkAllChecked != null) {
-                HeaderPill("Alle als gelesen", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
+                HeaderPill("Alle als geprüft", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
                 Spacer(Modifier.width(6.dp))
             }
             HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)
@@ -813,7 +813,7 @@ private fun AnalyticsPanel(
             }
             if (flowTotals != null) {
                 Text(
-                    "Kernsummen für die gewählten Konten und den Zeitraum, ohne Chip- und Dokumentfilter",
+                    "Summen für die gewählten Konten und den Zeitraum; Filter ändern nur die angezeigten Buchungen.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -841,7 +841,7 @@ private fun AnalyticsPanel(
                         }
                         if (topState.fromCore) {
                             Text(
-                                "Monatskopf und Kategorien aus dem Kern; Suche und Chips filtern nur die Zeilen",
+                                "Monatssummen umfassen ganze Kalendermonate – auch Buchungen außerhalb des gewählten Zeitraums, wenn er mitten im Monat beginnt oder endet. Kategorien berücksichtigen die gewählten Konten, den Zeitraum und Filter nach Kategorie, Tag, Betrag und Richtung; Suche und Dokumentfilter ändern nur die angezeigten Buchungen.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
