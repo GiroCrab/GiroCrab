@@ -177,12 +177,13 @@ fn relaunch_args(
 ) -> Vec<OsString> {
     // After „App zurücksetzen“ the new instance says so once (Mac: toast after the reset).
     const RESET_FLAG: &str = "--app-was-reset";
-    let mut args: Vec<_> = args
+    let given: Vec<_> = args
         .filter(|a| a != RESET_FLAG && !a.as_bytes().starts_with(DEMO_LANGUAGE_FLAG.as_bytes()))
         .collect();
-    if demo_run && !crate::vault_key::demo_seed_in_args(&args) {
-        // first: a switch missing its value would take it for one
-        args.insert(0, "--demo-seed".into());
+    // ours first: a switch missing its value at the end would take them for one
+    let mut args = Vec::new();
+    if demo_run && !crate::vault_key::demo_seed_in_args(&given) {
+        args.push("--demo-seed".into());
     }
     if was_reset {
         args.push(RESET_FLAG.into());
@@ -190,6 +191,7 @@ fn relaunch_args(
     if let Some(language @ ("de" | "en")) = demo_language {
         args.push(format!("{DEMO_LANGUAGE_FLAG}{language}").into());
     }
+    args.extend(given);
     args
 }
 
@@ -246,7 +248,7 @@ mod tests {
         let second = relaunch_args(first.clone().into_iter(), true, false, Some("de"));
         assert_eq!(
             second,
-            os(&["--demo-seed", "--demo-language=de"]).collect::<Vec<_>>()
+            os(&["--demo-language=de", "--demo-seed"]).collect::<Vec<_>>()
         );
         let system = relaunch_args(first.clone().into_iter(), true, false, Some("system"));
         assert_eq!(system, os(&["--demo-seed"]).collect::<Vec<_>>());
@@ -255,7 +257,7 @@ mod tests {
         let reset = relaunch_args(first.into_iter(), true, true, None);
         assert_eq!(
             reset,
-            os(&["--demo-seed", "--app-was-reset"]).collect::<Vec<_>>()
+            os(&["--app-was-reset", "--demo-seed"]).collect::<Vec<_>>()
         );
     }
 
@@ -266,6 +268,16 @@ mod tests {
         let expect = |args: &[&str]| os(args).collect::<Vec<_>>();
         assert_eq!(args(&["--dark"], true), expect(&["--demo-seed", "--dark"]));
         assert_eq!(args(&["--demo-sync"], true), expect(&["--demo-sync"]));
+        // the switch without its value stays last
+        assert_eq!(
+            relaunch_args(os(&["--screenshot"]), true, true, Some("en")),
+            expect(&[
+                "--demo-seed",
+                "--app-was-reset",
+                "--demo-language=en",
+                "--screenshot"
+            ])
+        );
         assert_eq!(args(&["--dark"], false), expect(&["--dark"]));
     }
 

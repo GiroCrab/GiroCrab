@@ -176,20 +176,26 @@ mod tests {
     /// settings of a demo run.
     #[test]
     fn private_dir_never_reuses_an_existing_path() {
-        let base =
-            std::env::temp_dir().join(format!("girocrab-private-dir-{}", std::process::id()));
+        struct Workspace(std::path::PathBuf);
+        impl Drop for Workspace {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // also when an assertion fails or an earlier run left its folder behind
+        let name = format!("girocrab-private-dir-{}", std::process::id());
+        let workspace = Workspace(create_private_dir(&std::env::temp_dir(), &name).unwrap());
+        let base = &workspace.0;
         let elsewhere = base.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::create_dir(base.join("demo-0")).unwrap();
         symlink(&elsewhere, base.join("demo-1")).unwrap();
 
-        let dir = create_private_dir(&base, "demo").unwrap();
+        let dir = create_private_dir(base, "demo").unwrap();
         assert_eq!(dir, base.join("demo-2"));
         assert_eq!(
             std::fs::symlink_metadata(&dir).unwrap().mode() & 0o777,
             0o700
         );
-
-        let _ = std::fs::remove_dir_all(base);
     }
 }
