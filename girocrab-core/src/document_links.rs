@@ -406,9 +406,9 @@ pub(crate) fn relink(conn: &Connection, row_id: i64, booking_id: Option<i64>) ->
     let n = conn.execute(
         "UPDATE document_links
             SET booking_id = ?2, account_id = COALESCE(?3, account_id),
-                updated_ms = max(updated_ms + 1, ?4), rev = ?5
+                updated_ms = next_version_stamp(updated_ms), rev = ?4
           WHERE id = ?1 AND deleted_ms IS NULL",
-        params![row_id, booking_id, account, now_ms(), new_rev()],
+        params![row_id, booking_id, account, new_rev()],
     )?;
     if n == 0 {
         return Err(not_found(doc_id_of(row_id)));
@@ -444,9 +444,9 @@ pub(crate) fn set_account(
                 booking_id = CASE WHEN ?2 IS NOT NULL AND
                     (SELECT account_id FROM transactions WHERE id = booking_id) = ?2
                     THEN booking_id ELSE NULL END,
-                updated_ms = max(updated_ms + 1, ?3), rev = ?4
+                updated_ms = next_version_stamp(updated_ms), rev = ?3
           WHERE id = ?1 AND deleted_ms IS NULL",
-        params![row_id, account_id, now_ms(), new_rev()],
+        params![row_id, account_id, new_rev()],
     )?;
     if n == 0 {
         return Err(not_found(doc_id_of(row_id)));
@@ -460,7 +460,7 @@ pub(crate) fn delete(conn: &Connection, row_id: i64) -> CoreResult<()> {
     let now = now_ms();
     conn.execute(
         "UPDATE document_links
-            SET deleted_ms = ?2, updated_ms = max(updated_ms + 1, ?2), rev = ?3,
+            SET deleted_ms = ?2, updated_ms = next_version_stamp(updated_ms), rev = ?3,
                 booking_id = NULL, account_id = NULL, url = '', title = '', doc_date = ''
           WHERE id = ?1 AND deleted_ms IS NULL",
         params![row_id, now, new_rev()],

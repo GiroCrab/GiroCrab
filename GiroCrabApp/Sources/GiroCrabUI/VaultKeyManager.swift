@@ -28,10 +28,19 @@ public final class VaultKeyManager: @unchecked Sendable {
         /// No key in the keychain although a vault file exists: never create a
         /// new one then (a delayed iCloud Keychain sync would be shadowed).
         case keyMissing
-        /// Writing the new key failed and writing the previous one back too.
+        /// Writing the new key failed and writing the previous one back too: no own copy is left.
         case keyNotRestored(OSStatus)
         /// iCloud Keychain sharing needs the keychain-sync entitlement of a signed release build.
         case iCloudSyncUnavailable
+        /// iCloud Keychain holds another vault key. Replacing it would lock out a device
+        /// that has it only from there, so nothing was changed.
+        case otherKeyInICloud
+        /// This device's own copy is not the key of its vault: the shared one has to stay.
+        case otherOwnCopy
+        /// No stored key has opened the vault yet: none is certain enough to be shared.
+        case vaultNotOpened
+        /// A demo or development run with a throw-away key never changes the keychain.
+        case throwAwayKey
 
         public var errorDescription: String? {
             switch self {
@@ -39,10 +48,18 @@ public final class VaultKeyManager: @unchecked Sendable {
             case .cancelled: return String(localized: "Entsperren abgebrochen.")
             case .iCloudSyncUnavailable:
                 return String(localized: "Das Teilen über den iCloud-Schlüsselbund benötigt ein signiertes Release-Build von GiroCrab und ist in dieser Version nicht verfügbar. Die Option bleibt aus. Kopieren Sie den Tresor-Schlüssel stattdessen manuell („Tresor-Schlüssel kopieren“) und fügen Sie ihn auf dem anderen Gerät ein.")
+            case .otherKeyInICloud:
+                return String(localized: "Im iCloud-Schlüsselbund liegt schon ein anderer Tresor-Schlüssel, etwa von einem anderen Gerät. GiroCrab ersetzt ihn nicht, sonst ließe sich der Tresor dort womöglich nicht mehr öffnen. Das Teilen bleibt hier aus. Sollen beide Geräte denselben Schlüssel nutzen, wählen Sie dort „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Gibt es das andere Gerät nicht mehr, übertragen Sie den Schlüssel auf diesem Weg zwischen Ihren übrigen Geräten.")
+            case .otherOwnCopy:
+                return String(localized: "Auf diesem Gerät ist noch ein Schlüssel gespeichert, der nicht zu Ihrem Tresor passt. Der passende liegt nur im iCloud-Schlüsselbund. Damit er nicht verloren geht, wählen Sie hier „Tresor-Schlüssel kopieren“ und dann „Schlüssel einfügen …“. Vorher lässt sich das Teilen nicht ausschalten.")
+            case .vaultNotOpened:
+                return String(localized: "Öffnen Sie zuerst Ihren Tresor. Erst dann steht fest, welcher Schlüssel geteilt werden soll.")
+            case .throwAwayKey:
+                return String(localized: "Im Demo- und Entwicklermodus ändert GiroCrab den Schlüsselbund nicht.")
             case .keyMissing:
                 return String(localized: "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Wenn Sie den iCloud-Schlüsselbund nutzen, warten Sie, bis er synchronisiert ist, und versuchen Sie es erneut. Es wurde kein neuer Schlüssel angelegt.")
             case .keyNotRestored(let status):
-                return String(localized: "Der Tresor-Schlüssel konnte nicht im Schlüsselbund gespeichert werden (Fehler \(status)). Der Tresor bleibt bis zum Beenden geöffnet – bitte GiroCrab nicht beenden, den Schlüsselbund prüfen (Schlüsselbundverwaltung) und den Vorgang wiederholen.")
+                return String(localized: "Der Tresor-Schlüssel konnte nicht im Schlüsselbund gespeichert werden (Fehler \(status)). Der Tresor bleibt bis zum Beenden geöffnet – bitte GiroCrab nicht beenden, den Schlüsselbund prüfen (Schlüsselbundverwaltung) und den Vorgang wiederholen. Er nutzt jetzt den eingefügten Schlüssel: Bewahren Sie ihn auf.")
             case .keychain(let status):
                 let msg = SecCopyErrorMessageString(status, nil) as String? ?? "unknown"
                 return String(localized: "Schlüsselbund-Fehler \(status): \(msg)")
@@ -50,7 +67,8 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
     }
 
-    public static let shared = VaultKeyManager()
+    /// Unit tests never reach the user's vault key, also not by mistake.
+    public static let shared = VaultKeyManager(keychain: AppModel.runningUnitTests ? .unavailable : .system)
 
     /// Whether this build may use the data-protection keychain that iCloud Keychain
     /// sharing needs. The notarized Mac app has no keychain entitlement (#909):
@@ -171,20 +189,19 @@ public final class VaultKeyManager: @unchecked Sendable {
         var q = biometricsOffQuery()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return false }
-        return Self.isBiometricsOff(stored: out as? Data, key: key)
+        let (status, stored) = keychain.copy(q)
+        return status == errSecSuccess && Self.isBiometricsOff(stored: stored, key: key)
     }
 
     private func writeBiometricsOff(_ off: Bool, key: Data) throws {
         // An item that stays would switch the prompt off again at the next unlock.
-        let removed = SecItemDelete(biometricsOffQuery() as CFDictionary)
+        let removed = keychain.delete(biometricsOffQuery())
         guard removed == errSecSuccess || removed == errSecItemNotFound else { throw KeyError.keychain(removed) }
         if off {
             var q = biometricsOffQuery()
             q[kSecValueData as String] = Self.biometricsOffValue(for: key)
             q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            let status = SecItemAdd(q as CFDictionary, nil)
+            let status = keychain.add(q)
             guard status == errSecSuccess else { throw KeyError.keychain(status) }
         }
         biometricsOff = off
@@ -204,17 +221,125 @@ public final class VaultKeyManager: @unchecked Sendable {
         try writeBiometricsOff(!enabled, key: key)
     }
 
-    /// Re-stores the existing key with the chosen synchronizable setting.
+    /// Shares the key via iCloud Keychain, or takes the shared copy away again (on every device).
+    /// The own copy stays all the time, so no interruption can lose the key.
     public func setICloudKeychainSync(_ enabled: Bool) async throws {
+        guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
+        if enabled, !canShare() { throw KeyError.iCloudSyncUnavailable }
+        guard vaultKey != nil else {
+            // no stored key is proven yet: neither share one nor take one away
+            if enabled { throw KeyError.vaultNotOpened }
+            syncViaICloudKeychain = false
+            sharingNote = canShare() ? .leftInICloud : nil
+            return
+        }
         var key = try await unlock()
         defer { key.resetBytes(in: 0..<key.count) }
-        try replaceStoredKey(with: key, previous: key, syncing: enabled)
+        if enabled {
+            try share(key)
+        } else {
+            if ownCopy == nil { try addOwnCopy(key) }
+            guard ownCopy == SHA256.hash(data: key) else { throw KeyError.otherOwnCopy }
+            if try sharedKey() == key {
+                let status = keychain.delete(sharedQuery())
+                guard status == errSecSuccess || status == errSecItemNotFound else { throw KeyError.keychain(status) }
+            }
+        }
+        syncViaICloudKeychain = enabled
+        sharingNote = nil
+        checkSharing(key)
+    }
+
+    /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
+    private var vaultKey: SHA256Digest?
+    private var ownCopy: SHA256Digest?
+
+    /// Whether the vault opens with `key`; false as long as it was not opened.
+    func isVaultKey(_ key: Data) -> Bool { vaultKey == SHA256.hash(data: key) }
+
+    /// The own copy does not open the vault; only pasting a key replaces it.
+    var hasOtherOwnCopy: Bool { ownCopy != nil && vaultKey != nil && ownCopy != vaultKey }
+
+    /// The vault's key is not this device's own copy: storing it failed, or an old copy is in the way.
+    var needsOwnCopy: Bool { vaultKey != nil && ownCopy != vaultKey }
+
+    /// What the user should know about the shared key although nothing failed: the switch alone does not tell.
+    enum SharingNote {
+        /// Another key was stored here, which iCloud Keychain does not hold.
+        case ended
+        /// Switched off before the vault was opened (`setICloudKeychainSync`).
+        case leftInICloud
+        /// The switch is on, but iCloud Keychain holds no key, or another one.
+        case missing, otherKey
+        /// `hasOtherOwnCopy`
+        case otherOwnCopy
+        /// The vault opened, but its key could not be stored on this device.
+        case notStored
+
+        var text: String {
+            switch self {
+            case .ended: String(localized: "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten.")
+            case .leftInICloud: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um den Schlüssel dieses Geräts dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus.")
+            case .missing: String(localized: "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein.")
+            case .otherKey: String(localized: "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus.")
+            case .otherOwnCopy: KeyError.otherOwnCopy.localizedDescription
+            case .notStored: String(localized: "Der Tresor-Schlüssel ließ sich auf diesem Gerät nicht speichern. Bis das klappt, schalten Sie das Teilen auf Ihren anderen Geräten nicht aus. GiroCrab versucht es beim nächsten Öffnen des Tresors erneut.")
+            }
+        }
+    }
+    private(set) var sharingNote: SharingNote?
+
+    /// Only looks: nothing is shared, removed or switched here.
+    private func checkSharing(_ key: Data) {
+        if hasOtherOwnCopy { sharingNote = .otherOwnCopy; return }
+        if needsOwnCopy { sharingNote = .notStored; return }
+        guard syncViaICloudKeychain else {
+            if sharingNote != .ended, sharingNote != .leftInICloud { sharingNote = nil } // still true
+            return
+        }
+        sharingNote = nil
+        do {
+            // without the entitlement a lookup answers "not found" as well
+            if let shared = try sharedKey() { if shared != key { sharingNote = .otherKey } } else if canShare() { sharingNote = .missing }
+        } catch {} // unclear is not "missing"
+    }
+
+    /// The vault opened with `key`. Only now is it certain enough to become the own copy, which a
+    /// device that had the key only from iCloud Keychain needs: another one can take it away there.
+    func vaultOpened(with key: Data) {
+        guard !Self.keychainBypassed else { return }
+        vaultKey = SHA256.hash(data: key)
+        if ownCopy == nil { try? addOwnCopy(key) } // a failure is said below (`notStored`)
+        checkSharing(key)
+        #if os(macOS)
+        biometricsOff = readBiometricsOff(key: key)
+        #endif
     }
 
     /// True if the last `unlock()` generated a brand-new key (none was in the keychain).
     public private(set) var lastUnlockCreatedKey = false
 
-    public init() {}
+    /// Every access to the stored key. Tests replace both: no real keychain, no Touch ID prompt.
+    private let keychain: AdvanziaKeychainClient
+    private let ownerCheck: (() async throws -> Void)?
+    private let canShare: () -> Bool
+
+    /// macOS: every build can use the login keychain, so the own copy is there. iPhone and iPad have only the other one.
+    private let usesLoginKeychain: Bool
+
+    #if os(macOS)
+    static let hasLoginKeychain = true
+    #else
+    static let hasLoginKeychain = false
+    #endif
+
+    init(keychain: AdvanziaKeychainClient, usesLoginKeychain: Bool = VaultKeyManager.hasLoginKeychain,
+         canShare: @escaping () -> Bool = { canShareViaICloudKeychain }, ownerCheck: (() async throws -> Void)? = nil) {
+        self.keychain = keychain
+        self.canShare = canShare
+        self.usesLoginKeychain = usesLoginKeychain
+        self.ownerCheck = ownerCheck
+    }
 
     /// Human name of the available biometry ("Touch ID", "Face ID", "Optic ID", "Passcode").
     public var biometryName: String {
@@ -239,50 +364,47 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
     }
 
-    /// Authenticates the user and returns the master key. A new key is created
-    /// only with `allowCreate` (first start, no vault file yet); otherwise a
-    /// missing key is `KeyError.keyMissing`.
-    public func unlock(reason: String = String(localized: "GiroCrab-Tresor entsperren"), allowCreate: Bool = false) async throws -> Data {
+    /// Authenticates the user and returns the master key: the one that opened the vault, before
+    /// that the own copy. A missing key is `KeyError.keyMissing`.
+    public func unlock(reason: String = String(localized: "GiroCrab-Tresor entsperren")) async throws -> Data {
+        let keys = try await unlockCandidates(reason: reason)
+        guard !Self.keychainBypassed, let vaultKey else { return keys[0] }
+        guard let key = keys.first(where: { SHA256.hash(data: $0) == vaultKey }) else { throw KeyError.keyMissing }
+        return key
+    }
+
+    /// Authenticates the user once and returns the stored keys (never none) in the order to try them
+    /// on the vault: the own copy, then the shared one, which can be the key of another device's vault.
+    /// A new key is created only with `allowCreate` (first start, no vault file yet).
+    func unlockCandidates(reason: String = String(localized: "GiroCrab-Tresor entsperren"), allowCreate: Bool = false) async throws -> [Data] {
         let context = LAContext()
         context.localizedCancelTitle = String(localized: "Abbrechen")
+        lastUnlockCreatedKey = false
         if Self.keychainBypassed {
             // Dev: never touch the Keychain. Touch ID stays active (unless it is switched
             // off or this is a demo seed run); afterwards the throw-away key is returned.
-            lastUnlockCreatedKey = false
             if Self.biometricsPromptInBypass { try await authenticate(context: context, reason: reason) }
-            return Self.devKey
+            return [Self.devKey]
         }
-        #if os(macOS)
         // macOS builds without a keychain entitlement keep the key in the login
-        // keychain without a biometric ACL (`store`), so the owner has to be
+        // keychain without a biometric ACL (`addOwnCopy`), so the owner has to be
         // authenticated before the key is read at all. The `biometricsOff` marker
         // lives in that same keychain and cannot authorize a read: it is evaluated
-        // only after authentication, when the key is already in memory.
+        // only once the vault is open (`vaultOpened`).
         try await authenticate(context: context, reason: reason)
-        if let key = try read(context: context, mirroring: false) {
-            biometricsOff = readBiometricsOff(key: key)
-            // Only now, with the owner's consent: the copy for builds without the entitlement
-            // (nothing happens where the login keychain has the key already).
-            if !syncViaICloudKeychain { mirrorToLoginKeychainIfNeeded(key) }
-            // The preference older versions read: gone, so one of them asks as well.
-            AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
-            lastUnlockCreatedKey = false
-            return key
-        }
-        // no key found: it is pasted next, without coming through here again
+        let keys = try read(context: context)
+        #if os(macOS)
+        // The preference older versions read: gone, so one of them asks as well.
         AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
-        #else
-        try await authenticate(context: context, reason: reason)
         #endif
-        if let key = try read(context: context) {
-            lastUnlockCreatedKey = false
-            return key
-        }
+        if !keys.isEmpty { return keys }
         guard allowCreate else { throw KeyError.keyMissing }
         let key = GiroCrabCore.generateMasterKey()
+        try addOwnCopy(key)
         lastUnlockCreatedKey = true
-        try store(key)
-        return key
+        if syncViaICloudKeychain { try? share(key) }
+        ownCopyChanged(to: key)
+        return [key]
     }
 
     /// Asks the device owner (Touch ID / device passcode) before a destructive
@@ -296,6 +418,7 @@ public final class VaultKeyManager: @unchecked Sendable {
 
     /// Runs the real `LAContext` check (Touch ID / passcode).
     private func authenticate(context: LAContext, reason: String) async throws {
+        if let ownerCheck { return try await ownerCheck() }
         var err: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
             throw KeyError.biometryUnavailable(err?.localizedDescription ?? String(localized: "kein Gerätecode eingerichtet"))
@@ -349,60 +472,87 @@ public final class VaultKeyManager: @unchecked Sendable {
         return key
     }
 
-    /// Replaces the stored key with `key`. `previous` is the key stored now:
-    /// if the new one cannot be written, `previous` is written back, so the
-    /// keychain never ends up empty.
-    public func importKey(_ key: Data, replacing previous: Data) throws {
-        try replaceStoredKey(with: key, previous: previous, syncing: syncViaICloudKeychain)
-    }
-
-    /// Stores a verified vault key when the keychain currently holds none (`KeyError.keyMissing` recovery).
-    public func storeRecoveredKey(_ key: Data) throws {
-        if Self.keychainBypassed { return }
-        destroyKey()
-        try store(key)
-    }
-
-    /// Writes `key` in the requested storage mode. A keychain item cannot change
-    /// its access control or synchronizable flag in place (`SecItemUpdate`), and
-    /// both modes share service/account, so the old item has to go first – but
-    /// on any failure the previous key and mode are written back before the
-    /// error is reported. Only if even that fails, `keyNotRestored` says so.
-    private func replaceStoredKey(with key: Data, previous: Data, syncing: Bool) throws {
-        let previousMode = syncViaICloudKeychain
+    /// Replaces the own copy with a pasted key; `previous` is the vault's key so far. iCloud Keychain
+    /// stays as it is: another device may have its key only from there. If the new key cannot be
+    /// written, `previous` is written back; only if that fails too (`keyNotRestored`) no own copy is left.
+    /// Without `previous` (the vault's key is stored nowhere, an earlier `keyNotRestored`) there is no way back.
+    public func importKey(_ key: Data, replacing previous: Data?) throws {
+        guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
+        guard let previous else {
+            do { try storeRecoveredKey(key) } catch KeyError.keychain(let status) {
+                vaultKey = SHA256.hash(data: key)
+                throw KeyError.keyNotRestored(status)
+            }
+            return
+        }
         // the choice belongs to the key: it is written again for the key stored below
         let off = biometricsOff
-        destroyKey()
-        syncViaICloudKeychain = syncing
-        do {
-            try store(key, strictSync: syncing && !previousMode)
-            if off { try? writeBiometricsOff(true, key: key) }
-        } catch {
-            syncViaICloudKeychain = previousMode
-            do {
-                try store(previous)
-                if off { try? writeBiometricsOff(true, key: previous) }
-            } catch let restoreError as KeyError {
-                if case .keychain(let status) = restoreError { throw KeyError.keyNotRestored(status) }
-                throw restoreError
+        var deleted = false
+        do { try removeOwnCopy(deleted: &deleted) } catch KeyError.keychain(let status) {
+            // Only a Mac has two places. If the copy that fits was the one already deleted, and iCloud
+            // Keychain has none either, the vault stays on the pasted key.
+            guard deleted, ownCopy != SHA256.hash(data: previous), (try? sharedKey()) != previous else { throw KeyError.keychain(status) }
+            vaultKey = SHA256.hash(data: key)
+            throw KeyError.keyNotRestored(status)
+        }
+        do { try addOwnCopy(key) } catch {
+            do { try addOwnCopy(previous) } catch KeyError.keychain(let status) {
+                vaultKey = SHA256.hash(data: key) // the vault stays on it (`adoptSyncKey`)
+                throw KeyError.keyNotRestored(status)
             }
             throw error
         }
+        ownCopyChanged(to: key)
+        try? writeBiometricsOff(off, key: key)
+    }
+
+    /// Stores a pasted key that opens the vault, when no stored one does.
+    public func storeRecoveredKey(_ key: Data) throws {
+        if Self.keychainBypassed { return }
+        var deleted = false
+        try removeOwnCopy(deleted: &deleted)
+        try addOwnCopy(key)
+        ownCopyChanged(to: key)
+        try? writeBiometricsOff(false, key: key)
+    }
+
+    /// The sharing goes on only if iCloud Keychain holds this device's new key.
+    private func ownCopyChanged(to key: Data) {
+        vaultKey = SHA256.hash(data: key)
+        let ended = syncViaICloudKeychain && (try? sharedKey()) != key
+        if ended { syncViaICloudKeychain = false }
+        sharingNote = ended ? .ended : nil
     }
 
     #if os(macOS)
     /// Puts a secret other programs need as text (access key, MCP entry, backup
     /// password) on `pasteboard`: marked for clipboard managers (nspasteboard.org), so
     /// their history does not keep it, and, as on iOS, not offered to other devices.
-    /// Cleared after 60 s.
-    @MainActor public static func copySecretToPasteboard(_ text: String, pasteboard pb: NSPasteboard) {
-        pb.prepareForNewContents(with: .currentHostOnly)
+    /// Cleared after 60 s or on quitting.
+    @MainActor public static func copySecretToPasteboard(_ text: String, pasteboard pb: NSPasteboard,
+                                                         lifetime: Duration = .seconds(keyClipboardLifetime)) {
+        let count = pb.prepareForNewContents(with: .currentHostOnly)
         pb.setString(text, forType: .string)
         for marker in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
             pb.setData(Data(), forType: NSPasteboard.PasteboardType(marker))
         }
-        let count = pb.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+        clearLater(pb, count: count, lifetime: lifetime)
+    }
+
+    /// Clears `pb` after `lifetime` or on quitting, unless something else was copied since:
+    /// `count` is its change count from before the contents were written (writing does not change it).
+    @MainActor private static func clearLater(_ pb: NSPasteboard, count: Int, lifetime: Duration) {
+        // the timer below dies with the app: quitting earlier clears as well
+        nonisolated(unsafe) let board = pb // the notification arrives on the main thread
+        let quit = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            if board.changeCount == count { board.clearContents() }
+        }
+        // this clock runs on while the Mac sleeps, like the countdown; `DispatchTime` stands still.
+        // Set here, not in the task: one that starts late (the Mac slept) must not begin a new minute.
+        let expiry = ContinuousClock.now + lifetime
+        Task {
+            try? await Task.sleep(until: expiry, tolerance: .zero, clock: .continuous)
+            NotificationCenter.default.removeObserver(quit)
             if pb.changeCount == count { pb.clearContents() }
         }
     }
@@ -435,19 +585,32 @@ public final class VaultKeyManager: @unchecked Sendable {
 
     #if os(macOS)
     /// Puts the key on `pasteboard` under [`keyPasteboardType`] only, marked
-    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s.
+    /// concealed for clipboard managers (nspasteboard.org); cleared after 60 s or on quitting.
     /// Not `TransientType`: that would keep it off Universal Clipboard.
-    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general) {
+    /// False when the pasteboard did not take it; nothing of the key stays there then.
+    @discardableResult
+    @MainActor public static func copyKeyToPasteboard(_ text: String, pasteboard pb: NSPasteboard = .general,
+                                                      lifetime: Duration = .seconds(keyClipboardLifetime)) -> Bool {
         let custom = NSPasteboard.PasteboardType(keyPasteboardType)
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         pb.clearContents()
-        pb.declareTypes([custom, concealed], owner: nil)
-        pb.setData(Data(text.utf8), forType: custom)
-        pb.setData(Data(), forType: concealed)
-        let count = pb.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + keyClipboardLifetime) {
-            if pb.changeCount == count { pb.clearContents() }
+        // `setData` does not change this count; macOS refuses it once another app has taken over
+        let count = pb.declareTypes([custom, concealed], owner: nil)
+        guard pb.setData(Data(text.utf8), forType: custom), pb.setData(Data(), forType: concealed) else {
+            if pb.changeCount == count { pb.clearContents() } // else another app has copied something meanwhile
+            return false
         }
+        clearLater(pb, count: count, lifetime: lifetime)
+        copiedKey = (pb, count)
+        return true
+    }
+
+    @MainActor private static var copiedKey: (pasteboard: NSPasteboard, count: Int)?
+
+    /// Takes the key copied last off the pasteboard, unless something else was copied since.
+    @MainActor static func clearCopiedKey() {
+        if let copy = copiedKey, copy.pasteboard.changeCount == copy.count { copy.pasteboard.clearContents() }
+        copiedKey = nil
     }
 
     /// The key copied by [`copyKeyToPasteboard`] (here or on another device), if the
@@ -460,9 +623,21 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
     #else
     /// Not `.localOnly`: the key has to reach the Mac via Universal Clipboard (#1138).
-    @MainActor public static func copyKeyToPasteboard(_ text: String) {
+    /// Always true: UIKit does not report whether `setItems` worked.
+    @discardableResult
+    @MainActor public static func copyKeyToPasteboard(_ text: String) -> Bool {
         UIPasteboard.general.setItems([[keyPasteboardType: Data(text.utf8)]],
                                       options: [.expirationDate: Date().addingTimeInterval(keyClipboardLifetime)])
+        copiedKeyCount = UIPasteboard.general.changeCount
+        return true
+    }
+
+    @MainActor private static var copiedKeyCount: Int?
+
+    /// See the macOS variant.
+    @MainActor static func clearCopiedKey() {
+        if let count = copiedKeyCount, UIPasteboard.general.changeCount == count { UIPasteboard.general.items = [] }
+        copiedKeyCount = nil
     }
 
     /// See the macOS variant: clears the pasteboard once the key is read.
@@ -473,16 +648,14 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
     #endif
 
-    /// Removes the key. The encrypted vault becomes unreadable!
+    /// „App zurücksetzen“: removes the key, also from iCloud Keychain. The encrypted vault becomes unreadable!
+    /// An item that cannot be deleted does not keep the others.
     public func destroyKey() {
-        for dp in [true, false] {
-            var q = baseQuery()
-            q[kSecUseDataProtectionKeychain as String] = dp
-            q[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-            SecItemDelete(q as CFDictionary)
-        }
-        SecItemDelete(biometricsOffQuery() as CFDictionary)
+        for query in ownQueries() + [sharedQuery(), biometricsOffQuery()] { _ = keychain.delete(query) }
         biometricsOff = false
+        vaultKey = nil
+        ownCopy = nil
+        sharingNote = nil
     }
 
     // MARK: - Keychain
@@ -495,90 +668,109 @@ public final class VaultKeyManager: @unchecked Sendable {
         ]
     }
 
-    #if os(macOS)
-    /// Copies a key stranded in an Xcode build's data-protection keychain into the login
-    /// keychain so Developer-ID (notarized) and Apple-Development builds share one vault key.
-    private func mirrorToLoginKeychainIfNeeded(_ key: Data) {
-        var q = baseQuery()
-        q[kSecValueData as String] = key
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        q[kSecUseDataProtectionKeychain as String] = false
-        _ = SecItemAdd(q as CFDictionary, nil)
-    }
-    #endif
-
-    /// `mirroring`: also copy a key found only in the data-protection keychain to the login one.
-    private func read(context: LAContext, mirroring: Bool = true) throws -> Data? {
-        #if os(macOS)
-        let order = syncViaICloudKeychain ? [true, false] : [false, true]
-        #else
-        let order = [true, false]
-        #endif
-        for dataProtection in order {
-            var q = baseQuery()
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            q[kSecUseAuthenticationContext as String] = context
-            q[kSecUseDataProtectionKeychain as String] = dataProtection
-            q[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-            var out: CFTypeRef?
-            let status = SecItemCopyMatching(q as CFDictionary, &out)
-            switch status {
-            case errSecSuccess:
-                let data = out as? Data
-                #if os(macOS)
-                if mirroring, dataProtection, !syncViaICloudKeychain, let data {
-                    mirrorToLoginKeychainIfNeeded(data)
-                }
-                #endif
-                return data
-            case errSecItemNotFound, errSecMissingEntitlement:
-                continue
-            case errSecUserCanceled, errSecAuthFailed:
-                throw KeyError.cancelled
-            default:
-                throw KeyError.keychain(status)
-            }
-        }
-        return nil
+    /// Where this device's own copy can be; the first one counts. On macOS an Xcode build may
+    /// have left a key in the data-protection keychain, which other builds cannot read.
+    private func ownQueries() -> [[String: Any]] {
+        var dataProtection = baseQuery()
+        dataProtection[kSecUseDataProtectionKeychain as String] = true
+        dataProtection[kSecAttrSynchronizable as String] = false
+        guard usesLoginKeychain else { return [dataProtection] }
+        var login = baseQuery()
+        login[kSecUseDataProtectionKeychain as String] = false
+        return [login, dataProtection]
     }
 
-    /// `strictSync`: the user just asked for iCloud Keychain sharing, so a missing
-    /// entitlement is an error instead of a silent local-only fallback.
-    private func store(_ key: Data, strictSync: Bool = false) throws {
-        if syncViaICloudKeychain {
-            var q = baseQuery()
-            q[kSecValueData as String] = key
-            q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-            q[kSecUseDataProtectionKeychain as String] = true
-            q[kSecAttrSynchronizable as String] = true
-            let status = SecItemAdd(q as CFDictionary, nil)
-            if status == errSecSuccess { return }
-            if status != errSecMissingEntitlement { throw KeyError.keychain(status) }
-            if strictSync { throw KeyError.iCloudSyncUnavailable }
-        }
-        #if !os(macOS)
-        var acError: Unmanaged<CFError>?
-        let flags: SecAccessControlCreateFlags = requireBiometrics ? .userPresence : []
-        if let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &acError) {
-            var q = baseQuery()
-            q[kSecValueData as String] = key
-            q[kSecAttrAccessControl as String] = access
-            q[kSecUseDataProtectionKeychain as String] = true
-            q[kSecAttrSynchronizable as String] = false
-            let status = SecItemAdd(q as CFDictionary, nil)
-            if status == errSecSuccess { return }
-            if status != errSecMissingEntitlement && status != errSecDuplicateItem {
-                throw KeyError.keychain(status)
-            }
-        }
-        #endif
-        // Fallback for unsigned macOS builds: login keychain, gated by LAContext above.
+    /// The copy in iCloud Keychain. It is an item of its own (`kSecAttrSynchronizable` is part of
+    /// the primary key), and deleting it does so on all devices.
+    private func sharedQuery() -> [String: Any] {
         var q = baseQuery()
+        q[kSecUseDataProtectionKeychain as String] = true
+        q[kSecAttrSynchronizable as String] = true
+        return q
+    }
+
+    /// The stored key for `query`, nil if there is none. Anything unclear is an error,
+    /// so that nobody takes it for "nothing there".
+    private func value(_ query: [String: Any], context: LAContext? = nil) throws -> Data? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        if let context { q[kSecUseAuthenticationContext as String] = context }
+        let (status, data) = keychain.copy(q)
+        switch status {
+        case errSecSuccess:
+            guard let data else { throw KeyError.keychain(errSecDecode) }
+            return data
+        case errSecItemNotFound, errSecMissingEntitlement: return nil
+        case errSecUserCanceled, errSecAuthFailed: throw KeyError.cancelled
+        default: throw KeyError.keychain(status)
+        }
+    }
+
+    private func sharedKey() throws -> Data? { try value(sharedQuery()) }
+
+    /// Every stored key once, the own copy first.
+    private func read(context: LAContext) throws -> [Data] {
+        var keys: [Data] = []
+        for (index, query) in ownQueries().enumerated() {
+            let key: Data?
+            do { key = try value(query, context: context) } catch where !keys.isEmpty { continue } // one was found already
+            if index == 0 { ownCopy = key.map { SHA256.hash(data: $0) } }
+            if let key, !keys.contains(key) { keys.append(key) }
+        }
+        do {
+            if let shared = try sharedKey(), !keys.contains(shared) { keys.append(shared) }
+        } catch where !keys.isEmpty {} // the own copy is enough
+        return keys
+    }
+
+    /// Puts `key` into iCloud Keychain. A different one there stays.
+    private func share(_ key: Data) throws {
+        if let shared = try sharedKey() {
+            guard shared == key else { throw KeyError.otherKeyInICloud }
+            return
+        }
+        var q = sharedQuery()
         q[kSecValueData as String] = key
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        q[kSecUseDataProtectionKeychain as String] = false
-        let status = SecItemAdd(q as CFDictionary, nil)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        let status = keychain.add(q)
+        if status == errSecMissingEntitlement { throw KeyError.iCloudSyncUnavailable }
         guard status == errSecSuccess else { throw KeyError.keychain(status) }
+    }
+
+    private func addOwnCopy(_ key: Data) throws {
+        if !usesLoginKeychain {
+            var acError: Unmanaged<CFError>?
+            let flags: SecAccessControlCreateFlags = requireBiometrics ? .userPresence : []
+            if let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &acError) {
+                var q = baseQuery()
+                q[kSecValueData as String] = key
+                q[kSecAttrAccessControl as String] = access
+                q[kSecUseDataProtectionKeychain as String] = true
+                q[kSecAttrSynchronizable as String] = false
+                let status = keychain.add(q)
+                if status == errSecSuccess { ownCopy = SHA256.hash(data: key); return }
+                if status != errSecMissingEntitlement { throw KeyError.keychain(status) }
+            }
+        }
+        // Login keychain (also the fallback for unsigned builds), gated by LAContext above.
+        var q = baseQuery()
+        q[kSecValueData as String] = key
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecUseDataProtectionKeychain as String] = false
+        let status = keychain.add(q)
+        guard status == errSecSuccess else { throw KeyError.keychain(status) }
+        ownCopy = SHA256.hash(data: key)
+    }
+
+    /// Never touches the shared copy. The one that is read first goes last: after an error it is still there.
+    /// `deleted`: whether one was gone by then.
+    private func removeOwnCopy(deleted: inout Bool) throws {
+        for query in ownQueries().reversed() {
+            let status = keychain.delete(query)
+            guard [errSecSuccess, errSecItemNotFound, errSecMissingEntitlement].contains(status) else { throw KeyError.keychain(status) }
+            deleted = deleted || status == errSecSuccess
+        }
+        ownCopy = nil
     }
 }

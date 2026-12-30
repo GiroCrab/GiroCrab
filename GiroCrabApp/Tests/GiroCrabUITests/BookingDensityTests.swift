@@ -325,15 +325,12 @@ final class BookingDensityTests: XCTestCase {
         _ = try amountFrame(0, in: changed)
     }
 
-    func testBookingRowReservesTheSameTextInsetsWithAndWithoutPendingOutline() {
+    func testBookingRowReservesTheSameTextInsetsForDebitsAndCredits() {
         for cents: Int64 in [-12345, 0, 12345] {
             let label = AmountLabel(cents: cents)
             let raw = NSHostingView(rootView: label.fixedSize()).fittingSize.width
-            for pending in [false, true] {
-                let row = label.bookingRowInsets(pending: pending).fixedSize()
-                let width = NSHostingView(rootView: row).fittingSize.width
-                XCTAssertEqual(width - raw, cents > 0 ? 0 : 16, accuracy: 0.5)
-            }
+            let width = NSHostingView(rootView: label.bookingRowInsets().fixedSize()).fittingSize.width
+            XCTAssertEqual(width - raw, cents > 0 ? 0 : 16, accuracy: 0.5)
         }
     }
 

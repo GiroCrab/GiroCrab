@@ -34,6 +34,7 @@ pub(crate) fn repair_trade_republic_vorabpauschale(conn: &Connection) -> CoreRes
                                     WHERE t.id = security_transactions.cash_transaction_id
                                       AND t.deleted_ms IS NULL AND t.amount_cents <= 0),
                                    value_cents - taxes_cents)";
+    // stamp: a schema step stays as it was released
     conn.execute(
         &format!(
             "UPDATE security_transactions
@@ -72,7 +73,7 @@ pub(crate) fn upsert(
                 taxes_cents = excluded.taxes_cents,
                 accrued_interest_cents = excluded.accrued_interest_cents,
                 fx_rate = excluded.fx_rate, booking_text = excluded.booking_text,
-                changed_ms = excluded.changed_ms
+                changed_ms = next_version_stamp(security_transactions.changed_ms)
          WHERE security_transactions.booking_date IS NOT excluded.booking_date
             OR security_transactions.settlement_date IS NOT excluded.settlement_date
             OR security_transactions.isin IS NOT excluded.isin
@@ -123,7 +124,7 @@ pub(crate) fn upsert(
 /// Removes a transaction the bank no longer counts (soft delete, so the merge carries it).
 pub(crate) fn withdraw(conn: &Connection, account_id: i64, external_id: &str) -> CoreResult<()> {
     conn.prepare_cached(
-        "UPDATE security_transactions SET deleted_ms = ?3, changed_ms = ?3
+        "UPDATE security_transactions SET deleted_ms = ?3, changed_ms = next_version_stamp(changed_ms)
          WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
     )?
     .execute(params![account_id, external_id, now_ms()])?;

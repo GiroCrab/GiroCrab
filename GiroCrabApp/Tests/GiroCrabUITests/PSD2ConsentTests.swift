@@ -60,12 +60,20 @@ final class PSD2ConsentTests: XCTestCase {
         XCTAssertTrue(changed.contains("Pocket, Gemeinschaftskonto"))
         // #1083: failed parts point to the log; their texts (account names) stay out of the notice
         let partial = model.syncNotice(conn, summary(warnings: ["Cash: Umsätze (HKCAZ/camt.052) – TAN verlangt"]))
-        XCTAssertTrue(partial.contains("Abruf-Protokoll"), partial)
+        XCTAssertTrue(partial.contains("Nicht alles abgerufen"), partial)
+        // the log window exists on the Mac only: elsewhere the notice must not point to it
+        #if os(macOS)
+        let pointsToLog = true
+        #else
+        let pointsToLog = false
+        #endif
+        XCTAssertEqual(partial.contains("Abruf-Protokoll"), pointsToLog, partial)
         XCTAssertFalse(partial.contains("Cash"), partial)
         // #1627: the core's advice names no account and comes along with the pointer to the log
         let advised = model.syncNotice(conn, summary(warnings: ["Cash: Umsätze (HKCAZ/camt.052) – TAN verlangt"],
                                                      hints: ["Zeitraum beim ersten Abruf auf 90 Tage stellen"]))
-        XCTAssertTrue(advised.contains("Abruf-Protokoll"), advised)
+        XCTAssertTrue(advised.contains("Nicht alles abgerufen"), advised)
+        XCTAssertEqual(advised.contains("Abruf-Protokoll"), pointsToLog, advised)
         XCTAssertTrue(advised.hasSuffix("Zeitraum beim ersten Abruf auf 90 Tage stellen"), advised)
         XCTAssertFalse(advised.contains("Cash"), advised)
     }

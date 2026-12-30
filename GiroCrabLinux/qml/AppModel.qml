@@ -6164,6 +6164,15 @@ QtObject {
     function exportVaultKey(done) { coreAsync("export_key", {}, done) }
     /// Clipboard that forgets the key after 60 s (VaultKeyManager.copyToPasteboard).
     function copySecret(text) { run(() => core("copy_secret", { text: text })) }
+    /// SecretClipboard.actionsBlocked: a secret on screen (access key, MCP entry with key, suggested backup
+    /// password) is covered and cannot be selected or copied in any privacy mode or while locked.
+    readonly property bool secretsBlocked: effectiveRedaction !== 0 || !isUnlocked
+    /// SecretClipboard.copy: false when blocked.
+    function copyShownSecret(text) {
+        if (secretsBlocked) return false
+        copySecret(text)
+        return true
+    }
     /// Restores / adopts a key: rekeys the open vault, or checks it against the locked vault file.
     function importVaultKey(text, done, failed) {
         coreAsync("import_key", { text: text }, () => {
@@ -6531,6 +6540,11 @@ QtObject {
     // profile and, for Trade Republic, in the vault; QML never sees them.
     function cardUsesEnableBanking(optIn, hasApp, hasKey) { return (optIn || "").trim() === "1" && hasApp && hasKey }
     function enableBankingOptInKey(kind) { return kind === "AmazonVisa" ? "enablebanking.use.amazonvisa" : "enablebanking.use.amex" }
+    /// Portals without a login page here yet (#4195): not offered for adding, and a fetch says so
+    /// instead of opening an empty window. Every portal of the core is either in this list or in
+    /// `portalURL` and `portalHosts` (tested in src/web_login.rs).
+    readonly property var unsupportedPortals: ["AirPlus", "AxaShareplan", "BerghausCie", "Edenred", "Raisin", "Sharinbox"]
+    function isUnsupportedPortal(kind) { return unsupportedPortals.indexOf(kind) >= 0 }
     /// ConnectorKind.portalURL (+ the Trade Republic login page of WebLoginSheet).
     function portalURL(kind) {
         switch (kind) {
@@ -6595,6 +6609,7 @@ QtObject {
     /// under "Erweitert" *and* the credentials are set (PortalUI.swift › usesPortal).
     function usesPortalLogin(c) {
         if (isMagicDemoLogin(c.login_name)) return false
+        if (!isDemo && isUnsupportedPortal(c.connector)) return true
         if (!isDemo && ["Advanzia", "AmazonOrders", "Fnz", "Quirion", "SchwaebischHall", "EquatePlus", "UnionInvestment"].indexOf(c.connector) >= 0) return true
         if (isDemo || (c.connector !== "AmericanExpress" && c.connector !== "AmazonVisa")) return false
         const optIn = settingEntry(enableBankingOptInKey(c.connector))
@@ -6603,13 +6618,19 @@ QtObject {
         return !cardUsesEnableBanking(optIn ? optIn.value : "", !!(app && app.application_id), !!(app && app.has_key))
     }
 
-    /// Not opened while the banking policy blocks this login (security lock); a lock
-    /// or vault switch ends the browser login like every other bank dialog.
+    /// Not opened for a portal without a login page (#4195) or while the banking policy blocks this
+    /// login (security lock); a lock or vault switch ends the browser login like every other bank dialog.
     property Connections webLoginWatch: Connections {
         target: model
         function onWebLoginConnectionChanged() {
             const c = model.webLoginConnection
             if (!c) return
+            if (model.isUnsupportedPortal(c.connector)) {
+                model.cancelWebLogin()
+                model.errorTitle = qsTr("Abruf von „%1“ fehlgeschlagen").arg(c.display_name)
+                model.errorMessage = qsTr("Dieser Bankzugang lässt sich unter Linux noch nicht abrufen. Seine Konten und Buchungen bleiben erhalten.")
+                return
+            }
             const gate = model.bankingGate(c)
             if (gate) {
                 model.webLoginConnection = null

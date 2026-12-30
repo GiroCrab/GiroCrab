@@ -6,7 +6,7 @@
 //! delete" (the three flags are optional: empty means the bank does not forbid it).
 
 use super::syntax::{Segment, SegmentBuilder};
-use super::{FinTsConnector, SepaAccount, sepa};
+use super::{FinTsConnector, SepaAccount, camt, sepa};
 use crate::connectors::{ConnectContext, RemoteStandingOrder};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -46,7 +46,7 @@ fn parse_hicdb(seg: &Segment, account_ref: &str) -> Option<RemoteStandingOrder> 
         time_unit,
         interval,
         exec_day,
-        can_change: not_forbidden(7),
+        can_change: not_forbidden(7) && !pay.structured_reference,
         can_delete: not_forbidden(9),
     })
 }
@@ -57,6 +57,9 @@ pub(super) struct PainPayment {
     pub iban: String,
     pub cents: i64,
     pub purpose: String,
+    /// Has a structured reference (`Strd`). `build_pain001` writes only `Ustrd`, so a changed
+    /// order would lose it: such an order is not offered for changing (#4097).
+    pub structured_reference: bool,
 }
 
 /// First payment of a pain.001: creditor name, IBAN, amount, purpose. A
@@ -75,6 +78,7 @@ pub(super) fn pain_payment(xml: &str) -> Option<PainPayment> {
         iban: iban.replace(' ', ""),
         cents,
         purpose,
+        structured_reference: tag_start(xml, "Strd", tx).is_some(),
     })
 }
 
@@ -98,15 +102,7 @@ pub(super) fn tag_start(xml: &str, tag: &str, from: usize) -> Option<usize> {
 pub(super) fn tag_text(xml: &str, tag: &str, from: usize) -> Option<String> {
     let start = tag_start(xml, tag, from)?;
     let end = xml[start..].find('<')? + start;
-    Some(unescape(xml[start..end].trim()))
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    Some(camt::unescape(xml[start..end].trim()))
 }
 
 /// The bank answered 9040 ("Fehlende Berechtigung") for the HKCDB segment itself (#3310): it does
@@ -228,12 +224,16 @@ mod tests {
 
     /// `flags`: the elements "may change + may skip + may delete" as the bank sends them.
     fn hicdb_flags(version: u32, details: &str, flags: &str) -> Segment {
+        hicdb_pain(PAIN, version, details, flags)
+    }
+
+    fn hicdb_pain(pain: &str, version: u32, details: &str, flags: &str) -> Segment {
         let mut raw = format!(
             "HICDB:5:{version}:3+DE02120300000000202051:BYLADEM1001:::280:12030000+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@{}@",
-            PAIN.len()
+            pain.len()
         )
         .into_bytes();
-        raw.extend_from_slice(PAIN.as_bytes());
+        raw.extend_from_slice(pain.as_bytes());
         raw.extend_from_slice(format!("+AB12CD+{details}++{flags}'").as_bytes());
         parse_response(&raw).unwrap().remove(0)
     }
@@ -285,6 +285,27 @@ mod tests {
         assert!(!o.can_change && !o.can_delete);
         let o = parse_hicdb(&hicdb_flags(1, "20260105:M:1:1", "J+J+N"), "acc").unwrap();
         assert!(o.can_change && !o.can_delete);
+    }
+
+    #[test]
+    fn an_order_with_a_structured_reference_cannot_be_changed() {
+        // A change would send the order back without the reference (#4097).
+        let pain = PAIN.replace(
+            "<Ustrd>Miete Dezember</Ustrd>",
+            "<Strd><CdtrRefInf><Ref>RF18539007547034</Ref></CdtrRefInf></Strd>",
+        );
+        let o = parse_hicdb(&hicdb_pain(&pain, 1, "20260105:M:1:1", "J+N+J"), "acc").unwrap();
+        assert!(!o.can_change && o.can_delete);
+    }
+
+    #[test]
+    fn numeric_character_references_are_decoded() {
+        let pain = PAIN
+            .replace("Hausverwaltung &amp; Co", "M&#252;ller &amp; S&#xF6;hne")
+            .replace("Miete Dezember", "A &amp;lt; B");
+        let p = pain_payment(&pain).unwrap();
+        assert_eq!(p.name, "Müller & Söhne");
+        assert_eq!(p.purpose, "A &lt; B");
     }
 
     #[test]

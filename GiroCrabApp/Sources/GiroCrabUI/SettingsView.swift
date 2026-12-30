@@ -66,7 +66,6 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
-    @AppStorage(InspectorDetail.defaultsKey) private var inspectorDetail: InspectorDetail = .advanced
 
     var body: some View {
         @Bindable var model = model
@@ -90,13 +89,6 @@ struct GeneralSettings: View {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                #if os(iOS)
-                SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
-                    Picker("Detailgrad", selection: $inspectorDetail) {
-                        ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
-                    }
-                }
-                #endif
                 if NaturalSearch.isAvailable {
                     SettingsInfoRow("Suche in natürlicher Sprache", help: Text("Suche zum Beispiel nach „Lebensmittel letzten Monat über 50 €“. Die Suche läuft auf diesem Gerät und nutzt Suchtext, Datum und Kategorienamen.")) {
                         Toggle("Suche in natürlicher Sprache", isOn: $naturalSearch)
@@ -149,13 +141,6 @@ struct AppearanceSettings: View {
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     #if os(iOS)
-    @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
-    @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
-    @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
-    @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var stackSurfaceStyle: Bool { sizeClass == .compact }
     #else
@@ -169,6 +154,18 @@ struct AppearanceSettings: View {
 
     var body: some View {
         Form {
+            #if os(iOS)
+            Section {
+                NavigationLink { ViewCustomizePage() } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ansicht anpassen")
+                        Text("Diagramm, Auswertungen, Budgets, Kontokopf, Buchungsliste, Buchungsdetails und Seitenleiste")
+                            .appFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("settings.customize")
+            }
+            #endif
             Section {
                 #if os(macOS)
                 SettingsInfoRow("Seitenleiste, Leisten, Buchungsliste und Infospalte", help: Text("Öffnet das Fenster „Ansicht anpassen“: was die einzelnen Bereiche zeigen, in welcher Reihenfolge und wie dicht. Änderungen sind sofort zu sehen. Es gibt zwei Ansichten, jede merkt sich ihre eigenen Anpassungen. ⌥⌘E wechselt.")) {
@@ -190,39 +187,9 @@ struct AppearanceSettings: View {
                         ForEach(AppTextSize.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                negativeAmounts
                 #endif
-            } header: { Text("Erscheinungsbild").appSectionHeader() }
-            #if os(iOS)
-            // Mac: „Ansicht anpassen“
-            Section {
-                SettingsInfoRow("Buchungsdichte", help: Text("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")) {
-                    Picker("Buchungsdichte", selection: $bookingDensity) {
-                        ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
-                SettingsInfoRow("Kategorie in Buchungen anzeigen", help: Text("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.")) {
-                    Toggle("Kategorie in Buchungen anzeigen", isOn: $showCategoryChips)
-                        .appFont(.body)
-                }
-                SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
-                    Picker("Seitenleiste", selection: $sidebarDensity) {
-                        ForEach(SidebarDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
                 negativeAmounts
-            } header: { Text("Buchungen").appSectionHeader() }
-            Section {
-                SettingsInfoRow("Auswertungen in der Übersicht anzeigen", help: Text("Zeigt Kennzahlen und die Cashflow-Karte über den Buchungen. Diagramm und Budgets haben eigene Schalter.")) {
-                    Toggle("Auswertungen in der Übersicht anzeigen", isOn: $showStatistics)
-                }
-                Toggle("Budgets anzeigen", isOn: $showBudgets)
-                SettingsInfoRow("Saldo in der Buchungsliste anzeigen", help: Text("Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen.")) {
-                    Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
-                }
-                Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-            } header: { Text("Übersicht").appSectionHeader() }
-            #endif
+            } header: { Text("Erscheinungsbild").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()
             Section {
@@ -757,7 +724,7 @@ struct SecuritySettings: View {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund und damit auf Ihren anderen Geräten, z. B. am Mac: dort angelegte Tresore und iCloud-Drive-Sicherungen sind dann nicht mehr lesbar), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach \(VaultKeyManager.shared.biometryName) oder Ihrem Gerätecode gefragt.")
+            Text("Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund: Hat ein anderes Gerät, z. B. Ihr Mac, den Schlüssel nur von dort, kann es seinen Tresor danach nicht mehr öffnen; auch Sicherungen in iCloud Drive können unlesbar werden), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach \(VaultKeyManager.shared.biometryName) oder Ihrem Gerätecode gefragt.")
         }
     }
 }
@@ -927,11 +894,9 @@ struct SyncFolderSection: View {
     @State private var officialFolderPicked = false
     @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
     @Binding var showKeySheet: Bool
-    /// When the copied key leaves the clipboard; the button counts down to it (#909).
-    @State private var keyCopiedUntil: Date?
-    @State private var confirmKeyCopy = false
     /// Shown in the section: a toast would land in the main window, behind Settings on macOS.
     @State private var keyCopyError: String?
+    @State private var keySharingError: String?
 
     @ViewBuilder private var keychainTradeOff: some View {
         if let text = KeychainSyncNote.tradeOff(available: VaultKeyManager.canShareViaICloudKeychain,
@@ -949,7 +914,17 @@ struct SyncFolderSection: View {
                     Task {
                         // Share the vault key via iCloud Keychain (not as a file in iCloud Drive).
                         if !keychainSync {
-                            if (try? await VaultKeyManager.shared.setICloudKeychainSync(true)) != nil { keychainSync = true }
+                            keySharingError = nil
+                            do {
+                                try await VaultKeyManager.shared.setICloudKeychainSync(true)
+                                keychainSync = true
+                                model.noteSharing()
+                            } catch let error as VaultKeyManager.KeyError {
+                                switch error {
+                                case .otherKeyInICloud, .vaultNotOpened: keySharingError = error.localizedDescription
+                                default: break // e.g. not available in this build: the sync works without sharing
+                                }
+                            } catch {}
                         }
                         model.syncNow()
                     }
@@ -1026,13 +1001,15 @@ struct SyncFolderSection: View {
                 Toggle("Tresor-Schlüssel über iCloud-Schlüsselbund teilen", isOn: $keychainSync)
                     .onChange(of: keychainSync) { _, on in
                         guard on != VaultKeyManager.shared.syncViaICloudKeychain else { return }
+                        keySharingError = nil
                         Task {
-                            do { try await VaultKeyManager.shared.setICloudKeychainSync(on) }
-                            catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; model.toast = error.localizedDescription }
+                            do { try await VaultKeyManager.shared.setICloudKeychainSync(on); model.noteSharing() }
+                            catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; keySharingError = error.localizedDescription }
                         }
                     }
                     // without the entitlement it could only fail (#909); switching off always works
                     .disabled(!VaultKeyManager.canShareViaICloudKeychain && !keychainSync)
+                VaultKeyCopyErrorLabel(error: keySharingError ?? model.keySharingNotice)
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
@@ -1042,57 +1019,38 @@ struct SyncFolderSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 keychainTradeOff
-                HStack {
-                    Button {
-                        confirmKeyCopy = true
-                    } label: {
-                        // ticks every second while the key is on the clipboard, then offers copying again
-                        TimelineView(.periodic(from: .now, by: 1)) { tick in
-                            Label(KeyCopyCountdown.title(secondsLeft: KeyCopyCountdown.secondsLeft(until: keyCopiedUntil, now: tick.date)),
-                                  systemImage: "key")
-                                .monospacedDigit()
-                        }
-                    }
-                    .disabled(!model.isUnlocked)
-                    .confirmationDialog("Tresor-Schlüssel kopieren?", isPresented: $confirmKeyCopy, titleVisibility: .visible) {
-                        Button("Schlüssel kopieren") {
-                            Task {
-                                // keychain failures show in the section; a cancelled unlock stays silent
-                                keyCopyError = nil
-                                do {
-                                    VaultKeyManager.copyKeyToPasteboard(try await VaultKeyManager.shared.exportKeyBase64())
-                                    keyCopiedUntil = Date().addingTimeInterval(VaultKeyManager.keyClipboardLifetime)
-                                } catch VaultKeyManager.KeyError.cancelled {
-                                } catch {
-                                    keyCopyError = describe(error)
-                                }
-                            }
-                        }
-                        Button("Abbrechen", role: .cancel) {}
-                    } message: {
-                        Text("Der Schlüssel entschlüsselt Ihren gesamten Tresor. Er liegt 60 Sekunden in der Zwischenablage, nicht als Text. Über die geteilte Zwischenablage (Handoff, gleicher Apple Account) übernehmen Sie ihn auf dem anderen Gerät mit „Schlüssel einfügen …“ › „Aus Zwischenablage einfügen“; danach wird er dort aus der Zwischenablage gelöscht.")
-                    }
+            }
+            // also without the sync: the reminder to back up the key must not need it (#3032)
+            HStack {
+                VaultKeyCopyButton(error: $keyCopyError)
+                if sync.isEnabled {
                     Button("Schlüssel einfügen …", systemImage: "square.and.pencil") { showKeySheet = true }
                         .disabled(!model.isUnlocked && !model.isMissingKeyRecoveryAllowed)
                 }
-                #if os(iOS)
-                // Two plain buttons in one Form row: iOS fires both on every tap, so
-                // "Tresor-Schlüssel kopieren" opened the paste sheet too (#909).
-                .buttonStyle(.borderless)
-                #endif
-                if let keyCopyError {
-                    Label(keyCopyError, systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption).foregroundStyle(Theme.negative)
-                }
-                if sync.keyMismatch {
-                    Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption).foregroundStyle(Theme.warning)
-                }
+            }
+            #if os(iOS)
+            // Two plain buttons in one Form row: iOS fires both on every tap, so
+            // "Tresor-Schlüssel kopieren" opened the paste sheet too (#909).
+            .buttonStyle(.borderless)
+            #endif
+            VaultKeyCopyErrorLabel(error: keyCopyError)
+            if sync.isEnabled, sync.keyMismatch {
+                Label("Der Tresor im Ordner nutzt einen anderen Schlüssel. Fügen Sie den Schlüssel von Ihrem anderen Gerät ein.", systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.caption).foregroundStyle(Theme.warning)
             }
             Text("Synchronisiert Ihren verschlüsselten Tresor über einen Ordner: iCloud Drive oder einen Ordner Ihrer Wahl. Der Schlüssel liegt nie im Ordner: Er wird über den iCloud-Schlüsselbund geteilt oder einmalig auf dem zweiten Gerät eingefügt.")
                 .appFont(.caption).foregroundStyle(.secondary)
         } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
+        .onChange(of: model.isUnlocked) { _, open in
+            if open, keySharingError == VaultKeyManager.KeyError.vaultNotOpened.localizedDescription { keySharingError = nil }
+        }
+        .onChange(of: model.keyAdoption) { _, state in
+            guard state != .working else { return }
+            // may no longer be true; the key can be stored although the sync with the folder failed
+            if state == .done || model.keySharingNotice != nil { keySharingError = nil }
+            keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
                 Task {

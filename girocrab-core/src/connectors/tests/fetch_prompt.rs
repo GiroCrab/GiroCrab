@@ -152,10 +152,23 @@ async fn cancelling_during_the_fetch_stores_nothing_and_closes_the_dialog() {
         assert!(seen.finished);
     }
     assert_eq!(stored_accounts(&vault), 0);
+    assert!(s.stored().is_none());
     assert!(matches!(
         s.submit_code("1".into()).await,
         Err(CoreError::SessionClosed)
     ));
+}
+
+/// #4114: the user cancels while the finished fetch is being stored, before the front end has
+/// seen the result.
+#[tokio::test]
+async fn a_cancel_after_the_fetch_was_stored_tells_so() {
+    let (s, vault, _) = session(0);
+    assert!(s.stored().is_none());
+    drop(s.start().await.unwrap());
+    s.cancel().await;
+    assert_eq!(stored_accounts(&vault), 1);
+    assert_eq!(s.stored().unwrap().accounts_updated, 1);
 }
 
 #[tokio::test]

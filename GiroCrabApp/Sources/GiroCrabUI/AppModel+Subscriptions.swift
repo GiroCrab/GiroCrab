@@ -292,10 +292,6 @@ extension AppModel {
         selectedSubscriptionID = subscriptionItems.first?.id
     }
 
-    private func currency(ofAccount id: Int64) -> String {
-        allAccounts.first { $0.id == id }?.currency ?? "EUR"
-    }
-
     /// Everything the list shows: marked series that are still detected, plus the manual entries.
     /// A marked series that is no longer recurring drops out but keeps its fields for when it is back.
     var subscriptionItems: [SubscriptionItem] {
@@ -304,7 +300,7 @@ extension AppModel {
             return SubscriptionItem(
                 id: s.seriesKey, name: details.displayName(detected: s.name), amountCents: s.amountCents,
                 group: SubscriptionGroup(s.interval), interval: s.interval, customCount: s.customDates.count,
-                currency: currency(ofAccount: s.accountId), accountId: s.accountId,
+                currency: s.currency, accountId: s.accountId,
                 categorySymbol: s.categorySymbol, nextDue: s.nextDue, lastDate: s.lastDate,
                 series: s, manual: nil, details: details)
         }

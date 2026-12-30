@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -452,7 +451,7 @@ private fun GroupManagerRow(
         Modifier.fillMaxWidth()
             .background(
                 if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent,
-                RoundedCornerShape(8.dp),
+                MaterialTheme.shapes.small,
             )
             .clickable(onClick = onSelect)
             .padding(start = (12 + group.depth * 16).dp, end = 4.dp, top = 6.dp, bottom = 6.dp),

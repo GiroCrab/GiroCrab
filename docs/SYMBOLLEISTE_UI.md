@@ -9,9 +9,9 @@ Die Symbolleiste des macOS-Hauptfensters lässt sich unter Darstellung › **Ans
 - **Auf Standard zurücksetzen …** ist für alle Reiter gleich ([Ansicht anpassen](ANSICHTEN_UI.md)).
 - **Symbolleiste anzeigen** und Darstellung › **Symbolleiste ausblenden/einblenden** (⌥⌘T) steuern die ganze Leiste unabhängig von den Einträgen.
 
-Der Seitenleisten-Schalter sitzt fest neben den Fenstertasten, in derselben Zeile wie die übrigen Elemente.
+Der Seitenleisten-Schalter, der [Umschalter der Ansicht](ANSICHTEN_UI.md) und der Knopf **Ansicht anpassen** sitzen fest neben den Fenstertasten, in derselben Zeile wie die übrigen Elemente. Die Symbolleiste beginnt am mittleren Bereich.
 
-Im Standard stehen flexible Zwischenräume auf beiden Seiten der Filter. Bei ausreichend Platz liegt die Mitte des Filterblocks in der Mitte der Symbolleiste. Sobald die Bedienelemente ihre Mindestbreite benötigen, lässt sich die Leiste horizontal scrollen. ⌘F bringt die Suche in der Buchungsliste in den sichtbaren Bereich oder öffnet sie unter der Symbolleiste, wenn der Such-Eintrag ausgeblendet ist.
+Im Standard stehen flexible Zwischenräume auf beiden Seiten der Filter. Bei ausreichend Platz liegt die Mitte des Filterblocks in der Mitte der Symbolleiste. Wird es eng, gibt zuerst das Suchfeld Breite ab (bis hin zu einem Knopf). Reicht das nicht, werden die Segment-Umschalter zu Aufklappmenüs, danach wandern die Knöpfe in das Menü „Weitere Aktionen“. Die Leiste bleibt einzeilig, weil die Titelleiste nicht mitwächst (#4159). ⌘F setzt den Fokus in das Suchfeld oder öffnet die Suche unter der Symbolleiste, wenn dort kein Feld steht.
 
 ## Was wirkt, bleibt zu sehen
 
