@@ -1,9 +1,10 @@
 name: iOS-Release-Check
 
 # The full iPhone/iPad check on one commit: all navigation tests on both devices and the Swift package
-# tests in the simulator. By hand for a release candidate ("Run workflow" on its branch or tag) and once
-# a day on main. PRs get the short version, job `ios-simulator` in ci.yml. Demo data in a throw-away
-# vault, no signing, no secrets; does not replace a test on a device.
+# tests in the simulator. Once a day on main and by hand before every release ("Run workflow" on its
+# branch): `scripts/notarize.sh --upload` stops unless a run passed on exactly that commit
+# (scripts/check-ios-release.sh). Not for PRs: a run takes a scarce Mac for 80 to 100 minutes. Demo data
+# in a throw-away vault, no signing, no secrets; does not replace a test on a device.
 on:
   workflow_dispatch:
   schedule:

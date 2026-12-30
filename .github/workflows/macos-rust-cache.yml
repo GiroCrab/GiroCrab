@@ -1,7 +1,7 @@
 name: macOS-Rust-Cache
 
-# Fills the caches the `swift` and `ios-simulator` jobs of ci.yml read: the finished XCFrameworks,
-# the compiled Rust dependencies and the build folder of the Swift app. PRs only see caches of `main`, and
+# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework, the compiled
+# Rust dependencies and the build folder of the Swift app. PRs only see caches of `main`, and
 # there the `swift` job rarely gets to save one: the next merge cancels it (26 of 30 runs,
 # December 2026). So this small job does it on its own and is never cancelled. While it runs,
 # GitHub keeps only the newest waiting push, which is the one PRs need.
@@ -86,8 +86,8 @@ jobs:
           path: GiroCrabApp/.build
           key: ${{ steps.swift-build.outputs.key }}-${{ github.run_id }}
 
-  # The framework with the iOS slices for `ios-simulator`: without it every PR that touches the app
-  # would compile the core for three targets. Only the result is stored, no Rust dependencies: they
+  # The framework with the iOS slices for ios-release-check.yml, which would otherwise compile the core
+  # for three targets. Only the result is stored, no Rust dependencies: they
   # would push other caches of main out.
   fill-ios:
     if: github.ref == 'refs/heads/main'
@@ -100,7 +100,7 @@ jobs:
       - name: Name of this Xcode
         id: xcode
         run: echo "key=$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
-      # Path and key must match the restore step in ci.yml.
+      # Path and key must match the restore step in ios-release-check.yml.
       - name: Cache XCFramework with the iOS slices
         id: xcf
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

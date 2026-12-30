@@ -78,13 +78,6 @@ class RerunTests(unittest.TestCase):
         for body in ("/rerun swift", "/rerun `Swift`\r\nwar nur ein Zeitlimit", "/RERUN swi"):
             self.assertEqual(self.command(body, self.ci()).reruns, ["jobs/11/rerun"], body)
 
-    def test_a_failed_simulator_test_restarts_alone(self):
-        api = Api([run(1, "CI")], {1: [job(11, "swift"), job(12, "ios-simulator"), job(13, "changes", "success")]})
-        for body, started in (("/rerun ios-simulator", "jobs/12/rerun"), ("/rerun ios", "jobs/12/rerun"),
-                              ("/rerun swift", "jobs/11/rerun")):
-            api.reruns = []
-            self.assertEqual(self.command(body, api).reruns, [started], body)
-
     def test_a_workflow_name_restarts_its_failed_jobs(self):
         self.assertEqual(self.command("/rerun ci", self.ci()).reruns, ["runs/1/rerun-failed-jobs"])
         self.assertEqual(self.command("/rerun fix-proof", self.ci()).reruns, ["jobs/21/rerun"])
