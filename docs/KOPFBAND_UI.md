@@ -41,7 +41,7 @@ Umfasst die Auswahl mindestens zwei Darlehen (Kontogruppe, Kontoart, Bank oder M
 
 ## Diagrammhöhe
 
-Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar.
+Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar. Die Legendenzeile von „Konsum vs. Investition“ kommt zur Diagrammhöhe dazu, auf iPhone und iPad wächst dieses Diagramm mit der Schriftgröße.
 
 Linie und Fläche tragen die Farbe des gewählten Farbstils, der Diagrammbereich liegt auf einem eigenen getönten Feld (`ChartColors`, `chartArea()`); bei „Dezent“ zurückhaltender. Kategorien in Balken und Torte behalten ihre Farben.
 

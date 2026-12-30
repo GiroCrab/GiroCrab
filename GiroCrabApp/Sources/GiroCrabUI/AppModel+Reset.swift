@@ -21,6 +21,7 @@ extension AppModel {
             }
         }
         releaseVaultState()
+        keySharingNotice = nil
         allAccountsCollapsed = false
         expandedCategories = []
         let logProblem: String?
@@ -32,6 +33,7 @@ extension AppModel {
             if vaultState == .starting { restartAfterReset() }
             return
         }
+        vaultKeyChanged()
         #if os(macOS)
         ViewSets().startSimple()
         prepareViewSets()
