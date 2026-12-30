@@ -12,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MANIFEST=GiroCrabApp/Xcode/App/PrivacyInfo.xcprivacy
-SOURCES=(GiroCrabApp/Sources/GiroCrabUI GiroCrabApp/Xcode/App girocrab-core/src)
+SOURCES=(GiroCrabApp/Sources/GiroCrabUI GiroCrabApp/Sources/GiroCrabMac GiroCrabApp/Xcode/App girocrab-core/src)
 for dir in "${SOURCES[@]}"; do # a moved folder would otherwise pass unseen
   [[ -d "$dir" ]] || { echo "$0: folder $dir is missing, adjust SOURCES" >&2; exit 1; }
 done
