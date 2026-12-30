@@ -1864,10 +1864,13 @@ mod tests {
         tx(&v, "euro", "2025-03-02", -7_00, Some(food));
         let set = |sql: &str| v.db().unwrap().execute(sql, []).unwrap();
         let eur = vec![("EUR".to_string(), -7_00)];
-        for (booking, account, own) in [
-            ("EUR", "USD", (-38_00, eur.clone())),
-            ("eur", "usd", (-38_00, eur)),
-            ("", "USD", (-45_00, vec![])),
+        let mixed = (-12_00, usd(-38_00));
+        for (booking, account, own, all) in [
+            // an account without a currency either: EUR; its other bookings keep theirs
+            ("", "", (-7_00, usd(-38_00)), (-12_00, usd(-38_00))),
+            ("EUR", "USD", (-38_00, eur.clone()), mixed.clone()),
+            ("eur", "usd", (-38_00, eur), mixed),
+            ("", "USD", (-45_00, vec![]), (-5_00, usd(-45_00))),
         ] {
             set(&format!(
                 "UPDATE transactions SET currency = '{booking}', account_id = {dollars} WHERE external_id = 'euro'"
@@ -1877,7 +1880,7 @@ mod tests {
             ));
             assert_eq!(net(vec![food], vec![dollars], false), own);
             assert_eq!(net(vec![food], vec![dollars], true), own);
-            assert_eq!(net(vec![food], vec![], false), (-12_00, usd(-38_00)));
+            assert_eq!(net(vec![food], vec![], false), all);
         }
         set("UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'euro'");
         // a netted refund lowers what it refunds
