@@ -78,6 +78,52 @@ final class BookingDeletionTests: XCTestCase {
         }
     }
 
+    /// The booking the list no longer shows is still in the vault afterwards.
+    func testDeletingSeveralKeepsTheBookingThatLeftTheList() async throws {
+        model.sidebarSelection = .newBookings
+        await model.selectionLoadTask?.value
+        let list = Array(model.visibleBookings.prefix(3))
+        XCTAssertEqual(list.count, 3)
+        model.selectBooking(list[0].id)
+        model.setChecked(true, for: list[0])
+        model.selectBooking(list[1].id, toggle: true)
+        model.selectBooking(list[2].id, toggle: true)
+        model.askDeleteSelectedBookings()
+        await model.deleteBookings(model.bookingsToDelete)
+        XCTAssertNil(model.errorMessage)
+        let left = try Set(list.flatMap { try bookings(of: $0.accountId) }.map(\.id))
+        XCTAssertEqual(list.map { left.contains($0.id) }, [true, false, false])
+    }
+
+    /// Several checked at once leave „Neue Umsätze“ at once, before they are written.
+    func testBookingsCheckedTogetherAreNotDeletedTogether() async throws {
+        model.sidebarSelection = .newBookings
+        await model.selectionLoadTask?.value
+        let list = Array(model.visibleBookings.prefix(3))
+        XCTAssertEqual(list.count, 3)
+        model.selectBooking(list[0].id)
+        model.selectBooking(list[2].id, extend: true)
+        model.setChecked(true, for: list[1])
+        XCTAssertTrue(Set(model.visibleBookings.map(\.id)).isDisjoint(with: list.map(\.id)))
+        model.askDeleteSelectedBookings()
+        XCTAssertEqual(model.bookingsToDelete, [list[2].id], "the one in the inspector")
+        await model.checkedWriteTask?.value
+    }
+
+    /// The focused one of several is gone after a reload, for example of a sync: the others stay selected.
+    func testTheOthersStaySelectedWhenTheFocusedBookingIsGone() async throws {
+        let list = model.visibleBookings
+        XCTAssertGreaterThan(list.count, 6)
+        model.selectBooking(list[3].id)
+        model.selectBooking(list[5].id, toggle: true)
+        model.selectBooking(list[4].id, toggle: true)
+        _ = try XCTUnwrap(model.vault).deleteBookings(bookingIds: [list[4].id])
+        model.reloadBookings()
+        XCTAssertFalse(model.visibleBookings.contains { $0.id == list[4].id })
+        XCTAssertEqual(model.selectedBookingIDs, [list[3].id, list[5].id])
+        XCTAssertEqual(model.selectedBookingID, list[3].id)
+    }
+
     /// The focused one of several leaves the period with its salary mark: the others stay selected.
     func testABookingThatLeftThePeriodIsNotDeletedWithTheOthers() async throws {
         let vault = try XCTUnwrap(model.vault)
