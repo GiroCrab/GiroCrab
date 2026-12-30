@@ -105,14 +105,14 @@ final class SidebarPickTests: XCTestCase {
         let dollars = Money.format(-12_00, currency: "USD")
         XCTAssertEqual(model.bookingBandFigure?.value, dollars)
         let tiles = { try DrawnContent(StreamHeaderCard(part: .figureRow).environment(model).frame(width: 900)) }
-        XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")), try tiles().text)
+        XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")))
 
         model.selectionPlaceholderDelay = .seconds(60) // the old list stays
         model.interactiveSidebarSelection = .allAccounts
         XCTAssertFalse(model.selectionSettled)
         XCTAssertEqual(model.balanceCurrency, "EUR")
         XCTAssertEqual(model.bookingBandFigure?.value, dollars)
-        XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")), try tiles().text)
+        XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")))
         await model.selectionLoadTask?.value
         XCTAssertNotEqual(model.bookingBandFigure?.value, dollars)
     }
