@@ -16,6 +16,8 @@ import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
 import de.girocrab.app.model.DepotValuePoint
+import de.girocrab.app.model.WealthHistoryPointRow
+import de.girocrab.app.model.CurrencyWealthHistoryRow
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
@@ -95,6 +97,8 @@ import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
 import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
+import uniffi.girocrab_core.WealthHistoryPoint as CoreWealthHistoryPoint
+import uniffi.girocrab_core.CurrencyWealthHistory as CoreCurrencyWealthHistory
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -340,6 +344,26 @@ interface OwnVault : AutoCloseable {
      */
     fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
         throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
+
+    /** #3927: total wealth history across cash, depots, tangible items and liabilities. */
+    fun wealthHistory(
+        cashIds: List<Long>,
+        depotIds: List<Long>,
+        itemIds: List<Long>,
+        liabilityIds: List<Long>,
+        days: Int,
+    ): List<WealthHistoryPointRow> =
+        throw UnsupportedOperationException("wealthHistory läuft hier nicht über den Kern")
+
+    /** #3927: total wealth history per foreign currency. */
+    fun wealthHistoryOtherCurrencies(
+        cashIds: List<Long>,
+        depotIds: List<Long>,
+        itemIds: List<Long>,
+        liabilityIds: List<Long>,
+        days: Int,
+    ): List<CurrencyWealthHistoryRow> =
+        throw UnsupportedOperationException("wealthHistoryOtherCurrencies läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -1978,6 +2002,43 @@ class NativeVaultOpener {
                     coveredDepots = it.coveredDepots.toInt(),
                     totalDepots = it.totalDepots.toInt(),
                     coverageChanged = it.coverageChanged,
+                )
+            }
+        }
+
+        override fun wealthHistory(
+            cashIds: List<Long>,
+            depotIds: List<Long>,
+            itemIds: List<Long>,
+            liabilityIds: List<Long>,
+            days: Int,
+        ): List<WealthHistoryPointRow> {
+            val raw = callWith("wealthHistory", cashIds, depotIds, itemIds, liabilityIds, days)
+                as? List<*> ?: throw IllegalStateException("wealthHistory lieferte keine Historie")
+            return raw.map { row ->
+                val p = row as? CoreWealthHistoryPoint
+                    ?: throw IllegalStateException("wealthHistory lieferte einen ungültigen Punkt")
+                WealthHistoryPointRow(date = p.date, grossCents = p.grossCents, netCents = p.netCents)
+            }
+        }
+
+        override fun wealthHistoryOtherCurrencies(
+            cashIds: List<Long>,
+            depotIds: List<Long>,
+            itemIds: List<Long>,
+            liabilityIds: List<Long>,
+            days: Int,
+        ): List<CurrencyWealthHistoryRow> {
+            val raw = callWith("wealthHistoryOtherCurrencies", cashIds, depotIds, itemIds, liabilityIds, days)
+                as? List<*> ?: return emptyList()
+            return raw.map { row ->
+                val c = row as? CoreCurrencyWealthHistory
+                    ?: throw IllegalStateException("wealthHistoryOtherCurrencies lieferte eine ungültige Reihe")
+                CurrencyWealthHistoryRow(
+                    currency = c.currency,
+                    points = c.points.map { p ->
+                        WealthHistoryPointRow(date = p.date, grossCents = p.grossCents, netCents = p.netCents)
+                    },
                 )
             }
         }

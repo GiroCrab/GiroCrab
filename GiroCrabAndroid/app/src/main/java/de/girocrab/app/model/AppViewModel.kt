@@ -384,6 +384,11 @@ data class AppUiState(
     val depotHistoryScopeKey: String? = null,
     /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
     val depotHistoryCurrency: String = "EUR",
+    /** #3927: total wealth history across all counted accounts/items. */
+    val wealthHistory: List<WealthHistoryPointRow> = emptyList(),
+    val wealthHistoryOther: List<CurrencyWealthHistoryRow> = emptyList(),
+    val wealthHistoryLoading: Boolean = false,
+    val wealthHistoryError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -866,6 +871,7 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
+    @Volatile private var wealthHistoryGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -1095,6 +1101,10 @@ class AppViewModel(
                     streamCoreTotals = null, streamCoreTotalsLoading = false,
                     merchantHistory = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
                     depotHistoryCurrency = "EUR",
@@ -1123,7 +1133,7 @@ class AppViewModel(
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -1510,6 +1520,10 @@ class AppViewModel(
                     merchantHistory = null,
                     merchantLogo = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -2784,7 +2798,7 @@ class AppViewModel(
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
-                    loadDepotHistory()
+                    loadDepotHistory(); loadWealthHistory()
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -2942,6 +2956,10 @@ class AppViewModel(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
                     depotHistory = emptyList(),
+                    wealthHistory = emptyList(),
+                    wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false,
+                    wealthHistoryError = null,
                     depotHistoryDays = null,
                     merchantLogo = null,
                     recurring = emptyList(),
@@ -3039,7 +3057,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     fun selectGroup(groupId: String) {
@@ -3047,7 +3065,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     fun selectAccount(accountId: String) {
@@ -3055,7 +3073,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
-        loadDepotHistory()
+        loadDepotHistory(); loadWealthHistory()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
@@ -3978,7 +3996,97 @@ class AppViewModel(
                 }
             }
         }
-        if (changed && days != null) loadDepotHistory()
+        if (changed && days != null) {
+            loadDepotHistory(); loadWealthHistory()
+        }
+    }
+
+    /**
+     * #3927: total wealth history from the core (`Vault::wealth_history`) for the visible
+     * window, using every counted account bucket and all tangible asset items.
+     */
+    fun loadWealthHistory() {
+        var gen = 0
+        var current: OwnVault? = null
+        val state = synchronized(recipientLock) {
+            val s = _state.value
+            val own = ownVault != null && s.vaultState == VaultState.Own
+            gen = ++wealthHistoryGen
+            current = ownVault.takeIf { own }
+            s
+        }
+        val days = state.depotHistoryDays
+        if (current == null || days == null) {
+            _state.update {
+                it.copy(
+                    wealthHistory = emptyList(), wealthHistoryOther = emptyList(),
+                    wealthHistoryLoading = false, wealthHistoryError = null,
+                )
+            }
+            return
+        }
+        val cashKinds = setOf(
+            AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
+            AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
+        )
+        // History keeps archived accounts until their archive cutoff; inHistory encodes the
+        // user/group switch without inTotal's archived exclusion.
+        val historyEligible = state.data.accounts.filterNot { it.hidden || !it.inHistory }
+        val currency = state.data.primaryCurrency()
+        val counted = historyEligible.filter { it.currency.ifBlank { "EUR" } == currency }
+        val tangibleAccountIds = state.data.assets.map { it.accountId }.filter { it.isNotBlank() }.toSet()
+        val plain = counted.filter { it.id !in tangibleAccountIds }
+        val itemAccountIds = historyEligible
+            .filter { it.currency.ifBlank { "EUR" } == "EUR" }
+            .map { it.id }
+            .toSet()
+        val cashIds = plain.filter { it.kind in cashKinds }.mapNotNull { it.id.toLongOrNull() }
+        val depotIds = plain.filter { it.kind == AccountKind.Depot }.mapNotNull { it.id.toLongOrNull() }
+        val liabilityIds = plain
+            .filter { it.kind == AccountKind.CreditCard || it.kind == AccountKind.Loan }
+            .mapNotNull { it.id.toLongOrNull() }
+        val itemIds = state.data.assets
+            .filter { it.accountId.isBlank() || it.accountId in itemAccountIds }
+            .mapNotNull { it.id.toLongOrNull() }
+        _state.update { it.copy(wealthHistoryLoading = true, wealthHistoryError = null) }
+        val owner = current ?: return
+        viewModelScope.launch(ioDispatcher) {
+            val mainOutcome = runCatching {
+                owner.wealthHistory(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }
+            val other = runCatching {
+                owner.wealthHistoryOtherCurrencies(cashIds, depotIds, itemIds, liabilityIds, days.coerceAtLeast(0))
+            }.getOrDefault(emptyList())
+            synchronized(recipientLock) {
+                if (cleared || gen != wealthHistoryGen || ownVault !== owner ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                mainOutcome.fold(
+                    onSuccess = { rows ->
+                        _state.update {
+                            it.copy(
+                                wealthHistory = rows,
+                                wealthHistoryOther = other,
+                                wealthHistoryLoading = false,
+                                wealthHistoryError = null,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                wealthHistory = emptyList(),
+                                wealthHistoryOther = emptyList(),
+                                wealthHistoryLoading = false,
+                                wealthHistoryError = errorText("Gesamtverlauf", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     /**
@@ -4634,7 +4742,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
-                        loadDepotHistory()
+                        loadDepotHistory(); loadWealthHistory()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -4677,7 +4785,7 @@ class AppViewModel(
                                     // mit dem neuen Snapshot nachziehen, ohne den ursprünglichen
                                     // Schreibfehler zu überschreiben (#4102 review).
                                     reloadStreamTotals()
-                                    loadDepotHistory()
+                                    loadDepotHistory(); loadWealthHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -7943,7 +8051,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
-                    loadDepotHistory()
+                    loadDepotHistory(); loadWealthHistory()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
