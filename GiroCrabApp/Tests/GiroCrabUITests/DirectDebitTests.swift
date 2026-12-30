@@ -272,6 +272,31 @@ final class DirectDebitTests: XCTestCase {
         }
     }
 
+    /// The message is about the unclear file, the hint about the others: with one file there is nothing to hint at.
+    func testAnUnclearOutcomeHintsAtTheOtherFilesOnly() async throws {
+        await model.reloadMandates()
+        for single in [true, false] {
+            model.openCollection()
+            if single { for i in model.collectionLines.indices.dropFirst() { model.collectionLines[i].included = false } }
+            model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+            await settle()
+            XCTAssertEqual(model.collectionFiles.count == 1, single, "control")
+            model.debitOutcomeUnknown(reason: "")
+            XCTAssertTrue(model.collectionFiles.isEmpty)
+            XCTAssertEqual(model.droppedFilesMayBeHandedIn, !single)
+        }
+    }
+
+    /// Cancelled too late: the form does not come back, so the notice speaks of the files that were not sent.
+    func testTheCancelNoticeAsksWhetherTheOtherFilesWereUploaded() {
+        for outcome in [CancelOutcome.cancellationUnknown(reason: "R"), .cancellationFailed(reason: "R")] {
+            for unsent in [true, false] {
+                let notice = UnconfirmedTransferCancel(outcome: outcome, debit: true, unsentFiles: unsent)
+                XCTAssertEqual(notice.message.contains("schon selbst bei der Bank eingereicht"), unsent, notice.message)
+            }
+        }
+    }
+
     /// The day passed while the form was away: its files go, and the user may have uploaded them.
     func testFilesForAPastDayAreDroppedWithTheHint() async throws {
         await model.reloadMandates()

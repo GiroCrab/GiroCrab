@@ -16230,13 +16230,13 @@
         }
       }
     },
-    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+    "Die übrigen Dateien dieses Einzugs hat GiroCrab nicht gesendet. Haben Sie sie schon selbst bei der Bank eingereicht, erzeugen Sie sie nur neu und markieren Sie sie als eingezogen. Sonst bereiten Sie den Einzug für deren Mandate neu vor." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
+            "value" : "GiroCrab did not send the other files of this collection. If you have already submitted them to the bank yourself, only create them again and mark them as collected. Otherwise prepare the collection again for their mandates."
           }
         }
       }

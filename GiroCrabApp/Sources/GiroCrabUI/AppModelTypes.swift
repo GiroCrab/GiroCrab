@@ -785,7 +785,7 @@ struct UnconfirmedTransferCancel: Identifiable {
     }
 
     func text(reference shown: String?) -> String {
-        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor.") : nil
+        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs hat GiroCrab nicht gesendet. Haben Sie sie schon selbst bei der Bank eingereicht, erzeugen Sie sie nur neu und markieren Sie sie als eingezogen. Sonst bereiten Sie den Einzug für deren Mandate neu vor.") : nil
         if debit, case .cancellationUnknown(let reason) = outcome {
             return [Self.debitUnclear, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
         }

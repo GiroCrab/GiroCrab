@@ -105,8 +105,9 @@ extension AppModel {
         tell(change)
     }
 
-    /// Files the app takes back without the user having changed anything. Every such place goes through here: the form
-    /// had offered them for saving, so they may be at the bank.
+    /// Files the app takes back without the user having changed anything: the form had offered them for saving, so they
+    /// may be at the bank. Every such place goes through here, except a cancel that came too late: there the form is
+    /// gone too, and the notice says it (`UnconfirmedTransferCancel.unsentFiles`).
     func dropOfferedFiles() {
         guard !collectionFiles.isEmpty else { return }
         collectionFiles = []
