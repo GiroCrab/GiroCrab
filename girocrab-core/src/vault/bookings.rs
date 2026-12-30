@@ -2166,8 +2166,10 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
+    /// The currency of `net` (`net_currency`).
+    net_currency: String,
     net: i64,
-    /// Net sum per currency the other sums leave out (#569).
+    /// Net sum per other currency (#569).
     net_others: std::collections::BTreeMap<String, i64>,
     flow: SelectionFlow,
 }
@@ -2186,12 +2188,18 @@ impl PageSums {
             FlowKind::Investment => self.investment += share,
             _ => {}
         }
-        self.net += share;
         self.flow.add(flow, share);
     }
 
-    fn add_other_currency(&mut self, currency: &str, share: i64) {
-        *self.net_others.entry(currency.to_uppercase()).or_default() += share;
+    /// The net sums keep every currency apart, also within one account: the sums of `add`
+    /// take whatever is booked on a single account (`planning::counts_in_sums`).
+    fn add_net(&mut self, currency: &str, share: i64) {
+        let currency = if currency.is_empty() { "EUR" } else { currency };
+        if currency.eq_ignore_ascii_case(&self.net_currency) {
+            self.net += share;
+        } else {
+            *self.net_others.entry(currency.to_uppercase()).or_default() += share;
+        }
     }
 
     fn page(self, transactions: Vec<Booking>, total_count: u32) -> BookingPage {
@@ -2623,7 +2631,10 @@ impl Vault {
         } else {
             Self::split_parts(db, &f)?
         };
-        let mut sums = PageSums::default();
+        let mut sums = PageSums {
+            net_currency: net_currency(db, filter)?,
+            ..Default::default()
+        };
         let mut kept: Vec<(i64, String)> = Vec::new();
         // split bookings of which only some parts pass (`Booking::shown_cents`)
         let mut shown: HashMap<i64, i64> = HashMap::new();
@@ -2647,8 +2658,9 @@ impl Vault {
                     kept_cents += share;
                     if counts {
                         sums.add(flow, share);
-                    } else if scope.has(account_id) {
-                        sums.add_other_currency(&currency, share);
+                    }
+                    if scope.has(account_id) {
+                        sums.add_net(&currency, share);
                     }
                 }
             }) {
@@ -2729,7 +2741,10 @@ impl Vault {
             0 => usize::MAX,
             limit => start.saturating_add(limit as usize),
         };
-        let mut sums = PageSums::default();
+        let mut sums = PageSums {
+            net_currency: net_currency(db, filter)?,
+            ..Default::default()
+        };
         let mut txs: Vec<Booking> = Vec::new();
         let mut total = 0usize;
         let scope = totals_set(db, filter)?;
@@ -2742,9 +2757,10 @@ impl Vault {
                 for e in parts {
                     sums.add(e.flow, e.share);
                 }
-            } else if scope.has(t.account_id) {
+            }
+            if scope.has(t.account_id) {
                 for e in parts {
-                    sums.add_other_currency(&t.currency, e.share);
+                    sums.add_net(&t.currency, e.share);
                 }
             }
             // Only the page is kept. `whole_days` adds the rest of its last day:
@@ -2766,6 +2782,23 @@ impl Vault {
         attach_split_categories(db, &mut txs, None)?;
         Ok(sums.page(txs, total as u32))
     }
+}
+
+/// The currency `BookingPage::net_cents` is in: the one of the account if exactly one is
+/// chosen, else EUR.
+fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
+    use rusqlite::OptionalExtension;
+    let currency: Option<String> = match filter.account_ids[..] {
+        [id] => db
+            .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?,
+        _ => None,
+    };
+    Ok(currency
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "EUR".into()))
 }
 
 /// The accounts whose bookings enter the sums (#337). Behind `BookingFilter.respect_in_total`:

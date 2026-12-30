@@ -1788,6 +1788,22 @@ mod tests {
         assert_eq!(net(vec![food, trip], vec![], false), (-5_00, usd(-40_00)));
         // one account: its own currency is the sum
         assert_eq!(net(vec![food], vec![dollars], false), (-38_00, vec![]));
+        // also with a booking in another one, however the booking or the account writes it
+        tx(&v, "euro", "2025-03-02", -7_00, Some(food));
+        let set = |sql: &str| v.db().unwrap().execute(sql, []).unwrap();
+        for (booking, account) in [("EUR", "USD"), ("", "usd")] {
+            set(&format!(
+                "UPDATE transactions SET currency = '{booking}', account_id = {dollars} WHERE external_id = 'euro'"
+            ));
+            set(&format!(
+                "UPDATE accounts SET currency = '{account}' WHERE id = {dollars}"
+            ));
+            let eur = vec![("EUR".to_string(), -7_00)];
+            assert_eq!(net(vec![food], vec![dollars], false), (-38_00, eur.clone()));
+            assert_eq!(net(vec![food], vec![dollars], true), (-38_00, eur));
+            assert_eq!(net(vec![food], vec![], false), (-12_00, usd(-38_00)));
+        }
+        set("UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'euro'");
         // a netted refund lowers what it refunds
         v.link_refund(back, String::new(), dinner, String::new())
             .unwrap();
