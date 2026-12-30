@@ -191,6 +191,24 @@ fn a_crash_at_any_point_loses_nothing() {
     });
     assert!(v.free_unused_space(PLENTY).unwrap());
     HOOK.set(None);
+    // killed while the log is moved into the file: part of its pages are new already
+    let image = crashes.join("0-flushing");
+    std::fs::create_dir(&image).unwrap();
+    let copied = std::fs::read_dir(crashes.path())
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|f| f.to_str().unwrap().ends_with("-copied"))
+        .unwrap();
+    for file in std::fs::read_dir(&copied).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), image.join(file.file_name().to_str().unwrap())).unwrap();
+    }
+    let new = std::fs::read(&path).unwrap();
+    let mut mixed = std::fs::read(image.join("v.girocrab")).unwrap();
+    let half = new.len() / 8192 * 4096;
+    assert!(mixed[..half] != new[..half]);
+    mixed[..half].copy_from_slice(&new[..half]);
+    std::fs::write(image.join("v.girocrab"), mixed).unwrap();
 
     let mut seen = std::collections::BTreeSet::new();
     for image in std::fs::read_dir(crashes.path()).unwrap() {
@@ -216,7 +234,8 @@ fn a_crash_at_any_point_loses_nothing() {
         assert_intact(&v, &expected);
     }
     assert!(
-        seen.iter().eq(["copied", "copying", "exported"]),
+        seen.iter()
+            .eq(["copied", "copying", "exported", "exporting", "flushing"]),
         "{seen:?}"
     );
 }
@@ -224,12 +243,13 @@ fn a_crash_at_any_point_loses_nothing() {
 /// Unlocking again while it runs: it ends early, with the old contents, and the file is free.
 #[test]
 fn stopping_ends_it_and_the_vault_opens_again() {
-    for at in ["exported", "copying", "copied"] {
+    for at in ["exporting", "exported", "copying", "copied"] {
         let dir = TempDir::new("free-space-stop");
         let (v, path) = vault_with_deleted(&dir, 25);
         let expected = contents(&v);
         let running = Arc::downgrade(&v);
         on_stage(move |stage| {
+            assert!(at != "exporting" || stage == at, "stop forgotten: {stage}");
             if stage == at {
                 running.upgrade().unwrap().stop_freeing_space();
             }
@@ -252,20 +272,49 @@ fn stopping_interrupts_the_export() {
     let dir = TempDir::new("free-space-interrupt");
     let (v, _path) = vault_with_deleted(&dir, 25);
     let expected = contents(&v);
-    on_stage(|stage| panic!("export was not interrupted: {stage}"));
+    on_stage(|stage| assert_eq!(stage, "exporting", "export was not interrupted"));
+    let staging = dir.join("v.girocrab.compact");
     let other = v.clone();
     let stopper = std::thread::spawn(move || {
         let running = || other.space_stopper.running.lock().unwrap().is_some();
-        while !running() {
+        // the first pages are in the copy: the statement of the export is under way
+        while std::fs::metadata(&staging).map_or(0, |copy| copy.len()) == 0 {
             std::thread::yield_now();
         }
-        // again: the first one may come before the export has begun
         while running() {
             other.stop_freeing_space();
         }
     });
     assert!(v.free_unused_space(PLENTY).is_err());
     stopper.join().unwrap();
+    assert_intact(&v, &expected);
+}
+
+/// Once the new state is committed, a stop no longer cuts the rest short: the log is moved into
+/// the file at once, not left for the next opening.
+#[test]
+fn stopping_after_the_commit_still_makes_the_file_smaller() {
+    let dir = TempDir::new("free-space-flush");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    let (expected, before) = (contents(&v), size(&path));
+    let done = Arc::new(AtomicBool::new(false));
+    let (other, end) = (Arc::downgrade(&v), done.clone());
+    on_stage(move |stage| {
+        if stage == "copied" {
+            let (v, end) = (other.upgrade().unwrap(), end.clone());
+            std::thread::spawn(move || {
+                while !end.load(Ordering::SeqCst) {
+                    v.stop_freeing_space();
+                }
+            });
+        }
+    });
+    let res = v.free_unused_space(PLENTY);
+    done.store(true, Ordering::SeqCst);
+    HOOK.set(None);
+    assert!(res.unwrap());
+    assert!(size(&path) + 24_000_000 < before);
+    assert_eq!(size(&dir.join("v.girocrab-wal")), 0);
     assert_intact(&v, &expected);
 }
 
