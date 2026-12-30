@@ -45,7 +45,6 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
-import de.girocrab.app.model.VaultState
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -455,7 +454,7 @@ private fun AssetsTab(
     var cryptoEditing by remember { mutableStateOf<CryptoPositionRow?>(null) }
     var cryptoCreating by remember { mutableStateOf(false) }
     LaunchedEffect(state.vaultState, state.vaultSession) {
-        if (state.vaultState == VaultState.Own) onLoadCrypto()
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) onLoadCrypto()
     }
     val assets = state.data.assets
     // Nur der Demo-Tresor ändert Sachwerte lokal; ein eigener Tresor hat keinen Schreibpfad im Kern.
@@ -494,7 +493,7 @@ private fun AssetsTab(
                 }
             }
         }
-        if (state.vaultState == VaultState.Own) {
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
             item {
             Row(
                 Modifier.fillMaxWidth(),
@@ -555,7 +554,7 @@ private fun AssetsTab(
             onDelete = editing?.let { e -> { onDelete(e.id); editing = null } },
         )
     }
-    if (state.vaultState == VaultState.Own && !m && cryptoCreating) {
+    if (state.vaultState == de.girocrab.app.model.VaultState.Own && !m && cryptoCreating) {
         CryptoEditorDialog(
             initial = null,
             onSave = { sym, qty, price -> onSaveCrypto(null, sym, qty, price); cryptoCreating = false },
@@ -563,7 +562,7 @@ private fun AssetsTab(
             onDelete = null,
         )
     }
-    if (state.vaultState == VaultState.Own && !m && cryptoEditing != null) {
+    if (state.vaultState == de.girocrab.app.model.VaultState.Own && !m && cryptoEditing != null) {
         val current = cryptoEditing
         CryptoEditorDialog(
             initial = current,
