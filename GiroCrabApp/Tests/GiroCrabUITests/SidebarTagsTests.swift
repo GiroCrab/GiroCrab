@@ -159,6 +159,7 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-500_00])
         XCTAssertEqual(model.tagSumCurrency, "CHF")
         XCTAssertEqual(model.balanceCurrency, "CHF")
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(-300_00, currency: "CHF"))
     }
 
     /// Two vaults can use the same ids for different tags.

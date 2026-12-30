@@ -269,7 +269,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
+            .disabled(!model.canOpenCollection || model.creditorID.isEmpty)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
@@ -347,6 +347,22 @@ extension Mandate {
         if let due = unclearDue, due >= DateText.iso(Date()) { return String(localized: "Status unklar, bitte bei der Bank prüfen (fällig am \(DateText.medium(due)))") }
         if let due = pendingDueDate() { return String(localized: "bereits eingereicht, fällig am \(DateText.medium(due))") }
         return oneOff ? lastCollected.map { String(localized: "Einmalmandat, bereits eingezogen am \(DateText.medium($0))") } : nil
+    }
+
+    /// Whether the bank has, or may have, a collection that `known`, an earlier state of this mandate, does not show.
+    func hasCollectionUnknown(to known: Mandate) -> Bool {
+        (lastCollected ?? "") > (known.lastCollected ?? "") || !Set(unclearDues).isSubset(of: known.unclearDues)
+    }
+
+    /// Whether a debit file built from `other` is right for this mandate. Everything counts, also what is added to
+    /// `Mandate` later, except what no file contains; a new collection is `hasCollectionUnknown`.
+    /// `purpose`: what the form says, the default only fills an empty one.
+    func givesSameDebit(as other: Mandate, purpose: String) -> Bool {
+        var m = self
+        if !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { m.defaultPurpose = other.defaultPurpose }
+        (m.note, m.defaultAmountCents) = (other.note, other.defaultAmountCents)
+        (m.lastCollected, m.unclearDue, m.unclearDues) = (other.lastCollected, other.unclearDue, other.unclearDues)
+        return m == other
     }
 
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".

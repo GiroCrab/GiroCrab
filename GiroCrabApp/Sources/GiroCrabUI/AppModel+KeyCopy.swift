@@ -19,6 +19,7 @@ extension AppModel {
         defer { isCopyingVaultKey = false }
         // no pin: it would keep the vault's file locked while the prompt is open
         let revision = vaultRevision
+        let generation = vaultKeyGeneration
         // Privacy mode drops the copy also when it is off again before the prompt returns.
         // The notification arrives synchronously with the change.
         let privacySeen = OSAllocatedUnfairLock(initialState: false)
@@ -28,7 +29,8 @@ extension AppModel {
         defer { NotificationCenter.default.removeObserver(observer) }
         do {
             let key = try await exportVaultKey()
-            guard !Task.isCancelled, revision == vaultRevision, canCopyVaultKey, !privacySeen.withLock({ $0 }) else { return nil }
+            guard !Task.isCancelled, revision == vaultRevision, canCopyVaultKey, generation == vaultKeyGeneration,
+                  !privacySeen.withLock({ $0 }) else { return nil }
             guard putVaultKeyOnClipboard(key) else {
                 vaultKeyCopiedUntil = nil // an earlier copy is gone from the clipboard as well
                 return String(localized: "Der Schlüssel ließ sich nicht in die Zwischenablage kopieren. Bitte versuchen Sie es noch einmal.")
@@ -40,5 +42,23 @@ extension AppModel {
         } catch {
             return describe(error)
         }
+    }
+
+    /// `unlock()` has the key. Without a vault file a new, empty vault follows, which has no backup.
+    func vaultKeyRead(created: Bool, vaultExists: Bool) {
+        if created || !vaultExists { vaultKeyChanged() }
+    }
+
+    /// This device has another key now (created, taken over, reset): remind again to back up.
+    func vaultKeyChanged() {
+        vaultKeyGeneration += 1
+        vaultKeyCopiedUntil = nil
+        AppDefaults.store.removeObject(forKey: Self.vaultBackedUpKey)
+    }
+
+    /// The vault now opens with another key only: a copy of the earlier one is of no use to anyone.
+    /// Not after a reset: there it may be the last way to the data still in iCloud Drive.
+    func vaultRekeyed() {
+        VaultKeyManager.clearCopiedKey()
     }
 }
