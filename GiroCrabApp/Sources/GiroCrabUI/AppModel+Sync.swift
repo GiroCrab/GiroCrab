@@ -1254,6 +1254,7 @@ extension AppModel {
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
             return
         }
+        let paused = stoppedFetch != nil
         stoppedFetch = nil
         let s = activeSession
         let givenUp = syncToGiveUp
@@ -1269,7 +1270,7 @@ extension AppModel {
         syncRun?.skipRemaining(reason: Self.syncRunCancelled)
         syncRunBrowserImports = [:]
         // The bank dialog of a login given up before still closes: whoever ended it goes on after it.
-        if inRun, s == nil, syncingConnectionID != nil { return }
+        if inRun || paused, s == nil, syncingConnectionID != nil { return }
         syncGeneration &+= 1
         let generation = syncGeneration
         guard inRun || pausing, let session = s else {
