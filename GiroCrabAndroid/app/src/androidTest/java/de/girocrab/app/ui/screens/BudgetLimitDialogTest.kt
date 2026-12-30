@@ -54,6 +54,8 @@ class BudgetLimitDialogTest {
         compose.onNode(hasSetTextAction() and hasText("45,50")).assertIsDisplayed()
         compose.onNodeWithText("Speichern").performClick()
         compose.waitForIdle()
+        // Ein geschlossener Dialog heißt: „45,50“ wurde angenommen und nicht abgelehnt.
+        compose.onNodeWithText("Speichern").assertDoesNotExist()
         assertEquals(4550L, budget(id))
     }
 

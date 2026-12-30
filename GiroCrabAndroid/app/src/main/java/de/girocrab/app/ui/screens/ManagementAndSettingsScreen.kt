@@ -461,8 +461,8 @@ fun RuleEditorDialog(
     var pattern by remember { mutableStateOf(initial?.pattern.orEmpty()) }
     var categoryId by remember { mutableStateOf(initial?.categoryId) }
     var tagIds by remember { mutableStateOf(initial?.tagIds ?: emptySet()) }
-    var minText by remember { mutableStateOf(initial?.minCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
-    var maxText by remember { mutableStateOf(initial?.maxCents?.let { "%.2f".format(it / 100.0) }.orEmpty()) }
+    var minText by remember { mutableStateOf(initial?.minCents?.let(::centsInput).orEmpty()) }
+    var maxText by remember { mutableStateOf(initial?.maxCents?.let(::centsInput).orEmpty()) }
 
     // A new rule is id 0 in the core's own convention; the ViewModel gives it the next priority.
     // Once the core has saved the draft, its id (and the priority it stored) replace both — a
