@@ -43405,6 +43405,28 @@
         }
       }
     },
+    "Unterm Strich keine Ausgaben im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On balance, no expenses in this period"
+          }
+        }
+      }
+    },
+    "Unterm Strich keine Einnahmen im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On balance, no income in this period"
+          }
+        }
+      }
+    },
     "Unterschrieben am" : {
       "extractionState" : "manual",
       "localizations" : {

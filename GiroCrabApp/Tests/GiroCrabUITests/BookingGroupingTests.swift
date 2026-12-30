@@ -366,6 +366,24 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertFalse(slices.slices[0].personal, "category names are labels")
     }
 
+    /// With bookings in the list, "no expenses" would be wrong: refunds used them up.
+    func testEmptyChartTellsNoBookingsFromNothingLeftOver() throws {
+        let model = demo()
+        model.showGroups(true)
+        let request = try XCTUnwrap(model.groupingRequest)
+        func shown(_ side: FlowSide, _ cents: [Int64]) -> String? {
+            let groups = cents.enumerated().map { BookingGroup(key: .account(accountId: Int64($0.offset)), name: "Konto", bookingCount: 2, sumCents: $0.element) }
+            let page = GroupedPage(request: request, side: side, groups: BookingGroups(
+                groups: groups, totalCents: cents.reduce(0, +), neutralCount: 0, otherCurrencyCount: 0))
+            return GroupSlices(page, uncategorized: "").slices.isEmpty ? page.emptyChartText : nil
+        }
+        XCTAssertEqual(shown(.expenses, []), String(localized: "Keine Ausgaben im Zeitraum"))
+        XCTAssertEqual(shown(.income, []), String(localized: "Keine Einnahmen im Zeitraum"))
+        XCTAssertEqual(shown(.expenses, [0, -500]), String(localized: "Unterm Strich keine Ausgaben im Zeitraum"))
+        XCTAssertEqual(shown(.income, [-500]), String(localized: "Unterm Strich keine Einnahmen im Zeitraum"))
+        XCTAssertNil(shown(.expenses, [0, 500]))
+    }
+
     /// Recipients and accounts are personal; the amounts of every group are covered with them.
     func testHiddenGroupsShowNeitherNamesNorAmounts() async throws {
         let model = demo()

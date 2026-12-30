@@ -63,8 +63,7 @@ struct GroupChart: View {
     private func drawing(_ page: GroupedPage) -> some View {
         let groups = GroupSlices(page, uncategorized: model.uncategorizedLabel), picked = model.grouping.pickedKey
         if groups.slices.isEmpty {
-            Text(page.side == .expenses ? "Keine Ausgaben im Zeitraum" : "Keine Einnahmen im Zeitraum")
-                .appFont(.caption).foregroundStyle(Theme.secondary)
+            Text(page.emptyChartText).appFont(.caption).foregroundStyle(Theme.secondary)
         } else {
             GeometryReader { geo in
                 ScrollView {

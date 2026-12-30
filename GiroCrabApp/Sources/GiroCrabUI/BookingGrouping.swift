@@ -235,6 +235,16 @@ struct GroupedPage: Equatable {
         guard let picked else { return groups.totalCents }
         return groups.groups.first { $0.key == picked }?.sumCents ?? 0
     }
+
+    /// Why the chart draws nothing: there is nothing, or refunds used it up (its groups are not above zero).
+    var emptyChartText: String {
+        switch (side, groups.groups.isEmpty) {
+        case (.expenses, true): String(localized: "Keine Ausgaben im Zeitraum")
+        case (.income, true): String(localized: "Keine Einnahmen im Zeitraum")
+        case (.expenses, false): String(localized: "Unterm Strich keine Ausgaben im Zeitraum")
+        case (.income, false): String(localized: "Unterm Strich keine Einnahmen im Zeitraum")
+        }
+    }
 }
 
 extension BookingGroup {
