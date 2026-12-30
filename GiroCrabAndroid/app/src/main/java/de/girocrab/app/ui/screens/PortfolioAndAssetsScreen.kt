@@ -86,6 +86,8 @@ fun PortfolioAndAssetsScreen(
     onScope: (String?) -> Unit = {},
     /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
     onDepotHistoryDays: (Int?) -> Unit = {},
+    /** 4.7: user-initiated refresh of missing metal/asset prices. */
+    onRefreshAssetPrices: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -97,7 +99,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope, onDepotHistoryDays)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays, onRefreshAssetPrices)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -111,6 +113,7 @@ private fun DepotTab(
     state: AppUiState,
     onScope: (String?) -> Unit = {},
     onDepotHistoryDays: (Int?) -> Unit = {},
+    onRefreshAssetPrices: () -> Unit = {},
 ) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
@@ -137,6 +140,22 @@ private fun DepotTab(
                 state.data.accounts.filter { it.kind == AccountKind.Depot }.forEach { acc ->
                     TextButton(onClick = { onScope(acc.id) }) {
                         Text(if (acc.id == state.selectedAccountId) "✓ ${acc.name}" else acc.name)
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
+                    TextButton(
+                        onClick = onRefreshAssetPrices,
+                        enabled = !state.assetPriceRefreshing,
+                    ) {
+                        Text(if (state.assetPriceRefreshing) "Kurse werden geladen …" else "Metallkurse aktualisieren")
                     }
                 }
             }

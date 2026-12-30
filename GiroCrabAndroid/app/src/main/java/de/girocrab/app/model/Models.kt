@@ -904,6 +904,13 @@ data class TangibleAsset(
     val accountId: String = "",
 )
 
+/** Result of a metal/asset-price refresh (`Vault::refresh_asset_prices`). */
+data class AssetPriceRefresh(
+    val requested: Boolean,
+    val pricesStored: Int,
+    val error: String?,
+)
+
 data class Announcement(
     val id: String,
     val title: String,
