@@ -2473,7 +2473,12 @@ QtObject {
                                             merchantRecognitionEnabled = core("merchant_recognition_enabled") }) }
     property string fintsProductIDSource: ""
     function settingEntry(key) { return settings.find(e => e.key === key) || null }
-    function saveSetting(key, value) { run(() => core("set_setting", { key: key, value: value })); reloadSettings() }
+    /// False when the vault did not take it (`errorMessage` says why).
+    function saveSetting(key, value) {
+        const stored = run(() => { core("set_setting", { key: key, value: value }); return true }) === true
+        reloadSettings()
+        return stored
+    }
     /// Erstattungen mit der Ursprungsbuchung verrechnen (#714, refunds/offsets.rs): off by default.
     property bool netRefundsInStats: false
     function setNetRefundsInStats(on) {

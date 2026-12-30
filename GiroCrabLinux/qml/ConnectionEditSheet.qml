@@ -209,7 +209,14 @@ Sheet {
     /// False when the period of the next fetch, the TAN method or the document retrieval was not
     /// stored (the error is shown, nothing else saved): „Speichern & abrufen“ must not fetch with
     /// the previous switch.
+    /// After a merge this login is gone: when a later step fails, the sheet closes. Another try could
+    /// store the draft for whatever login has the name typed by then.
     function save() {
+        const stored = saveSteps()
+        if (!stored && mergedAway) close()
+        return stored
+    }
+    function saveSteps() {
         if (!saveTanChoiceIfChanged()) return false
         if (!saveFullHistoryIfChanged(false)) return false
         // stored for this login only: if a changed login name merges it into an older one, the core
@@ -242,11 +249,7 @@ Sheet {
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         // an untouched field must not overwrite what the login it was merged into has
         if (isFinTs && customerID.trim() !== initialCustomerID) {
-            if (!AppModel.setFinTsCustomerID(connection, l, customerID)) {
-                // this login is gone: another try here would only bring the same message
-                if (mergedAway) close()
-                return false
-            }
+            if (!AppModel.setFinTsCustomerID(connection, l, customerID)) return false
             initialCustomerID = customerID.trim()
         }
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
@@ -262,7 +265,7 @@ Sheet {
     }
     /// PayPal REST app / API signature: shown and saved for this login only (#1846).
     function isPayPalKey(key) { return kind === "PayPal" && AppModel.payPalCredentialKeys.indexOf(key) >= 0 }
-    /// False when the PayPal set was not stored: the draft stays unsaved.
+    /// False when the PayPal set or a setting was not stored: the draft stays unsaved.
     function saveSettings(list) {
         const loaded = JSON.parse(initialValues)
         if (list.some(isPayPalKey) && AppModel.payPalCredentialKeys.some(k => (values[k] || "") !== (loaded[k] || ""))
@@ -272,7 +275,7 @@ Sheet {
             const e = AppModel.settingEntry(key)
             const v = values[key] || ""
             const current = e && e.is_secret ? AppModel.revealSetting(key) : (e ? e.value : "")
-            if (v !== current) AppModel.saveSetting(key, v)
+            if (v !== current && !AppModel.saveSetting(key, v)) return false
         }
         return true
     }
