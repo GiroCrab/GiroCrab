@@ -104,6 +104,8 @@ pub mod wealth_snapshot;
 
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod vault_check;
 
 /// Entry points for `girocrab-core/fuzz`: pure parsers of external bank and
 /// payment input. Results are discarded; the goal is no panic, no endless loop.

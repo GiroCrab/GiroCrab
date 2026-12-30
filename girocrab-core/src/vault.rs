@@ -200,6 +200,9 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
+    /// Broken rows known so far (`vault_check`).
+    #[cfg(test)]
+    check_seen: Mutex<Vec<i64>>,
     /// Serialize incoming DAB snapshots and the replay of approved snapshots.
     pub(crate) dab_capture_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
@@ -376,8 +379,10 @@ pub(crate) struct DbGuard<'a> {
     changes_at_start: u64,
     #[cfg(debug_assertions)]
     since: Instant,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     caller: &'static Location<'static>,
+    #[cfg(test)]
+    check_seen: &'a Mutex<Vec<i64>>,
 }
 
 impl Deref for DbGuard<'_> {
@@ -424,6 +429,15 @@ impl Drop for DbGuard<'_> {
                 self.caller
             );
         }
+        #[cfg(test)]
+        if wrote > 0 {
+            // a failed check poisons the mutex: the vault stays usable, like the connection
+            let mut seen = self
+                .check_seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            crate::vault_check::after_write(&self.conn, &mut seen, self.caller);
+        }
     }
 }
 
@@ -448,8 +462,10 @@ impl Vault {
             conn,
             #[cfg(debug_assertions)]
             since: Instant::now(),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, test))]
             caller,
+            #[cfg(test)]
+            check_seen: &self.check_seen,
         })
     }
 
@@ -910,6 +926,8 @@ impl Vault {
         refund_offsets.register(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
+            #[cfg(test)]
+            check_seen: Mutex::new(Vec::new()),
             dab_capture_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
