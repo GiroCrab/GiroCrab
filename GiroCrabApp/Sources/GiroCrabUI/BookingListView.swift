@@ -217,7 +217,18 @@ struct BookingStreamView: View {
             #endif
             // another account, group, period or view: back to the newest day; for a sidebar
             // selection or a period once its data is in (`AppModel.requestStreamTop`)
-            .onChange(of: model.streamTopRequest) { _, _ in proxy.scrollTo(Self.topID, anchor: .top) }
+            .onChange(of: model.streamTopRequest) { _, request in
+                proxy.scrollTo(Self.topID, anchor: .top)
+                #if os(macOS)
+                // A much shorter list is laid out only afterwards and then shows its end: aim again, unless the user moved on.
+                let jump = model.scrollToDay, userScroll = UserScrollWatch(streamScrollView.view)
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard model.streamTopRequest == request, model.scrollToDay == jump, scrollPhase == .idle, !userScroll.hasScrolled else { return }
+                    proxy.scrollTo(Self.topID, anchor: .top)
+                }
+                #endif
+            }
             .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }
             .onChange(of: model.scrollToDay) { _, jump in
