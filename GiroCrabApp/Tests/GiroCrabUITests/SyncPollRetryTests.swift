@@ -136,6 +136,47 @@ final class SyncPollRetryTests: XCTestCase {
         }
     }
 
+    /// An automatic fetch blocked by the bank meanwhile keeps its back-off (#1997); without one the stored fetch ends it.
+    func testAFetchGivenUpKeepsTheBackOffOfANewerOne() async throws {
+        for blockedMeanwhile in [true, false] {
+            let session = FakePollSession()
+            session.storesOnCancel = SyncSummary(accountsUpdated: 1, transactionsImported: 3, transactionsCategorized: 0,
+                                                 transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                                 postboxDocuments: nil, warnings: [], hints: [])
+            let model = try start(session)
+            let id = try XCTUnwrap(model.connections.first).id
+            let now = Date()
+            defer { AutoSync.clearScaBlock(connectionID: id, defaults: AppDefaults.store) }
+            AutoSync.recordScaBlock(connectionID: id, defaults: AppDefaults.store, now: now.addingTimeInterval(-3600))
+            session.whileCancelling = {
+                if blockedMeanwhile { AutoSync.recordScaBlock(connectionID: id, defaults: AppDefaults.store, now: now) }
+            }
+            let version = model.syncLogVersion
+            model.cancelSync()
+            for _ in 0..<1000 where model.syncLogVersion == version { await Task.yield() }
+            XCTAssertNotEqual(model.syncLogVersion, version)
+            XCTAssertEqual(AutoSync.scaBackOffActive(connectionID: id, defaults: AppDefaults.store, now: now), blockedMeanwhile)
+        }
+    }
+
+    /// Another vault opened right after the cancel, before the bank dialog closes: it gets no entry of the old login.
+    func testAFetchGivenUpIsNotLoggedInAnotherVault() async throws {
+        let session = FakePollSession()
+        let model = try start(session)
+        let id = try XCTUnwrap(model.connections.first).id
+        let old = try XCTUnwrap(model.vault)
+        model.cancelSync()
+        model.demoActive = false
+        model.showDemo()
+        let vault = try XCTUnwrap(model.vault)
+        XCTAssertFalse(vault === old)
+        let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 1000)
+        let before = try vault.listSyncLog(filter: filter).count
+        for _ in 0..<1000 { await Task.yield() }
+        XCTAssertTrue(session.cancelled)
+        XCTAssertEqual(try vault.listSyncLog(filter: filter).count, before)
+    }
+
     func testCancellingBeforeTheEndIsLoggedAsCancelled() async throws {
         let session = FakePollSession()
         let model = try start(session)

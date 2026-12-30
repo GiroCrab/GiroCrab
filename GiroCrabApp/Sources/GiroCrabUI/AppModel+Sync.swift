@@ -1224,22 +1224,26 @@ extension AppModel {
         let source: SyncLogSource
         /// Not only one account of the login, and still in the vault it started in.
         let wholeLogin: Bool
+        /// As they were when the user gave up: what changed since belongs to a newer fetch or another vault.
+        let vault: Vault?
+        let reports: Int?
+        let scaBlock: Double?
     }
 
     private var syncToGiveUp: GivenUpSync {
         GivenUpSync(connection: connections.first { $0.id == syncingConnectionID }, source: syncLogSource(for: syncingConnectionID),
-                    wholeLogin: syncingAccountID == nil && syncVaultRevision == vaultRevision)
+                    wholeLogin: syncingAccountID == nil && syncVaultRevision == vaultRevision,
+                    vault: vault, reports: syncingConnectionID.flatMap { historyReports[$0] },
+                    scaBlock: syncingConnectionID.map { AutoSync.scaBlock(connectionID: $0, defaults: AppDefaults.store) })
     }
 
     /// Ends the bank dialog of a sync the user gave up and logs how it ended: a fetch that was just
     /// being stored runs to its end (ADR 0002), so it is a finished one and its data shows (#4114).
     private func end(_ session: (any SyncSessionDriving)?, _ sync: GivenUpSync, message: String) async {
         guard let session else { return }
-        let vault = self.vault
-        let reports = sync.connection.flatMap { historyReports[$0.id] }
         await session.cancel()
         // locked or swapped meanwhile: the log of this vault is out of reach
-        guard let vault, self.vault === vault, let connection = sync.connection else { return }
+        guard let vault = sync.vault, self.vault === vault, let connection = sync.connection else { return }
         guard let summary = session.stored() else {
             logSync(connectionID: connection.id, source: sync.source, outcome: .cancelled, message: message)
             return
@@ -1247,9 +1251,10 @@ extension AppModel {
         logFinishedSync(summary, connection: connection, source: sync.source)
         syncRun?.storedAfterAll(connection.id, imported: Int(summary.transactionsImported), detail: syncRunDetail(summary, connection))
         // a newer fetch of this login may have ended meanwhile: its state stays
-        if sync.wholeLogin, historyReports[connection.id] == reports { rememberHistory(summary, of: connection) }
+        if sync.wholeLogin, historyReports[connection.id] == sync.reports { rememberHistory(summary, of: connection) }
         documentsVersion += 1
-        followUpStoredSync(summary, of: connection, quiet: sync.source == .automatic, statements: sync.source == .statements)
+        followUpStoredSync(summary, of: connection, quiet: sync.source == .automatic, statements: sync.source == .statements,
+                           setsBackOff: AutoSync.scaBlock(connectionID: connection.id, defaults: AppDefaults.store) == sync.scaBlock)
         if sync.source == .statements, connection.connector == .bhw, await placeBhwDocuments().placed > 0 { documentsVersion += 1 }
     }
 
@@ -1260,11 +1265,14 @@ extension AppModel {
     }
 
     /// What every stored sync needs besides its log entry and notice.
-    private func followUpStoredSync(_ s: SyncSummary, of connection: BankConnection, quiet: Bool, statements: Bool) {
+    private func followUpStoredSync(_ s: SyncSummary, of connection: BankConnection, quiet: Bool, statements: Bool,
+                                    setsBackOff: Bool = true) {
         // The bank allowed a quiet fetch again, or the user gave every approval it wanted in a manual
         // one: no back-off any more (#1997). A quiet sync that left an approval-demanded job out
         // (warnings, #1828) is not that: the next scheduled fetch stays backed off.
-        if quiet, s.approvalSkipped {
+        if !setsBackOff {
+            // a newer fetch of this login decided on the back-off meanwhile
+        } else if quiet, s.approvalSkipped {
             AutoSync.recordScaBlock(connectionID: connection.id, defaults: AppDefaults.store, now: Date())
         } else {
             AutoSync.clearScaBlock(connectionID: connection.id, defaults: AppDefaults.store)
