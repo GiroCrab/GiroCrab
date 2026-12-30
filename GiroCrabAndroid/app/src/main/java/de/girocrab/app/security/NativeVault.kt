@@ -356,6 +356,10 @@ interface OwnVault : AutoCloseable {
     fun saveAssetItem(asset: TangibleAsset): Long =
         throw UnsupportedOperationException("saveAssetItem läuft hier nicht über den Kern")
 
+    /** 4.7: sets the manual value per piece for [date] (`Vault::set_asset_value`). */
+    fun setAssetValue(itemId: Long, date: String, valueCents: Long): Unit =
+        throw UnsupportedOperationException("setAssetValue läuft hier nicht über den Kern")
+
     /** 4.7: deletes a tangible asset (`Vault::delete_asset_item`). */
     fun deleteAssetItem(itemId: Long): Unit =
         throw UnsupportedOperationException("deleteAssetItem läuft hier nicht über den Kern")
@@ -2034,6 +2038,10 @@ class NativeVaultOpener {
             val result = callWith("saveAssetItem", accountId, itemId, setup) as? Number
                 ?: throw IllegalStateException("saveAssetItem did not return an id")
             return result.toLong()
+        }
+
+        override fun setAssetValue(itemId: Long, date: String, valueCents: Long) {
+            callWith("setAssetValue", itemId, date, valueCents)
         }
 
         override fun deleteAssetItem(itemId: Long) {

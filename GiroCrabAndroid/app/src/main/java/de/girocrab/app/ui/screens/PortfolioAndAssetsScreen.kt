@@ -80,7 +80,7 @@ fun PortfolioAndAssetsScreen(
     state: AppUiState,
     onUpsertLoan: (ManualLoan) -> Unit,
     onDeleteLoan: (String) -> Unit,
-    onUpsertAsset: (TangibleAsset) -> Unit,
+    onUpsertAsset: (TangibleAsset, (String?) -> Unit) -> Unit,
     onDeleteAsset: (String) -> Unit,
     /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
     onScope: (String?) -> Unit = {},
@@ -393,7 +393,9 @@ private fun LoanEditorDialog(
                 Field("Restschuld am Stichtag (€)", balance, { balance = it })
                 Field("Sollzins p. a. in %", rate, { rate = it }, "z. B. 4,99")
                 Field("Stichtag (JJJJ-MM-TT)", stand, { stand = it }, keyboard = KeyboardType.Text)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
@@ -427,10 +429,12 @@ private fun LoanEditorDialog(
 // ---------------------------------------------------------------- Assets
 
 @Composable
-private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDelete: (String) -> Unit) {
+private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset, (String?) -> Unit) -> Unit, onDelete: (String) -> Unit) {
     val m = state.privacyMode
     var editing by remember { mutableStateOf<TangibleAsset?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     val assets = state.data.assets
     val editable = state.vaultState == de.girocrab.app.model.VaultState.Own || state.demoActive
     val canEditAsset: (TangibleAsset) -> Boolean = { a ->
@@ -441,7 +445,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
         empty = assets.isEmpty(),
         emptyText = "Keine Sachwerte.",
         addLabel = "Sachwert anlegen",
-        onAdd = { creating = true },
+        onAdd = { saveError = null; creating = true },
         showAdd = editable,
     ) {
         if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
@@ -454,7 +458,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
             }
         }
         items(assets, key = { it.id }) { a ->
-            Card(Modifier.fillMaxWidth().then(if (canEditAsset(a)) Modifier.clickable { editing = a } else Modifier)) {
+            Card(Modifier.fillMaxWidth().then(if (canEditAsset(a)) Modifier.clickable { saveError = null; editing = a } else Modifier)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -474,8 +478,22 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
     if (editable && (creating || editing != null)) {
         AssetEditorDialog(
             initial = editing,
-            onDismiss = { creating = false; editing = null },
-            onSave = { onUpsert(it); creating = false; editing = null },
+            saving = saving,
+            saveError = saveError,
+            onDismiss = { if (!saving) { creating = false; editing = null } },
+            onSave = { asset ->
+                saving = true
+                saveError = null
+                onUpsert(asset) { error ->
+                    saving = false
+                    if (error == null) {
+                        creating = false
+                        editing = null
+                    } else {
+                        saveError = error
+                    }
+                }
+            },
             onDelete = editing?.let { e -> { onDelete(e.id); editing = null } },
         )
     }
@@ -484,6 +502,8 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
 @Composable
 private fun AssetEditorDialog(
     initial: TangibleAsset?,
+    saving: Boolean,
+    saveError: String?,
     onDismiss: () -> Unit,
     onSave: (TangibleAsset) -> Unit,
     onDelete: (() -> Unit)?,
@@ -499,6 +519,7 @@ private fun AssetEditorDialog(
         name.isBlank() -> "Bitte einen Namen angeben."
         valueC == null || valueC < 0 -> "Wert ungültig."
         dateD == null -> "Datum im Format JJJJ-MM-TT."
+        dateD.isAfter(LocalDate.now()) -> "Das Datum darf nicht in der Zukunft liegen."
         else -> null
     }
 
@@ -511,12 +532,14 @@ private fun AssetEditorDialog(
                 Field("Aktueller Wert (€)", value, { value = it })
                 Field("Erwerbsdatum (JJJJ-MM-TT)", date, { date = it }, keyboard = KeyboardType.Text)
                 Field("Notiz", note, { note = it }, keyboard = KeyboardType.Text)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                (error ?: saveError)?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = error == null,
+                enabled = error == null && !saving,
                 onClick = {
                     onSave(
                         initial?.copy(
@@ -538,9 +561,9 @@ private fun AssetEditorDialog(
         dismissButton = {
             Row {
                 onDelete?.let { d ->
-                    IconButton(onClick = d) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
+                    IconButton(onClick = d, enabled = !saving) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
                 }
-                TextButton(onClick = onDismiss) { Text("Abbrechen") }
+                TextButton(onClick = onDismiss, enabled = !saving) { Text("Abbrechen") }
             }
         },
     )

@@ -905,6 +905,8 @@ data class TangibleAsset(
     /** `"manual"` or a metal price symbol; manual items are editable on Android. */
     val priceSource: String = "manual",
     val quantity: Double = 1.0,
+    /** Current holding quantity (after partial sales/purchases); [quantity] stays the initial amount. */
+    val currentQuantity: Double = quantity,
     val weightGrams: Double = 0.0,
     val purityPermille: Double = 1000.0,
     val interpolation: String = "LINEAR",

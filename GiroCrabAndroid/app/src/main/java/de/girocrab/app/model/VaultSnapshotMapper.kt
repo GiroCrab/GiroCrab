@@ -515,6 +515,7 @@ object VaultSnapshotMapper {
         note = row.setup.note,
         priceSource = row.setup.priceSource,
         quantity = row.setup.quantity,
+        currentQuantity = row.holding.quantity,
         weightGrams = row.setup.weightGrams,
         purityPermille = row.setup.purityPermille,
         interpolation = row.setup.interpolation.name,
