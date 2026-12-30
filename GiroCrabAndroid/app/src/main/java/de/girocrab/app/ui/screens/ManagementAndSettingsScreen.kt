@@ -1694,6 +1694,9 @@ fun SettingsScreen(
                     )
                 }
             }
+            // Mit eingebauter offizieller Registrierung bleibt die eigene Produkt-ID unsichtbar,
+            // solange GiroCrabs Registrierung aktiv ist (iOS `fintsRegistrationSection`).
+            if (!(state.fintsBuiltinAvailable && !state.useOwnFintsId)) {
             SettingsSection("FinTS-Produkt-ID") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "GiroCrab (integriert)", true to "Eigene ID").forEachIndexed { i, (own, label) ->
@@ -1732,6 +1735,7 @@ fun SettingsScreen(
                 } else {
                     Text("Die integrierte Registrierung wird verwendet; es wird keine Produkt-ID abgefragt.", style = MaterialTheme.typography.bodySmall)
                 }
+            }
             }
             }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

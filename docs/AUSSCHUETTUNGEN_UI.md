@@ -94,7 +94,8 @@ Die Abschnittstitel nennen den Zeitraum nicht noch einmal:
 6. **Jahreskalender** (`DistributionMonthCards`): zwölf Karten mit Anzahl und Summe, verglichen mit der Summe
    des Vorjahresmonats. Ein Wertpapier ist je Monat und Währung eine Zeile, auch aus mehreren Depots: mit dem Tag, bei mehreren
    Zahlungen mit „7×“. Alle Beträge zählen mit ihrem Vorzeichen, nichts wird gepaart oder weggelassen. Spalten: die größte Zahl
-   aus 6, 4, 3, 2, 1, bei der jede Karte mindestens 218 pt breit bleibt; auf dem iPhone zwei ohne Tag und Logo.
+   aus 6, 4, 3, 2, 1, bei der jede Karte mindestens 218 pt breit bleibt; auf dem iPhone mindestens 150 pt,
+   ohne Tag und Logo (im Hochformat zwei Spalten, quer mehr). Bei den Bedienungshilfen-Schriftgrößen ist es eine Spalte.
    Alle zwölf Karten sind gleich hoch, auch Monate ohne Zahlung und künftige. Eine Karte hat höchstens fünf Zeilen (iPhone
    drei); passt mehr nicht hinein, ist die letzte „3 weitere …“ und öffnet alle Zahlungen des Monats als Popover, auf dem
    iPhone als Blatt. In der Karte wird nicht gescrollt: das finge das Scrollen der Seite ab.
@@ -107,15 +108,22 @@ Die Abschnittstitel nennen den Zeitraum nicht noch einmal:
    Die Zeile selbst reagiert nicht auf Klicks. Der Pfeil ganz rechts und das Kontextmenü „Aktivität im Depot zeigen“ öffnen
    das Depot auf „Aktivitäten“ (`AppModel.revealActivity`): Art, Jahr, Suche und Zeitraum werden nur gelöst, wenn sie die Zeile
    verdecken. „Buchung zeigen“ steht nur bei verknüpfter Buchung im Menü. ‹ führt zu demselben Jahr und Monat, mit
-   demselben Vergleich und derselben Reihenfolge der Jahre (`DistributionPick`). Wo es ‹ nicht
+   demselben Umschalter, Vergleich und denselben Sortierungen (`DistributionPick`). Wo es ‹ nicht
    gibt, tut das nach einem Sprung aus „Vermögen“ der Tab „Vermögen“, wenn er direkt danach gewählt wird; innerhalb eines
    Depots behält sein Reiter „Ausschüttungen“ den Monat. Was noch zu zeigen ist (`AppModel.arrival`), verfällt, sobald eine
    andere Ansicht aufgeht.
-8. **Zahlungen** des ganzen Zeitraums je Wertpapier, auch bei gewähltem Monat (dessen Zahlungen stehen in 7.): Logo, Name,
-   Rhythmus (am Stichtag keiner), Anzahl, letzte Zahlung, Rendite (nur wie oben) und Netto, nach Netto absteigend.
+8. **Zahlungen** des ganzen Zeitraums, auch bei gewähltem Monat (dessen Zahlungen stehen in 7.). Der Umschalter rechts vom Titel:
+   - **Je Wertpapier** (Start, `DistributionSecuritiesTable`): Wertpapier, Rhythmus (am Stichtag keiner), Zahlungen, Zuletzt,
+     Rendite und auf Einstand (nur wie oben), Anteil an der Summe in der Währung der Seite und Netto, Start ist Netto absteigend;
+     Zeilen ohne Wert stehen zuletzt.
+   - **Einzeln** (`DistributionPaymentsList`): jede Zahlung mit Zahltag, Wertpapier, Depot (nur bei mehreren) und Netto, neueste
+     zuerst. Beträge verschiedener Währungen werden beim Sortieren nicht verglichen. Pfeil und Kontextmenü führen wie in 7. zur Aktivität.
 
-**Hinweise am Zeiger** (`DistributionHint`): Balken, Felder der Monatsübersicht und Kartenzeilen zeigen auf dem Mac Einzelheiten. Auf iPhone und
-iPad stehen sie nach dem Tippen auf der Seite: unter dem Diagramm für den gewählten Monat und in „Zahlungen im ‹Monat›“.
+   Jede Spalte sortiert; schmal zweizeilige Zeilen mit Sortiermenü.
+
+**Hinweise am Zeiger** (`DistributionHint`): Balken, Felder der Monatsübersicht, Kartenzeilen und „Zuletzt“ zeigen auf dem Mac Einzelheiten. Auf iPhone und
+iPad stehen sie nach dem Tippen auf der Seite: unter dem Diagramm für den gewählten Monat, in „Zahlungen im ‹Monat›“ und unter
+der angetippten Zeile der Wertpapiere.
 
 Passen die zwölf Monate nicht in die Breite, scrollt nur die Monatstabelle seitlich; die Jahre bleiben links stehen. Bei den
 größten Schriftgrößen von iPhone und iPad werden die Diagramme höher, schmale nennen nur jeden dritten Monat, und Tabellen
@@ -125,7 +133,9 @@ Auf dem iPhone zeigen die Inhaber-Chips der Vermögensseite hier keine Beträge 
 **Datenlage**: Depots ohne gespeicherte Ausschüttung werden genannt.
 
 Die **Suche** des Depots (Wertpapier, ISIN, WKN) filtert die Zahlungen der Monate samt Vorjahr und „Zahlungen“;
-Kennzahlen, Diagramm und Tabelle zählen weiter alle, ein Hinweis darüber sagt das.
+Kennzahlen, Diagramm und Monatsübersicht zählen weiter alles, ein Hinweis darüber sagt das. Gesucht
+wird das Wertpapier: Passt eine seiner Buchungen, auch ein Kauf oder eine frühere Bezeichnung, erscheinen überall alle
+seine Zahlungen.
 
 ## Regeln
 

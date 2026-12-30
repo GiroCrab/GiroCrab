@@ -35,9 +35,9 @@ final class MacAutoLock {
         shared = autoLock
     }
 
-    /// The vault the auto lock may close: the own one, open, behind Touch ID.
+    /// The vault the auto lock may close: the own one, open or opening after Touch ID.
     static func armed(_ model: AppModel) -> Bool {
-        model.holdsRealData && model.vaultState == .open && VaultKeyManager.shared.requireBiometrics
+        (model.holdsRealData || model.isOpeningOwnVault) && VaultKeyManager.shared.requireBiometrics
     }
 
     /// The stored minutes, clamped to `idleMinutesRange` (unset: the default).

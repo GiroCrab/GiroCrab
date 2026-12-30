@@ -907,14 +907,61 @@ fn a_replacement_that_breaks_off_leaves_the_vault_as_it_was() {
         .unwrap()
         .query_row("PRAGMA max_page_count = 1", [], |_| Ok(()))
         .unwrap();
+    let before = dst.change_count();
+    dst.restore_backup(path(&backup), "falsches-passwort".into())
+        .unwrap_err();
+    assert_eq!(dst.change_count(), before);
     dst.restore_backup(path(&backup), PASSWORD.into())
         .unwrap_err();
     assert_eq!(dst.account_count().unwrap(), 0);
+    // nothing for automatic sync to publish
+    assert_eq!(dst.change_count(), before);
 
     drop(dst);
     let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
     assert_eq!(dst.account_count().unwrap(), 0);
     assert_eq!(dst.list_tags().unwrap()[0].name, "Urlaub");
+}
+
+/// Nothing invalidates the lists kept in memory then: the copy must be rolled back in full,
+/// also the pages it already wrote to the file.
+#[test]
+fn what_is_kept_in_memory_stays_right_after_a_broken_off_replacement() {
+    let (src, _) = filled(1);
+    let big = "INSERT INTO booking_documents(pdf_bytes) VALUES (randomblob(4000000))";
+    src.db().unwrap().execute(big, []).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, dst_path) = filled(2);
+    let read = |dst: &Vault| {
+        let recipients = dst.list_known_recipients(String::new()).unwrap();
+        (account_names(dst), bookings(dst), recipients.len())
+    };
+    {
+        // room for some pages more than the vault has, and hardly any in memory
+        let db = dst.db().unwrap();
+        db.execute_batch("PRAGMA cache_size = 5; UPDATE accounts SET name = 'Eigenes'")
+            .unwrap();
+        let pages: i64 = db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        db.query_row(
+            &format!("PRAGMA max_page_count = {}", pages + 20),
+            [],
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+    let before = read(&dst);
+    let kept = dst.recipients.current().unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert_eq!(read(&dst), before);
+    assert!(Arc::ptr_eq(&kept, &dst.recipients.current().unwrap()));
+
+    // and so does the file
+    drop(dst);
+    let dst = Vault::open(path(&dst_path), vec![2; 32]).unwrap();
+    assert_eq!(read(&dst), before);
 }
 
 #[test]

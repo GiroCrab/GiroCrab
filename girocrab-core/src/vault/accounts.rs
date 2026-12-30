@@ -780,7 +780,7 @@ impl Vault {
                     a.color_hex, IFNULL(c.connector, ''), IFNULL(c.bank_code, ''), IFNULL(c.login_name, ''), a.external_ref,
                     a.archived_unix, a.access_revoked,
                     o.opening_cents, IFNULL(o.opening_date, ''), {derived}, a.note, a.include_in_total, a.bank_label, a.last_fetch_unix, a.credit_limit_cents,
-                    CASE WHEN c.connector = 'advanzia' AND a.kind = 'credit_card' THEN
+                    CASE WHEN c.connector IN ('advanzia', 'advanzia:gebuhrenfrei') AND a.kind = 'credit_card' THEN
                         CASE WHEN EXISTS (
                             SELECT 1 FROM settings s
                             WHERE s.key = 'advanzia.credit_observation.' || a.id
@@ -1626,12 +1626,20 @@ impl Vault {
 
 #[uniffi::export]
 impl Vault {
+    /// Syncs: the newer edit wins, and the name the account already has is no edit.
     pub fn rename_account(&self, account_id: i64, name: String) -> Result<(), CoreError> {
-        let n = self.db()?.execute(
-            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms) WHERE id = ?2",
+        let db = self.db()?;
+        db.execute(
+            "UPDATE accounts SET name = ?1, name_ms = next_version_stamp(name_ms)
+              WHERE id = ?2 AND name IS NOT ?1",
             params![name, account_id],
         )?;
-        if n == 0 {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+            [account_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
             return Err(CoreError::NotFound {
                 what: trf("Konto {0}", &[&account_id]),
             });

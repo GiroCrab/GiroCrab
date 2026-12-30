@@ -32,6 +32,7 @@ final class SettingsReachabilityTests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 5), "\(place): kein ⋯-Menü („Mehr“)", file: file, line: line)
         more.tap()
         XCTAssertTrue(app.buttons["Privatmodus"].firstMatch.waitForExistence(timeout: 5), "\(place): ⋯-Menü ohne „Privatmodus“", file: file, line: line)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "\(place): das ⋯-Menü blendet die Tastatur ein", file: file, line: line)
         app.buttons["Einstellungen"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 10), "\(place): Einstellungen öffnen sich nicht", file: file, line: line)
     }
