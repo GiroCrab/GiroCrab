@@ -143,9 +143,11 @@ GiroCrabAndroid/app/src/main/jniLibs/
 GiroCrabAndroid/app/src/main/generated/
 
 
-# Claude local state stays ignored; shared repo skills are tracked
+# Claude local state stays ignored; shared repo rules and skills are tracked
 /.claude/*
 !/.claude/
+!/.claude/rules/
+!/.claude/rules/**
 !/.claude/skills/
 !/.claude/skills/**
 **/settings.local.json
