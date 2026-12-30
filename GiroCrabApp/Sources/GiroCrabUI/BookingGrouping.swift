@@ -148,10 +148,13 @@ struct BookingGrouping: Equatable {
         arrive(in: scope)
     }
 
-    /// The list goes without subcategories: an opened one is no longer in it.
+    /// The list goes without subcategories: an opened one is no longer in it, and they divide nothing.
     mutating func leaveCategories(in scope: GroupingScope) {
-        guard let first = place.opened.firstIndex(where: { $0.dimension == .category }) else { return }
-        place.opened.removeSubrange(first...)
+        if let first = place.opened.firstIndex(where: { $0.dimension == .category }) {
+            place.opened.removeSubrange(first...)
+        } else if place.by != .category {
+            return
+        }
         arrive(in: scope)
     }
 

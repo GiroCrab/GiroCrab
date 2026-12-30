@@ -81,6 +81,30 @@ final class BookingGroupingRulesTests: XCTestCase {
         XCTAssertTrue(g.path.isEmpty)
     }
 
+    func testWithoutSubcategoriesNothingIsDividedByCategory() {
+        let flat = GroupingScope(categoryID: 1) { _ in false }
+        var g = groups(scope(1))
+        XCTAssertEqual(g.place.by, .category)
+        g.leaveCategories(in: flat)
+        XCTAssertEqual(g.place.by, .counterparty)
+        XCTAssertEqual(g.options(in: flat), [.counterparty, .account])
+
+        var inAccount = groups(scope(1))
+        inAccount.group(by: .account, in: scope(1))
+        inAccount.open(.account(accountId: 7), of: .account, name: "Giro", in: scope(1))
+        XCTAssertEqual(inAccount.place.by, .category)
+        inAccount.leaveCategories(in: flat)
+        XCTAssertEqual(inAccount.path.map(\.name), ["Giro"])
+        XCTAssertEqual(inAccount.place.by, .counterparty)
+
+        // what ‹ › bring back stays when it does not need the subcategories
+        g.group(by: .account, in: flat)
+        var restored = BookingGrouping()
+        restored.restore(g.place)
+        restored.leaveCategories(in: flat)
+        XCTAssertEqual(restored.place.by, .account)
+    }
+
     func testAnEntryWithOnlyTheOtherDirectionDoesNotChangeTheWish() {
         var g = groups(scope(20))
         g.fallBack(to: .income)
