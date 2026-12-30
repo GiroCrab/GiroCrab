@@ -36839,13 +36839,13 @@
         }
       }
     },
-    "Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Ohne geteilte IBANs und Kontonummern lassen sich nur Regeln mit Stichwörtern ohne Ziffern anlegen; andere Regeln brauchen sie, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
+    "Programme können neue Regeln für geteilte Konten anlegen. Solange IBANs und Kontonummern nicht geteilt sind, gehen aus Sicherheitsgründen nur Stichwörter ohne Ziffern.\n\nNeue Regeln stehen in der Liste unter den vorhandenen. Passen mehrere Regeln, gilt die obere, Ihre bisherigen haben also Vorrang. Neue Regeln können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Programs can then add new rules that apply only to shared accounts and only search shared fields. Without shared IBANs and account numbers, only rules with keywords without digits can be added; other rules need them shared, because a rule searches the complete texts. New rules come after your own and can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
+            "value" : "Programs can add new rules for shared accounts. As long as IBANs and account numbers are not shared, only keywords without digits are possible, for security reasons.\n\nNew rules are listed below the existing ones. If several rules match, the upper one applies, so your existing rules take precedence. New rules can assign bookings without a category right away. Existing rules and assigned categories stay unchanged."
           }
         }
       }

@@ -263,7 +263,7 @@ ScrollView {
                 checked: !!pane.scope && pane.scope.allow_rule_edits
                 onToggled: pane.setField("allow_rule_edits", checked)
             }
-            Note { text: qsTr("Programme können dann neue Regeln anlegen, die nur für geteilte Konten gelten und nur geteilte Felder durchsuchen. Ohne geteilte IBANs und Kontonummern lassen sich nur Regeln mit Stichwörtern ohne Ziffern anlegen; andere Regeln brauchen sie, weil eine Regel die vollständigen Texte durchsucht. Neue Regeln kommen nach Ihren eigenen und können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.") }
+            Note { text: qsTr("Programme können neue Regeln für geteilte Konten anlegen. Solange IBANs und Kontonummern nicht geteilt sind, gehen aus Sicherheitsgründen nur Stichwörter ohne Ziffern.\n\nNeue Regeln stehen in der Liste unter den vorhandenen. Passen mehrere Regeln, gilt die obere, Ihre bisherigen haben also Vorrang. Neue Regeln können sofort Buchungen ohne Kategorie zuordnen. Bestehende Regeln und gesetzte Kategorien bleiben unverändert.") }
         }
 
         // tokenSection
