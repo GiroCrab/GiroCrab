@@ -1197,8 +1197,8 @@ extension AppModel {
         }
     }
 
-    /// The search text only narrows the list: the KPIs, history and merchant data do not
-    /// depend on it, so just the page reloads, in the background.
+    /// The search text only narrows the list, and the KPIs where they count it (`kpiFollowsList`): the
+    /// history and merchant data do not depend on it, so just the page reloads, in the background.
     func reloadListInBackground() {
         // another search: same rule as a status change (#1696)
         dropMultiSelection(keepingPendingSelectAll: true)
@@ -1234,7 +1234,10 @@ extension AppModel {
                 self.dropPendingPage()
                 self.scopeLoadTask = nil // done: a ⌘A taken over by `publish` may load the rest
                 self.publish(p, filter: filter, held: read)
-                // selectionFlow always uses scope .all and is unchanged here.
+                if self.kpiFollowsList { // a search or a tag edit changes the list the tiles count
+                    self.selectionFlow = (p.flow.consumptionCents, p.flow.investedCents, p.flow.incomeCents)
+                }
+                // elsewhere selectionFlow uses scope .all and is unchanged here
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 // no new list: a ⌘A waiting for it ends with the error (#1696)

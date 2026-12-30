@@ -211,6 +211,22 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.path.map(\.key), [groups[0].key])
     }
 
+    /// The tiles count the list of the opened group, so a search narrows them, too.
+    func testASearchNarrowsTheFiguresOfTheOpenedGroup() async throws {
+        let model = demo()
+        _ = try await openLargest(.category, model)
+        let tiles = { [model.consumptionThisMonth, model.investedThisMonth] }, before = tiles()
+        XCTAssertNotEqual(before, [0, 0])
+        for (search, expected) in [("no such booking", [0, 0]), ("", before)] {
+            model.searchText = search
+            model.searchTask?.cancel() // its own reload after a pause would replace this one
+            model.reloadListInBackground()
+            await model.scopeLoadTask?.value
+            XCTAssertEqual(model.bookings.isEmpty, !search.isEmpty)
+            XCTAssertEqual(tiles(), expected)
+        }
+    }
+
     func testAnEntryWithOnlyIncomeShowsIt() async throws {
         let model = demo()
         let income = try XCTUnwrap(model.categoryTree.first { $0.category.totalCents > 0 })
