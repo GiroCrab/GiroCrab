@@ -60,9 +60,9 @@ extension AppModel {
 
     /// A click on a group in the chart of `page`. The one that is picked out already is let go again.
     func openGroup(_ group: BookingGroup, in page: GroupedPage, uncategorized: String) {
-        let shown = grouping.chartPlace, depth = shown.path.count, place = page.request.place
-        // the chart of another level or direction is still on screen
-        guard let dimension = shown.by, place.path == shown.path, place.by == dimension, page.side == shown.side else { return }
+        let shown = grouping.chartPlace, depth = shown.path.count
+        // the chart of another selection, level or direction is still on screen
+        guard let dimension = shown.by, page.request.isSameLevel(as: groupingRequest), page.side == shown.side else { return }
         if depth < grouping.path.count {
             if grouping.path[depth].key == group.key { return goUpInGroups(to: depth) }
             grouping.goUp(to: depth)

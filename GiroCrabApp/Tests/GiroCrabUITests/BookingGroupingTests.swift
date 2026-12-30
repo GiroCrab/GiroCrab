@@ -211,6 +211,25 @@ final class BookingGroupingModelTests: XCTestCase {
         XCTAssertEqual(model.grouping.path.map(\.key), [groups[0].key])
     }
 
+    /// Both selections show the first level of their subcategories; only the bookings are others.
+    func testAClickOnTheChartOfAnotherSelectionOpensNothing() async throws {
+        let model = demo()
+        let parents = model.categoryTree.filter { $0.children?.isEmpty == false && $0.category.totalCents < 0 }.map(\.id)
+        XCTAssertGreaterThan(parents.count, 1)
+        model.sidebarSelection = .category(parents[0])
+        await settle(model)
+        model.showGroups(true)
+        let old = try await page(model), group = try XCTUnwrap(old.groups.groups.first)
+        model.sidebarSelection = .category(parents[1])
+        await settle(model)
+        await open(group, in: old, model)
+        XCTAssertTrue(model.grouping.path.isEmpty)
+        XCTAssertEqual(model.currentFilter.categoryId, parents[1])
+        let new = try await page(model), inside = try XCTUnwrap(new.groups.groups.first)
+        await open(inside, in: new, model)
+        XCTAssertEqual(model.grouping.path.map(\.key), [inside.key])
+    }
+
     /// The tiles count the list of the opened group, so a search narrows them, too.
     func testASearchNarrowsTheFiguresOfTheOpenedGroup() async throws {
         let model = demo()
