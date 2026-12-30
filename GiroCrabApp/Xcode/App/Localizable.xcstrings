@@ -13079,6 +13079,17 @@
         }
       }
     },
+    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil diese App-Version ihn nicht erreicht. Liegt dort ein Schlüssel, bleibt er erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because this version of the app cannot reach it. If a key is stored there, it is kept."
+          }
+        }
+      }
+    },
     "Das Teilen über den iCloud-Schlüsselbund benötigt ein signiertes Release-Build von GiroCrab und ist in dieser Version nicht verfügbar. Die Option bleibt aus. Kopieren Sie den Tresor-Schlüssel stattdessen manuell („Tresor-Schlüssel kopieren“) und fügen Sie ihn auf dem anderen Gerät ein." : {
       "extractionState" : "manual",
       "localizations" : {

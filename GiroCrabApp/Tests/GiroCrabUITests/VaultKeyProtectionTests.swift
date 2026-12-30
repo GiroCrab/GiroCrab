@@ -271,10 +271,51 @@ final class VaultKeyProtectionTests: XCTestCase {
         let keychain = FakeVaultKeychain(own: own)
         let manager = manager(keychain, sharing: true, canShare: false)
         try await manager.setICloudKeychainSync(false)
-        XCTAssertNil(manager.sharingNote)
+        XCTAssertEqual(manager.sharingNote, .outOfReach)
         await assertRefused(.iCloudSyncUnavailable) { try await manager.setICloudKeychainSync(true) }
         XCTAssertFalse(manager.syncViaICloudKeychain)
         XCTAssertEqual(keychain.changes, [])
+    }
+
+    /// The switch in the settings with the real key manager behind it.
+    func testTheSwitchAsksOnlyWhereTheSharedKeyGoes() async {
+        let keychain = FakeVaultKeychain(icloud: FakeICloud(own))
+        let locked = manager(keychain, sharing: true)
+        let before = KeychainSharingSwitch(locked)
+        await before.request(false)
+        XCTAssertFalse(before.confirming)
+        XCTAssertFalse(before.isOn)
+        XCTAssertEqual(keychain.changes, [])
+        XCTAssertEqual(locked.sharingNote, .leftInICloud)
+
+        let opened = manager(keychain, sharing: true, opened: own)
+        let after = KeychainSharingSwitch(opened)
+        await after.request(false)
+        XCTAssertTrue(after.confirming)
+        XCTAssertTrue(after.isOn)
+        XCTAssertEqual(keychain.icloud.key, own, "not before the answer")
+        await after.apply(false)
+        XCTAssertNil(after.error)
+        XCTAssertFalse(after.isOn)
+        XCTAssertNil(keychain.icloud.key)
+        XCTAssertEqual(keychain.own, own)
+    }
+
+    /// The notarized Mac app cannot reach iCloud Keychain, whether the vault was opened or not.
+    func testTheSwitchDoesNotAskWhereICloudIsOutOfReach() async {
+        for opened in [nil, own] {
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
+            let manager = manager(keychain, sharing: true, opened: opened, canShare: false)
+            let sharing = KeychainSharingSwitch(manager)
+            await sharing.request(false)
+            XCTAssertFalse(sharing.confirming)
+            XCTAssertFalse(sharing.isOn)
+            XCTAssertNil(sharing.error)
+            XCTAssertEqual(manager.sharingNote, .outOfReach)
+            XCTAssertEqual(keychain.changes, [])
+            manager.vaultOpened(with: own)
+            XCTAssertEqual(manager.sharingNote, .outOfReach, "still true")
+        }
     }
 
     // MARK: - Pasting a key

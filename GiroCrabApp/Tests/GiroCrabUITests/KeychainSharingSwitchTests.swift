@@ -50,6 +50,18 @@ final class KeychainSharingSwitchTests: XCTestCase {
         XCTAssertEqual(calls, [])
     }
 
+    /// The app was locked, or the settings closed, while the question was open.
+    func testAnOpenQuestionEndsWithTheSettings() async {
+        let sharing = makeSwitch()
+        await sharing.request(false)
+        sharing.refresh()
+        XCTAssertFalse(sharing.confirming)
+        XCTAssertTrue(sharing.isOn)
+        XCTAssertEqual(calls, [])
+        await sharing.request(false)
+        XCTAssertTrue(sharing.confirming, "asks again")
+    }
+
     /// Before the vault was opened iCloud Keychain stays as it is, so there is nothing to warn about.
     func testSwitchingOffBeforeTheVaultWasOpenedDoesNotAsk() async {
         removesKey = false
