@@ -232,7 +232,7 @@ Sheet {
         // nothing below may be stored for a login name the vault did not take
         if (!mergedAway) {
             if (!AppModel.updateConnection(connection.id, name, l)) return false
-            mergedAway = !AppModel.connectionExists(connection.id)
+            mergedAway = AppModel.connectionExists(connection.id) === false
         }
         // a secret the vault did not take: the sheet stays open with the draft for another try
         if (usesPin) {

@@ -138,3 +138,13 @@ test("a customer ID no login can take closes the sheet only when its login is go
         assert.equal(s.initialCustomerID, stored ? "K1" : "");
     }
 });
+
+test("an unreadable list does not count as a login that is gone (#3859)", () => {
+    const exists = list => {
+        const m = vm.createContext({ coreOrNull: () => list });
+        vm.runInContext(fn("connectionExists(id)", appModel), m);
+        return m.connectionExists(1);
+    };
+    assert.deepEqual([exists([{ id: 1 }]), exists([{ id: 2 }]), exists(null)], [true, false, null]);
+    assert.match(sheet, /mergedAway = AppModel\.connectionExists\(connection\.id\) === false\n/);
+});

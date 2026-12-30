@@ -2706,7 +2706,11 @@ QtObject {
         return ok
     }
     /// Whether the login still exists: a changed login name can merge it into an older one.
-    function connectionExists(id) { return (coreOrNull("list_bank_connections") || []).some(c => c.id === id) }
+    /// Null when the list could not be read: that says nothing about the login.
+    function connectionExists(id) {
+        const list = coreOrNull("list_bank_connections")
+        return list === null ? null : list.some(c => c.id === id)
+    }
     /// Kunden-ID of a FinTS login (#3859). `login` as just saved: the login may have been merged into an
     /// older one, which then gets it (dispatch.rs). False when it was not stored (the error is shown).
     function setFinTsCustomerID(c, login, customerID) {

@@ -357,8 +357,19 @@ fn merged_into<'a>(
     login: &str,
 ) -> Result<&'a girocrab_core::BankConnection, String> {
     let login = login.trim().to_lowercase();
+    // an older login can lack the bank code its connector supplies
+    let of_connector = girocrab_core::connectors::descriptor(connector).bank_code;
+    let bank = |code: &str| {
+        if code.is_empty() {
+            of_connector.clone()
+        } else {
+            code.to_string()
+        }
+    };
     let mut same = connections.iter().filter(|c| {
-        c.connector == connector && c.bank_code == bank_code && c.login_name.to_lowercase() == login
+        c.connector == connector
+            && bank(&c.bank_code) == bank(bank_code)
+            && c.login_name.to_lowercase() == login
     });
     match (same.next(), same.next()) {
         (Some(c), None) => Ok(c),
@@ -369,20 +380,15 @@ fn merged_into<'a>(
     }
 }
 
-/// Before a login is changed (it may be merged into another) or deleted, its customer ID goes with
-/// it: a log line from before must still be blacked out in the bug report. The last account of a login
-/// takes the login along.
-fn remember_customer_id_of(a: &Value) {
+/// Before a login is changed or deleted, also with its last account: a customer ID that goes with it must
+/// still be blacked out in log lines from before. A changed login can take another one along (the merge
+/// keeps the older of the two), so all of them are remembered.
+fn remember_customer_ids() {
     let Ok(v) = vault() else { return };
-    let connection = arg::<i64>(a, "connection_id").ok().or_else(|| {
-        let account: i64 = arg(a, "account_id").ok()?;
-        let accounts = v.list_accounts().ok()?;
-        accounts.iter().find(|x| x.id == account)?.connection_id
-    });
-    if let Some(id) = connection
-        && let Ok(Some(customer)) = v.get_setting(crate::bug_report::customer_id_key(id))
-    {
-        crate::bug_report::remember_customer_id(customer);
+    for c in v.list_bank_connections().unwrap_or_default() {
+        if let Ok(Some(customer)) = v.get_setting(crate::bug_report::customer_id_key(c.id)) {
+            crate::bug_report::remember_customer_id(customer);
+        }
     }
 }
 
@@ -775,7 +781,7 @@ fn call(method: &str, a: &Value) -> R {
         method,
         "update_bank_connection" | "delete_bank_connection" | "delete_account"
     ) {
-        remember_customer_id_of(a);
+        remember_customer_ids();
     }
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
@@ -7181,6 +7187,15 @@ mod tests {
         let mut key_file = two[0].clone();
         key_file.id = 0;
         let both = [vec![key_file], two.clone()].concat();
+        // an older login without the bank code of its connector (vault/connections.rs)
+        let kind = girocrab_core::ConnectorKind::VolksbankKasselGoettingen;
+        let mut old = two[0].clone();
+        (old.connector, old.bank_code) = (kind, String::new());
+        let old = [old];
+        let code = girocrab_core::connectors::descriptor(kind).bank_code;
+        assert!(!code.is_empty());
+        assert!(super::merged_into(&old, kind, &code, "teilnehmer1").is_ok());
+        assert!(super::merged_into(&old, kind, "33020000", "teilnehmer1").is_err());
         assert!(same(&both).is_err());
         set(older, "teilnehmer1", "").unwrap();
         assert_eq!(stored(older), "");
@@ -7218,7 +7233,7 @@ mod tests {
             .iter()
             .filter(|c| !of(&c["id"]).is_empty())
             .collect();
-        let (gone, renamed, emptied) = (with_accounts[0], with_accounts[1], with_accounts[2]);
+        let (gone, emptied) = (with_accounts[0], with_accounts[1]);
 
         give(gone, "KUNDE-WEG-1");
         call_ok(
@@ -7227,10 +7242,34 @@ mod tests {
         );
         assert!(known("KUNDE-WEG-1"), "deleted login");
 
-        give(renamed, "KUNDE-WEG-2");
-        super::remember_customer_id_of(&json!({ "connection_id": renamed["id"] }));
-        give(renamed, "");
-        assert!(known("KUNDE-WEG-2"), "login about to be merged");
+        // the older login takes the name of the newer one: the newer goes, with its customer ID
+        let add = |login: &str| {
+            let id = v
+                .add_fints_connection(
+                    "33020000".into(),
+                    "https://fints.example.com/fints".into(),
+                    "Testbank".into(),
+                    login.into(),
+                    String::new(),
+                )
+                .unwrap();
+            json!({ "id": id })
+        };
+        let (older, newer) = (add("teilnehmer1"), add("teilnehmer2"));
+        give(&older, "KUNDE-BLEIBT");
+        give(&newer, "KUNDE-WEG-2");
+        call_ok(
+            "update_bank_connection",
+            json!({ "connection_id": older["id"], "display_name": "Testbank", "login_name": "teilnehmer2" }),
+        );
+        let left = call_ok("list_bank_connections", json!({}));
+        assert!(
+            left.as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["id"] != newer["id"])
+        );
+        assert!(known("KUNDE-WEG-2"), "login merged into the edited one");
 
         give(emptied, "KUNDE-WEG-3");
         for a in of(&emptied["id"]) {
