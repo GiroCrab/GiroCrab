@@ -240,6 +240,7 @@ enum BudgetTone {
 }
 
 struct BudgetBar: View {
+    @Environment(\.reportRedaction) private var redaction
     let percent: Double
     var body: some View {
         GeometryReader { geo in
@@ -250,17 +251,18 @@ struct BudgetBar: View {
             }
         }
         .frame(height: 6)
+        .sensitive(.amounts)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Budgetverbrauch"))
-        .accessibilityValue(Self.spokenValue(percent))
+        .accessibilityValue(Self.spokenValue(percent, redaction: redaction))
     }
 
-    /// "85 % des Budgets verbraucht"; over budget (red bar) is never spoken as 100 %.
-    static func spokenValue(_ percent: Double) -> Text {
+    /// "85 % des Budgets verbraucht"; over budget (red bar) is never spoken as 100 %. Hidden with the amounts.
+    static func spokenValue(_ percent: Double, redaction: ReportRedaction) -> String {
         let rounded = Int(percent.rounded())
-        return percent > 100
-            ? Text("\(max(rounded, 101)) % des Budgets verbraucht, überschritten")
-            : Text("\(min(rounded, 100)) % des Budgets verbraucht")
+        return redaction.masking(percent > 100
+            ? String(localized: "\(max(rounded, 101)) % des Budgets verbraucht, überschritten")
+            : String(localized: "\(min(rounded, 100)) % des Budgets verbraucht"), .amounts)
     }
 }
 
@@ -270,6 +272,7 @@ struct BudgetBar: View {
 /// hover state of either.
 struct BudgetRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     let s: CategoryBudgetStatus
     /// The month the budget is measured for; the drilldown shows it (the budget
     /// counts this month's bookings).
@@ -296,7 +299,7 @@ struct BudgetRow: View {
             }
             .buttonStyle(.plain)
             // the button merges its children; keep the bar's value
-            .accessibilityValue(BudgetBar.spokenValue(s.percent))
+            .accessibilityValue(BudgetBar.spokenValue(s.percent, redaction: redaction))
             .accessibilityHint(Text("Buchungen dieser Kategorie anzeigen"))
             .accessibilityAction(named: Text("Budget bearbeiten …"), editBudget)
             .onHover { inside in
