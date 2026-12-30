@@ -293,7 +293,8 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 
 ## Third-party notices (dependencies)
 Every dependency change (Cargo or Swift package) updates `THIRD_PARTY_NOTICES.md` in the same PR; core changes also sync the Linux
-lockfile and Flatpak sources. Read [`.claude/rules/dependencies.md`](.claude/rules/dependencies.md) before changing a dependency.
+lockfile and Flatpak sources. Read [`.claude/rules/dependencies.md`](.claude/rules/dependencies.md) before changing a dependency
+and before every release (`scripts/check-third-party-notices.sh` must pass before `scripts/notarize.sh`).
 
 ## Release checklist (`scripts/notarize.sh --upload vX.Y.Z`)
 - Before running: update `../girocrab.de` + icon/buttons/screenshots in lockstep (see above); bump `version` in `Cargo.toml`, and in `README.md` rename `### ✨ Neu in v…` / `### ✨ What's new in v…` to the new version with updated highlights (DE + EN).
