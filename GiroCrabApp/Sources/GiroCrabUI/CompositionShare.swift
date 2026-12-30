@@ -20,6 +20,8 @@ struct CompositionDrawing: View {
     var showAll = false
     var selected: String?
     var select: ((DepotSlice) -> Void)?
+    /// Folds and unfolds the rest; nil (the shared picture): no button for it.
+    var toggleAll: (() -> Void)?
     /// The treemap's height where its width is not measured (the shared picture).
     var tileHeight: CGFloat?
 
@@ -32,7 +34,7 @@ struct CompositionDrawing: View {
         showAll ? all : DepotComposition.fold(all, keep: DepotComposition.maxTiles)
     }
 
-    /// Whether this display folds something away that "Alle anzeigen" would bring back.
+    /// Whether this display folds something away, or would without `showAll`.
     static func isFolded(_ display: CompositionDisplay, all: [DepotSlice], foldsRing: Bool) -> Bool {
         switch display {
         case .ring: foldsRing && DepotComposition.fold(all, keep: DepotComposition.maxPositionSlices).count != all.count
@@ -42,17 +44,42 @@ struct CompositionDrawing: View {
     }
 
     var body: some View {
+        let fold = toggleAll.flatMap { toggle in
+            Self.isFolded(display, all: all, foldsRing: foldsRing) ? CompositionFoldButton(isOpen: showAll, toggle: toggle) : nil
+        }
         switch display {
         case .ring:
             CompositionRing(slices: Self.ringSlices(all, foldsRing: foldsRing, showAll: showAll), total: total,
-                            currency: currency, selected: selected, select: select)
+                            currency: currency, selected: selected, select: select, fold: fold)
         case .bars:
-            CompositionRankBars(slices: all, total: total, currency: currency, selected: selected, select: select,
-                                keep: showAll ? max(all.count, 1) : DepotComposition.maxRankedSlices)
+            VStack(alignment: .leading, spacing: 10) {
+                CompositionRankBars(slices: all, total: total, currency: currency, selected: selected, select: select,
+                                    keep: showAll ? max(all.count, 1) : DepotComposition.maxRankedSlices)
+                fold
+            }
         case .tiles:
-            CompositionTreemap(slices: Self.tileSlices(all, showAll: showAll), total: total, currency: currency,
-                               selected: selected, select: select, fixedHeight: tileHeight)
+            VStack(alignment: .leading, spacing: 10) {
+                CompositionTreemap(slices: Self.tileSlices(all, showAll: showAll), total: total, currency: currency,
+                                   selected: selected, select: select, fixedHeight: tileHeight)
+                fold
+            }
         }
+    }
+}
+
+/// Unfolds "Weitere (n)" into its positions and folds them again.
+struct CompositionFoldButton: View {
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Label(isOpen ? "Weitere zusammenfassen" : "Weitere aufklappen", systemImage: isOpen ? "chevron.up" : "chevron.down")
+                #if os(iOS)
+                .mobileTouchTarget()
+                #endif
+        }
+        .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
     }
 }
 

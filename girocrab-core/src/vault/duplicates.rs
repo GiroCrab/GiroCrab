@@ -371,14 +371,20 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     // Every merged field gets the merge time as its stamp, also where the value
     // stayed the imported one: sync keeps the newer stamp per field, and a
     // device still holding the bank row must not win back its own value.
+    // A category, note or check mark that neither row has and nobody cleared
+    // keeps its stamp: a time there would mean the user cleared it.
     tx.execute(
         "UPDATE transactions
             SET category_id = ?2, category_source = ?3, rule_id = ?4, note = ?5,
                 checked = MAX(checked, ?6),
                 (category_ms, note_ms, checked_ms, text_ms, tags_ms) =
-                    (SELECT next_version_stamp(MAX(b.category_ms, transactions.category_ms)),
-                            next_version_stamp(MAX(b.note_ms, transactions.note_ms)),
-                            next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)),
+                    (SELECT CASE WHEN ?2 IS NULL AND MAX(b.category_ms, transactions.category_ms) <= 1000000000
+                                 THEN MAX(b.category_ms, transactions.category_ms)
+                                 ELSE next_version_stamp(MAX(b.category_ms, transactions.category_ms)) END,
+                            CASE WHEN ?5 = '' AND MAX(b.note_ms, transactions.note_ms) = 0 THEN 0
+                                 ELSE next_version_stamp(MAX(b.note_ms, transactions.note_ms)) END,
+                            CASE WHEN MAX(transactions.checked, ?6, b.checked_ms, transactions.checked_ms) = 0 THEN 0
+                                 ELSE next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)) END,
                             next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
                             CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
                                 COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h

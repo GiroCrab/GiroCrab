@@ -151,6 +151,8 @@ extension AppModel {
             heldTouched = true
         }
         if heldTouched { heldBookings = held }
+        // „Neue Umsätze“ hides a checked booking at once
+        if touched, isMultiSelection { pruneMultiSelection() }
     }
 
     func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {
@@ -465,15 +467,15 @@ extension AppModel {
         patchLoadedRows([booking.id]) { $0.note = stored }
     }
 
-    /// False when the category could not be created (`errorMessage` says why).
+    /// The new category's id, nil when it could not be created (`errorMessage` says why).
     @discardableResult
     func createCategory(name: String, parent: Int64?, symbol: String, color: String,
-                        assigning bookings: [Booking] = []) -> Bool {
-        guard let vault else { return false }
-        var created = false
+                        assigning bookings: [Booking] = []) -> Int64? {
+        guard let vault else { return nil }
+        var created: Int64?
         runCore {
             let id = try vault.createCategory(name: name, parentId: parent, sfSymbol: symbol, colorHex: color)
-            created = true
+            created = id
             reloadCategories()
             // through the question for split bookings (#1662): the loaded row where there is one,
             // else the menu's copy (a row the list dropped meanwhile still knows its parts)
@@ -675,6 +677,9 @@ extension AppModel {
     /// The rule editor on `draft` (nil: the rule list).
     func openRuleEditor(draft: Rule?) {
         ruleDraft = draft
+        // iOS: the rules cannot present over the detail sheet they were opened from; the selection
+        // stays. (macOS has no detail sheet, so no effect there.)
+        showBookingSheet = false
         showRuleEditor = true
         #if os(macOS)
         ruleEditorRequest &+= 1
@@ -702,6 +707,11 @@ extension AppModel {
         guard isCurrent(pin) else { return nil }
         reloadAll()
         return result
+    }
+
+    /// A save goes on after the editor was closed: its error then shows in the main view.
+    func ruleSaveFailed(_ title: String, _ message: String) {
+        if showRuleEditor { ruleSaveError = (title, message) } else { showError(title, message) }
     }
 
     func deleteRule(_ id: Int64) {

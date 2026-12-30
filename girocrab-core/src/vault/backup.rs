@@ -11,6 +11,7 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use super::free_space::{BACKUP_SUFFIX, RESTORE_SUFFIX, refuse_reserved_name, staging_path};
 use crate::app_log::{AppLogCause, AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -205,7 +206,7 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-fn remove_with_sidecars(path: &str) {
+pub(super) fn remove_with_sidecars(path: &str) {
     for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
@@ -217,6 +218,7 @@ impl Vault {
     /// encrypted with `password` instead of the device key.
     pub fn write_backup(&self, dest_path: String, password: String) -> CoreResult<()> {
         let password = Zeroizing::new(password);
+        refuse_reserved_name(&dest_path)?;
         if password.is_empty() {
             return Err(CoreError::invalid(tr(
                 "Bitte ein Passwort für die Sicherung angeben.",
@@ -233,9 +235,10 @@ impl Vault {
         // belongs to this device, not even when writing it breaks off.
         static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let staging = format!("{}.backup", self.path);
+        let staging = self.working_copy(BACKUP_SUFFIX);
         let res = self
-            .export_to(&staging, &password)
+            .db()
+            .and_then(|conn| Self::export_to(&conn, &staging, &password))
             .and_then(|()| drop_device_settings(&staging, &password))
             .and_then(|()| copy_private(&staging, &dest_path));
         remove_with_sidecars(&staging);
@@ -354,6 +357,11 @@ impl Vault {
         failure.is_none()
     }
 
+    /// Beside the vault, with a name no file of the user has. In memory there is no vault file.
+    fn working_copy(&self, suffix: &str) -> String {
+        staging_path(&self.path, suffix).unwrap_or_else(|| format!("{}{suffix}", self.path))
+    }
+
     fn restore(
         &self,
         backup_path: &str,
@@ -361,7 +369,7 @@ impl Vault {
         confirmed: Option<&str>,
     ) -> CoreResult<bool> {
         let password = Zeroizing::new(password);
-        let staging = format!("{}.restore", self.path);
+        let staging = self.working_copy(RESTORE_SUFFIX);
         remove_with_sidecars(&staging);
         let res = self.restore_via(&staging, backup_path, &password, confirmed);
         remove_with_sidecars(&staging);
@@ -456,6 +464,10 @@ impl Vault {
         Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None)?;
         // the pages changed without moving the change count
         self.data_replaced();
+        #[cfg(test)]
+        {
+            main.replaced = true;
+        }
         Self::repair(&main);
         Ok(true)
     }

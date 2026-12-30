@@ -1685,7 +1685,7 @@ fn store_fetch_inner(
                 | ConnectorKind::AmericanExpress
                 | ConnectorKind::AmazonVisa
         ) {
-            reversal_refs::separate_reversals(&tx, connection_id, &mut data.transactions)?;
+            reversal_refs::separate_reversals(&tx, kind, connection_id, &mut data.transactions)?;
         }
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
@@ -2149,6 +2149,22 @@ fn store_fetch_inner(
                     params![connection_id, r],
                 )?;
                 revoked_accounts.push(name);
+            }
+        }
+        // PSD2 (#1788): an account the consent does not cover was not fetched. Every
+        // fetch says so, not only the one that found it out.
+        let mut without_access = 0u32;
+        if kind == ConnectorKind::EnableBanking {
+            let mut q = tx.prepare(
+                "SELECT external_ref FROM accounts WHERE connection_id = ?1
+                 AND access_revoked != 0 AND archived_unix IS NULL AND deleted_ms IS NULL",
+            )?;
+            for r in q.query_map([connection_id], |r| r.get::<_, String>(0))? {
+                let r = r?;
+                if !blocked_refs.contains(&r) && data.only_account.as_ref().is_none_or(|o| *o == r)
+                {
+                    without_access += 1;
+                }
             }
         }
         // #212: a connector without balances accumulates the bookings; such an
@@ -2871,6 +2887,19 @@ fn store_fetch_inner(
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
         let mut same_file = 0u32;
+        // e-Postfach documents: received, stored, stored without an account, failed
+        let mut postfach = [0u32; 4];
+        let mut documents_elsewhere = 0u32;
+        let asked_account: Option<i64> = match &data.statements_account {
+            Some(asked) => tx
+                .query_row(
+                    "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
+                    params![connection_id, asked],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2966,8 +2995,23 @@ fn store_fetch_inner(
                     &d.delivered,
                 )
             };
+            if d.source_url
+                .starts_with(super::sparkasse_postfach::SOURCE_PREFIX)
+            {
+                postfach[0] += 1;
+                match &added {
+                    Ok(Some(_)) => {
+                        postfach[1] += 1;
+                        postfach[2] += u32::from(acc_id.is_none());
+                    }
+                    Ok(None) => {}
+                    Err(_) => postfach[3] += 1,
+                }
+            }
             if let Ok(Some(id)) = &added {
                 documents_stored += 1;
+                documents_elsewhere +=
+                    u32::from(data.statements_account.is_some() && acc_id != asked_account);
                 if match_rules.is_some() && booking_id.is_none() && acc_id.is_some() {
                     changed_document_ids.insert(*id);
                 }
@@ -3008,6 +3052,40 @@ fn store_fetch_inner(
                 "mailbox: stored={documents_stored} of {} same_file={same_file}",
                 data.documents.len()
             ));
+        }
+        let [received, stored, unassigned, failed] = postfach;
+        if received > 0 {
+            crate::depot_debug::log(&format!(
+                "sparkasse postfach: received={received} saved={stored} unassigned={unassigned} duplicate_by_content={} failed={failed}",
+                received - stored - failed
+            ));
+            if failed > 0 {
+                data.warnings.push(trf(
+                    "{0} Dokumente aus dem Postfach konnten nicht gespeichert werden.",
+                    &[&failed],
+                ));
+            }
+            let loaded = received - failed;
+            // Without a hint, a statements fetch that adds nothing to its account makes the
+            // app say the bank may offer no statements per FinTS (`statementsNote`).
+            if data.single_account && data.hints.is_empty() && loaded > 0 {
+                if stored == 0 && failed == 0 && data.warnings.is_empty() {
+                    data.hints.push(if loaded == 1 {
+                        tr("1 Dokument geladen, es war schon vorhanden.").into()
+                    } else {
+                        trf(
+                            "{0} Dokumente geladen, alle waren schon vorhanden.",
+                            &[&loaded],
+                        )
+                    });
+                } else if documents_elsewhere == 0 {
+                    data.hints.push(if loaded == 1 {
+                        tr("1 Dokument aus dem Postfach geladen.").into()
+                    } else {
+                        trf("{0} Dokumente aus dem Postfach geladen.", &[&loaded])
+                    });
+                }
+            }
         }
         // listed, even when single documents did not come (those are in the warnings)
         let postbox_listed =
@@ -3150,6 +3228,24 @@ fn store_fetch_inner(
                 }
             }
         }
+        if without_access > 0 {
+            // A number, no names: this lands in the sync log on every fetch, and a name the
+            // account no longer carries would get past the redaction of a problem report.
+            warnings.push(trf(
+                "Konten ohne Zugriff, nicht abgerufen: {0}",
+                &[&without_access],
+            ));
+            let advice = tr(
+                "Konto ohne Zugriff: Zugang neu verbinden und das Konto bei der Bank auswählen. Bietet die Bank es dort nicht an, ist es so nicht abrufbar; archiviert wird es nicht mehr gemeldet.",
+            );
+            // A sync notice shows hints, not warnings: an automatic fetch keeps
+            // the advice to the log instead of repeating it on screen.
+            if data.quiet {
+                warnings.push(advice.into());
+            } else {
+                hints.push(advice.into());
+            }
+        }
         tx.commit()?;
         if let Some(incarnation) = dab_incarnation {
             let mut cache = vault
@@ -3229,6 +3325,7 @@ fn store_fetch_inner(
             history_total: data.history_total,
             documents_off,
             approval_skipped: data.approval_skipped,
+            documents_elsewhere,
         })
     }
 }
@@ -5530,19 +5627,8 @@ impl Vault {
             }
         }
         for id in &d.mandate_ids {
-            tx.execute(
-                "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
-                   AND (last_collected IS NULL OR last_collected < ?2)",
-                params![id, job.collection_date],
-            )?;
-            crate::mandates::settle_unclear(&tx, *id, &d.job.collection_date, d.known.get(id))?;
-            if job.sequence == SequenceType::Final {
-                // the switch-off is an edit: the stamp lets a vault merge carry it over
-                tx.execute(
-                    "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
-                    [id],
-                )?;
-            }
+            let last = job.sequence == SequenceType::Final;
+            crate::mandates::advance(&tx, *id, &job.collection_date, last, d.known.get(id))?;
         }
         tx.commit()?;
         Ok(())

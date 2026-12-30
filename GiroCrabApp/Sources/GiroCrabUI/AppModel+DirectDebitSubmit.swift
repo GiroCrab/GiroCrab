@@ -25,7 +25,7 @@ extension AppModel {
         let run = DebitRun(accountID: acc, items: collectionItems, due: DateText.iso(dueDate),
                            remaining: collectionFiles, total: collectionFiles.count,
                            batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin)
-        startOrder { [self] in
+        startOrder(errorIn: \.mandateError) { [self] in
             mandateError = nil
             if let gate = bankingGate(forAccount: acc) { return failDebitRun(message: gate.message) }
             debitRun = run

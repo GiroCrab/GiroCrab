@@ -20,7 +20,7 @@ Was die aktive Ansicht zeigt, steht an einer Stelle: im Fenster **Ansicht anpass
 | Seitenleiste | Bereiche, „Konten anzeigen“, Dichte, „Archivierte Konten anzeigen“ |
 | Symbolleiste | ein- oder ausgeblendet, Elemente, Reihenfolge ([Regeln](SYMBOLLEISTE_UI.md)) |
 | Kopfleiste | Kontoinformationen, Elemente, Reihenfolge ([Regeln](SYMBOLLEISTE_UI.md#kopfleiste-der-buchungsliste)) |
-| Buchungsliste | Diagramm, Auswertungen, Budgets; Buchungsdichte, „Mehr Abstand zwischen den Zeilen“, Kategorie in Buchungen, Saldo |
+| Buchungsliste | Diagramm, Auswertungen, Budgets; Buchungsdichte, „Mehr Abstand zwischen den Zeilen“, Kategorie in Buchungen, „Detailansicht bei Buchungsauswahl“, Saldo |
 | Infospalte | ein- oder ausgeblendet, „Ausführliche Infospalte“, Abschnitte |
 
 - Es öffnet über **Darstellung › Ansicht anpassen …**, den Knopf neben dem Schalter in der Titelleiste, einen Rechtsklick auf freie Flächen der Seitenleiste, auf die Symbolleiste oder die Kopfleiste, die Zeile oben in **Einstellungen › Darstellung** und ⌘K. Dort hat jede benannte Einstellung aus dem [Verzeichnis](#verzeichnis-viewoptionswift) einen Eintrag, etwa „Saldo anzeigen“, und führt zum richtigen Reiter. Die Häkchen der Seitenleiste und die Elemente von Symbol- und Kopfleiste stehen je hinter einem gemeinsamen Eintrag; „Archivierte Konten anzeigen“ hat keinen.

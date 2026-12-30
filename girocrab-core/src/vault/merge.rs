@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use crate::app_log::{AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::secret::raw_key_sql;
 
@@ -216,6 +217,13 @@ impl Vault {
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         let mut stats = res?;
         stats.changes = conn.total_changes() - before;
+        if let Some(ms) = crate::clock::clock_off_ms() {
+            let minutes_ahead = ms / 60_000;
+            record_beside(
+                &self.path,
+                AppLogEvent::SyncedWithWrongClock { minutes_ahead },
+            );
+        }
         Ok(stats)
     }
 }
@@ -488,6 +496,15 @@ mod merge_tests {
                 b.merge_possible_duplicate(pair.bank.booking_id, pair.imported.booking_id, true)
                     .unwrap();
                 let kept = id_of(&b, "camt:P");
+                // builds from before step 65 stamped every field, also an untouched empty one
+                b.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET category_ms = text_ms, note_ms = text_ms,
+                                checked_ms = text_ms WHERE id = ?1",
+                        [kept],
+                    )
+                    .unwrap();
                 if marks {
                     let category = {
                         let c = b.db().unwrap();
