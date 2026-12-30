@@ -1,7 +1,11 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -20,17 +24,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import de.girocrab.app.ui.theme.GiroColors
 import de.girocrab.app.ui.theme.LocalGiroColors
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
@@ -38,7 +46,8 @@ import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -47,7 +56,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -64,6 +72,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -71,6 +80,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +93,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.girocrab.app.model.Account
+import de.girocrab.app.model.AccountGroup
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
@@ -92,27 +107,47 @@ import de.girocrab.app.model.Tag
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.selectionTotals
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
-enum class TimeRange(val label: String) {
-    All("Zeitraum"), Days30("30 Tage"), Days90("90 Tage"), ThisYear("Dieses Jahr"), PayPeriod("Gehaltsperiode (15.–14.)");
+enum class TimeRange(val label: String, val days: Long? = null) {
+    All("Alle"),
+    Days30("30 Tage", 30),
+    Days60("60 Tage", 60),
+    Days90("90 Tage", 90),
+    Days120("120 Tage", 120),
+    Days365("365 Tage", 365),
+    ThisYear("Dieses Jahr"),
+    PayPeriod("Gehaltsperiode (15.–14.)"),
+    Custom("Benutzerdefiniert");
 
-    fun from(today: LocalDate): LocalDate? = when (this) {
-        All -> null
-        Days30 -> today.minusDays(30)
-        Days90 -> today.minusDays(90)
-        ThisYear -> today.withDayOfYear(1)
-        PayPeriod -> if (today.dayOfMonth >= 15) today.withDayOfMonth(15) else today.minusMonths(1).withDayOfMonth(15)
+    fun presetFrom(today: LocalDate): LocalDate? = when {
+        days != null -> today.minusDays(days - 1)
+        this == ThisYear -> today.withDayOfYear(1)
+        this == PayPeriod -> if (today.dayOfMonth >= 15) today.withDayOfMonth(15) else today.minusMonths(1).withDayOfMonth(15)
+        else -> null
     }
 }
 
-enum class FlowFilter(val label: String) {
-    All("Alle"), Unchecked("Ungeprüft"), Expenses("Ausgaben"), Income("Einnahmen")
+enum class StatusFilter(val label: String) {
+    All("Alle"), Unchecked("Ungeprüft"), Checked("Geprüft")
 }
+
+private data class BookingFilterDraft(
+    val search: String,
+    val filter: BookingFilter,
+    val range: TimeRange,
+    val paymentMethod: String?,
+    val statusFilter: StatusFilter,
+    val docsOnly: Boolean,
+    val transferOnly: Boolean,
+    val scope: Scope,
+)
 
 private val DE: Locale = Locale.GERMANY
 private val dayFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.", DE)
@@ -185,7 +220,9 @@ fun BookingStreamScreen(
     onMarkAllChecked: (List<String>) -> Unit = {},
     selectedIds: Set<String> = emptySet(),
     onToggleSelection: (String) -> Unit = {},
+    onAddSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
+    onScope: (Scope) -> Unit = {},
     onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
     onSetCategory: (bookingIds: List<String>, categoryId: String?) -> Unit = { _, _ -> },
     onClearScope: () -> Unit = {},
@@ -194,8 +231,50 @@ fun BookingStreamScreen(
 ) {
     val masked = state.privacyMode
     val selectionActive = selectedIds.isNotEmpty()
+    val listState = rememberLazyListState()
+    val bookingIds = remember(bookings) { bookings.map { it.id }.toSet() }
+    val currentOnAddSelection by rememberUpdatedState(onAddSelection)
+    var dragSelecting by remember { mutableStateOf(false) }
+    var dragY by remember { mutableStateOf(0f) }
+    var edgeScroll by remember { mutableStateOf(0f) }
+    fun selectBookingsBetween(y1: Float, y2: Float) {
+        val top = minOf(y1, y2)
+        val bottom = maxOf(y1, y2)
+        listState.layoutInfo.visibleItemsInfo.forEach { item ->
+            if (item.offset + item.size > top && item.offset < bottom + 1f) {
+                val id = item.key as? String ?: return@forEach
+                if (id in bookingIds) currentOnAddSelection(id)
+            }
+        }
+    }
+    fun selectBookingAt(y: Float) = selectBookingsBetween(y, y)
+    val density = LocalDensity.current
+    LaunchedEffect(dragSelecting) {
+        if (!dragSelecting) return@LaunchedEffect
+        val edge = with(density) { 64.dp.toPx() }
+        val maxStep = with(density) { 14.dp.toPx() }
+        while (dragSelecting) {
+            val viewport = listState.layoutInfo.viewportSize.height.toFloat()
+            if (viewport > 0f) {
+                val y = dragY
+                edgeScroll = when {
+                    y < edge -> -((edge - y) / edge).coerceIn(0f, 1f) * maxStep
+                    y > viewport - edge -> ((y - (viewport - edge)) / edge).coerceIn(0f, 1f) * maxStep
+                    else -> 0f
+                }
+            }
+            selectBookingAt(dragY)
+            val step = edgeScroll
+            if (step != 0f) listState.scrollBy(step)
+            delay(16L)
+        }
+        edgeScroll = 0f
+    }
     var range by rememberSaveable { mutableStateOf(TimeRange.All) }
-    var flow by rememberSaveable { mutableStateOf(FlowFilter.All) }
+    var paymentMethod by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusFilter by rememberSaveable { mutableStateOf(StatusFilter.All) }
+    var transferOnly by rememberSaveable { mutableStateOf(false) }
+    var showFilterDialog by rememberSaveable { mutableStateOf(false) }
     var docsOnly by rememberSaveable { mutableStateOf(false) }
     var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
@@ -208,15 +287,39 @@ fun BookingStreamScreen(
 
     val shown = bookings
         .filter { b ->
-            when (flow) {
-                FlowFilter.All -> true
-                FlowFilter.Unchecked -> !b.checked
-                FlowFilter.Expenses -> b.amountCents < 0
-                FlowFilter.Income -> b.amountCents > 0
+            when (statusFilter) {
+                StatusFilter.All -> true
+                StatusFilter.Unchecked -> !b.checked
+                StatusFilter.Checked -> b.checked
             }
         }
+        .filter { paymentMethod == null || it.paymentMethod.equals(paymentMethod, ignoreCase = true) }
+        .filter { !transferOnly || it.isTransfer }
         .filter { !docsOnly || it.documentCount > 0 }
     val data = state.data
+    val paymentMethods = remember(data.bookings) {
+        data.bookings.map { it.paymentMethod.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    val activeFilterCount = listOf(
+        state.search.isNotBlank(),
+        state.filter.from != null || state.filter.to != null,
+        state.filter.direction != Direction.Any,
+        state.filter.minCents != null || state.filter.maxCents != null,
+        paymentMethod != null,
+        statusFilter != StatusFilter.All,
+        docsOnly,
+        transferOnly,
+        state.filter.uncategorizedOnly,
+        state.filter.categoryId != null,
+        state.filter.tagId != null,
+        state.scope != Scope.All,
+    ).count { it }
+    // Nur Tags anbieten, die in der aktuell sichtbaren Liste vorkommen; der aktive
+    // Filter bleibt sichtbar, damit er auch bei leerer Treffermenge abwählbar ist.
+    val filterTags = remember(data.tags, shown, state.filter.tagId) {
+        val present = shown.flatMap { it.tagIds }.toSet()
+        data.tags.filter { it.id in present || it.id == state.filter.tagId }
+    }
     val groups = remember(shown) { groupByMonth(shown) }
     val demo = state.vaultState == VaultState.Demo
     val coreLoading = state.vaultState == VaultState.Own && state.streamCoreTotalsLoading
@@ -265,7 +368,36 @@ fun BookingStreamScreen(
         modifier = Modifier.fillMaxWidth().weight(1f),
     ) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().pointerInput(selectionActive, bookingIds) {
+            if (!selectionActive) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                var dragging = false
+                var movedY = 0f
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    movedY += change.positionChange().y
+                    if (!dragging && abs(movedY) > viewConfiguration.touchSlop) {
+                        dragging = true
+                        dragY = down.position.y
+                        selectBookingsBetween(down.position.y, down.position.y)
+                        dragSelecting = true
+                    }
+                    if (dragging) {
+                        change.consume()
+                        dragY = change.position.y
+                        selectBookingsBetween(down.position.y, change.position.y)
+                    }
+                }
+                if (dragging) {
+                    dragSelecting = false
+                    edgeScroll = 0f
+                }
+            }
+        },
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item {
@@ -316,30 +448,12 @@ fun BookingStreamScreen(
             FilterBar(
                 search = state.search,
                 onSearch = onSearch,
-                range = range,
-                onRange = {
-                    range = it
-                    onClearSelection()
-                    onFilter(state.filter.copy(from = it.from(LocalDate.now()), to = null))
-                },
-                flow = flow,
-                onFlow = {
-                    flow = it
-                    onClearSelection()
-                    onFilter(
-                        state.filter.copy(
-                            direction = when (it) {
-                                FlowFilter.Expenses -> Direction.Expense
-                                FlowFilter.Income -> Direction.Income
-                                else -> Direction.Any
-                            },
-                        ),
-                    )
-                },
+                activeFilterCount = activeFilterCount,
+                onOpenDetails = { showFilterDialog = true },
                 categories = data.categories,
                 categoryId = state.filter.categoryId,
                 onCategory = { onFilter(state.filter.copy(categoryId = it)) },
-                tags = data.tags,
+                tags = filterTags,
                 tagId = state.filter.tagId,
                 onTag = { onFilter(state.filter.copy(tagId = it)) },
                 docsOnly = docsOnly,
@@ -484,6 +598,46 @@ fun BookingStreamScreen(
         )
     }
     }
+    if (showFilterDialog) {
+        BookingFilterDialog(
+            search = state.search,
+            filter = state.filter,
+            range = range,
+            paymentMethod = paymentMethod,
+            statusFilter = statusFilter,
+            docsOnly = docsOnly,
+            transferOnly = transferOnly,
+            scope = state.scope,
+            paymentMethods = paymentMethods,
+            accounts = data.accounts,
+            groups = data.groups,
+            onDismiss = { showFilterDialog = false },
+            onReset = {
+                range = TimeRange.All
+                paymentMethod = null
+                statusFilter = StatusFilter.All
+                docsOnly = false
+                transferOnly = false
+                onSearch("")
+                onFilter(BookingFilter())
+                onScope(Scope.All)
+                onClearSelection()
+                showFilterDialog = false
+            },
+            onApply = { draft ->
+                range = draft.range
+                paymentMethod = draft.paymentMethod
+                statusFilter = draft.statusFilter
+                docsOnly = draft.docsOnly
+                transferOnly = draft.transferOnly
+                onSearch(draft.search)
+                onFilter(draft.filter)
+                onScope(draft.scope)
+                onClearSelection()
+                showFilterDialog = false
+            },
+        )
+    }
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -610,7 +764,7 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = if (filled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = GiroColors.SelectionAlpha),
-        contentColor = if (filled) Color.White else MaterialTheme.colorScheme.primary,
+        contentColor = if (filled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(14.dp))
@@ -667,14 +821,295 @@ private fun BookingDensityBar(
     }
 }
 
+private fun parseFilterAmountCents(text: String): Long? {
+    val raw = text.trim()
+    if (raw.isEmpty()) return null
+    val normalized = when {
+        raw.contains(',') -> raw.replace(".", "").replace(',', '.')
+        raw.count { it == '.' } == 1 && raw.substringAfterLast('.').length == 3 &&
+            raw.substringBeforeLast('.').isNotEmpty() -> raw.replace(".", "")
+        else -> raw
+    }
+    val value = normalized.toDoubleOrNull() ?: return null
+    if (!value.isFinite() || value < 0.0) return null
+    return (value * 100.0).roundToLong()
+}
+
+private fun parseFilterDate(text: String): LocalDate? =
+    runCatching { LocalDate.parse(text.trim()) }.getOrNull()
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BookingFilterDialog(
+    search: String,
+    filter: BookingFilter,
+    range: TimeRange,
+    paymentMethod: String?,
+    statusFilter: StatusFilter,
+    docsOnly: Boolean,
+    transferOnly: Boolean,
+    scope: Scope,
+    paymentMethods: List<String>,
+    accounts: List<Account>,
+    groups: List<AccountGroup>,
+    onDismiss: () -> Unit,
+    onReset: () -> Unit,
+    onApply: (BookingFilterDraft) -> Unit,
+) {
+    var dSearch by remember { mutableStateOf(search) }
+    var dRange by remember { mutableStateOf(range) }
+    var dDocsOnly by remember { mutableStateOf(docsOnly) }
+    var dTransferOnly by remember { mutableStateOf(transferOnly) }
+    var dUncategorized by remember { mutableStateOf(filter.uncategorizedOnly) }
+    var dScope by remember { mutableStateOf(scope) }
+    var dFrom by remember {
+        mutableStateOf(if (range == TimeRange.Custom) filter.from?.toString().orEmpty() else "")
+    }
+    var dTo by remember {
+        mutableStateOf(if (range == TimeRange.Custom) filter.to?.toString().orEmpty() else "")
+    }
+    var dDirection by remember { mutableStateOf(filter.direction) }
+    var dPayment by remember { mutableStateOf(paymentMethod) }
+    var dStatus by remember { mutableStateOf(statusFilter) }
+    var dMin by remember { mutableStateOf(filter.minCents?.let { plainCentsOrEmpty(it) } ?: "") }
+    var dMax by remember { mutableStateOf(filter.maxCents?.let { plainCentsOrEmpty(it) } ?: "") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val directions = listOf(
+        Direction.Any to "Alle",
+        Direction.Income to "Einnahmen",
+        Direction.Expense to "Ausgaben",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Details & Filter") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = dSearch,
+                    onValueChange = { dSearch = it },
+                    label = { Text("Suchtext") },
+                    placeholder = { Text("Händler, Zweck, Notiz …") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Zeitraum", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(TimeRange.entries, key = { it.name }) { r ->
+                        CompactFilterChip(
+                            label = r.label,
+                            selected = dRange == r,
+                            onClick = {
+                                dRange = r
+                                if (r != TimeRange.Custom) { dFrom = ""; dTo = "" }
+                            },
+                        )
+                    }
+                }
+                if (dRange == TimeRange.Custom) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = dFrom,
+                            onValueChange = { dFrom = it },
+                            label = { Text("Von (JJJJ-MM-TT)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = dTo,
+                            onValueChange = { dTo = it },
+                            label = { Text("Bis (JJJJ-MM-TT)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Text("Richtung", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    directions.forEachIndexed { index, (direction, label) ->
+                        SegmentedButton(
+                            selected = dDirection == direction,
+                            onClick = { dDirection = direction },
+                            shape = SegmentedButtonDefaults.itemShape(index, directions.size),
+                        ) { Text(label, maxLines = 1) }
+                    }
+                }
+                Text("Umsatzart", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        CompactFilterChip(
+                            label = "Alle",
+                            selected = dPayment == null,
+                            onClick = { dPayment = null },
+                        )
+                    }
+                    items(paymentMethods, key = { it }) { method ->
+                        CompactFilterChip(
+                            label = method,
+                            selected = dPayment == method,
+                            onClick = { dPayment = if (dPayment == method) null else method },
+                        )
+                    }
+                }
+                Text("Status", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusFilter.entries.forEach { status ->
+                        CompactFilterChip(
+                            label = status.label,
+                            selected = dStatus == status,
+                            onClick = { dStatus = status },
+                        )
+                    }
+                }
+                Text("Betrag (optional)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = dMin,
+                        onValueChange = { dMin = it },
+                        label = { Text("Von €") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = dMax,
+                        onValueChange = { dMax = it },
+                        label = { Text("Bis €") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text("Konten", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        CompactFilterChip(
+                            label = "Alle Konten",
+                            selected = dScope == Scope.All,
+                            onClick = { dScope = Scope.All },
+                        )
+                    }
+                    items(accounts, key = { it.id }) { account ->
+                        CompactFilterChip(
+                            label = account.name,
+                            selected = dScope == Scope.OneAccount(account.id),
+                            onClick = {
+                                dScope = if (dScope == Scope.OneAccount(account.id)) Scope.All
+                                else Scope.OneAccount(account.id)
+                            },
+                        )
+                    }
+                    items(groups, key = { it.id }) { group ->
+                        CompactFilterChip(
+                            label = group.name,
+                            selected = dScope == Scope.Group(group.id),
+                            onClick = {
+                                dScope = if (dScope == Scope.Group(group.id)) Scope.All
+                                else Scope.Group(group.id)
+                            },
+                        )
+                    }
+                }
+                Text("Weitere Filter", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        CompactFilterChip(
+                            label = "Ohne Kategorie",
+                            selected = dUncategorized,
+                            onClick = { dUncategorized = !dUncategorized },
+                        )
+                    }
+                    item {
+                        CompactFilterChip(
+                            label = "Mit Beleg",
+                            selected = dDocsOnly,
+                            onClick = { dDocsOnly = !dDocsOnly },
+                        )
+                    }
+                    item {
+                        CompactFilterChip(
+                            label = "Nur Umbuchungen",
+                            selected = dTransferOnly,
+                            onClick = { dTransferOnly = !dTransferOnly },
+                        )
+                    }
+                }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val fromDate = if (dRange == TimeRange.Custom) parseFilterDate(dFrom) else null
+                val toDate = if (dRange == TimeRange.Custom) parseFilterDate(dTo) else null
+                val minCents = parseFilterAmountCents(dMin)
+                val maxCents = parseFilterAmountCents(dMax)
+                val problem = when {
+                    dRange == TimeRange.Custom && dFrom.isNotBlank() && fromDate == null ->
+                        "Von-Datum bitte als JJJJ-MM-TT eingeben."
+                    dRange == TimeRange.Custom && dTo.isNotBlank() && toDate == null ->
+                        "Bis-Datum bitte als JJJJ-MM-TT eingeben."
+                    dRange == TimeRange.Custom && dFrom.isBlank() && dTo.isBlank() ->
+                        "Bitte Von- oder Bis-Datum angeben."
+                    dRange == TimeRange.Custom && fromDate != null && toDate != null && fromDate.isAfter(toDate) ->
+                        "Das Von-Datum muss vor dem Bis-Datum liegen."
+                    dMin.isNotBlank() && minCents == null -> "Betrag von ist ungültig."
+                    dMax.isNotBlank() && maxCents == null -> "Betrag bis ist ungültig."
+                    minCents != null && maxCents != null && minCents > maxCents ->
+                        "Betrag von darf nicht größer als Betrag bis sein."
+                    else -> null
+                }
+                if (problem != null) {
+                    error = problem
+                } else {
+                    val from = when (dRange) {
+                        TimeRange.All -> null
+                        TimeRange.Custom -> fromDate
+                        else -> dRange.presetFrom(LocalDate.now())
+                    }
+                    val to = if (dRange == TimeRange.Custom) toDate else null
+                    onApply(
+                        BookingFilterDraft(
+                            search = dSearch,
+                            filter = filter.copy(
+                                direction = dDirection,
+                                minCents = minCents,
+                                maxCents = maxCents,
+                                from = from,
+                                to = to,
+                                uncategorizedOnly = dUncategorized,
+                                categoryId = if (dUncategorized) null else filter.categoryId,
+                            ),
+                            range = dRange,
+                            paymentMethod = dPayment,
+                            statusFilter = dStatus,
+                            docsOnly = dDocsOnly,
+                            transferOnly = dTransferOnly,
+                            scope = dScope,
+                        ),
+                    )
+                }
+            }) { Text("Übernehmen") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onReset) { Text("Zurücksetzen") }
+                TextButton(onClick = onDismiss) { Text("Abbrechen") }
+            }
+        },
+    )
+}
+
+private fun plainCentsOrEmpty(cents: Long): String =
+    if (cents % 100 == 0L) (cents / 100).toString() else String.format(Locale.GERMANY, "%.2f", cents / 100.0)
+
 @Composable
 private fun FilterBar(
     search: String,
     onSearch: (String) -> Unit,
-    range: TimeRange,
-    onRange: (TimeRange) -> Unit,
-    flow: FlowFilter,
-    onFlow: (FlowFilter) -> Unit,
+    activeFilterCount: Int,
+    onOpenDetails: () -> Unit,
     categories: List<Category>,
     categoryId: String?,
     onCategory: (String?) -> Unit,
@@ -687,39 +1122,51 @@ private fun FilterBar(
     onAnalytics: (Boolean) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        androidx.compose.foundation.text.BasicTextField(
-            value = search,
-            onValueChange = onSearch,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-            decorationBox = { inner ->
-                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (search.isEmpty()) {
-                                Text("Suchen", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = search,
+                onValueChange = onSearch,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                decorationBox = { inner ->
+                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (search.isEmpty()) {
+                                    Text("Suchen", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                inner()
                             }
-                            inner()
-                        }
-                        if (search.isNotEmpty()) {
-                            IconButton({ onSearch("") }) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
+                            if (search.isNotEmpty()) {
+                                IconButton({ onSearch("") }) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
+                            }
                         }
                     }
-                }
-            },
-        )
+                },
+            )
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onOpenDetails,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Icon(Icons.Filled.Tune, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (activeFilterCount > 0) "Details ($activeFilterCount)" else "Details")
+            }
+        }
         LazyRow(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             contentPadding = PaddingValues(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item { DropdownChip(range.label, TimeRange.entries.map { it.label to { onRange(it) } }, selected = range != TimeRange.All) }
-            item { DropdownChip(flow.label, FlowFilter.entries.map { it.label to { onFlow(it) } }, selected = flow != FlowFilter.All) }
             item {
                 val cat = categories.firstOrNull { it.id == categoryId }
                 DropdownChip(
@@ -729,28 +1176,25 @@ private fun FilterBar(
                 )
             }
             item {
-                FilterChip(
+                CompactFilterChip(
+                    label = "Analysen",
                     selected = analytics,
                     onClick = { onAnalytics(!analytics) },
-                    label = { Text("Analysen", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
                 )
             }
             items(tags, key = { it.id }) { t ->
-                FilterChip(
+                CompactFilterChip(
+                    label = "#${t.name}",
                     selected = tagId == t.id,
                     onClick = { onTag(if (tagId == t.id) null else t.id) },
-                    label = { Text("#${t.name}", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                 )
             }
             item {
-                FilterChip(
+                CompactFilterChip(
+                    label = "Dokumente",
                     selected = docsOnly,
                     onClick = { onDocs(!docsOnly) },
-                    label = { Text("Dokumente", Modifier.padding(horizontal = 6.dp)) },
-                    modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.AttachFile, null, Modifier.size(16.dp)) },
                 )
             }
@@ -762,18 +1206,70 @@ private fun FilterBar(
 private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>, selected: Boolean) {
     var open by remember { mutableStateOf(false) }
     Box {
-        AssistChip(
+        CompactFilterChip(
+            label = label,
+            selected = selected,
             onClick = { open = true },
-            label = { Text(label, Modifier.padding(horizontal = 6.dp), maxLines = 1) },
-            modifier = Modifier.height(30.dp),
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(16.dp)) },
-            border = if (selected) androidx.compose.material3.AssistChipDefaults.assistChipBorder(
-                enabled = true, borderColor = MaterialTheme.colorScheme.primary,
-            ) else androidx.compose.material3.AssistChipDefaults.assistChipBorder(enabled = true),
+            isDropdown = true,
         )
         DropdownMenu(open, { open = false }) {
             options.forEach { (text, action) ->
                 DropdownMenuItem(text = { Text(text) }, onClick = { open = false; action() })
+            }
+        }
+    }
+}
+
+/**
+ * MD3 filter chip look with a flat visual container and the full 48 dp touch target.
+ * The stock FilterChip/AssistChip height story made the category row look tall.
+ */
+@Composable
+private fun CompactFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    isDropdown: Boolean = false,
+) {
+    val contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    val interaction = if (isDropdown) {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    } else {
+        Modifier.selectable(selected = selected, role = Role.Checkbox, onClick = onClick)
+    }
+    Box(
+        modifier.heightIn(min = 48.dp).then(interaction),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+            border = BorderStroke(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier.height(28.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (selected) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = contentColor)
+                leadingIcon?.invoke()
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = contentColor,
+                )
+                trailingIcon?.invoke()
             }
         }
     }
@@ -923,12 +1419,21 @@ private fun BookingRow(
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        if (selected) "✓" else if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
+                    if (selected) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = "Ausgewählt",
+                            modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text(
+                            if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                 }
             }
             if (unchecked) Box(Modifier.align(Alignment.TopEnd).size(9.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
