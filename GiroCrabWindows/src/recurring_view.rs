@@ -466,6 +466,7 @@ mod tests {
             interval,
             custom_dates: vec!["03-15".into(), "08-15".into()],
             amount_cents: -999,
+            currency: "EUR".into(),
             last_date: "2026-10-01".into(),
             last_booking_id: 1,
             next_due: "2026-11-01".into(),
@@ -545,6 +546,7 @@ mod tests {
                 item("C offen", "2026-11-20", false),
                 item("A offen", "2026-11-10", false),
             ],
+            currency: "EUR".into(),
             open_expense_cents: 1000,
             open_income_cents: 0,
             booked_expense_cents: 500,
@@ -569,6 +571,7 @@ mod tests {
             series_key: "k".into(),
             name: "Studio".into(),
             amount_cents: -2000,
+            currency: "EUR".into(),
             last_date: "2026-09-30".into(),
         };
         let l = ignored_lines(&[g], &eur, &plain);

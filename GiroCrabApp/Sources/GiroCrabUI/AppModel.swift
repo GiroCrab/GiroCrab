@@ -29,6 +29,7 @@ public final class AppModel {
             if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
+            dropWaitingSync()   // so was one that waits for a sync
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -335,7 +336,10 @@ public final class AppModel {
     /// and other window-level views read this instead of the selection: assigning an equal
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
-    private(set) var mainColumn: MainColumn = .bookings
+    private(set) var mainColumn: MainColumn = .bookings {
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
+        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+    }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
     private(set) var showsOverview = true
@@ -877,7 +881,9 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
+    var showCollectionSheet = false {
+        didSet { if showCollectionSheet != oldValue { cancelOrderStart() }; if !showCollectionSheet { resumePaymentLink() } }
+    }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
@@ -1188,7 +1194,7 @@ public final class AppModel {
     @ObservationIgnored var accountsLoaded = false
     /// A transfer form is being swapped for the batch form or back: closing the one must not let a
     /// waiting link take the form before the other opens (`switchToBatchTransfer`, `switchToSingleTransfer`).
-    @ObservationIgnored var transferKindSwitching = false
+    var transferKindSwitching = false
     /// Opt-in clipboard check (#663): pasteboard `changeCount` last looked at, so the same
     /// content is offered once. Never the content itself; in memory only.
     var clipboardChangeCountHandled: Int?
@@ -1231,6 +1237,8 @@ public final class AppModel {
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
+    /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
+    @ObservationIgnored var queuedSyncTargets = SyncTargets()
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
     var syncRun: SyncRun?
@@ -1244,6 +1252,8 @@ public final class AppModel {
     @ObservationIgnored var syncGeneration = 0
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
+    /// Requests in `withFreshBankingPolicy` that have not started yet.
+    @ObservationIgnored var requestsAwaitingPolicy = 0
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
     /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
@@ -1747,12 +1757,13 @@ public final class AppModel {
     @ObservationIgnored var bootstrapped = false
 
     /// Create + seed the throw-away demo vault on a background thread; only the finished
-    /// vault is handed back to the main actor.
-    private func openDemoVaultAsync(emptyVaultFallback: Bool = false) async {
+    /// vault is handed back to the main actor, and shown if `stillWanted` says so by then.
+    private func openDemoVaultAsync(emptyVaultFallback: Bool = false, stillWanted: () -> Bool = { true }) async {
         let result: Result<Vault, Error> = await Task.detached(priority: .userInitiated) {
             Result { try Self.makeDemoVault() }
         }.value
         StartupClock.mark("demo vault opened+seeded (background)")
+        guard stillWanted() else { return }
         switch result {
         case .success(let v): adoptDemoVault(v, emptyVaultFallback: emptyVaultFallback)
         case .failure(let error): vaultState = .failed(describe(error))
@@ -2079,17 +2090,7 @@ public final class AppModel {
                 defer { key.resetBytes(in: 0..<key.count) }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                // Opening (key derivation, migrations) and the emptiness check run off the
-                // main thread: the lock screen's crab keeps moving meanwhile.
-                let path = Self.vaultURL.path
-                let (v, isEmpty) = try await Self.offMain { [key] () throws -> (Vault, Bool) in
-                    let v = try Vault.open(path: path, key: key)
-                    _ = try v.seedStarterCategories()
-                    let connections = (try? v.listBankConnections()) ?? []
-                    return (v, try v.accountCount() == 0 && connections.isEmpty)
-                }
-                StartupClock.mark("own vault opened (background)")
-                await self.adoptOpenedOwnVault(v, isEmpty: isEmpty)
+                guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: key) else { return }
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2107,6 +2108,53 @@ public final class AppModel {
         }
     }
 
+    /// Opens and shows the own vault once the owner was authenticated (`unlock()`).
+    /// Nil when `lock()` came while the file was being opened: nothing is shown then
+    /// and the vault, with its file lock, is released.
+    func openOwnVault(path: String, key: Data) async throws -> Vault? {
+        lockAfterOpening = false
+        isOpeningOwnVault = true
+        let mayHoldRealData = Self.vaultMayHoldRealData // asked before the file exists
+        onOpeningOwnVault?()
+        // Opening (key derivation, migrations) and the emptiness check run off the
+        // main thread: the lock screen's crab keeps moving meanwhile.
+        let (v, isEmpty): (Vault, Bool)
+        do {
+            (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
+                let v = try Vault.open(path: path, key: key)
+                _ = try v.seedStarterCategories()
+                let connections = (try? v.listBankConnections()) ?? []
+                return (v, try v.accountCount() == 0 && connections.isEmpty)
+            }
+        } catch {
+            isOpeningOwnVault = false
+            throw error
+        }
+        // only here, not when this returns: by then the flag can belong to the next unlock
+        isOpeningOwnVault = false
+        StartupClock.mark("own vault opened (background)")
+        // A first start or a vault known to be empty (demo) has nothing to lock.
+        if lockAfterOpening, !isEmpty || mayHoldRealData {
+            if !isEmpty { AppDefaults.store.set(true, forKey: Self.realDataKey) }
+            // Unlocked from the demo: that goes as well. Not otherwise, it would forget a paused sync.
+            if demoActive { releaseVaultState() }
+            // as after `lock()`: no automatic prompt, a waiting add or import is dropped
+            demoDismissedLock = true
+            pendingOwnVaultAction = nil
+            vaultState = .locked
+            return nil
+        }
+        await adoptOpenedOwnVault(v, isEmpty: isEmpty)
+        return v
+    }
+
+    /// The owner was authenticated and the vault file is being opened; `ownVault` is still nil.
+    @ObservationIgnored private(set) var isOpeningOwnVault = false
+    /// Test hook: called right before the file is opened.
+    @ObservationIgnored var onOpeningOwnVault: (() -> Void)?
+    /// `lock()` came meanwhile: the vault is not shown once it is open.
+    @ObservationIgnored private var lockAfterOpening = false
+
     /// The own vault is open after `unlock()`. An empty vault normally shows demo
     /// data, except when an add/import asked for the own vault (`runInOwnVault`):
     /// then the empty vault is shown and that action runs in it (#487).
@@ -2122,8 +2170,11 @@ public final class AppModel {
             // Nothing synced yet: show demo bookings so the UI can be judged.
             AppDefaults.store.set(false, forKey: Self.realDataKey)
             await hop.value
-            await openDemoVaultAsync(emptyVaultFallback: true)
-            toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            await openDemoVaultAsync(emptyVaultFallback: true) { self.ownVault === v && self.vaultState == .unlocking }
+            // locked meanwhile: the lock screen stays
+            if demoActive, ownVault === v {
+                toast = String(localized: "Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
+            }
         } else {
             await useOwnVaultAfterUnlock(v, hop: hop)
             if vault === v, !demoActive { pending?() }
@@ -2462,9 +2513,12 @@ public final class AppModel {
         #if os(macOS)
         // The vault swap below changes the menu bar's menus: not while one is open (#3055).
         if MenuBarTracking.isMenuOpen {
+            let own = ownVault
+            isLeavingDemo = true
             await MenuBarTracking.closeOpenMenu()
-            // locked, or switched to the demo, meanwhile
-            guard vaultState == .unlocking else { return }
+            isLeavingDemo = false
+            // locked (maybe unlocking again), or switched to the demo, meanwhile
+            guard vaultState == .unlocking, ownVault === own else { return }
         }
         #endif
         demoIsEmptyVaultFallback = false
@@ -2588,7 +2642,9 @@ public final class AppModel {
     }
 
     /// The personal vault is what is shown (not the demo): must be locked in the background.
-    var holdsRealData: Bool { ownVault != nil && !demoActive }
+    var holdsRealData: Bool { ownVault != nil && (!demoActive || isLeavingDemo) }
+    /// The own vault is open and shown as soon as the menu bar's menu is closed; the demo stays until then.
+    @ObservationIgnored private var isLeavingDemo = false
 
     /// Demo only: shows the lock screen once so the protection can be tried out.
     /// Unlocking afterwards opens the personal vault (or comes back to the demo while it is empty).
@@ -2608,7 +2664,12 @@ public final class AppModel {
     }
 
     func lock() {
-        guard holdsRealData else { return }
+        guard holdsRealData else {
+            // The file is just being opened: `openOwnVault` locks as soon as that is done.
+            // While Touch ID still asks there is nothing to do: the vault stays closed without it.
+            if isOpeningOwnVault { lockAfterOpening = true }
+            return
+        }
         // an open tag sheet keeps what it changed
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true

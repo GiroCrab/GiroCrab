@@ -26,6 +26,7 @@ pub(crate) use compatibility::is_hold as is_advanzia_hold;
 pub(crate) mod matches;
 mod parser;
 mod settings;
+pub(crate) use settings::rekey_gebuhrenfrei;
 mod statements;
 mod tagesgeld;
 use parser::{parse_captures, parse_card_amounts};
@@ -33,6 +34,8 @@ use parser::{parse_captures, parse_card_amounts};
 mod compatibility_tests;
 #[cfg(test)]
 mod matches_tests;
+#[cfg(test)]
+mod portal_tests;
 #[cfg(test)]
 mod tests;
 
@@ -125,6 +128,18 @@ struct State {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     import_aliases: HashMap<String, String>,
 }
+/// Refuses if a banking block covers the login. Asks for the key it is stored under: a block can
+/// name the Gebührenfrei portal alone, one of "advanzia" covers both.
+fn check_block(db: &Connection, id: i64) -> CoreResult<()> {
+    let key: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    crate::banking_gate::check_connector(key.as_deref().unwrap_or("advanzia"))
+}
 fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let row: Option<(String, String, SecretJson)> = db.query_row(
         "SELECT connector,display_name,state_json FROM bank_connections WHERE id=?1 AND deleted_ms IS NULL",
@@ -132,15 +147,20 @@ fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let Some((kind, name, raw)) = row else {
         return Err(invalid("Bankzugang nicht gefunden."));
     };
-    if kind != "advanzia" {
+    let gebuhrenfrei = kind == ConnectorKind::ADVANZIA_GEBUHRENFREI;
+    if kind != "advanzia" && !gebuhrenfrei {
         return Err(invalid("Falscher Bankzugang."));
     }
-    let state = if raw.is_empty() {
+    let mut state = if raw.is_empty() {
         State::default()
     } else {
         raw.decode()
             .map_err(|_| invalid("Ungültiger Sitzungszustand."))?
     };
+    // The connector key decides, also after a merge or rename cleared the state.
+    if gebuhrenfrei {
+        state.portal = settings::PORTAL_GEBUHRENFREI.into();
+    }
     Ok((name, state))
 }
 fn login_scope(db: &Connection, id: i64) -> CoreResult<String> {
@@ -373,7 +393,7 @@ impl Vault {
         balance_json_number: String,
         target_account_id: Option<i64>,
     ) -> CoreResult<SyncSummary> {
-        crate::banking_gate::check_connector("advanzia")?;
+        check_block(&*self.db()?, connection_id)?;
         let bank_id = uuid(&bank_account_id)?;
         let entries = parse_captures(&json_bodies)?;
         let amounts = parse_card_amounts(&balance_json_number)?;
@@ -438,7 +458,7 @@ impl Vault {
         transactions_json: String,
         target_account_id: Option<i64>,
     ) -> CoreResult<SyncSummary> {
-        crate::banking_gate::check_connector("advanzia")?;
+        check_block(&*self.db()?, connection_id)?;
         let capture = tagesgeld::parse(&details_json, &transactions_json, &bank_account_id)?;
         let (name, mut state) = {
             let db = self.db()?;

@@ -48,6 +48,7 @@ final class DistributionMetricsTests: XCTestCase {
 
     func testThePageStartsWithTheRunningYearNotCompared() {
         XCTAssertFalse(DistributionSettings().compares)
+        XCTAssertFalse(DistributionSettings().single, "one line per security first")
         func shown(_ paid: [String], running: Int, pick: Int? = 2026) -> (Int?, compares: Bool) {
             var d = data(paid.map { ($0, "A", 1) })
             d.running = running
@@ -186,6 +187,68 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertEqual(lines.map(\.id), ["EUR|DE2", "EUR|DE1", "USD|DE1"], "euro first, then by amount")
         XCTAssertEqual(lines[1].payments.map(\.id), [3, 2, 1], "by day")
         XCTAssertEqual(lines[1].cents, 1_000, "added up with their signs, net")
+    }
+
+    private func security(_ key: String, _ net: Int64, _ rhythm: DistributionRhythm) -> DistributionSecurity {
+        DistributionSecurity(key: key, isin: key, name: "Name \(key)", amounts: amounts(net), rhythm: rhythm, lastDate: "", lastNetCents: 0)
+    }
+
+    func testTheSecuritiesOfAPeriodSortByEveryColumnWithGapsLast() throws {
+        let list = [security("DE1", 9_960, .annual), security("DE2", 40, .unknown), security("DE3", 5_000, .monthly)]
+        let euro = DistributionCurrency(currency: "EUR", amounts: amounts(15_000), months: [], cells: [], securities: list)
+        let dollar = DistributionCurrency(currency: "USD", amounts: amounts(70), months: [], cells: [], securities: [security("US1", 70, .quarterly)])
+        let d = DistributionData(all: [euro, dollar], byYear: [2025: [euro, dollar]], lastYear: [euro])
+        let paid = [dividend(1, "2025-05-02", value: 1), dividend(2, "2025-08-02", value: 1), dividend(3, "2026-05-02", value: 1)]
+        func groups(_ year: Int?, yields: Bool, keys: Set<String>? = nil) -> [(currency: String, rows: [DistributionSecurityRow])] {
+            DistributionSecurityRow.groups(d, year: year, today: day("2026-06-15"), transactions: paid,
+                                           positions: ["DE1": (99_600, nil)], showsYields: yields, keys: keys)
+        }
+        let past = groups(2025, yields: false)
+        XCTAssertEqual(past.map(\.currency), ["EUR", "USD"])
+        XCTAssertEqual(past[0].rows[0].last?.id, 2, "the last payment within the period")
+        XCTAssertNil(past[0].rows[0].yield.current)
+        XCTAssertNil(past[1].rows[0].share, "no share of a sum in another currency")
+        XCTAssertEqual(past[0].rows[0].share ?? 0, 66.4, accuracy: 0.001)
+
+        let rows = groups(nil, yields: true)[0].rows
+        XCTAssertEqual(rows[0].last?.id, 3)
+        XCTAssertEqual(rows[0].yield.current ?? 0, 10, accuracy: 0.001)
+        func order(_ key: DistributionSortKey, _ ascending: Bool) -> [String] {
+            DistributionSecurityRow.sorted(rows, by: .init(key: key, ascending: ascending)).map(\.security.key)
+        }
+        XCTAssertEqual(order(.net, false), ["DE1", "DE3", "DE2"])
+        XCTAssertEqual(order(.rhythm, true), ["DE3", "DE1", "DE2"])
+        XCTAssertEqual(order(.rhythm, false), ["DE1", "DE3", "DE2"], "a single payment has no rhythm")
+        XCTAssertEqual(order(.yield, true).first, "DE1", "without a yield last in both directions")
+        XCTAssertEqual(order(.yield, false).first, "DE1")
+        XCTAssertEqual(groups(nil, yields: true, keys: ["USD|US1"]).map(\.currency), ["USD"], "the search")
+        XCTAssertTrue(DistributionSecurityRow.shareText(rows[1].share).hasPrefix("<"), "something that paid is never 0 %")
+    }
+
+    func testSinglePaymentsAreThoseOfThePeriodUpToThePagesDay() {
+        let paid = [dividend(1, "2026-05-02", value: 1), dividend(2, "2026-08-02", value: 1), dividend(3, "2025-05-02", value: 1)]
+        func ids(_ year: Int?, _ today: String) -> [Int64] { DistributionPayment.paid(paid, year: year, today: day(today)).map(\.id) }
+        XCTAssertEqual(ids(2026, "2026-09-01"), [1, 2], "not the year compared with")
+        XCTAssertEqual(ids(2026, "2026-07-01"), [1])
+        XCTAssertEqual(ids(nil, "2026-09-01"), [1, 2, 3])
+    }
+
+    func testSinglePaymentsStartWithTheNewestAndSortByEveryColumn() {
+        var second = dividend(3, "2026-02-01", isin: "DE3", value: 800)
+        second.accountId = 2
+        let paid = [dividend(1, "2026-05-02", isin: "DE2", value: 300), dividend(2, "2026-06-02", value: 500), second,
+                    dividend(4, "2026-04-02", value: 900, currency: "USD")]
+        var sort = DistributionPaymentSort()
+        func ids() -> [Int64] { sort.sorted(paid, currency: "EUR", depots: [1: "Welt", 2: "Aktien"]).map(\.id) }
+        XCTAssertEqual(ids(), [2, 1, 4, 3])
+        sort.toggle(.date)
+        XCTAssertEqual(ids(), [3, 4, 1, 2])
+        sort.toggle(.net)
+        XCTAssertEqual(ids(), [3, 2, 1, 4], "largest first, never compared across currencies")
+        sort.toggle(.net)
+        XCTAssertEqual(ids(), [1, 2, 3, 4])
+        sort.toggle(.depot)
+        XCTAssertEqual(ids(), [3, 2, 1, 4], "within a depot the newest first")
     }
 
     func testAMonthCardHasALimitAndSaysWhatIsLeft() {
@@ -364,6 +427,27 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertEqual(DistributionData.matching(list, query: "us2").map(\.id), [2])
         XCTAssertEqual(DistributionData.matching(list, query: "Aktie DE").map(\.id), [1])
         XCTAssertEqual(DistributionData.matching(list, query: " ").map(\.id), [1, 2])
+    }
+
+    /// Found by a name only an old purchase carries, or only another year's payment: „Je Wertpapier“ and „Einzeln“ show the same.
+    func testTheSearchFindsTheSameSecuritiesInBothViewsOfThePayments() {
+        var bought = dividend(1, "2024-01-10", value: 1_000), old = dividend(2, "2025-05-02", isin: "DE2", value: 300)
+        bought.direction = .buy
+        bought.name = "Altname"
+        old.name = "Vorname"
+        let list = [bought, old, dividend(3, "2026-05-02", value: 200), dividend(4, "2026-05-03", value: 70, currency: "USD"),
+                    dividend(5, "2026-05-04", isin: "DE2", value: 400), dividend(6, "2026-05-05", isin: "DE3", value: 500)]
+        let euro = DistributionCurrency(currency: "EUR", amounts: amounts(1_100), months: [], cells: [],
+                                        securities: [security("DE1", 200, .annual), security("DE2", 400, .annual), security("DE3", 500, .annual)])
+        let dollar = DistributionCurrency(currency: "USD", amounts: amounts(70), months: [], cells: [], securities: [security("DE1", 70, .annual)])
+        let d = DistributionData(all: [euro, dollar], byYear: [2026: [euro, dollar]], lastYear: [euro]), today = day("2026-06-15")
+        for (query, ids, rows) in [("altname", [3, 4], ["EUR|DE1", "USD|DE1"]), ("vorname", [5], ["EUR|DE2"]), ("de3", [6], ["EUR|DE3"]), ("nichts", [], [])] {
+            let found = DistributionData.matching(list, query: query)
+            XCTAssertEqual(DistributionPayment.paid(found, year: 2026, today: today).map(\.id), ids.map(Int64.init), query)
+            let table = DistributionSecurityRow.groups(d, year: 2026, today: today, transactions: list, positions: [:], showsYields: false,
+                                                       keys: Set(found.map { "\($0.currency)|\(DistributionPayment.key($0))" }))
+            XCTAssertEqual(table.flatMap(\.rows).map(\.id), rows, query)
+        }
     }
 
     /// With amounts hidden the badge must not tell by its colour whether the figure rose or fell.

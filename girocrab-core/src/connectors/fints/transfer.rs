@@ -66,15 +66,21 @@ pub(super) fn is_auth_error(code: &str) -> bool {
 /// "Status indifferent": the bank does not know itself whether it processed the order.
 const STATUS_INDIFFERENT: &str = "9000";
 
+/// "Doppeleinreichung": the bank says that it already has this order. GiroCrab sends it once, so
+/// the first one may be on its way (#4252).
+const DUPLICATE: &str = "9390";
+
 /// Message-level codes that say nothing about the order itself.
 fn is_generic_error(code: &str) -> bool {
     matches!(code, "9010" | "9050" | "9800")
 }
 
-/// Order-specific rejections that unambiguously mean "not executed"
-/// (invalid order, limit exceeded, account does not allow it / is blocked).
-fn is_clear_rejection(code: &str) -> bool {
-    matches!(code, "9210" | "9380" | "9390" | "9391")
+/// Order-specific rejections after the approval that unambiguously mean "not executed" (invalid
+/// order, limit exceeded, account is blocked). Not 9210: it also means "reference unknown", which is
+/// what a bank answers once it has carried an instant payment out (#1121). A direct-debit group stays
+/// a refusal, which keeps the files of its run.
+fn is_clear_rejection(code: &str, debit: bool) -> bool {
+    matches!(code, "9380" | "9391") || (code == "9210" && debit)
 }
 
 /// Codes that leave an order open, or say that it came to nothing: 0031 withdrawn; 3042 recipient's
@@ -126,7 +132,8 @@ fn says_executed(reply: &BankReply, instant: bool) -> bool {
     codes.any(|c| c.1.is_none() && is_executed(&c.0, instant))
 }
 
-/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, or
+/// The bank confirms the order, by the DK list of return codes (2026-02-03): 0010 received, said of
+/// the order or its approval (of the whole message it only means that the message arrived, #4252), or
 /// executed ([`is_executed`]). Other 0xxx codes do not speak of the order (0025 name check, 0100
 /// dialog, 0900 TAN) or not of its acceptance. A warning that the order is still open or came to
 /// nothing outweighs the confirmation ([`LEFT_OPEN`], 3945 approval void).
@@ -134,7 +141,7 @@ fn confirms_order(reply: &BankReply, instant: bool) -> bool {
     let confirmed = reply.codes.iter().any(|c| {
         (c.0 == "0010" || is_executed(&c.0, instant))
             && match c.1.map(|n| reply.sent.get(&n).map(String::as_str)) {
-                None => message_is_the_order(reply),
+                None => c.0 != "0010" && message_is_the_order(reply),
                 // a segment GiroCrab did not send, the signature, the name check
                 Some(None | Some("HNSHK" | "HNSHA" | "HKVPP")) => false,
                 // HKVPA has the order executed, but next to the order only the order counts
@@ -170,6 +177,10 @@ fn unconfirmed_text(reply: &BankReply) -> String {
 
 /// Bank errors in user-facing form ("9380 Der Betrag überschreitet …").
 fn reason_text(reply: &BankReply) -> String {
+    reason_text_with(reply, explain_transfer_code)
+}
+
+fn reason_text_with(reply: &BankReply, explain: impl Fn(&BankCode) -> String) -> String {
     let errs = reply.errors();
     let specific: Vec<_> = errs.iter().filter(|e| !is_generic_error(&e.0)).collect();
     let shown: Vec<_> = if specific.is_empty() {
@@ -179,7 +190,7 @@ fn reason_text(reply: &BankReply) -> String {
     };
     shown
         .iter()
-        .map(|e| explain_transfer_code(e))
+        .map(|e| explain(e))
         .collect::<Vec<_>>()
         .join(" / ")
 }
@@ -224,6 +235,10 @@ pub(super) fn classify_submit_reply_for(
     {
         return OrderReply::Unknown(reason_text(reply));
     }
+    // A direct-debit group stays a refusal, with a warning, for the reason given below.
+    if !debit && reply.has(DUPLICATE) {
+        return OrderReply::Unknown(reason_text(reply));
+    }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
         return OrderReply::Rejected;
     }
@@ -255,7 +270,18 @@ pub(super) fn classify_submit_reply_for(
 /// auth errors and clear order rejections count as "not executed"; generic
 /// codes, 9800 (dialog aborted) and anything else mean the instant payment
 /// may already have been executed.
+#[cfg(test)]
 pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> OrderReply {
+    classify_approval_reply_for(reply, instant, false)
+}
+
+/// `classify_approval_reply` with the kind of order: `debit` for a group of a
+/// direct-debit collection run.
+pub(super) fn classify_approval_reply_for(
+    reply: &BankReply,
+    instant: bool,
+    debit: bool,
+) -> OrderReply {
     let errs = reply.errors();
     if errs.is_empty() {
         return accepted_or_unknown(reply, instant);
@@ -271,8 +297,13 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
         .codes
         .iter()
         .any(|c| is_executed(&c.0, instant) && !c.1.is_some_and(signature));
-    if executed || reply.has(STATUS_INDIFFERENT) {
-        return OrderReply::Unknown(reason_text(reply));
+    // the usual text of 9210 says "refused"
+    let reason = reason_text_with(reply, |e| match e.0.as_str() {
+        "9210" => explain_code(e, tr(AFTER_APPROVAL)),
+        _ => explain_transfer_code(e),
+    });
+    if executed || reply.has(STATUS_INDIFFERENT) || reply.has(DUPLICATE) {
+        return OrderReply::Unknown(reason);
     }
     if errs.iter().any(|e| is_auth_error(&e.0)) {
         return OrderReply::Rejected;
@@ -280,11 +311,11 @@ pub(super) fn classify_approval_reply(reply: &BankReply, instant: bool) -> Order
     let specific: Vec<_> = errs.iter().filter(|e| !is_generic_error(&e.0)).collect();
     let clear = !reply.has("9800")
         && !specific.is_empty()
-        && specific.iter().all(|e| is_clear_rejection(&e.0));
+        && specific.iter().all(|e| is_clear_rejection(&e.0, debit));
     match (clear, instant) {
-        (true, true) => OrderReply::InstantDeclined(reason_text(reply)),
+        (true, true) => OrderReply::InstantDeclined(reason),
         (true, false) => OrderReply::Rejected,
-        (false, _) => OrderReply::Unknown(reason_text(reply)),
+        (false, _) => OrderReply::Unknown(reason),
     }
 }
 
@@ -625,8 +656,13 @@ impl BankReply {
     }
 }
 
+/// A bank return code: code, segment it is about, text, parameters.
+type BankCode = (String, Option<u32>, String, Vec<String>);
+
+const AFTER_APPROVAL: &str = "Die Bank meldet einen Fehler zum Auftrag. Nach der Freigabe kann er trotzdem schon ausgeführt sein.";
+
 /// Localised text for a bank return code (HIRMG/HIRMS) during a transfer.
-fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> String {
+fn explain_transfer_code(c: &BankCode) -> String {
     let hint = match c.0.as_str() {
         STATUS_INDIFFERENT => tr("Ob die Bank den Auftrag verarbeitet hat, ist unklar."),
         "9050" => tr("Die Nachricht enthält Fehler."),
@@ -637,7 +673,9 @@ fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> Stri
         "9210" => tr("Der Auftrag wurde abgelehnt (Daten ungültig oder nicht erlaubt)."),
         "9340" => tr("Der Auftrag ist ungültig; bitte IBAN, Betrag und Name prüfen."),
         "9380" => tr("Der Betrag überschreitet das Limit des Kontos."),
-        "9390" => tr("Das Konto lässt diese Überweisung nicht zu."),
+        DUPLICATE => tr(
+            "Die Bank meldet eine Doppeleinreichung; der Auftrag liegt ihr vielleicht schon vor.",
+        ),
         "9391" => tr("Das Konto ist für Überweisungen gesperrt."),
         "9931" | "9942" => tr("PIN oder Zugangsdaten wurden abgelehnt."),
         "9941" => tr("Die TAN ist ungültig oder abgelaufen."),
@@ -647,6 +685,10 @@ fn explain_transfer_code(c: &(String, Option<u32>, String, Vec<String>)) -> Stri
         }
         _ => "",
     };
+    explain_code(c, hint)
+}
+
+fn explain_code(c: &BankCode, hint: &str) -> String {
     let params = if c.3.is_empty() {
         String::new()
     } else {
@@ -1330,12 +1372,22 @@ impl FinTsConnector {
             return Ok(Phase::Ready);
         }
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
-        match classify_approval_reply(&reply, instant) {
+        let debit = self
+            .order
+            .as_ref()
+            .is_some_and(|o| o.debit_layout.is_some());
+        match classify_approval_reply_for(&reply, instant, debit) {
             OrderReply::Accepted => {
                 self.note_new_order_id(&reply);
                 self.result = TransferResult::Executed { instant };
             }
             OrderReply::Rejected => {
+                // as in `reject_or_stop`: the mandates remember that the bank may have the order
+                self.refused_debit_may_be_open = debit
+                    && matches!(
+                        classify_approval_reply_for(&reply, instant, false),
+                        OrderReply::Unknown(_)
+                    );
                 self.rejected(&reply)?;
                 unreachable!("Rejected implies errors")
             }

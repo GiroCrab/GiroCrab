@@ -24,13 +24,28 @@ const DISK_RESERVE_BYTES: i64 = 100_000_000;
 #[derive(Default)]
 pub(super) struct Stopper {
     stopped: AtomicBool,
-    /// Set only during the work, so that stopping never breaks off any other call.
+    /// Set only during the export, so that stopping never breaks off any other call.
     running: Mutex<Option<InterruptHandle>>,
 }
 
 impl Stopper {
     fn set_running(&self, handle: Option<InterruptHandle>) {
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = handle;
+    }
+
+    /// Runs `export`, which a stop interrupts. Nothing else may run in it: SQLite forbids other
+    /// calls on the target of a running `Backup`, and a checkpoint cut short takes longer in the end.
+    pub(super) fn interruptible(
+        &self,
+        conn: &Connection,
+        export: impl FnOnce() -> rusqlite::Result<()>,
+    ) -> CoreResult<()> {
+        self.set_running(Some(conn.get_interrupt_handle()));
+        at_stage("exporting");
+        // SQLite forgets an interrupt that comes before the statement
+        let res = self.check().and_then(|()| Ok(export()?));
+        self.set_running(None);
+        res
     }
 
     fn check(&self) -> CoreResult<()> {
@@ -83,10 +98,7 @@ impl Vault {
         if unused < MIN_UNUSED_BYTES || free_disk_bytes < needed {
             return Ok(false);
         }
-        self.space_stopper
-            .set_running(Some(main.get_interrupt_handle()));
         let res = self.rewrite_via(&staging, &mut main);
-        self.space_stopper.set_running(None);
         remove_with_sidecars(&staging);
         res.map(|()| true)
     }
@@ -106,19 +118,21 @@ impl Vault {
     fn rewrite_via(&self, staging: &str, main: &mut Connection) -> CoreResult<()> {
         self.space_stopper.check()?;
         let before = self.data_stamp(main);
-        Self::export_to(main, staging, &raw_key_sql("x'", &self.kept_key(), "'"))?;
-        at_stage("exported");
-        // the file lock keeps other instances of the app out, not a database tool
-        if self.data_stamp(main) != before {
-            return Err(broken_off("changed meanwhile"));
-        }
+        let key = raw_key_sql("x'", &self.kept_key(), "'");
+        Self::export_to(main, staging, &key, Some(&self.space_stopper))?;
         let copy = Connection::open(staging)?;
         Self::apply_key(&copy, &self.kept_key())?;
         // The whole file is written anew: on Apple systems only this waits until the drive has it.
         main.execute_batch("PRAGMA fullfsync = ON; PRAGMA checkpoint_fullfsync = ON;")?;
-        let copied = self.copy_back(&copy, main);
-        // committed: moving the log into the file is what makes it smaller. If that breaks off,
-        // the log stays valid and the next opening goes on with it.
+        at_stage("exported");
+        // the file lock keeps other instances of the app out, not a database tool
+        let copied = if self.data_stamp(main) == before {
+            self.copy_back(&copy, main)
+        } else {
+            Err(broken_off("changed meanwhile"))
+        };
+        // committed: moving the log into the file is what makes it smaller. A stop waits for it.
+        // After a crash the log is still valid and the next opening goes on with it.
         let flushed = copied.and_then(|()| {
             match main.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))? {
                 0 => Ok(()),
