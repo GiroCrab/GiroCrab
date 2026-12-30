@@ -1764,6 +1764,8 @@ public final class AppModel {
     /// Bumped by „Abbrechen“ in the paste sheet: a folder check still running
     /// for an earlier attempt sets nothing afterwards (#1503).
     @ObservationIgnored private var keyAdoptionAttempt = 0
+    /// Also dropped ones that still hold a vault file: the reset waits for them.
+    @ObservationIgnored private(set) var keyAdoptionsRunning = 0
 
     // MARK: - Vault lifecycle
 
@@ -2307,7 +2309,10 @@ public final class AppModel {
             return
         }
         keyAdoption = .working
+        let attempt = keyAdoptionAttempt
+        keyAdoptionsRunning += 1
         Task {
+            defer { keyAdoptionsRunning -= 1 }
             do {
                 // Nil: an earlier try could not store the key of the open vault (`keyNotRestored`).
                 let current: Data?
@@ -2322,6 +2327,7 @@ public final class AppModel {
                 // the previous run's result behind (#1503): wait for it first.
                 await cloud.waitUntilIdle()
                 await cloud.sync(vault: v, remoteKey: pasted, mergeOnly: true)
+                guard attempt == self.keyAdoptionAttempt else { return }
                 if let e = cloud.lastError { self.keyAdoption = .failed(e); self.toast = e; return }
                 // Also with the device's own key (#1503): nothing found and nothing here
                 // means the other device syncs elsewhere, not „done“.
@@ -2406,7 +2412,9 @@ public final class AppModel {
         let storeKey = storeRecoveredKeyHandler
         // „Abbrechen“ bumps the counter: a dropped attempt never stores a key or opens the vault.
         let attempt = keyAdoptionAttempt
+        keyAdoptionsRunning += 1
         Task {
+            defer { keyAdoptionsRunning -= 1 }
             do {
                 let exists = ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0) > 0
                 if exists {
@@ -2772,7 +2780,7 @@ public final class AppModel {
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
         let hadSchedule = hasScheduledBankSync
-        let idleVault = freeingSpace && activeSession == nil && activeTransfer == nil ? ownVault : nil
+        let idleVault = freeingSpace && activeSession == nil && activeTransfer == nil && !orderEnding ? ownVault : nil
         releaseVaultState()
         if let idleVault { freeUnusedSpace(of: idleVault) }
         scheduledBankSyncPaused = hadSchedule

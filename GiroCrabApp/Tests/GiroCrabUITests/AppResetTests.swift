@@ -126,6 +126,29 @@ final class AppResetTests: XCTestCase {
         XCTAssertNil(model.pendingOwnVaultAction)
     }
 
+    /// A key paste that was dropped goes on for a moment: it must not store its key or a file after the reset.
+    func testTheResetWaitsForADroppedKeyPaste() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let file = dir.appendingPathComponent("tresor.girocrab")
+        model.vaultState = .unlocking
+        await model.adoptOpenedOwnVault(try AppModel.openSeededDemoVault(at: file, key: Data(repeating: 7, count: 32)), isEmpty: false)
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        model.readCurrentKey = {
+            for await _ in held {}
+            throw VaultKeyManager.KeyError.cancelled
+        }
+        model.adoptSyncKey(Data(repeating: 8, count: 32).base64EncodedString())
+        XCTAssertEqual(model.keyAdoptionsRunning, 1)
+        let resources = VaultResources(vaultURL: file, clearSettings: {}, clearKeychainItems: {}, clearKey: {})
+        let reset = Task { await model.resetApp(resources: resources, authenticate: false) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the reset did not wait")
+        release.finish()
+        await reset.value
+        XCTAssertEqual(model.keyAdoptionsRunning, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testNoResetWhileTheVaultIsBeingOpened() async {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = touch("tresor.girocrab")

@@ -28,6 +28,8 @@ extension AppModel {
         releaseVaultState()
         // the file of a vault locked just before may still be written
         await waitForBackupWork(patience: .zero)
+        // a dropped key paste may still create the file or store its key
+        while keyAdoptionsRunning > 0 { try? await Task.sleep(for: .milliseconds(10)) }
         pendingOwnVaultAction = nil  // asked for during the wait
         keySharingNotice = nil
         allAccountsCollapsed = false

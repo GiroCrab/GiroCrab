@@ -6,7 +6,8 @@ import GiroCrabCore
 @MainActor
 final class FreeSpaceTests: XCTestCase {
     private let realDataKey = "girocrab.hasRealData"
-    private let key = Data(repeating: 7, count: 32)
+    /// Not the one of `KeyAdoptionTests`: `VaultKeyManager.shared` remembers which key opened a vault.
+    private let key = Data(repeating: 0x2F, count: 32)
     private var hadRealData: Any?
     private var dir: URL!
     private var url: URL { dir.appendingPathComponent("tresor.girocrab") }
@@ -155,6 +156,14 @@ final class FreeSpaceTests: XCTestCase {
         model.lock(freeingSpace: true)
         await model.waitForBackupWork(patience: .seconds(60))
         XCTAssertEqual(try size(), before)
+    }
+
+    /// Its cancel still writes to the vault: the next lock makes the file smaller.
+    func testAnOrderStillEndingPutsItOff() async throws {
+        let model = try await openModel(unusedMegabytes: 40)
+        model.orderEnding = true
+        model.lock(freeingSpace: true)
+        XCTAssertNil(model.freeingVault)
     }
 
     /// The contents stay the same: nothing to write for the other devices.
