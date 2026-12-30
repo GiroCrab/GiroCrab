@@ -589,6 +589,19 @@ final class AccountGroupsTests: XCTestCase {
         model.moveAccount(eur, to: uuid)
         XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
         XCTAssertEqual(model.headerTotalSplit?.others.map(\.cents), [750_00])
+        let mixed = try DrawnContent(StreamHeaderCard(part: .diagram).environment(try XCTUnwrap(model)).frame(width: 900))
+        XCTAssertTrue(mixed.contains(Money.format(750_00, currency: "USD")), mixed.text)
+
+        // filtered to some of its accounts: only those count, in the band and next to it
+        model.categoryAccountFilter = Set(ids)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(750_00, currency: "USD"))
+        XCTAssertNil(model.headerTotalSplit?.others.first)
+        model.categoryAccountFilter = [eur]
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
+        XCTAssertNil(model.headerTotalSplit, "the group's dollars are filtered out")
+        model.categoryAccountFilter = [eur, ids[1]]
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
+        XCTAssertEqual(model.headerTotalSplit?.others.map(\.cents), [50_00])
     }
 
     /// „Alle Konten“ with accounts in dollars only does not call them euros.
@@ -601,6 +614,17 @@ final class AccountGroupsTests: XCTestCase {
         model.sidebarSelection = .allAccounts
         XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
         XCTAssertEqual(model.headerOverallTotal, 800_00, "the line below, in the same currency")
+        model.sidebarSelection = .group(try XCTUnwrap(model.groups.first { $0.accounts.contains { $0.kind == .cash } }).id)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"), "by kind")
+
+        // euros only in a deposit: the line below names them in euros
+        _ = try vault.createOfflineAccount(name: "Sparbrief", kind: .timeDeposit, currency: "EUR", openingCents: 1_000_00)
+        model.reloadAll()
+        model.sidebarSelection = .allAccounts
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        XCTAssertEqual(model.headerOverallTotal, 1_000_00)
+        let band = try DrawnContent(StreamHeaderCard(part: .band).environment(model).frame(width: 900))
+        XCTAssertTrue(band.contains(Money.format(1_000_00, currency: "EUR")), band.text)
     }
 
     // MARK: view switch & per-device state

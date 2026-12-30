@@ -39,7 +39,7 @@ extension StreamHeaderCard {
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) {
-                OverallTotalLine(cents: overall, currency: model.headerCurrency, stacked: false)
+                OverallTotalLine(cents: overall.cents, currency: overall.currency, stacked: false)
             }
         }
     }
