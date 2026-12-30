@@ -56,6 +56,7 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
         fetcher?.release()
         model.cancelAllSync()
         model.releaseVaultState()
+        try await waitUntil("retired bank dialogs closed") { model.closingSyncDialogs == 0 }
         for c in [scheduled, login, postboxLogin] { AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(c!.id)) }
         try? FileManager.default.removeItem(at: folder)
         model = nil
@@ -99,6 +100,9 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
     /// Runs `actions` one after the other while the policy is downloaded. Which of them goes on
     /// first afterwards is not defined, so the tests try every order.
     private func whileThePolicyIsChecked(_ actions: [@MainActor () -> Void]) async throws {
+        // Each iteration starts idle. Cancelling the previous fetch clears its
+        // visible ID immediately, but the bank dialog may still be closing.
+        try await waitUntil("previous bank dialog closed") { model.closingSyncDialogs == 0 }
         let held = try holdThePolicy()
         for action in actions {
             action()
@@ -123,12 +127,15 @@ final class RequestsAwaitingPolicyTests: XCTestCase {
     /// Ends the fetch of the click; the scheduled one is still due and comes with the next tick.
     private func nextTickFetchesTheScheduledLogin(_ what: String) async throws {
         model.cancelAllSync()
-        try await waitUntil("cancelled (\(what))") { model.syncingConnectionID == nil }
+        try await waitUntil("cancelled (\(what))") {
+            model.syncingConnectionID == nil && model.closingSyncDialogs == 0
+        }
         model.syncRun = nil
         model.autoSyncTick()
         try await waitUntil("scheduled fetch (\(what))") { model.syncingConnectionID != nil }
         XCTAssertEqual(model.quietSyncConnectionID, scheduled.id, what)
         model.cancelAllSync()
+        try await waitUntil("scheduled bank dialog closed (\(what))") { model.closingSyncDialogs == 0 }
         AppDefaults.store.removeObject(forKey: AutoSync.attemptKey(scheduled.id))
     }
 

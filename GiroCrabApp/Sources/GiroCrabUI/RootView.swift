@@ -1477,6 +1477,16 @@ enum ToolbarSearch {
 /// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
 /// `.searchable(placement: .toolbar)` gets AppKit's square `NSSearchFieldCell` bezel drawn over
 /// any rounding. ⌘F focuses it (`ToolbarSearch`), Escape clears it and gives up the focus.
+/// Whether the toolbar's search field has the focus: each density of the toolbar builds its own field (#4159).
+@MainActor
+final class ToolbarSearchFocus {
+    var held = false
+}
+
+extension EnvironmentValues {
+    @Entry var toolbarSearchFocus: ToolbarSearchFocus?
+}
+
 struct ToolbarSearchField: View {
     @Binding var text: String
     let showsLiteralSearch: Bool
@@ -1486,6 +1496,8 @@ struct ToolbarSearchField: View {
     /// claim ⌘F, or the search over the list never opens.
     @State private var onScreen = false
     @Environment(\.textScale) private var textScale
+    @Environment(\.toolbarSearchFocus) private var keptFocus
+    @State private var host = SearchHostView()
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1528,12 +1540,28 @@ struct ToolbarSearchField: View {
         .frame(minWidth: 130 * textScale, idealWidth: 208 * textScale, maxWidth: 208 * textScale)
         .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
-        .onAppear { onScreen = true }
+        .background(SearchHostReader(host: host))
+        .onAppear {
+            onScreen = true
+            if keptFocus?.held == true { takeOverFocus() }
+        }
         .onDisappear { onScreen = false }
+        // a field that leaves the screen loses the focus too: that one must not forget it
+        .onChange(of: focused) { _, now in if onScreen { keptFocus?.held = now } }
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
             guard onScreen else { return }
             ToolbarSearch.fieldHandled = true
             focused = true
+        }
+    }
+
+    /// Focusing selects the whole query; the cursor goes to its end so typing continues it.
+    private func takeOverFocus() {
+        DispatchQueue.main.async {
+            focused = true
+            DispatchQueue.main.async {
+                (host.view?.window?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil)
+            }
         }
     }
 }
