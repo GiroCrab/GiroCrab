@@ -123,6 +123,15 @@ fn assert_intact(v: &Vault, expected: &[String]) {
     }
 }
 
+/// Journal and waiting time are as after opening.
+fn assert_as_opened(conn: &Connection) {
+    let settings = "SELECT * FROM pragma_journal_mode, pragma_busy_timeout";
+    let now: (String, i64) = conn
+        .query_row(settings, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(now, ("wal".into(), 5000));
+}
+
 #[test]
 fn the_file_shrinks_and_nothing_else_changes() {
     let dir = TempDir::new("free-space");
@@ -146,14 +155,8 @@ fn the_file_shrinks_and_nothing_else_changes() {
         std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap()),
         file
     );
-    let settings = |conn: &Connection| -> (String, i64) {
-        let one = "SELECT * FROM pragma_journal_mode, pragma_busy_timeout";
-        conn.query_row(one, [], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-    };
-    let as_opened = ("wal".to_owned(), 5000);
-    assert_eq!(settings(&v.db().unwrap()), as_opened);
-    assert_eq!(settings(&open_as_other_program(&path)), as_opened);
+    assert_as_opened(&v.db().unwrap());
+    assert_as_opened(&open_as_other_program(&path));
     assert!(
         !v.free_unused_space(PLENTY).unwrap(),
         "nothing left to free"
@@ -264,6 +267,7 @@ fn a_crash_at_any_point_loses_nothing() {
             "exported",
             "exporting",
             "flushing",
+            "locking",
             "running"
         ]),
         "{seen:?}"
@@ -273,7 +277,7 @@ fn a_crash_at_any_point_loses_nothing() {
 /// Unlocking again while it runs: it ends early, with the old contents, and the file is free.
 #[test]
 fn stopping_ends_it_and_the_vault_opens_again() {
-    for at in ["exporting", "exported", "copying", "copied"] {
+    for at in ["exporting", "exported", "locking", "copying", "copied"] {
         let dir = TempDir::new("free-space-stop");
         let (v, path) = vault_with_deleted(&dir, 25);
         let expected = contents(&v);
@@ -312,6 +316,15 @@ fn stopping_interrupts_the_export() {
     });
     assert!(v.free_unused_space(PLENTY).is_err());
     HOOK.set(None);
+    let attached = "SELECT count(*) FROM pragma_database_list WHERE name = 'snap'";
+    let attached: i64 = v
+        .db()
+        .unwrap()
+        .query_row(attached, [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attached, 0, "the working copy is still attached");
+    let snapshot = dir.join("snapshot.girocrab");
+    v.write_snapshot(snapshot.to_str().unwrap().into()).unwrap();
     assert_intact(&v, &expected);
 }
 
@@ -355,16 +368,22 @@ fn a_failure_keeps_the_vault_usable() {
     std::fs::remove_dir(&staging).unwrap();
     assert_intact(&v, &expected);
 
-    on_stage(move |stage| {
-        if stage == "exported" {
-            open_as_other_program(&path)
-                .execute("INSERT INTO settings(key, value) VALUES ('other', '1')", [])
-                .unwrap();
-        }
-    });
-    assert!(v.free_unused_space(PLENTY).is_err());
-    assert_eq!(v.get_setting("other".into()).unwrap().as_deref(), Some("1"));
-    HOOK.set(None);
+    // „locking“: the last moment before the write lock is held
+    for at in ["exported", "locking"] {
+        let path = path.clone();
+        on_stage(move |stage| {
+            if stage == at {
+                open_as_other_program(&path)
+                    .execute("INSERT INTO settings(key, value) VALUES (?1, '1')", [at])
+                    .unwrap();
+            }
+        });
+        let res = v.free_unused_space(PLENTY);
+        HOOK.set(None);
+        assert_eq!(v.get_setting(at.into()).unwrap().as_deref(), Some("1"));
+        assert!(res.is_err(), "{at}");
+        assert_as_opened(&v.db().unwrap());
+    }
     v.set_setting("after".into(), "1".into()).unwrap();
 }
 
@@ -395,6 +414,7 @@ fn what_another_program_saves_meanwhile_stays() {
     saving.recv().unwrap().join().unwrap();
     assert_eq!(v.get_setting("other".into()).unwrap().as_deref(), Some("1"));
     assert!(res.is_err());
+    assert_as_opened(&v.db().unwrap());
     let expected = contents(&v);
     assert!(v.free_unused_space(PLENTY).unwrap(), "the next time");
     assert_intact(&v, &expected);

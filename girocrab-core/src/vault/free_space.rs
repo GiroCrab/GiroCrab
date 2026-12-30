@@ -112,6 +112,8 @@ impl Vault {
         main.progress_handler(20, Some(stop))?;
         let exported = Self::export_to(main, staging, &raw_key_sql("x'", &self.kept_key(), "'"));
         main.progress_handler(0, None::<fn() -> bool>)?;
+        // a stop also ends the DETACH in there; still attached, the copy would block later exports
+        let _ = main.execute_batch("DETACH DATABASE snap");
         exported?;
         let copy = Connection::open(staging)?;
         Self::apply_key(&copy, &self.kept_key())?;
@@ -143,6 +145,7 @@ impl Vault {
         unchanged: impl FnOnce() -> CoreResult<bool>,
     ) -> CoreResult<()> {
         let backup = Backup::new(copy, main)?;
+        at_stage("locking");
         // The first step takes the write lock, here without copying a page. Only from then on
         // nobody else can save, so only then it is certain that the copy is up to date.
         if !matches!(backup.step(0)?, StepResult::More) {
