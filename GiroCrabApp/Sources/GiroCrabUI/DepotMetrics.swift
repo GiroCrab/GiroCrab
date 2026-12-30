@@ -500,6 +500,13 @@ enum DepotComposition {
 
     /// Positions with a positive value are drawn; the others are listed in `excluded`.
     static func drawable(_ assets: [ClassifiedAsset]) -> [ClassifiedAsset] { assets.filter { $0.holding.valueCents > 0 } }
+    /// The card's filter as far as its drawing shows it: nil when the chosen position is sold, worth nothing or in no depot
+    /// shown. Tables, exports and the card's „Filter aufheben“ go by the same, so that nothing is hidden unsaid.
+    static func effective(_ keys: Set<String>?, in assets: [ClassifiedAsset]) -> Set<String>? {
+        keys.flatMap { keys in drawable(assets).contains { keys.contains(key($0.holding)) } ? keys : nil }
+    }
+    /// The same for a filter by class ("all": none): it holds only while the card draws a slice for the class.
+    static func effective(_ id: String, among slices: [DepotSlice]) -> String { slices.contains { $0.id == id } ? id : "all" }
     static func excludedCount(_ assets: [ClassifiedAsset]) -> Int { assets.count - drawable(assets).count }
 
     /// All groups with a positive value, largest first. Colours come from the business key alone
@@ -788,6 +795,22 @@ enum DepotActivities {
         if let from, date < from { return false }
         if let to, date > to { return false }
         return true
+    }
+
+    /// What narrows the activities, besides the period.
+    struct Narrowing: Equatable {
+        var filter = DepotActivityFilter.all
+        var year: Int?
+        var query = ""
+    }
+
+    /// `current` without what hides `t`; everything else stays as the user chose it.
+    static func revealing(_ t: SecurityTransaction, _ current: Narrowing) -> Narrowing {
+        var out = current
+        if !out.filter.keeps(t) { out.filter = .all }
+        if inYear([t], out.year).isEmpty { out.year = nil }
+        if !DepotMetrics.matches(query: out.query, name: t.name, isin: t.isin, wkn: t.wkn) { out.query = "" }
+        return out
     }
 
     /// Only this depot's own security transactions (the core keys them by account and external id, so a row

@@ -148,8 +148,8 @@ struct AccountsSectionHeader: View {
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
             .sidebarOptionsMenu(model)
-            if model.showsInSidebar(.accountTools), open || model.isSidebarAccountSearching {
-                PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
+            if model.showsAccountSearch(open: open) {
+                PillSearchField(placeholder: "Konten suchen", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")
             }
@@ -219,7 +219,7 @@ struct UserGroupHeader: View {
 
     @ViewBuilder private var groupTitle: some View {
         Text(group.name).lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
-            .sensitive(.labels)
+            .sensitive(.groupNames)
             .foregroundStyle(SidebarInk.primary)
         if !group.inTotal {
             Image(systemName: "eye.slash")
@@ -894,7 +894,7 @@ struct GroupListRow: View {
             Image(systemName: group.sfSymbol).foregroundStyle(Theme.accent).frame(width: 22)
                 .padding(.leading, CGFloat(group.depth) * 14)
             VStack(alignment: .leading, spacing: 1) {
-                Text(group.name).lineLimit(1).sensitive(.labels)
+                Text(group.name).lineLimit(1).sensitive(.groupNames)
                 Text(subtitle)
                     .appFont(.caption).foregroundStyle(Theme.secondary)
             }
@@ -1218,7 +1218,7 @@ struct GroupDetailEditor: View {
                             Text(verbatim: c.indentedName).tag(c.uuid)
                         }
                     }
-                    .sensitive(.labels) // another group's name
+                    .sensitive(.groupNames) // another group's name
                 } footer: {
                     Text("Summe, Buchungsliste und Saldoverlauf einer Gruppe enthalten auch ihre Untergruppen.").leadingFooter()
                 }
@@ -1248,7 +1248,7 @@ struct GroupDetailEditor: View {
             }
             .formStyle(.grouped)
             #if os(iOS)
-            .navigationTitle(redaction.masking(g.name, .labels))
+            .navigationTitle(redaction.masking(g.name, .groupNames))
             #endif
             .onAppear { name = g.name }
             .onDisappear { commitName() }

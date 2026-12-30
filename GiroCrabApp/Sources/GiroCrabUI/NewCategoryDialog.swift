@@ -86,11 +86,11 @@ struct NewCategorySheet: View {
                                 Text(verbatim: String(repeating: "\u{2003}", count: Int(c.depth)) + c.name).tag(Int64?.some(c.id))
                             }
                         }
-                        .sensitive(.labels) // another category's name
+                        .sensitive(.categoryNames) // another category's name
                     }
                 } footer: {
                     if !request.choosesParent, let path = model.categoryPath(request.parent) {
-                        Text("Wird angelegt unter „\(path)“.").leadingFooter().sensitive(.labels)
+                        Text("Wird angelegt unter „\(path)“.").leadingFooter().sensitive(.categoryNames)
                     }
                 }
             }
@@ -124,7 +124,7 @@ struct NewCategorySheet: View {
     private func create() {
         guard !trimmed.isEmpty else { return }
         if model.createCategory(name: trimmed, parent: parent, symbol: symbol, color: colorHex,
-                                assigning: request.bookings) {
+                                assigning: request.bookings) != nil {
             onCreate()
         }
         dismiss()

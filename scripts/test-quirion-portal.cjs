@@ -36,6 +36,12 @@ function server(calls) {
   };
 }
 
+test('the script of the Linux flow is one complete string that parses', () => {
+  const qml = readFileSync(new URL('../GiroCrabLinux/qml/QuirionWebLoginFlow.qml', `file://${__filename}`), 'utf8');
+  const literal = qml.match(/readonly property string hook: (`(?:\\[\s\S]|[^`\\])*`)/)[1];
+  new vm.Script(vm.runInNewContext(literal));
+});
+
 test('full history is separate for clearing and products; secrets stay inside the page', async()=>{
   const calls=[], w=page(server(calls));
   assert.equal(w.__gcQuirion.ready(),false);
@@ -65,6 +71,12 @@ test('full history is separate for clearing and products; secrets stay inside th
     assert.equal(c.options.method,'POST');
   }
   const docs=await w.__gcQuirion.documents();
+  // GIROCRAB_DEPOT_DEBUG=1: the original rows are added with every value blanked
+  const shapes=[], traced=JSON.parse(await w.__gcQuirion.collect(true),(k,v)=>{ if(k!=='shape') return v; shapes.push(v); });
+  assert.deepEqual(traced,data);
+  assert.deepEqual(shapes[1],{ipsId:0,businessPartnerId:0,name:'',status:'','?createdAt':''});
+  assert((await w.__gcQuirion.documents()).includes('"shape":{"id":"","businessPartnerId":0,"displayName":"","createdAt":"","?fileName":""}'));
+  assert.deepEqual(JSON.parse(await w.__gcQuirion.collect()),data);
   assert(!docs.includes('DO NOT EXPORT'));
   const pdf=await w.__gcQuirion.pdf('doc-1');
   assert(Buffer.from(pdf,'base64').toString().startsWith('%PDF-'));

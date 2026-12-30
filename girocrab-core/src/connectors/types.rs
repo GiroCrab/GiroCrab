@@ -731,6 +731,10 @@ pub struct FetchResult {
     /// Cut down to one account ([`keep_only`](Self::keep_only)): the login's
     /// last sync time and its documents catch-up stay as they are.
     pub single_account: bool,
+    /// The account (external ref, after renames) that cut kept.
+    pub only_account: Option<String>,
+    /// Nobody started this sync ([`SyncSession`](super::SyncSession) sets it).
+    pub quiet: bool,
     /// Requests that failed while others worked (#1083): the sync still counts
     /// as done and reports them. An account's external ref in a text is
     /// replaced by the account's name when storing.
@@ -795,6 +799,7 @@ impl FetchResult {
         self.accounts_complete = false;
         self.account_inventory = None;
         self.single_account = true;
+        self.only_account = Some(renamed.unwrap_or_else(|| account_ref.to_owned()));
     }
 }
 
@@ -876,8 +881,17 @@ pub trait BankConnector: Send {
             message: tr("Für diese Bank werden Terminüberweisungen nicht geändert.").into(),
         })
     }
-    /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…).
-    /// Same session rules as `send_transfer`.
+    /// Whatever a collection asks the bank before it goes out. `send_direct_debit` follows and sends
+    /// at once, so what the session checks in between still holds.
+    async fn prepare_direct_debit(
+        &mut self,
+        _ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<()> {
+        Ok(())
+    }
+    /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…), the one of
+    /// `prepare_direct_debit`. Same session rules as `send_transfer`.
     async fn send_direct_debit(
         &mut self,
         _ctx: &ConnectContext,
@@ -900,6 +914,10 @@ pub trait BankConnector: Send {
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
     fn order_submitted(&self) -> bool {
+        false
+    }
+    /// true if the bank refused a direct debit, but its answer leaves open whether it took the order.
+    fn refused_debit_may_be_open(&self) -> bool {
         false
     }
     /// true while the bank may still hold an order that could be paid

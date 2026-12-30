@@ -8,19 +8,31 @@
 > Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
-Der Konnektor unterstützt zwei getrennte Advanzia-Portale:
+Der Konnektor unterstützt drei getrennte Advanzia-Portale:
 
 - Kreditkarten über `https://mein.advanzia.com/`
+- Gebührenfrei-Kreditkarten über `https://mein.gebuhrenfrei.com/`
 - Tagesgeldkonto über `https://mein.advanziakonto.com/`
 
 Das Portal wird bei der Einrichtung ausdrücklich gewählt und bleibt an den Zugang
 gebunden. Die Unterstützung richtet sich nach dem verwendeten Portal, nicht nach
 dem Namen auf der Karte. Andere Advanzia-Portale sind nicht abgedeckt.
 
+Das Gebührenfrei-Portal hat dieselbe Anmeldeseite und dieselben Schnittstellen wie
+`mein.advanzia.com`, aber eigene Adressen. Es nutzt deshalb denselben
+Kreditkartenabruf, fest an seine eigenen Adressen gebunden.
+
+Ein Gebührenfrei-Zugang hat im Tresor eine eigene Kennung
+(`advanzia:gebuhrenfrei`). Derselbe Benutzername bei beiden Kreditkartenportalen
+ergibt deshalb zwei Zugänge, auch nach dem Abgleich zwischen Geräten. App-Versionen
+ohne dieses Portal zeigen den Zugang nicht an und rufen ihn nicht ab; die bereits
+geladenen Konten und Umsätze bleiben dort sichtbar. Zugänge aus
+den ersten Testständen ohne eigene Kennung werden beim Öffnen des Tresors umgestellt.
+
 ## Funktionsumfang
 
-- Ersteinrichtung mit Benutzername, Passwort, Portalauswahl (Kreditkarte oder
-  Tagesgeld) und Auswahl SMS oder Advanzia-App.
+- Ersteinrichtung mit Benutzername, Passwort, Portalauswahl (Kreditkarte,
+  Gebührenfrei oder Tagesgeld) und Auswahl SMS oder Advanzia-App.
 - Optionale lokale Passwortspeicherung im Apple-Schlüsselbund.
 - Derselbe Hintergrundablauf bei Einrichtung und späteren Abrufen.
 - Native Eingabe eines SMS-Codes beziehungsweise Hinweis auf die App-Freigabe.
@@ -35,9 +47,9 @@ dem Namen auf der Karte. Andere Advanzia-Portale sind nicht abgedeckt.
 
 Der Kreditkartenzugang unterstützt eine Karte pro Login; der Tagesgeldzugang
 ein Konto pro Login. macOS und iOS nutzen WebKit, Linux das sichtbare
-Qt-WebEngine-Fenster mit manueller Bank-Anmeldung; das Tagesgeldportal ist
-derzeit in der macOS-/iOS-App verfügbar, die Linux-Oberfläche führt weiterhin
-nur das Kreditkartenportal. Der Konnektor bleibt in der Bankmatrix als
+Qt-WebEngine-Fenster mit manueller Bank-Anmeldung; Gebührenfrei- und
+Tagesgeldportal sind derzeit in der macOS-/iOS-App verfügbar, die
+Linux-Oberfläche führt weiterhin nur `mein.advanzia.com`. Der Konnektor bleibt in der Bankmatrix als
 `TestingWanted` gekennzeichnet.
 
 ## Einstellungen und Kreditrahmen
@@ -85,7 +97,8 @@ Rust-Konnektor, Umsatzdaten oder Protokolle übernommen. Tests verwenden einen
 injizierten Schlüsselbund im Arbeitsspeicher.
 
 Die Automatisierung prüft die exakten HTTPS-Ursprünge des gewählten Portals:
-`id.advanzia.com`/`mein.advanzia.com` für Kreditkarten und
+`id.advanzia.com`/`mein.advanzia.com` und
+`id.gebuhrenfrei.com`/`mein.gebuhrenfrei.com` für Kreditkarten sowie
 `id.advanziakonto.com`/`mein.advanziakonto.com` für Tagesgeld. Ein SMS-Code wird
 ausschließlich nach manueller Eingabe an ein eindeutig erkanntes Formular
 übergeben. Er wird nicht ausgelesen, gespeichert oder protokolliert. Der
@@ -174,7 +187,7 @@ und „Alle Kontoauszüge laden“ zur Auswahl. Die Historie endet beim älteste
 vom Portal gelieferten Dokument. Die Einstellung zum Dokumentenabruf des
 Bankzugangs gilt auch für Advanzia.
 
-Beim Kreditkartenportal kommt die Abrechnungsliste aus
+Bei den Kreditkartenportalen kommt die Abrechnungsliste aus
 `/api/accounts/{accountId}/statements`; beim Tagesgeldportal aus
 `/api/deposit/statements`. Einzelne PDFs kommen jeweils aus demselben Pfad mit
 angehängter `statementId`.
@@ -196,8 +209,11 @@ den Umsatz- und Saldoimport verfügbar.
 Die inoffizielle API wurde in einer angemeldeten Edge-Sitzung geprüft.
 Dabei waren 23 Monatsabrechnungen verfügbar und beide Stichproben hatten die
 erwartete PDF-Signatur. Maximale Historie, langfristige Stabilität der
-Dateireferenz und vollständige PDF-Integrität sind offen. Bank-Live-Tests
-in WebKit und Qt WebEngine stehen aus.
+Dateireferenz und vollständige PDF-Integrität sind offen. Das
+Gebührenfrei-Portal wurde in der macOS-App mit einem echten Zugang geprüft:
+Anmeldung mit SMS-Code, Saldo, Umsätze, PDF-Abrechnungen und ein zweiter Abruf
+ohne doppelte Buchungen. Die Freigabe per App und Bank-Live-Tests in Qt WebEngine
+stehen aus.
 
 ## Tests ohne Bankverbindung
 
