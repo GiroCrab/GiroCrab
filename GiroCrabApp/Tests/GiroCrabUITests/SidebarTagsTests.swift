@@ -372,13 +372,14 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertEqual(model.titlePrivacy, .labels)
     }
 
-    /// A tag has no filters of its own that could be pinned.
-    func testATagHasNoPin() throws {
-        let model = demo()
+    /// A tag has no filters of its own that could be pinned, so no line stands alone at the start of the filter row.
+    func testTheFilterRowOfATagStartsWithAFilter() throws {
+        let model = demo(), rows = BookingHeaderLayout().visibleRows
+        XCTAssertEqual(Array(rows.prefix(2)), [.item(.categorySums), .separator("standard")])
         model.sidebarSelection = .category(try XCTUnwrap(model.categoryTree.first).id)
-        XCTAssertTrue(model.offersHeaderItem(.categorySums))
+        XCTAssertEqual(model.offeredHeaderRows(rows), rows)
         model.sidebarSelection = .tag(try XCTUnwrap(model.tags.first).id)
-        XCTAssertFalse(model.offersHeaderItem(.categorySums))
+        XCTAssertEqual(model.offeredHeaderRows(rows), Array(rows.dropFirst(2)))
     }
 
     /// The sums on screen keep their currency until the ones for the new filters are read.

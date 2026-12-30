@@ -798,11 +798,7 @@ struct StreamHeaderCard: View {
         let header = BookingHeaderLayoutStore.shared.layout
         var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
         if let openedFilter { inEffect.insert(openedFilter) }
-        let rows = header.visibleRows(inEffect: inEffect).filter { row in
-            if case .item(let item) = row { model.offersHeaderItem(item) } else { true }
-        }
-        // no line before the first control
-        return Array(rows.drop { if case .separator = $0 { true } else { false } })
+        return model.offeredHeaderRows(header.visibleRows(inEffect: inEffect))
     }
 
     /// The filters whose button is switched off, at the end of the menu „Filter“.
