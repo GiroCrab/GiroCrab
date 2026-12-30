@@ -185,13 +185,14 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
     func testCatchingUpLeavesAssignmentsStillInUse() async throws {
         try await open()
         let present = try syncKey(first)
-        store.logins["login-elsewhere"] = "app-new"
-        let noted = String(decoding: try JSONEncoder().encode([present: "app-a", "login-elsewhere": "app-a"]), as: UTF8.self)
-        try vault.setSetting(key: AppModel.forgottenLoginsKey, value: noted)
+        (store.logins["login-elsewhere"], store.logins["login-gone"]) = ("app-new", "app-a")
+        let noted = try JSONEncoder().encode([present: ["app-a"], "login-elsewhere": ["app-a"], "login-gone": ["app-a"]])
+        try vault.setSetting(key: AppModel.forgottenLoginsKey, value: String(decoding: noted, as: UTF8.self))
         model.forgetEnableBankingLogin(syncKey: "login-unknown", applicationIDs: ["app-a"])
         await model.enableBankingLoginTask?.value
         XCTAssertEqual(store.logins[present], "app-a")
         XCTAssertEqual(store.logins["login-elsewhere"], "app-new")
+        XCTAssertNil(store.logins["login-gone"], "control: the noted deletions were read")
         XCTAssertEqual(try vault.getSetting(key: AppModel.forgottenLoginsKey) ?? "", "")
     }
 
