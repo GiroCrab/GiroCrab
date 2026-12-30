@@ -338,6 +338,12 @@ final class AdvanziaBackgroundTests: XCTestCase {
     /// „Abruf unterbrechen“: the order can go out at once, the fetch begins anew after the form.
     func testAStoppedAdvanziaFetchBeginsAnew() async throws {
         usePolicy()
+        var login = try XCTUnwrap(flow).connection
+        login.loginName = "fiktiv"  // „demo“ never gets a workflow
+        let driver = fake!
+        flow = AdvanziaWorkflow(connection: login, model: model, pin: pin,
+            keychain: FakeAdvanziaKeychain().client, makeSession: { _, _, _ in driver })
+        model.advanziaWorkflow = flow
         let job = try await started()
         model.showTransferSheet = true
         XCTAssertFalse(orderGoesOut())
@@ -348,6 +354,8 @@ final class AdvanziaBackgroundTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(900))
         XCTAssertNil(model.advanziaWorkflow, "behind the form")
         model.showAddBank = true  // created, but no login at the real bank
+        model.demoActive = false
+        model.connections.append(login)
         model.showTransferSheet = false
         for _ in 0..<1000 where model.advanziaWorkflow == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(model.advanziaWorkflow?.connection.id, job.connection.id)
