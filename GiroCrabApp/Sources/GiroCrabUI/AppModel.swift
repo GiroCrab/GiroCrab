@@ -1250,6 +1250,8 @@ public final class AppModel {
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// How often a fetch of each login told the state of its history (`rememberHistory`).
+    @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Requests in `withFreshBankingPolicy` that have not started yet.

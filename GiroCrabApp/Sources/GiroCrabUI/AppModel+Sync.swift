@@ -1004,15 +1004,7 @@ extension AppModel {
             } else {
                 let quiet = quietSyncConnectionID == connection.id
                 if !quiet, syncRun?.status(of: connection.id) == .running {
-                    // the window's row tells it instead of a notice
-                    var parts = syncNoticeDetails(s)
-                    // both notes start with " · " for the toast
-                    for note in [Self.skippedArchivedNote(s), Self.historyNote(s)] where !note.isEmpty {
-                        parts.append(String(note.dropFirst(" · ".count)))
-                    }
-                    if let n = s.postboxDocuments, n > 0 { parts.append(Self.postboxNote(s, connection)) }
-                    syncRun?.finish(connection.id, imported: Int(s.transactionsImported),
-                                    detail: parts.isEmpty ? nil : parts.joined(separator: " · "))
+                    syncRun?.finish(connection.id, imported: Int(s.transactionsImported), detail: syncRunDetail(s, connection))
                 } else if !quiet || s.transactionsImported > 0 || !s.newAccounts.isEmpty || !s.revokedAccounts.isEmpty
                     || !s.warnings.isEmpty {
                     var note = syncNotice(connection, s) + Self.skippedArchivedNote(s) + Self.historyNote(s)
@@ -1026,6 +1018,17 @@ extension AppModel {
             followUpStoredSync(s, of: connection, quiet: wasQuiet, statements: statementsFetch)
             if wasQuiet { resumeAfterScheduledSync() } else { syncNextInQueue() }
         }
+    }
+
+    /// The notes of a stored fetch in the row of the sync window, which tells them instead of a notice.
+    private func syncRunDetail(_ s: SyncSummary, _ connection: BankConnection) -> String? {
+        var parts = syncNoticeDetails(s)
+        // both notes start with " · " for the toast
+        for note in [Self.skippedArchivedNote(s), Self.historyNote(s)] where !note.isEmpty {
+            parts.append(String(note.dropFirst(" · ".count)))
+        }
+        if let n = s.postboxDocuments, n > 0 { parts.append(Self.postboxNote(s, connection)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private struct ApprovalExpired: LocalizedError {
@@ -1233,6 +1236,7 @@ extension AppModel {
     private func end(_ session: (any SyncSessionDriving)?, _ sync: GivenUpSync, message: String) async {
         guard let session else { return }
         let vault = self.vault
+        let reports = sync.connection.flatMap { historyReports[$0.id] }
         await session.cancel()
         // locked or swapped meanwhile: the log of this vault is out of reach
         guard let vault, self.vault === vault, let connection = sync.connection else { return }
@@ -1241,15 +1245,16 @@ extension AppModel {
             return
         }
         logFinishedSync(summary, connection: connection, source: sync.source)
-        syncRun?.storedAfterAll(connection.id, imported: Int(summary.transactionsImported),
-                                detail: summary.warnings.isEmpty ? nil : summary.warnings.joined(separator: " / "))
-        if sync.wholeLogin { rememberHistory(summary, of: connection) }
+        syncRun?.storedAfterAll(connection.id, imported: Int(summary.transactionsImported), detail: syncRunDetail(summary, connection))
+        // a newer fetch of this login may have ended meanwhile: its state stays
+        if sync.wholeLogin, historyReports[connection.id] == reports { rememberHistory(summary, of: connection) }
         documentsVersion += 1
         followUpStoredSync(summary, of: connection, quiet: sync.source == .automatic, statements: sync.source == .statements)
         if sync.source == .statements, connection.connector == .bhw, await placeBhwDocuments().placed > 0 { documentsVersion += 1 }
     }
 
     private func rememberHistory(_ s: SyncSummary, of connection: BankConnection) {
+        historyReports[connection.id, default: 0] += 1
         historyIncomplete[connection.id] = s.historyIncomplete
             ? HistoryProgress(remaining: Int(s.historyRemaining), total: Int(s.historyTotal)) : nil
     }
