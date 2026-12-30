@@ -128,6 +128,65 @@ struct State {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     import_aliases: HashMap<String, String>,
 }
+/// Before a deleted login loses its state: its profile names the browser data store
+/// and the stored password the app keeps for it, so it goes on the list of stores
+/// the app removes, unless another live login uses the same profile.
+pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<()> {
+    list_unused_profile(db, &profile_of(db, id)?)
+}
+
+fn list_unused_profile(db: &Connection, profile: &str) -> CoreResult<()> {
+    if profile.is_empty() || profile_in_use(db, profile)? {
+        return Ok(());
+    }
+    Vault::add_portal_store_removal(db, profile)
+}
+
+/// Stores `state` under a new random profile for the current user name. The old profile goes on
+/// the removal list like that of a deleted login, but only after the new state is stored: until
+/// then this login itself still uses it. Caller holds the transaction.
+fn store_with_new_profile(db: &Connection, id: i64, state: &mut State) -> CoreResult<()> {
+    let new = uuid::Uuid::new_v4().to_string();
+    let old = std::mem::replace(&mut state.profile_id, new);
+    state.login_scope = login_scope(db, id)?;
+    store_state(db, id, &encode_state(state)?)?;
+    list_unused_profile(db, &old)
+}
+
+/// The profile of login `id`, deleted or not; empty when it has none. Another portal of the
+/// provider may have a key of its own (`advanzia:<portal>`).
+pub(crate) fn profile_of(db: &Connection, id: i64) -> CoreResult<String> {
+    // only the name: another field the app cannot read must not hide it
+    #[derive(Deserialize)]
+    struct Named {
+        profile_id: String,
+    }
+    let raw: Option<SecretJson> = db
+        .query_row(
+            "SELECT state_json FROM bank_connections
+              WHERE id=?1 AND (connector='advanzia' OR connector LIKE 'advanzia:%')",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .and_then(|raw| raw.decode::<Named>().ok())
+        .map(|state| state.profile_id)
+        .unwrap_or_default())
+}
+
+/// Whether a live login keeps its browser data and password under `profile`. Looks for the
+/// name in the stored text: a state that cannot be decoded still protects what it names.
+pub(crate) fn profile_in_use(db: &Connection, profile: &str) -> CoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bank_connections
+          WHERE (connector='advanzia' OR connector LIKE 'advanzia:%')
+            AND deleted_ms IS NULL AND ?1 <> '' AND instr(state_json, ?1) > 0)",
+        [profile],
+        |r| r.get(0),
+    )?)
+}
+
 /// Refuses if a banking block covers the login. Asks for the key it is stored under: a block can
 /// name the Gebührenfrei portal alone, one of "advanzia" covers both.
 fn check_block(db: &Connection, id: i64) -> CoreResult<()> {
@@ -140,6 +199,7 @@ fn check_block(db: &Connection, id: i64) -> CoreResult<()> {
         .optional()?;
     crate::banking_gate::check_connector(key.as_deref().unwrap_or("advanzia"))
 }
+
 fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let row: Option<(String, String, SecretJson)> = db.query_row(
         "SELECT connector,display_name,state_json FROM bank_connections WHERE id=?1 AND deleted_ms IS NULL",
@@ -332,15 +392,31 @@ impl Vault {
         )
     }
 
+    /// The app has just written a password under `profile_id`. If its login was deleted
+    /// meanwhile, the profile goes (back) on the list of what the app removes; true then.
+    pub fn advanzia_password_written(&self, profile_id: String) -> CoreResult<bool> {
+        // no profile, so nothing a deleted login could have left behind
+        if profile_id.is_empty() {
+            return Ok(false);
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if profile_in_use(&tx, &profile_id)? {
+            return Ok(false);
+        }
+        Vault::add_portal_store_removal(&tx, &profile_id)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Initializes only a random namespace in the encrypted vault. No bank access.
     pub fn advanzia_profile(&self, connection_id: i64) -> CoreResult<AdvanziaProfile> {
         let db = self.db()?;
         let (_, mut state) = connection(&db, connection_id)?;
-        let scope = login_scope(&db, connection_id)?;
-        if state.profile_id.is_empty() || state.login_scope != scope {
-            state.login_scope = scope;
-            state.profile_id = uuid::Uuid::new_v4().to_string();
-            store_state(&db, connection_id, &encode_state(&state)?)?;
+        if state.profile_id.is_empty() || state.login_scope != login_scope(&db, connection_id)? {
+            let tx = db.unchecked_transaction()?;
+            store_with_new_profile(&tx, connection_id, &mut state)?;
+            tx.commit()?;
         }
         let portal = settings::portal_or_default(&state.portal).to_string();
         let has_account = if portal == settings::PORTAL_TAGESGELD {

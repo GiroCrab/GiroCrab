@@ -6,18 +6,40 @@ import GiroCrabCore
 /// (core `write_backup` / `restore_confirmed_backup`). It opens on any device, also
 /// without this device's keychain.
 extension AppModel {
+    /// Remembers only that a backup was saved on this device, never where or its password.
+    /// The developer vault has an answer of its own.
+    nonisolated static var vaultBackedUpKey: String {
+        VaultKeyManager.keychainBypassed ? "girocrab.vaultBackedUp.dev" : "girocrab.vaultBackedUp"
+    }
+
+    /// The reminder (#3032) goes with the first saved backup, not with a copied key.
+    func showsBackupHint(backedUp: Bool) -> Bool { isUnlocked && !isDemo && !backedUp }
+
+    /// The file from `makeBackup` was saved. A backup without accounts, or of a vault that got
+    /// another key meanwhile, does not end the reminder.
+    func backupSaved() {
+        if backupGeneration == vaultKeyGeneration { AppDefaults.store.set(true, forKey: Self.vaultBackedUpKey) }
+        backupGeneration = nil
+    }
+
     /// The backup's bytes for the file exporter; nil (with a toast) when it failed.
     func makeBackup(password: String) async -> Data? {
         guard let v = ownVault else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Sicherung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: url) }
+        backupGeneration = nil
+        let generation = vaultKeyGeneration
         do {
-            return try await trackBackupWork {
+            let (data, hasAccounts) = try await trackBackupWork {
                 try await Self.offMain {
+                    // before and after: an account added while an empty backup is written is not in it
+                    let hadAccounts = try v.accountCount() > 0
                     try v.writeBackup(destPath: url.path, password: password)
-                    return try Data(contentsOf: url)
+                    return (try Data(contentsOf: url), try hadAccounts && v.accountCount() > 0)
                 }
             }
+            if hasAccounts { backupGeneration = generation }
+            return data
         } catch {
             toast = describe(error)
             return nil

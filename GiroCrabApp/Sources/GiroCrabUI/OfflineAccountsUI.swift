@@ -217,10 +217,12 @@ struct OfflineBookingMenu: View {
                 (booking.amountCents < 0 && sourceCurrency?.uppercased() == account.currency.uppercased()))
         }
         if !targets.isEmpty {
-            Menu("In Offline-Konto spiegeln", systemImage: "arrow.left.arrow.right") {
+            SensitiveMenu {
                 ForEach(targets, id: \.id) { account in
-                    Button { model.mirror(booking, to: account) } label: { Text(account.name).sensitive() }
+                    Button { model.mirror(booking, to: account) } label: { Text(account.name) }
                 }
+            } label: {
+                Label("In Offline-Konto spiegeln", systemImage: "arrow.left.arrow.right")
             }
         }
     }

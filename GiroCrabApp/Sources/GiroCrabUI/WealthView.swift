@@ -294,7 +294,7 @@ struct WealthScopePicker: View {
         Picker("Ansicht", selection: selection) {
             ForEach(WealthScope.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .fixedSize()
         #endif
