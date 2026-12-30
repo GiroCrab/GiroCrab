@@ -44,6 +44,7 @@ final class SyncPollRetryTests: XCTestCase {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let connection = try XCTUnwrap(model.connections.first)
         model.syncingConnectionID = connection.id
+        model.syncVaultRevision = model.vaultRevision // started in this vault
         model.activeSession = session
         model.handle(.needsChallenge(challenge: initial ?? challenge), connection: connection)
         return model
@@ -123,7 +124,6 @@ final class SyncPollRetryTests: XCTestCase {
             session.storesOnCancel = older
             let model = try start(session)
             let connection = try XCTUnwrap(model.connections.first)
-            model.syncVaultRevision = model.vaultRevision // started in this vault
             session.whileCancelling = { [unowned model] in
                 guard fetchedAgain else { return }
                 model.syncingConnectionID = connection.id
@@ -159,22 +159,31 @@ final class SyncPollRetryTests: XCTestCase {
         }
     }
 
-    /// Another vault opened right after the cancel, before the bank dialog closes: it gets no entry of the old login.
+    /// Another vault opened before the cancel, or right after it while the bank dialog still closes:
+    /// it gets no entry of the old login, whether its fetch was stored or not.
     func testAFetchGivenUpIsNotLoggedInAnotherVault() async throws {
-        let session = FakePollSession()
-        let model = try start(session)
-        let id = try XCTUnwrap(model.connections.first).id
-        let old = try XCTUnwrap(model.vault)
-        model.cancelSync()
-        model.demoActive = false
-        model.showDemo()
-        let vault = try XCTUnwrap(model.vault)
-        XCTAssertFalse(vault === old)
-        let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 1000)
-        let before = try vault.listSyncLog(filter: filter).count
-        for _ in 0..<1000 { await Task.yield() }
-        XCTAssertTrue(session.cancelled)
-        XCTAssertEqual(try vault.listSyncLog(filter: filter).count, before)
+        for (swapsFirst, stored) in [(true, true), (true, false), (false, true), (false, false)] {
+            let session = FakePollSession()
+            if stored {
+                session.storesOnCancel = SyncSummary(accountsUpdated: 1, transactionsImported: 3, transactionsCategorized: 0,
+                                                     transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                                     postboxDocuments: nil, warnings: [], hints: [])
+            }
+            let model = try start(session)
+            let id = try XCTUnwrap(model.connections.first).id
+            let old = try XCTUnwrap(model.vault)
+            if !swapsFirst { model.cancelSync() }
+            model.demoActive = false
+            model.showDemo()
+            let vault = try XCTUnwrap(model.vault)
+            XCTAssertFalse(vault === old)
+            let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 1000)
+            let before = try vault.listSyncLog(filter: filter).count
+            if swapsFirst { model.cancelSync() }
+            for _ in 0..<1000 { await Task.yield() }
+            XCTAssertTrue(session.cancelled)
+            XCTAssertEqual(try vault.listSyncLog(filter: filter).count, before, "swapsFirst \(swapsFirst), stored \(stored)")
+        }
     }
 
     /// "Überspringen" in "Alle Konten abrufen" is no cancelled fetch in the log either.

@@ -1222,18 +1222,19 @@ extension AppModel {
     private struct GivenUpSync {
         let connection: BankConnection?
         let source: SyncLogSource
-        /// Not only one account of the login, and still in the vault it started in.
+        /// Not only one account of the login.
         let wholeLogin: Bool
-        /// As they were when the user gave up: what changed since belongs to a newer fetch or another vault.
+        /// The vault the sync started in; nil if another one was opened before the user gave up.
         let vault: Vault?
+        /// As they were when the user gave up: what changed since belongs to a newer fetch.
         let reports: Int?
         let scaBlock: Double?
     }
 
     private var syncToGiveUp: GivenUpSync {
         GivenUpSync(connection: connections.first { $0.id == syncingConnectionID }, source: syncLogSource(for: syncingConnectionID),
-                    wholeLogin: syncingAccountID == nil && syncVaultRevision == vaultRevision,
-                    vault: vault, reports: syncingConnectionID.flatMap { historyReports[$0] },
+                    wholeLogin: syncingAccountID == nil, vault: syncVaultRevision == vaultRevision ? vault : nil,
+                    reports: syncingConnectionID.flatMap { historyReports[$0] },
                     scaBlock: syncingConnectionID.map { AutoSync.scaBlock(connectionID: $0, defaults: AppDefaults.store) })
     }
 
