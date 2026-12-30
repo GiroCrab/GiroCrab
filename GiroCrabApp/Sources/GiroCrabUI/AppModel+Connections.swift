@@ -496,7 +496,7 @@ extension AppModel {
         if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
         if deleted, let portal { Task { await clearPortalSession(portal) } }
         if deleted, let login = enableBankingLogin {
-            forgetEnableBankingLogin(syncKey: login.syncKey, applicationID: login.applicationID)
+            forgetEnableBankingLogin(syncKey: login.syncKey, applicationIDs: login.applicationIDs)
         }
         reloadAll()
     }

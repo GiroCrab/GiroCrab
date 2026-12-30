@@ -168,26 +168,29 @@ extension AppModel {
         } catch { return nil }
     }
 
-    /// The store's key and the application of login `id`, taken before it is deleted. When the
-    /// vault cannot list the logins, the key is the one of the last sync.
-    func enableBankingAssignment(of id: Int64) -> (syncKey: String, applicationID: String)? {
+    /// The store's key of login `id` and the applications it can be stored with, taken before it is
+    /// deleted: its own and the one last shared, which stays there when a later upload failed. When
+    /// the vault cannot list the logins, the key is the one of the last sync.
+    func enableBankingAssignment(of id: Int64) -> (syncKey: String, applicationIDs: [String])? {
         guard let vault else { return nil }
         do {
-            return try vault.listEnableBankingLogins().first { $0.connectionId == id }.map { ($0.syncKey, $0.applicationId) }
+            return try vault.listEnableBankingLogins().first { $0.connectionId == id }.map {
+                ($0.syncKey, [$0.applicationId] + ($0.syncedApplicationId.map { [$0] } ?? []))
+            }
         } catch {
             AppLog.recordInBackground(.keySyncFailed(cause: .of(error)))
             guard let key = enableBankingSyncKeys[id], let app = connectionEnableBankingApp(id) else { return nil }
-            return (key, app.own ? app.applicationId : "")
+            return (key, [app.own ? app.applicationId : ""])
         }
     }
 
     /// A login was deleted here: its assignment leaves the store, so the application
     /// it used can go once nothing else refers to it. Noted in the vault until that
     /// succeeded: if it is locked first, the next opening catches up.
-    func forgetEnableBankingLogin(syncKey: String, applicationID: String) {
+    func forgetEnableBankingLogin(syncKey: String, applicationIDs: [String]) {
         guard sharesEnableBankingLogins, !syncKey.isEmpty, let vault else { return }
-        var forgotten: [String: String] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
-        forgotten[syncKey] = applicationID
+        var forgotten: [String: [String]] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
+        forgotten[syncKey] = applicationIDs
         saveEnableBankingState(forgotten, Self.forgottenLoginsKey, vault: vault)
         enableBankingForgetRequests[syncKey, default: 0] += 1
         // after a sync that may still be uploading this login: it would bring it back
@@ -200,33 +203,33 @@ extension AppModel {
 
     private func removeForgottenEnableBankingLogins(vault: Vault) async {
         guard self.vault === vault, sharesEnableBankingLogins else { return }
-        let forgotten: [String: String] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
+        let forgotten: [String: [String]] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
         guard !forgotten.isEmpty else { return }
         let requests = enableBankingForgetRequests
         let store = enableBankingLoginStore
         let gate = enableBankingUploadGate
         let done = await Task.detached(priority: .utility) { () -> [String] in
-            forgotten.compactMap { key, app in
+            forgotten.compactMap { key, apps in
                 var settled = false
                 _ = try? gate.run {
                     // the store first: it can take a while, and what counts is this device's state after it
                     guard let assigned = store.loadLogins(), let here = Self.enableBankingUse(vault) else { return }
                     // added again here, or another device has since chosen something else: it stays
-                    if !here.syncKeys.contains(key), assigned[key] == app { try store.deleteLogin(syncKey: key) }
+                    if !here.syncKeys.contains(key), let app = assigned[key], apps.contains(app) { try store.deleteLogin(syncKey: key) }
                     settled = true
                 }
                 return settled ? key : nil
             }
         }.value
         guard !done.isEmpty, self.vault === vault else { return }
-        var left: [String: String] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
+        var left: [String: [String]] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
         // deleted once more meanwhile: that request waits for its own run
         for key in done where requests[key] == enableBankingForgetRequests[key] { left[key] = nil }
         saveEnableBankingState(left, Self.forgottenLoginsKey, vault: vault)
     }
 
     /// Vault settings of this device: deleted logins whose assignment is still in the store
-    /// (sync key → application), and since when each stored application is seen unused.
+    /// (sync key → applications it had here), and since when each stored application is seen unused.
     nonisolated static let forgottenLoginsKey = "enablebanking.forgotten_logins"
     nonisolated static let unusedAppsKey = "enablebanking.unused_apps"
 

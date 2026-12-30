@@ -24,7 +24,10 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
             onLoadLogins?()
             return readable ? logins : nil
         }
-        func saveLogin(syncKey: String, applicationID: String) throws { logins[syncKey] = applicationID }
+        func saveLogin(syncKey: String, applicationID: String) throws {
+            guard writable else { throw CocoaError(.fileWriteUnknown) }
+            logins[syncKey] = applicationID
+        }
         func deleteLogin(syncKey: String) throws {
             guard deletable else { throw CocoaError(.fileWriteUnknown) }
             logins[syncKey] = nil
@@ -134,6 +137,27 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         XCTAssertEqual(store.apps.keys.sorted(), ["app-a", "app-b"], "the key itself waits")
     }
 
+    /// The login changed to another application whose upload failed: the store still holds the one shared
+    /// before. That one goes as well, but not what another device chose since.
+    func testRemovingALoginTakesOutTheApplicationSharedBeforeAFailedUpload() async throws {
+        for (stored, stays) in [("app-a", false), ("app-other", true)] {
+            store.writable = true
+            try await open()
+            let id = try addLogin("drei-\(stored)", app: "app-a")
+            try await open()
+            let gone = try syncKey(id)
+            XCTAssertEqual(store.logins[gone], "app-a")
+            store.writable = false
+            model.setConnectionEnableBankingApp(id, applicationID: "app-c", pem: Self.pem)
+            await model.enableBankingLoginTask?.value
+            XCTAssertEqual(store.logins[gone], "app-a", "the upload failed")
+            store.logins[gone] = stored
+            model.removeConnection(id)
+            await model.enableBankingLoginTask?.value
+            XCTAssertEqual(store.logins[gone] != nil, stays, stored)
+        }
+    }
+
     /// Locked right after the deletion, or the store refused it: the next opening catches up.
     func testAnAssignmentThatCouldNotGoIsRemovedOnTheNextOpening() async throws {
         for locks in [true, false] {
@@ -164,7 +188,7 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         store.logins["login-elsewhere"] = "app-new"
         let noted = String(decoding: try JSONEncoder().encode([present: "app-a", "login-elsewhere": "app-a"]), as: UTF8.self)
         try vault.setSetting(key: AppModel.forgottenLoginsKey, value: noted)
-        model.forgetEnableBankingLogin(syncKey: "login-unknown", applicationID: "app-a")
+        model.forgetEnableBankingLogin(syncKey: "login-unknown", applicationIDs: ["app-a"])
         await model.enableBankingLoginTask?.value
         XCTAssertEqual(store.logins[present], "app-a")
         XCTAssertEqual(store.logins["login-elsewhere"], "app-new")
@@ -175,9 +199,9 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
     func testAnAssignmentChangedDuringTheRemovalsStays() async throws {
         try await open()
         (store.logins["gone-1"], store.logins["gone-2"]) = ("app-a", "app-a")
-        try vault.setSetting(key: AppModel.forgottenLoginsKey, value: #"{"gone-1":"app-a"}"#)
+        try vault.setSetting(key: AppModel.forgottenLoginsKey, value: #"{"gone-1":["app-a"]}"#)
         store.onDeleteLogin = { [store] in for key in ["gone-1", "gone-2"] where store!.logins[key] != nil { store!.logins[key] = "app-new" } }
-        model.forgetEnableBankingLogin(syncKey: "gone-2", applicationID: "app-a")
+        model.forgetEnableBankingLogin(syncKey: "gone-2", applicationIDs: ["app-a"])
         await model.enableBankingLoginTask?.value
         XCTAssertEqual(["gone-1", "gone-2"].compactMap { store.logins[$0] }, ["app-new"])
     }
@@ -190,12 +214,12 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         store.onLoadLogins = { [model, vault, first] in
             reads += 1
             if reads == 1 { // the login is here again, the first removal leaves its assignment
-                DispatchQueue.main.sync { MainActor.assumeIsolated { model!.forgetEnableBankingLogin(syncKey: gone, applicationID: "app-a") } }
+                DispatchQueue.main.sync { MainActor.assumeIsolated { model!.forgetEnableBankingLogin(syncKey: gone, applicationIDs: ["app-a"]) } }
             } else {
                 try? vault!.deleteBankConnection(connectionId: first)
             }
         }
-        model.forgetEnableBankingLogin(syncKey: gone, applicationID: "app-a")
+        model.forgetEnableBankingLogin(syncKey: gone, applicationIDs: ["app-a"])
         let firstRemoval = model.enableBankingLoginTask
         await firstRemoval?.value
         await model.enableBankingLoginTask?.value

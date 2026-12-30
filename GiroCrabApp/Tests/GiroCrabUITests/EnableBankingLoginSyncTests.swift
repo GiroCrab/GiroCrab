@@ -153,7 +153,7 @@ final class EnableBankingLoginSyncTests: XCTestCase {
             try? store.saveLogin(syncKey: "login-1", applicationID: "app-a")
         }
         model.enableBankingLoginTask = upload
-        model.forgetEnableBankingLogin(syncKey: "login-1", applicationID: "app-a")
+        model.forgetEnableBankingLogin(syncKey: "login-1", applicationIDs: ["app-a"])
         await model.enableBankingLoginTask?.value
         await upload.value
         XCTAssertEqual(store.logins, [:])
