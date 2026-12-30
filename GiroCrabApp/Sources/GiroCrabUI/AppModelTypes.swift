@@ -29,6 +29,8 @@ enum SidebarItem: Hashable {
     /// Two or more accounts picked together with ⌘/⇧ click (macOS, #3884); ids sorted.
     case accounts([Int64])
     case category(Int64)
+    /// Two or more categories picked together with ⌘/⇧ click (macOS); ids sorted.
+    case categories([Int64])
     case uncategorized
     /// Bookings that carry the tag.
     case tag(Int64)
@@ -47,22 +49,47 @@ enum SidebarItem: Hashable {
 
     /// The sidebar rows this selection highlights.
     var rows: [SidebarItem] {
-        if case .accounts(let ids) = self { return ids.map(SidebarItem.account) }
-        return [self]
+        switch self {
+        case .accounts(let ids): ids.map(SidebarItem.account)
+        case .categories(let ids): ids.map(SidebarItem.category)
+        default: [self]
+        }
     }
 
-    var isAccount: Bool { if case .account = self { true } else { false } }
+    /// The categories this selection names; empty for every other row.
+    var categoryIDs: [Int64] {
+        switch self {
+        case .category(let id): [id]
+        case .categories(let ids): ids
+        default: []
+        }
+    }
 
-    /// The selection after a click in a list that allows several rows: only accounts
-    /// combine, any other row replaces them. `nil` = nothing to change.
-    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?) -> SidebarItem? {
+    /// The selection after a click in a list that allows several rows: accounts combine with accounts and categories
+    /// with categories, any other row replaces them. `nil` = nothing to change.
+    /// `hidden`: selected rows folded away, which the list drops by itself; `extends`: ⌘ or ⇧ is down.
+    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?,
+                          hidden: Set<SidebarItem> = [], extends: Bool = false) -> SidebarItem? {
+        if !hidden.isEmpty {
+            if rows == Set(previous?.rows ?? []).subtracting(hidden) { return nil }
+            if extends { return combining(rows.union(hidden), previous: previous) }
+        }
         if rows.count <= 1 { return rows.first }
         let added = rows.subtracting(previous?.rows ?? [])
-        // a single click on another row replaces; a ⇧ range that crosses a header keeps its accounts
-        if added.count == 1, let other = added.first, !other.isAccount { return other }
-        let ids = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
-        if ids.count > 1 { return .accounts(ids) }
-        return ids.first.map(SidebarItem.account) ?? added.first
+        let accounts = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
+        let categories = rows.flatMap(\.categoryIDs).sorted()
+        // the clicked row decides what combines, in a ⇧ range that crosses a header the row it started at
+        switch added.count == 1 ? added.first : previous?.rows.first {
+        case .category?: break
+        case .account?: if let one = Self.accounts(picked: accounts) { return one }
+        case let other? where added.count == 1: return other
+        default: if let some = Self.accounts(picked: accounts) { return some }
+        }
+        return categories.count > 1 ? .categories(categories) : categories.first.map(SidebarItem.category) ?? Self.accounts(picked: accounts) ?? added.first
+    }
+
+    private static func accounts(picked ids: [Int64]) -> SidebarItem? {
+        ids.count > 1 ? .accounts(ids) : ids.first.map(SidebarItem.account)
     }
 
     /// Whether this selection is an overall money context (#337): its KPI sums
@@ -72,7 +99,7 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .accounts, .category, .uncategorized, .tag, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .categories, .uncategorized, .tag, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
@@ -970,7 +997,7 @@ extension BookingFilter {
     /// included — and nothing narrows it).
     var listHasFlow: Bool {
         scope == .all && direction == .all && checked == nil && search == nil && categoryId == nil && !uncategorizedOnly
-            && tagIds.isEmpty && !untaggedOnly
+            && categoryIds.isEmpty && tagIds.isEmpty && !untaggedOnly
             && amountMinCents == nil && amountMaxCents == nil
     }
 }

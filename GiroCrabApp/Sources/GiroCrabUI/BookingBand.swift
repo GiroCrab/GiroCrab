@@ -39,7 +39,7 @@ extension StreamHeaderCard {
             } else if let extra = figure?.extra {
                 Text(extra).sensitive(.amounts)
             } else if let overall = model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) {
-                OverallTotalLine(cents: overall, currency: model.balanceCurrency, stacked: false)
+                OverallTotalLine(cents: overall, currency: model.headerCurrency, stacked: false)
             }
         }
     }
@@ -83,10 +83,15 @@ extension StreamHeaderCard {
 
     /// Other currencies of the selection, never summed into the band's figure (#569).
     private var otherCurrencies: (values: [(currency: String, cents: Int64)], orders: Bool) {
+        // the figure is what is invested each month, not a sum of the bookings
+        if model.showsInvestmentDashboard { return ([], false) }
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }
-        if case .tag = model.shownSelection { return (model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false) }
+        switch model.shownSelection {
+        case .categories, .tag: return (model.page?.netOtherCurrencies.map { ($0.currency, $0.cents) } ?? [], false)
+        default: break
+        }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
         if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         return ([], false)

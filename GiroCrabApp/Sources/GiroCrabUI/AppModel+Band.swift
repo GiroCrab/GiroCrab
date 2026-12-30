@@ -33,7 +33,7 @@ extension AppModel {
                let used = a.usedCreditForDisplay(enabled: showUsedCredit) {
                 return BandFigure(value: Money.format(used, currency: a.currency), caption: String(localized: "Verbraucht"))
             }
-            let currency = isOrderSelection ? orderSelectionCurrency ?? balanceCurrency : balanceCurrency
+            let currency = isOrderSelection ? orderSelectionCurrency ?? headerCurrency : headerCurrency
             return BandFigure(value: Money.format(balance.cents, currency: currency), caption: balance.label)
         }
         return filteredAccountsBandFigure(showUsedCredit: showUsedCredit)
@@ -44,6 +44,7 @@ extension AppModel {
     private func filteredAccountsBandFigure(showUsedCredit: Set<Int64>) -> BandFigure? {
         let chosen = Set(categoryAccountIDs)
         guard !chosen.isEmpty else { return nil }
+        let currency = sumCurrency(forAccounts: Array(chosen))
         let cents: Int64
         switch shownSelection {
         case .category(let id):
@@ -58,12 +59,12 @@ extension AppModel {
             guard categoriesRequest?.perCategory[id] == query else { return nil }
             cents = category.totalCents
         case .group, .bank, .userGroup, .accounts, .allAccounts:
-            let accounts = allAccounts.filter { chosen.contains($0.id) && $0.currency == balanceCurrency }
+            let accounts = allAccounts.filter { chosen.contains($0.id) && $0.currency == currency }
             let booked = accounts.reduce(Int64(0)) { $0 + $1.balanceCents }
-            cents = UsedCreditDisplay.adjust(booked, currency: balanceCurrency, accounts: accounts, enabled: showUsedCredit)
+            cents = UsedCreditDisplay.adjust(booked, currency: currency, accounts: accounts, enabled: showUsedCredit)
         default: return nil
         }
-        return BandFigure(value: Money.format(cents, currency: balanceCurrency), caption: String(localized: "Summe ausgewählter Konten"))
+        return BandFigure(value: Money.format(cents, currency: currency), caption: String(localized: "Summe ausgewählter Konten"))
     }
 
     /// „Eingänge … · Ausgänge …“ of the new bookings (euro only, #569); nil until all of them are loaded.

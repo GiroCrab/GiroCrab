@@ -78,6 +78,18 @@ extension AppModel {
         }
     }
 
+    /// Whether a category's row is there, not folded away, searched out or hidden.
+    func isShownInSidebar(category id: Int64) -> Bool {
+        guard showsInSidebar(.categories), !categoriesCollapsed, displayedCategoryTree.node(id) != nil else { return false }
+        let parents = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0.parentId) })
+        var above = parents[id] ?? nil
+        while let parent = above {
+            if !expandedCategories.contains(parent) { return false }
+            above = parents[parent] ?? nil
+        }
+        return true
+    }
+
     /// Toggles disclosure of the currently selected sidebar row (double-click on macOS).
     func toggleSelectedSidebarNode(recursive: Bool = false) {
         switch sidebarSelection {
@@ -503,6 +515,7 @@ extension AppModel {
                 self.categoryHistoryCurrency = self.sumCurrency(forAccounts: categoryChart?.accounts ?? [])
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
+                self.dropVanishedCategories()
                 // Same selection, changed data (sync, merge): the selected booking's
                 // merchant history and suggestion were loaded from the old rows. Restart
                 // them for the published page, as `reloadBookings()` does.
@@ -542,7 +555,7 @@ extension AppModel {
     func selectScope(_ newScope: BookingScope) {
         guard newScope != scope else { return }
         switch sidebarSelection {
-        case .category, .uncategorized, .tag: interactiveSidebarSelection = .allAccounts
+        case .category, .categories, .uncategorized, .tag: interactiveSidebarSelection = .allAccounts
         default: break
         }
         scope = newScope

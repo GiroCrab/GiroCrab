@@ -275,6 +275,7 @@ extension AppModel {
                     self.loadScopeCategories()
                 }
                 self.applyAccountGroups(r.groups, r.userGroups)
+                self.dropVanishedCategories()
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError), let self else { return }
                 self.errorMessage = describe(error)
@@ -644,8 +645,7 @@ extension AppModel {
     func deleteCategory(_ id: Int64) {
         guard let vault else { return }
         runCore { try vault.deleteCategory(id: id) }
-        if sidebarSelection == .category(id) { sidebarSelection = .allAccounts }
-        reloadAll()
+        reloadAll() // ends the selection of the category or one of its subcategories, which went with it
     }
 
     func newRuleDraft(from booking: Booking? = nil) -> Rule {
