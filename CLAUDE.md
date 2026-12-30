@@ -282,7 +282,7 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
 
 ## Lockstep: README, screenshots, releases, website
 README, screenshots, icon, download buttons, releases and the website `GiroCrab/girocrab.de` change together. Read
-[`.claude/rules/release.md`](.claude/rules/release.md) before changing `README.md`, `docs/screenshots/**`, `docs/assets/**` or releasing.
+[`.claude/rules/release.md`](.claude/rules/release.md) before changing `README.md`, `docs/screenshots/**`, `docs/assets/**`, the app icon or releasing.
 
 ## Third-party notices (dependencies)
 - **Rule:** whenever dependencies in `Cargo.toml` (any workspace crate), `Cargo.lock` or `GiroCrabApp/Package.swift` are added, removed or upgraded (and before every release), `THIRD_PARTY_NOTICES.md` MUST be updated in the same commit/PR (name, version, exact license, repository).

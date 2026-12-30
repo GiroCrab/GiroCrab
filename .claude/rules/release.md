@@ -3,6 +3,8 @@ paths:
   - "README.md"
   - "docs/screenshots/**"
   - "docs/assets/**"
+  - "GiroCrabApp/Xcode/App/Assets.xcassets/AppIcon.appiconset/**"
+  - "GiroCrabApp/Assets/girocrab-icon.svg"
   - "scripts/notarize.sh"
 ---
 
