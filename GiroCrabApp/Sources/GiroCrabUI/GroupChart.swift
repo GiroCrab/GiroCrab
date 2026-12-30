@@ -264,7 +264,8 @@ struct BookingChartRow<Unit: View>: View {
 
     private var displayPicker: some View {
         Picker("Darstellung", selection: $display) {
-            ForEach(CompositionDisplay.allCases) { d in
+            // tiles first; the pie last, where „Kontostand“ has it too
+            ForEach(CompositionDisplay.allCases.reversed()) { d in
                 Image(systemName: d.symbol).accessibilityLabel(d.title).help(d.title).tag(d)
             }
         }
