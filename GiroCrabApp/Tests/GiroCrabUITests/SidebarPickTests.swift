@@ -91,6 +91,67 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertTrue(below.contains(Money.format(-12_00, currency: "USD")), below.text)
     }
 
+    /// Until the next list is in, the band shows the old sum: in the currency it was summed in.
+    func testTheSumKeepsItsCurrencyWhileTheNextListLoads() async throws {
+        let model = demo()
+        let ids = model.categories.filter { $0.depth == 0 && $0.totalCents < 0 }.prefix(2).map(\.id)
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        _ = try vault.saveManualBooking(accountId: usd, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-05", amountCents: -12_00, counterparty: "Shop", purpose: "", categoryId: ids[1], note: ""))
+        model.reloadAll()
+        model.sidebarSelection = picked(ids)
+        model.categoryAccountFilter = [usd]
+        let dollars = Money.format(-12_00, currency: "USD")
+        XCTAssertEqual(model.bookingBandFigure?.value, dollars)
+
+        model.selectionPlaceholderDelay = .seconds(60) // the old list stays
+        model.interactiveSidebarSelection = .allAccounts
+        XCTAssertFalse(model.selectionSettled)
+        XCTAssertEqual(model.balanceCurrency, "EUR")
+        XCTAssertEqual(model.bookingBandFigure?.value, dollars)
+        await model.selectionLoadTask?.value
+        XCTAssertNotEqual(model.bookingBandFigure?.value, dollars)
+    }
+
+    /// The figure of the investment dashboard is no sum of bookings: no other currencies beside it.
+    func testNoOtherCurrenciesBesideTheMonthlyInvestment() throws {
+        let model = demo()
+        let ids = model.categories.filter { $0.depth == 0 && $0.totalCents < 0 }.prefix(2).map(\.id)
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        let invest = try XCTUnwrap(model.categories.first { $0.path.contains("ETF") }?.id)
+        _ = try vault.saveManualBooking(accountId: usd, bookingId: nil, setup: ManualBookingSetup(
+            bookingDate: "2026-01-05", amountCents: -12_00, counterparty: "Broker", purpose: "", categoryId: invest, note: ""))
+        model.reloadAll()
+        model.sidebarSelection = picked([ids[0], invest])
+        let dollars = Money.format(-12_00, currency: "USD")
+        let details = { try DrawnContent(StreamHeaderCard(part: .diagram).environment(model).frame(width: 900)) }
+        XCTAssertTrue(try details().contains(dollars))
+        model.scope = .investments
+        XCTAssertTrue(model.showsInvestmentDashboard)
+        XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-12_00], "still in the list")
+        XCTAssertFalse(try details().contains(dollars))
+    }
+
+    /// Printing right after a click: rows, title and notes belong to the same selection.
+    func testAReportPrintedWhileTheListLoadsNamesItsOwnCategories() async throws {
+        let model = demo()
+        let tops = model.categories.filter { $0.depth == 0 && $0.totalCents < 0 }
+        let old = tops.prefix(2), new = tops.dropFirst(2).prefix(2)
+        XCTAssertEqual(new.count, 2)
+        model.sidebarSelection = picked(old.map(\.id))
+        model.interactiveSidebarSelection = picked(new.map(\.id))
+        XCTAssertFalse(model.selectionSettled)
+        let printed = await model.loadPrintSource()
+        let report = try XCTUnwrap(printed)
+        XCTAssertEqual(report.filter?.categoryIds, new.map(\.id).sorted())
+        let notes = report.filterNotes.joined()
+        XCTAssertTrue(new.allSatisfy { notes.contains($0.name) && report.title.contains($0.name) }, "\(report.title) | \(notes)")
+        XCTAssertFalse(old.contains { notes.contains($0.name) }, notes)
+        XCTAssertFalse(report.rows.isEmpty)
+    }
+
     /// The filters are those all categories share, and nothing is saved for a selection of several rows.
     func testAPickSharesTheFiltersOfTheCategories() {
         let model = demo()

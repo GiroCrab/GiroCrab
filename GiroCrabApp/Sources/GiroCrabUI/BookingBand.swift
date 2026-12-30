@@ -83,6 +83,8 @@ extension StreamHeaderCard {
 
     /// Other currencies of the selection, never summed into the band's figure (#569).
     private var otherCurrencies: (values: [(currency: String, cents: Int64)], orders: Bool) {
+        // the figure is what is invested each month, not a sum of the bookings
+        if model.showsInvestmentDashboard { return ([], false) }
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }

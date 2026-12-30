@@ -83,14 +83,21 @@ extension AppModel {
     /// come from one vault. The report keeps the filter, so printing reads the same bookings.
     /// `nil` when the vault was locked or swapped meanwhile or on an error, which is shown.
     func loadPrintSource() async -> PrintReport? {
+        // Title and notes name the shown selection, `currentFilter` reads the chosen one: the same once its load is
+        // through. A load that is still set after its end is not waited for again.
+        var awaited: Task<Void, Never>?
+        while let load = selectionLoadTask, load != awaited {
+            await load.value
+            awaited = load
+        }
         do {
             let filter = currentFilter
+            var report = exportReport(bookings: [], accountIDs: nil, period: .current, bookingIDs: nil, options: nil)
             guard let loaded = try await vaultOffMain({ try Self.printRows($0, filter: filter) }) else {
                 return nil
             }
             let (rows, kpi) = loaded
-            var report = exportReport(bookings: rows, accountIDs: nil, period: .current, bookingIDs: nil, options: nil,
-                                      kpi: kpi)
+            report.rows = rows.map { PrintRow($0, kpi: kpi[$0.id]) }
             report.filter = filter
             return report
         } catch {
