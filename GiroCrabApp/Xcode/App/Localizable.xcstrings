@@ -25498,7 +25498,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "When the info column is hidden, the selected transaction shows its details in the list at “Standard” density."
+            "value" : "When the inspector is hidden, the selected transaction shows its details in the list at “Standard” density."
           }
         }
       }

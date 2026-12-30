@@ -767,7 +767,7 @@ struct DayCardRow: View {
         } else {
             pendingCollapse = Task {
                 try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-                if !Task.isCancelled { compactDetailsCollapsed = true }
+                if !Task.isCancelled && ClickModifiers.clickCount <= 1 { compactDetailsCollapsed = true }
             }
         }
     }
