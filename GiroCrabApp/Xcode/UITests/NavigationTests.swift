@@ -295,6 +295,9 @@ final class NavigationTests: XCTestCase {
     private func tapMenuEntry(_ title: String, in app: XCUIApplication) {
         let entry = app.buttons[title].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "Menüeintrag „\(title)“ fehlt oder das Menü ist zu")
+        // Ein langes Menü erst rollen, dann tippen: `tap()` rollt selbst und tippt sofort, das ging in der CI ins Leere.
+        let menu = app.collectionViews.containing(NSPredicate(format: "label == %@", title)).firstMatch
+        for _ in 0..<3 where !entry.isHittable && menu.exists { menu.swipeUp() }
         entry.tap()
     }
 
