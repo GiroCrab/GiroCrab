@@ -1072,8 +1072,11 @@ impl Vault {
                              OR REPLACE(UPPER(IFNULL(a.account_number, '')), ' ', '') LIKE ?{c} ESCAPE '\\'"
                         ));
                         if let Ok(cents) = parse_cents(term) {
-                            args.push(Box::new(cents.saturating_abs()));
-                            alt.push_str(&format!(" OR ABS(t.amount_cents) = ?{}", args.len()));
+                            // either sign; no ABS, which i64::MIN overflows here and in SQLite
+                            args.push(Box::new(cents));
+                            args.push(Box::new(cents.wrapping_neg()));
+                            let n = args.len();
+                            alt.push_str(&format!(" OR t.amount_cents IN (?{}, ?{n})", n - 1));
                         }
                     }
                     // The shown merchant name (#1373): an own merchant's name or a bundled

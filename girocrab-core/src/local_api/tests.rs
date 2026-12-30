@@ -516,7 +516,7 @@ fn search_does_not_tell_the_number_of_another_account() {
 #[test]
 fn search_takes_the_smallest_amount() {
     let (_d, v) = demo();
-    let (giro, _) = searchable(&v);
+    let (giro, id) = searchable(&v);
     for all in [false, true] {
         share(&v, &[giro], |s| {
             s.share_account_numbers = all;
@@ -525,6 +525,12 @@ fn search_takes_the_smallest_amount() {
         let hits = all_pages(&v, json!({ "search": "-92233720368547758,08" }), 500);
         assert!(hits.is_empty(), "all shared: {all}");
     }
+    // the largest amount is one cent less: no hit for the smallest, but for itself with either sign
+    let set = "UPDATE transactions SET amount_cents = ?1 WHERE id = ?2";
+    v.db().unwrap().execute(set, [i64::MAX, id]).unwrap();
+    assert!(!finds(&v, "-92233720368547758,08", id));
+    assert!(finds(&v, "92233720368547758,07", id));
+    assert!(finds(&v, "-92233720368547758,07", id));
 }
 
 /// By default (no numbers, no notes) every hit shows the word that was searched for.
