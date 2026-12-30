@@ -33,6 +33,7 @@ extension AppModel {
             if vaultState == .starting { restartAfterReset() }
             return
         }
+        vaultKeyChanged()
         #if os(macOS)
         ViewSets().startSimple()
         prepareViewSets()

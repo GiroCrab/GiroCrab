@@ -724,7 +724,7 @@ struct SecuritySettings: View {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund und damit auf Ihren anderen Geräten, z. B. am Mac: dort angelegte Tresore und iCloud-Drive-Sicherungen sind dann nicht mehr lesbar), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach \(VaultKeyManager.shared.biometryName) oder Ihrem Gerätecode gefragt.")
+            Text("Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund: Hat ein anderes Gerät, z. B. Ihr Mac, den Schlüssel nur von dort, kann es seinen Tresor danach nicht mehr öffnen; auch Sicherungen in iCloud Drive können unlesbar werden), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach \(VaultKeyManager.shared.biometryName) oder Ihrem Gerätecode gefragt.")
         }
     }
 }
@@ -917,9 +917,12 @@ struct SyncFolderSection: View {
                             do {
                                 try await VaultKeyManager.shared.setICloudKeychainSync(true)
                                 keychainSync = true
-                            } catch VaultKeyManager.KeyError.otherKeyInICloud {
-                                keySharingError = VaultKeyManager.KeyError.otherKeyInICloud.localizedDescription
-                            } catch {} // e.g. not available in this build: the sync works without sharing
+                            } catch let error as VaultKeyManager.KeyError {
+                                switch error {
+                                case .otherKeyInICloud, .vaultNotOpened: keySharingError = error.localizedDescription
+                                default: break // e.g. not available in this build: the sync works without sharing
+                                }
+                            } catch {}
                         }
                         model.syncNow()
                     }
@@ -997,9 +1000,8 @@ struct SyncFolderSection: View {
                     .onChange(of: keychainSync) { _, on in
                         guard on != VaultKeyManager.shared.syncViaICloudKeychain else { return }
                         keySharingError = nil
-                        model.keySharingNotice = nil
                         Task {
-                            do { try await VaultKeyManager.shared.setICloudKeychainSync(on) }
+                            do { try await VaultKeyManager.shared.setICloudKeychainSync(on); model.noteSharing() }
                             catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; keySharingError = error.localizedDescription }
                         }
                     }
