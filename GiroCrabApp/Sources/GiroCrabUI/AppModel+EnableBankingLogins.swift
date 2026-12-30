@@ -189,6 +189,7 @@ extension AppModel {
         var forgotten: [String: String] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
         forgotten[syncKey] = applicationID
         saveEnableBankingState(forgotten, Self.forgottenLoginsKey, vault: vault)
+        enableBankingForgetRequests[syncKey, default: 0] += 1
         // after a sync that may still be uploading this login: it would bring it back
         let previous = enableBankingLoginTask
         enableBankingLoginTask = Task { [weak self] in
@@ -201,6 +202,7 @@ extension AppModel {
         guard self.vault === vault, sharesEnableBankingLogins else { return }
         let forgotten: [String: String] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
         guard !forgotten.isEmpty else { return }
+        let requests = enableBankingForgetRequests
         let store = enableBankingLoginStore
         let gate = enableBankingUploadGate
         let done = await Task.detached(priority: .utility) { () -> [String] in
@@ -218,7 +220,8 @@ extension AppModel {
         }.value
         guard !done.isEmpty, self.vault === vault else { return }
         var left: [String: String] = savedEnableBankingState(Self.forgottenLoginsKey, vault: vault)
-        done.forEach { left[$0] = nil }
+        // deleted once more meanwhile: that request waits for its own run
+        for key in done where requests[key] == enableBankingForgetRequests[key] { left[key] = nil }
         saveEnableBankingState(left, Self.forgottenLoginsKey, vault: vault)
     }
 

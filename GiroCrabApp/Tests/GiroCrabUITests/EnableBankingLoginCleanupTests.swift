@@ -182,6 +182,27 @@ final class EnableBankingLoginCleanupTests: XCTestCase {
         XCTAssertEqual(["gone-1", "gone-2"].compactMap { store.logins[$0] }, ["app-new"])
     }
 
+    /// Deleted, added again and deleted once more while the first removal still runs: the second is not lost.
+    func testASecondDeletionDuringTheRemovalIsNotLost() async throws {
+        try await open()
+        let gone = try syncKey(first)
+        var reads = 0
+        store.onLoadLogins = { [model, vault, first] in
+            reads += 1
+            if reads == 1 { // the login is here again, the first removal leaves its assignment
+                DispatchQueue.main.sync { MainActor.assumeIsolated { model!.forgetEnableBankingLogin(syncKey: gone, applicationID: "app-a") } }
+            } else {
+                try? vault!.deleteBankConnection(connectionId: first)
+            }
+        }
+        model.forgetEnableBankingLogin(syncKey: gone, applicationID: "app-a")
+        let firstRemoval = model.enableBankingLoginTask
+        await firstRemoval?.value
+        await model.enableBankingLoginTask?.value
+        XCTAssertNil(store.logins[gone])
+        XCTAssertEqual(try vault.getSetting(key: AppModel.forgottenLoginsKey) ?? "", "")
+    }
+
     /// The vault cannot list its logins: the login still goes, and its assignment is not lost.
     func testALoginDeletedWhileTheListFailsIsForgottenLater() async throws {
         let unlistable = UnlistableVault(copying: vault)
