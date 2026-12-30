@@ -540,6 +540,33 @@ final class FetchOrOrderTests: XCTestCase {
         XCTAssertTrue(orders.isEmpty)
     }
 
+    /// Told only in the form, which waits on its page: a fetch covers nothing there and takes nothing away.
+    func testTheRepeatLeavesAnUnclearCollectionInItsForm() async throws {
+        _ = await model.reloadMandates()
+        model.sidebarSelection = .directDebits
+        model.openCollection()
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 5, to: Date()))
+        model.buildCollection(dueDate: due)
+        try await waitUntil("the files") { !model.collectionFiles.isEmpty }
+        _ = try await runFetch()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        XCTAssertEqual(model.orderRefusal, notSent)
+        model.pauseFetch()
+        try await waitUntil("the end of the bank dialog") { !model.fetchUsesBankDialog }
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order") { orders.count == 1 }
+        model.sidebarSelection = .allAccounts
+        try await end(orders[0], .unclear)
+        let warning = try XCTUnwrap(model.mandateError), files = model.collectionFiles.count
+        model.toast = nil
+        try await waitUntil("the repeat") { fetches.count == 2 }
+        try await end(fetches[1], .finished)
+        try await settle()
+        model.sidebarSelection = .directDebits
+        XCTAssertTrue(model.showsOrderSheet && model.mandateError == warning && model.collectionFiles.count == files)
+        model.showCollectionSheet = false
+    }
+
     #if os(macOS)
     /// „Bank hinzufügen“, a rule, a split …: a PIN or TAN prompt would wait unseen behind it.
     func testTheRepeatWaitsForAnyOtherSheet() async throws {
