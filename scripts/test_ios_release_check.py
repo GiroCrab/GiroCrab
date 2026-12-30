@@ -97,7 +97,7 @@ class GateTests(unittest.TestCase):
             os.makedirs(folder)
         shutil.copy(os.path.join(ROOT, GATE), f"{self.repo}/scripts/")
         self.write(f"{self.fake}/gh", GH)
-        os.chmod(f"{self.fake}/gh", 0o755)
+        os.chmod(f"{self.fake}/gh", 0o700)
         for path in ("GiroCrabApp/a.swift", "GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj", "README.md"):
             self.write(f"{self.repo}/{path}", "old")
         self.env = {"PATH": f"{self.fake}:{os.environ['PATH']}", "HOME": self.repo, "FAKE": self.fake,
@@ -217,7 +217,7 @@ class NotarizeTests(unittest.TestCase):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as file:
                     file.write(text)
-                os.chmod(path, 0o755)
+                os.chmod(path, 0o700)
             env = {"PATH": f"{fake}:{os.environ['PATH']}", "HOME": temp, "GIT_CONFIG_GLOBAL": os.devnull,
                    "GIT_CONFIG_NOSYSTEM": "1", "ALLOW_VERSION_MISMATCH": "1"} | env
 
