@@ -143,7 +143,7 @@ AssetSectionCard {
                     ctx.globalAlpha = 1
                 }
             }
-            Sensitive {}
+            Sensitive { amounts: true }
             TapHandler {
                 onTapped: ev => {
                     const dx = ev.position.x - ring.width / 2, dy = ev.position.y - ring.height / 2
@@ -202,7 +202,7 @@ AssetSectionCard {
                     Layout.fillWidth: true; implicitHeight: 12 * Theme.textScale
                     Rectangle { height: parent.height; radius: 3; color: barRow.modelData.color
                                 width: Math.max(parent.width * barRow.modelData.cents / bars.scale, 2) }
-                    Sensitive {}
+                    Sensitive { amounts: true }
                 }
                 Text { text: Fmt.money(barRow.modelData.cents, card.currency); Layout.minimumWidth: 96 * Theme.textScale; horizontalAlignment: Text.AlignRight
                        font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Sensitive { amounts: true } }
@@ -325,7 +325,7 @@ AssetSectionCard {
                        font.pixelSize: Theme.caption2; color: Theme.tertiary }
             }
         }
-        Sensitive {}
+        Sensitive { amounts: true }
     }
 
     IconButton {

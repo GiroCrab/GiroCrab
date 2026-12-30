@@ -867,8 +867,41 @@ pub(crate) fn validate_splits(
     })
 }
 
+/// Whether the parts of booking `id` are exactly `lines`: same identities, values and order.
+fn has_parts(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<bool, CoreError> {
+    let stored = conn
+        .prepare_cached(
+            "SELECT uuid, category_id, amount_cents, note FROM transaction_splits
+              WHERE transaction_id = ?1 ORDER BY position",
+        )?
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(stored.len() == lines.len()
+        && stored
+            .iter()
+            .zip(lines)
+            .all(|((uuid, category, amount, note), line)| {
+                line.uuid.as_ref() == Some(uuid)
+                    && line.category_id == *category
+                    && line.amount_cents == *amount
+                    && line.note.trim() == note
+            }))
+}
+
 /// Replaces the splits of booking `id`, retaining the identities of kept parts,
-/// and stamps `splits_ms`. The amounts are the caller's to check.
+/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
+/// caller's to check.
 pub(crate) fn store_splits(
     conn: &rusqlite::Connection,
     id: i64,
@@ -876,6 +909,9 @@ pub(crate) fn store_splits(
 ) -> Result<(), CoreError> {
     for category in lines.iter().filter_map(|l| l.category_id) {
         ensure_live_category(conn, category)?;
+    }
+    if has_parts(conn, id, lines)? {
+        return Ok(());
     }
     // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
     // changes no tag's sum (#2773)
@@ -949,6 +985,11 @@ pub(crate) fn store_splits(
     }
     let mut loans_changed = false;
     let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
+    // another device may still show what this edit removes (#3974)
+    crate::tags::hide_entries(conn, id, &dropped)?;
+    if existing.is_empty() && !lines.is_empty() {
+        crate::tags::hide_entries(conn, id, &[String::new()])?;
+    }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
@@ -1011,6 +1052,31 @@ pub(crate) fn store_splits(
     if loans_changed {
         crate::loans::refresh_all(conn)?;
     }
+    Ok(())
+}
+
+/// Drops the parts of booking `id` that no longer add up to its amount after a merge changed it.
+/// No edit, so no stamp. Which part had which tags stays known (#3974).
+pub(crate) fn drop_unfit_parts(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
+    let parts: Vec<String> = conn
+        .prepare_cached(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1
+                AND (SELECT SUM(amount_cents) FROM transaction_splits WHERE transaction_id = ?1)
+                    != (SELECT amount_cents FROM transactions WHERE id = ?1)",
+        )?
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    crate::tags::hide_entries(conn, id, &parts)?;
+    conn.execute(
+        "DELETE FROM transaction_splits WHERE transaction_id = ?1",
+        [id],
+    )?;
+    conn.execute("UPDATE transactions SET splits_ms = 0 WHERE id = ?1", [id])?;
+    crate::tags::normalize_part_tags(conn, Some(id))?;
+    enforce_split_rules_for(conn, id)?;
     Ok(())
 }
 

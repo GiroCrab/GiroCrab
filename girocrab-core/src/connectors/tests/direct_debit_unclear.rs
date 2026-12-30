@@ -34,6 +34,8 @@ enum Bank {
     RefusesTan,
     /// Never answers a question that comes before the order.
     HangsBeforeOrder,
+    /// Never answers what is asked to prepare the order.
+    HangsWhilePreparing,
     /// The connection drops before the order left.
     DropsBeforeOrder,
     /// Refuses, may have the order all the same, and never answers the end of the dialog.
@@ -79,6 +81,12 @@ impl BankConnector for Bank {
     async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
         Ok(FetchResult::default())
     }
+    async fn prepare_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<()> {
+        match self {
+            Bank::HangsWhilePreparing => std::future::pending().await,
+            _ => Ok(()),
+        }
+    }
     async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
         match self {
             Bank::Drops | Bank::DropsBeforeOrder => Err(CoreError::Network {
@@ -113,6 +121,7 @@ impl BankConnector for Bank {
             Bank::Refuses
                 | Bank::DropsBeforeOrder
                 | Bank::HangsBeforeOrder
+                | Bank::HangsWhilePreparing
                 | Bank::RefusesButMayHaveIt
         )
     }
@@ -542,6 +551,7 @@ async fn at_each_point(check: impl Fn(&str, Arc<Vault>, TransferSession, bool)) 
     for (point, bank, steps, open) in [
         ("not started", Bank::AsksPush, 0, false),
         ("login approval", Bank::LoginPush, 1, false),
+        ("order being prepared", Bank::HangsWhilePreparing, 1, false),
         ("order on its way", Bank::HangsOnOrder, 1, true),
         ("TAN asked", Bank::AsksTan, 1, false),
         ("TAN on its way", Bank::HangsOnTan, 2, true),
@@ -621,9 +631,14 @@ async fn a_refusal_that_may_be_open_is_unclear_before_the_dialog_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn a_session_given_up_before_the_order_left_leaves_no_trace() {
-    for cancelled in [false, true] {
+    for (bank, cancelled) in [
+        (Bank::HangsBeforeOrder, false),
+        (Bank::HangsBeforeOrder, true),
+        (Bank::HangsWhilePreparing, false),
+        (Bank::HangsWhilePreparing, true),
+    ] {
         let (v, _dir) = vault();
-        let s = session(&v, "M-1", &day(5), Bank::HangsBeforeOrder);
+        let s = session(&v, "M-1", &day(5), bank);
         cut(s.start()).await;
         if cancelled {
             assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
@@ -887,6 +902,44 @@ async fn a_known_unclear_collection_is_settled_even_if_its_stamp_lies_ahead() {
     assert_eq!([unclear(&a, "M-1"), unclear(&b, "M-1")], [None, None]);
 }
 
+/// b submitted the due date once more, and a did not know when it settled the entry both had.
+#[tokio::test]
+async fn a_resubmission_the_settling_device_did_not_know_stays_open() {
+    let now = crate::dates::now_ms();
+    // the entry is old, or from a clock ten minutes ahead
+    for noted in [1, now + 600_000] {
+        for (resubmitted, a_first) in [(false, true), (false, false), (true, true), (true, false)] {
+            let (a, _da) = vault();
+            let (b, _db) = vault();
+            let note = |v: &Vault, stamp: i64| {
+                let key = format!("mandate.unclear.{}", mandate(v, "M-1").id);
+                v.set_setting(key, format!("{} {stamp} open", day(20)))
+                    .unwrap();
+            };
+            note(&a, noted);
+            note(&b, noted);
+            if resubmitted {
+                // the lowest stamp a later note can get
+                note(&b, noted + 1);
+            } else {
+                // both settle the same entry
+                submit(&b, "M-1", &day(5), Bank::Accepts).await.unwrap();
+            }
+            submit(&a, "M-1", &day(5), Bank::Accepts).await.unwrap();
+            assert_eq!(unclear(&a, "M-1"), None, "control: a settled what it knew");
+            let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
+            for (into, from) in [(first, second), (second, first)] {
+                into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                    .unwrap();
+            }
+            let left = resubmitted.then(|| day(20));
+            let what = format!("noted: {noted}, again: {resubmitted}, a first: {a_first}");
+            assert_eq!(unclear(&a, "M-1"), left, "{what}");
+            assert_eq!(unclear(&b, "M-1"), left, "{what}");
+        }
+    }
+}
+
 /// The next unclear collection drops what is long over, but not what only a clock a few days ahead
 /// takes for over.
 #[tokio::test]
@@ -951,4 +1004,125 @@ async fn an_import_does_not_forget_the_collection_that_is_at_the_bank() {
     import(&v, 2);
     assert_eq!(unclear(&v, "M-1"), Some(day(2)));
     assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(9)));
+}
+
+/// The app ends while a collection waits for its answer and a file with another due date was marked
+/// as collected by hand.
+#[tokio::test]
+async fn marking_a_file_does_not_forget_the_collection_that_is_at_the_bank() {
+    for (marked, left) in [(2, Some(day(9))), (9, None)] {
+        let (v, _dir) = vault();
+        let id = mandate(&v, "M-1").id;
+        v.set_setting(format!("mandate.sending.{id}"), day(9))
+            .unwrap();
+        v.mark_collected(vec![id], day(marked)).unwrap();
+        assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), left);
+    }
+}
+
+/// What the user reads; nothing was entered wrongly, so no "Ungültige Eingabe".
+const STATUS_CHANGED: &str =
+    "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.";
+
+#[tokio::test]
+async fn a_mandate_names_all_its_unclear_due_dates() {
+    let (v, _dir) = vault();
+    assert!(mandate(&v, "M-1").unclear_dues.is_empty());
+    for due in [20, -1, 5] {
+        submit(&v, "M-1", &day(due), Bank::Drops).await.unwrap();
+    }
+    assert_eq!(mandate(&v, "M-1").unclear_dues, [day(5), day(20)]);
+    submit(&v, "M-1", &day(3), Bank::Accepts).await.unwrap();
+    assert!(mandate(&v, "M-1").unclear_dues.is_empty());
+}
+
+/// The same from `begin_direct_debit` on: the order itself takes down what is known.
+#[tokio::test(start_paused = true)]
+async fn an_order_started_by_the_app_notices_an_earlier_unclear_collection() {
+    for arrives in [false, true] {
+        let (v, _dir) = vault();
+        let m = mandate(&v, "M-1");
+        let key = format!("mandate.unclear.{}", m.id);
+        v.set_setting(key.clone(), format!("{} 1 open", day(20)))
+            .unwrap();
+        let request = crate::mandates::DirectDebitRequest {
+            account_id: m.account_id,
+            items: vec![CollectionItem {
+                mandate_id: m.id,
+                amount_cents: 1500,
+                purpose: String::new(),
+                last_collection: false,
+            }],
+            collection_date: day(9),
+            sequence: m.next_sequence,
+            b2b_confirmed: false,
+            batch_booking: true,
+        };
+        let s = v
+            .clone()
+            .begin_direct_debit(request, "pin".into(), true)
+            .unwrap();
+        let mut step = s.start().await;
+        assert!(step.is_ok(), "control: the login waits for its approval");
+        if arrives {
+            v.set_setting(key, format!("{} 1 open,{} 1 open", day(5), day(20)))
+                .unwrap();
+        }
+        while let Ok(TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }) = step
+        {
+            step = s.poll().await;
+        }
+        // the demo bank takes no direct debits, but the order got as far as that
+        let text = step.unwrap_err().to_string();
+        assert_eq!(text == STATUS_CHANGED, arrives, "{text}");
+    }
+}
+
+/// Another device's collection arrives while the login waits for its approval.
+#[tokio::test]
+async fn a_collection_learned_of_during_the_login_stops_the_order() {
+    for (what, stops) in [
+        ("nothing", false),
+        ("the date passed", false),
+        ("collected", true),
+        ("collected, due yesterday", true),
+        ("unclear", true),
+        ("unclear, due before the known one", true),
+        ("deleted", true),
+    ] {
+        let (a, _da) = vault();
+        let (b, _db) = vault();
+        let id = mandate(&a, "M-1").id;
+        let key = format!("mandate.unclear.{id}");
+        // the user knows of this one and submits all the same
+        a.set_setting(key.clone(), format!("{} 1 open", day(20)))
+            .unwrap();
+        let s = session(&a, "M-1", &day(9), Bank::LoginPush);
+        s.start().await.unwrap();
+        match what {
+            "the date passed" => a.set_setting(key, String::new()).unwrap(),
+            "collected" => b
+                .mark_collected(vec![mandate(&b, "M-1").id], day(5))
+                .unwrap(),
+            "collected, due yesterday" => b
+                .mark_collected(vec![mandate(&b, "M-1").id], day(-1))
+                .unwrap(),
+            "unclear" => {
+                submit(&b, "M-1", &day(25), Bank::Drops).await.unwrap();
+            }
+            "unclear, due before the known one" => {
+                submit(&b, "M-1", &day(5), Bank::Drops).await.unwrap();
+            }
+            "deleted" => a.delete_mandate(id).unwrap(),
+            _ => {}
+        }
+        merge(&a, &b);
+        let step = s.poll().await;
+        assert_eq!(s.awaits_order_approval(), !stops, "{what}");
+        assert_eq!(step.is_err(), stops, "{what}");
+        if let Err(e) = step {
+            assert_eq!(e.to_string(), STATUS_CHANGED);
+            assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{what}");
+        }
+    }
 }

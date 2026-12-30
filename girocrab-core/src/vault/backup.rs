@@ -31,6 +31,7 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// repoint a bank endpoint that later receives a PIN, hand out a RAH-10 private
 /// key or portal session to anyone with the backup password, nor bring back a
 /// local API key that was revoked or replaced after the backup was written.
+/// Also the browser data of deleted logins the app still has to remove on this device.
 /// `_` is a single-character wildcard in LIKE, so literal underscores in the
 /// key names are escaped (`ESCAPE '!'`), or look-alike keys would be stripped.
 const DEVICE_SETTINGS_WHERE: &str = concat!(
@@ -38,7 +39,8 @@ const DEVICE_SETTINGS_WHERE: &str = concat!(
     "OR key LIKE 'fints.tan!_function.%' ESCAPE '!' OR key LIKE 'fints.customer!_id.%' ESCAPE '!' ",
     "OR key LIKE 'fints.rah10.%' ESCAPE '!' OR key LIKE 'paypal.%' ESCAPE '!' ",
     "OR key LIKE 'web.secret!_cookies.%' ESCAPE '!' OR key LIKE 'pin.%' ESCAPE '!' ",
-    "OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'"
+    "OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' ",
+    "OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')"
 );
 
 /// All RAH-10 keys, as still found in a backup written by an older app.
@@ -945,6 +947,7 @@ impl Vault {
         // Everything that can fail happens before the vault is touched (#4049).
         Self::migrate(&mut tmp)?;
         Self::restored_life_wins(&tmp)?;
+        Self::keep_stores_in_use(&tmp)?;
 
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
