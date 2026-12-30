@@ -166,6 +166,13 @@ fn bookings_carry_and_filter_by_tags() {
     assert_eq!(listed(&v, only(vec![trip])), [ids[0], ids[1]]);
     // several tags: every one of them (AND)
     assert_eq!(listed(&v, only(vec![trip, tax])), [ids[0]]);
+    // a tag and no tag at all: nothing
+    let neither = BookingFilter {
+        untagged_only: true,
+        ..only(vec![trip])
+    };
+    assert!(listed(&v, neither.clone()).is_empty());
+    assert_eq!(v.count_transactions(neither).unwrap(), 0);
     let untagged = BookingFilter {
         untagged_only: true,
         ..Default::default()
@@ -1094,4 +1101,24 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         ),
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
+
+    // what the EUR sums leave out, per tag; a single account leaves nothing out
+    let others = |account_ids: Vec<i64>| -> Vec<Vec<(String, i64)>> {
+        let filter = BookingFilter {
+            account_ids,
+            ..Default::default()
+        };
+        let rows = v.tag_totals(filter).unwrap();
+        rows.into_iter()
+            .map(|t| t.other_currencies.into_iter())
+            .map(|c| c.map(|c| (c.currency, c.cents)).collect())
+            .collect()
+    };
+    let usd_sums = [
+        vec![("USD".to_string(), -70_00)],
+        vec![("USD".to_string(), -40_00)],
+    ];
+    assert_eq!(others(vec![]), usd_sums);
+    assert_eq!(others(vec![eur, usd]), usd_sums);
+    assert_eq!(others(vec![usd]), [vec![], vec![]]);
 }

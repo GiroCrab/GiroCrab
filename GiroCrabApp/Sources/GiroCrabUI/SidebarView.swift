@@ -395,6 +395,7 @@ struct SidebarView: View {
             }
             }
 
+            #if os(macOS)
             if model.showsInSidebar(.tags), !model.tags.isEmpty {
                 TagsHeader()
                 if !model.tagsCollapsed {
@@ -408,6 +409,7 @@ struct SidebarView: View {
                     }
                 }
             }
+            #endif
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
@@ -1891,7 +1893,14 @@ struct CategoryRow: View {
             .foregroundStyle(SidebarInk.secondary)
     }
 
-    private func otherAmounts(_ text: String) -> some View {
+    private func otherAmounts(_ text: String) -> some View { OtherSidebarAmounts(text: text) }
+}
+
+/// What a sum leaves out because it is in another currency (#569).
+private struct OtherSidebarAmounts: View {
+    let text: String
+
+    var body: some View {
         Text("Zusätzlich: \(text)")
             .sensitive(.amounts)
             .appFont(.caption2, monospacedDigit: true)
@@ -2151,6 +2160,7 @@ private struct SidebarLeadingSlot: View {
     }
 }
 
+#if os(macOS)
 /// A tag in the sidebar: its colour and name, and the sum of its bookings.
 private struct SidebarTagRow: View {
     @Environment(AppModel.self) private var model
@@ -2159,7 +2169,8 @@ private struct SidebarTagRow: View {
     let tag: GiroCrabCore.Tag
 
     var body: some View {
-        let sum = model.tagSums[tag.id]?.sumCents ?? 0
+        let total = model.tagSums[tag.id], sum = total?.sumCents ?? 0
+        let other = (total?.otherCurrencies ?? []).map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
         HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
             SidebarLeadingSlot()
             HStack(alignment: .sidebarTreeTitle, spacing: CategoryRow.symbolGap) {
@@ -2168,30 +2179,27 @@ private struct SidebarTagRow: View {
                                      : AnyShapeStyle(selection?.readable(hex: tag.colorHex)
                                                      ?? Color.readable(hex: tag.colorHex).opacity(0.85)))
                     .modifier(SidebarIconColumn())
-                #if os(macOS)
-                if sum != 0 {
-                    SidebarValueRow(reservesCount: false) { name } amount: { amount(sum) }
-                } else {
-                    name.frame(maxWidth: .infinity, alignment: .leading)
-                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                VStack(alignment: .trailing, spacing: 2) {
+                    if sum != 0 {
+                        SidebarValueRow(reservesCount: false) { name } amount: { amount(sum) }
+                    } else {
+                        name.frame(maxWidth: .infinity, alignment: .leading)
+                            .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                    }
+                    if !other.isEmpty {
+                        OtherSidebarAmounts(text: other)
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                #else
-                name
-                Spacer(minLength: 4)
-                if sum != 0 { amount(sum) }
-                #endif
             }
         }
     }
 
     private var name: some View {
         Text(tag.name)
-            #if os(macOS)
             .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
-            #else
-            .lineLimit(1)
-            #endif
             .appDefaultFont().sensitive(.tagNames)
     }
 
@@ -2238,6 +2246,7 @@ private struct TagsHeader: View {
         .selectionDisabled()
     }
 }
+#endif
 
 private struct CategoriesHeader: View {
     @Environment(AppModel.self) private var model

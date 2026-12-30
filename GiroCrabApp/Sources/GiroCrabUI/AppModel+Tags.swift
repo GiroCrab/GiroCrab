@@ -21,11 +21,9 @@ extension AppModel {
 
     // MARK: - Tags in the sidebar
 
-    /// nil: neither the sidebar nor the header shows a tag's sum.
+    /// nil: the sidebar shows no tag.
     var tagSumsRequest: TagSumsRequest? {
-        var isTagShown = false
-        if case .tag = sidebarSelection { isTagShown = true }
-        guard isUnlocked, !tags.isEmpty, isTagShown || !tagsCollapsed && showsInSidebar(.tags) else { return nil }
+        guard isUnlocked, !tags.isEmpty, !tagsCollapsed, showsInSidebar(.tags) else { return nil }
         let query = tagSumsQuery
         let filter = BookingFilter(
             accountIds: query.filter.accounts, categoryId: nil, includeSubcategories: true, uncategorizedOnly: false,
@@ -44,13 +42,6 @@ extension AppModel {
         tagSumsLoaded = request
         let sums = Dictionary(rows.compactMap { row in row.tagId.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
         if sums != tagSums { tagSums = sums }
-    }
-
-    /// The sum of a tag for the header; nil while it loads, while the tag filter narrows the list further, and without
-    /// an amount in the shown currency (the sums leave the others out, #569).
-    func shownTagSum(_ id: Int64) -> Int64? {
-        guard !tagFilter.isActive, tagSumsLoaded == tagSumsRequest, let sum = tagSums[id]?.sumCents, sum != 0 else { return nil }
-        return sum
     }
 
     /// The list of a tag holds other bookings after the tags of one changed.
@@ -127,12 +118,18 @@ extension AppModel {
     func showBookings(ofTag tagID: Int64, account accountID: Int64) {
         // (leaving a merchant list restores its filters, so that goes first)
         if merchantFocus != nil { leaveMerchantFocus() }
-        // filters before the selection: their reloads still run on the old one
-        tagFilter = BookingTagFilter(tagIDs: [tagID])
-        statusFilter = .all
-        directionFilter = .all
-        if !searchText.isEmpty { searchText = "" }
+        let filter = {
+            self.tagFilter = BookingTagFilter(tagIDs: [tagID])
+            self.statusFilter = .all
+            self.directionFilter = .all
+            if !self.searchText.isEmpty { self.searchText = "" }
+        }
+        // filters before the selection: their reloads still run on the old one. Categories and tags have filters of
+        // their own, which would keep these; the account gets its own back when they are left.
+        let hasOwnFilters = Self.isCategoryView(sidebarSelection)
+        if !hasOwnFilters { filter() }
         interactiveSidebarSelection = .account(accountID)
+        if hasOwnFilters { filter() }
         if period != .all { interactivePeriod = .all }
         showTagManager = false
     }

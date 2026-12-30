@@ -1,4 +1,3 @@
-import Observation
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -32,6 +31,16 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertNil(model.tagSumsRequest)
     }
 
+    /// What the rows on screen add up to in `currency`: of a split booking only the parts the list shows.
+    private func listed(_ model: AppModel, _ currency: String = "EUR") -> Int64 {
+        model.bookings.filter { $0.currency == currency }.reduce(0) { $0 + ($1.shownCents ?? $1.amountCents) }
+    }
+
+    private func awaitList(_ model: AppModel) async {
+        await model.selectionLoadTask?.value
+        await model.scopeLoadTask?.value
+    }
+
     func testATagListsItsBookingsAndTheHeaderShowsTheSumOfTheRow() async throws {
         let model = demo()
         model.tagsCollapsed = false
@@ -39,24 +48,117 @@ final class SidebarTagsTests: XCTestCase {
         for name in ["Auto", "Urlaub"] {
             let id = try tag(name, model), row = try XCTUnwrap(model.tagSums[id])
             model.sidebarSelection = .tag(id)
-            await model.loadTagSums()
             XCTAssertEqual(model.title, name)
             XCTAssertFalse(model.bookings.isEmpty)
             XCTAssertTrue(model.bookings.allSatisfy { $0.tags.contains { $0.id == id } })
             XCTAssertEqual(model.bookingCountLabel, Int(row.bookingCount))
+            XCTAssertEqual(row.sumCents, listed(model), name)
             XCTAssertEqual(model.headerBalance?.cents, row.sumCents)
         }
     }
 
-    /// The header asks before the sum is there, and must hear of it.
-    func testTheHeaderIsToldWhenTheSumArrives() async throws {
+    /// Of a split booking only the part with the tag counts, in the row and in the header.
+    func testOnlyThePartWithTheTagCounts() async throws {
         let model = demo()
-        model.sidebarSelection = .tag(try tag("Urlaub", model))
-        let told = expectation(description: "the header draws again")
-        withObservationTracking { XCTAssertNil(model.headerBalance) } onChange: { told.fulfill() }
+        let vault = try XCTUnwrap(model.vault)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.name == "Bargeld" })
+        let booking = try vault.saveManualBooking(accountId: account.id, bookingId: nil, setup: setup(-30_00))
+        try vault.setTransactionSplits(transactionId: booking, splits: [
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -20_00, note: ""),
+            TransactionSplitInput(uuid: nil, categoryId: nil, amountCents: -10_00, note: "")])
+        let part = try XCTUnwrap(try vault.listTransactionSplits(transactionId: booking).first { $0.amountCents == -10_00 }?.uuid)
+        let trip = try vault.createTag(name: "Teil", colorHex: "").id
+        try vault.setPartTags(bookingId: booking, partUuid: part, tagIds: [trip])
+        model.reloadTags()
+        model.tagsCollapsed = false
+        model.sidebarSelection = .tag(trip)
         await model.loadTagSums()
-        await fulfillment(of: [told], timeout: 1)
-        XCTAssertNotNil(model.headerBalance)
+        XCTAssertEqual(model.bookings.map(\.id), [booking])
+        XCTAssertEqual(model.tagSums[trip]?.sumCents, -10_00)
+        XCTAssertEqual(model.headerBalance?.cents, -10_00)
+    }
+
+    /// The sum above the list is that of the list, whatever narrows it.
+    func testTheHeaderFollowsTheSearchAndTheTagFilter() async throws {
+        let model = demo()
+        let auto = try tag("Auto", model), urlaub = try tag("Urlaub", model)
+        model.sidebarSelection = .tag(auto)
+        let all = try XCTUnwrap(model.headerBalance?.cents)
+        let word = try XCTUnwrap(model.bookings.first { $0.counterparty != model.bookings.last?.counterparty }?.counterparty)
+        model.searchText = word
+        model.reloadListInBackground()
+        await awaitList(model)
+        XCTAssertFalse(model.bookings.isEmpty)
+        XCTAssertNotEqual(listed(model), all, "the search leaves bookings out")
+        XCTAssertEqual(model.headerBalance?.cents, listed(model))
+        model.searchText = ""
+        model.reloadListInBackground()
+        await awaitList(model)
+        model.toggleTagFilter(urlaub)
+        await awaitList(model)
+        XCTAssertEqual(model.headerBalance?.cents, listed(model))
+    }
+
+    /// „Ohne Tag“ above the list of a tag: no booking is both.
+    func testATagWithoutAnyTagIsEmpty() async throws {
+        let model = demo()
+        model.sidebarSelection = .tag(try tag("Auto", model))
+        model.toggleUntaggedFilter()
+        await awaitList(model)
+        XCTAssertEqual(model.bookings.map(\.id), [])
+        XCTAssertEqual(model.bookingCountLabel, 0)
+        XCTAssertEqual(model.headerBalance?.cents, 0)
+    }
+
+    /// #569: other currencies stand beside the sum, never in it.
+    func testOtherCurrenciesAreNamed() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault), auto = try tag("Auto", model)
+        let dollars = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 0)
+        let booking = try vault.saveManualBooking(accountId: dollars, bookingId: nil, setup: setup(-12_34))
+        try vault.setBookingTags(bookingId: booking, tagIds: [auto])
+        model.offlineStore.accountIDs.insert(dollars)
+        model.reloadAccounts()
+        model.tagsCollapsed = false
+        model.sidebarSelection = .tag(auto)
+        await model.loadTagSums()
+        let row = try XCTUnwrap(model.tagSums[auto])
+        XCTAssertEqual(row.sumCents, listed(model))
+        XCTAssertEqual(row.otherCurrencies.map(\.currency), ["USD"])
+        XCTAssertEqual(row.otherCurrencies.map(\.cents), [listed(model, "USD")])
+        XCTAssertEqual(model.headerBalance?.cents, row.sumCents)
+        XCTAssertEqual(model.page?.netOtherCurrencies.map(\.cents), [-12_34])
+    }
+
+    /// Two vaults can use the same ids for different tags.
+    func testAnotherVaultStartsWithoutSums() async throws {
+        let model = demo(), other = demo()
+        model.tagsCollapsed = false
+        await model.loadTagSums()
+        XCTAssertFalse(model.tagSums.isEmpty)
+        await model.adoptOpenedOwnVault(try XCTUnwrap(other.vault), isEmpty: true) // shows a demo vault of its own
+        XCTAssertTrue(model.tagSums.isEmpty)
+        await model.loadTagSums()
+        XCTAssertFalse(model.tagSums.isEmpty)
+    }
+
+    /// Sums read for the period before never replace those of the new one.
+    func testLateSumsAreDropped() async throws {
+        let model = demo()
+        model.tagsCollapsed = false
+        await model.loadTagSums()
+        let whole = model.tagSums
+        model.period = .months12
+        let late = Task { await model.loadTagSums() }
+        await Task.yield() // the read of twelve months is on its way
+        model.period = .all
+        await late.value
+        XCTAssertEqual(model.tagSums, whole)
+    }
+
+    private func setup(_ cents: Int64) -> ManualBookingSetup {
+        ManualBookingSetup(bookingDate: DateText.iso(Date()), amountCents: cents, counterparty: "Laden", purpose: "",
+                           categoryId: nil, note: "")
     }
 
     func testTheTagFilterAboveTheListNarrowsFurther() throws {
@@ -69,7 +171,6 @@ final class SidebarTagsTests: XCTestCase {
         XCTAssertFalse(both.isEmpty, "the demo has a booking with both")
         model.toggleTagFilter(urlaub)
         XCTAssertEqual(Set(model.bookings.map(\.id)), both)
-        XCTAssertNil(model.headerBalance, "the sum of the tag is not that of the list")
     }
 
     /// The filters are those all categories share; a tag has none of its own to pin.
@@ -124,6 +225,8 @@ final class SidebarTagsTests: XCTestCase {
         model.reloadTags()
         XCTAssertEqual(model.sidebarSelection, .allAccounts)
         XCTAssertFalse(model.exists(ViewLocation(item: .tag(auto))))
+        model.goBack()
+        XCTAssertNotEqual(model.sidebarSelection, .tag(auto), "back never opens a tag that is gone")
     }
 
     /// A tag can name a person or a place: privacy mode and bug reports hide it in the header, too.

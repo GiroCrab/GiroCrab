@@ -963,16 +963,16 @@ impl Vault {
         if let Some(m) = &cat_match {
             entry.push(format!("{} {m}", entry_sql::CATEGORY));
         }
+        // both at once keep nothing: „Ohne Tag“ above the list of a tag
         if filter.untagged_only {
             entry.push(entry_sql::untagged());
-        } else {
-            let mut tag_ids = filter.tag_ids.clone();
-            tag_ids.sort_unstable();
-            tag_ids.dedup();
-            for tag in tag_ids {
-                args.push(Box::new(tag));
-                entry.push(entry_sql::tagged(&format!("?{}", args.len())));
-            }
+        }
+        let mut tag_ids = filter.tag_ids.clone();
+        tag_ids.sort_unstable();
+        tag_ids.dedup();
+        for tag in tag_ids {
+            args.push(Box::new(tag));
+            entry.push(entry_sql::tagged(&format!("?{}", args.len())));
         }
         let entry_condition = (!entry.is_empty()).then(|| entry.join(" AND "));
         let share_sql = match &entry_condition {
@@ -1902,18 +1902,18 @@ impl Vault {
 }
 
 impl Vault {
-    /// `(booking id, part uuid, KPI share)` of every entry `filter` keeps, for aggregates over
+    /// `(booking id, part uuid, KPI share, currency)` of every entry `filter` keeps, for aggregates over
     /// a filter (tag totals, #228): an unsplit booking once with part `""`, a split booking
     /// with each part the filter's category and tags match (#1662, #2773). Where the filter
     /// `filters_by_class` or names a loan, the parts SQL can't apply (`keeps`) come from
     /// `booking_classes` per entry. Entries of one booking follow each other. Bookings in
-    /// other currencies stay kept (for counts) with share `0` when `counts_in_sums` excludes
-    /// them (#569, #2335).
+    /// other currencies stay kept; those `counts_in_sums` excludes name theirs (#569, #2335),
+    /// for the others it is `None`.
     pub(crate) fn kept_entries(
         &self,
         db: &rusqlite::Connection,
         filter: &BookingFilter,
-    ) -> Result<Vec<(i64, String, i64)>, CoreError> {
+    ) -> Result<Vec<(i64, String, i64, Option<String>)>, CoreError> {
         let classes = if filters_by_class(filter) || has_loan_account(db, &filter.account_ids)? {
             Some(self.booking_classes(db)?)
         } else {
@@ -1962,16 +1962,16 @@ impl Vault {
         };
         for row in rows {
             let (id, share, currency) = row?;
-            let counts = scope.counts_currency(&currency);
+            let other = (!scope.counts_currency(&currency)).then_some(currency);
             if !split_ids.contains(&id) {
                 if kept(id, None) {
-                    out.push((id, String::new(), if counts { share } else { 0 }));
+                    out.push((id, String::new(), share, other));
                 }
                 continue;
             }
             for p in split.get(&id).map(Vec::as_slice).unwrap_or_default() {
                 if kept(id, Some(&p.uuid)) {
-                    out.push((id, p.uuid.clone(), if counts { p.share } else { 0 }));
+                    out.push((id, p.uuid.clone(), p.share, other.clone()));
                 }
             }
         }

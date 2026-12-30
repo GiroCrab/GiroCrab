@@ -1141,7 +1141,7 @@ extension AppModel {
 
     /// Currency of the sidebar's category sums: they follow the account filter of the category views.
     var categorySumCurrency: String { sumCurrency(forAccounts: categorySumFilter.accounts) }
-    var tagSumCurrency: String { sumCurrency(forAccounts: tagSumsQuery.filter.accounts) }
+    var tagSumCurrency: String { flowCurrency(forAccounts: tagSumsQuery.filter.accounts) }
 
     /// Currency of the running balances and KPIs (also as a pie): that of the accounts the list shows
     /// (one account, also a group or filter that narrows to one, its own; else the EUR sum).
@@ -1149,6 +1149,7 @@ extension AppModel {
     var balanceCurrency: String {
         switch sidebarSelection {
         case .documents, .planned, .directDebits, .subscriptions, .wealth, .none: return "EUR"
+        case .tag: return flowCurrency(forAccounts: currentFilter.accountIds)
         default: return sumCurrency(forAccounts: currentFilter.accountIds)
         }
     }
@@ -2054,7 +2055,8 @@ extension AppModel {
         case .allAccounts, .none: return (String(localized: "Verfügbar (Giro, Tagesgeld, Karten)"), liquidBalance)
         // The category total covers all accounts: no figure while accounts are filtered (#406).
         case .category(let id): return categoryAccountIDs.isEmpty ? categories.first { $0.id == id }.map { (String(localized: "Summe im Zeitraum"), $0.totalCents) } : nil
-        case .tag(let id): return shownTagSum(id).map { (String(localized: "Summe im Zeitraum"), $0) }
+        // of the bookings in the list: it follows every filter and the search
+        case .tag: return page.map { (String(localized: "Summe im Zeitraum"), $0.netCents) }
         case .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth: return nil
         }
     }

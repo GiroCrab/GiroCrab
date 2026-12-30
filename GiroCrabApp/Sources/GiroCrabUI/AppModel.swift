@@ -26,7 +26,10 @@ public final class AppModel {
             if vault !== newValue { visaPortalWriteGate.close() }
         }
         didSet {
-            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
+            if vault !== oldValue {
+                visaPortalWriteGate = VisaPortalWriteGate()
+                (tagSums, tagSumsLoaded) = ([:], nil) // the other vault's tags can have the same ids
+            }
             vaultRevision &+= 1
             cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             dropWaitingSync()   // so was one that waits for a sync
@@ -785,8 +788,7 @@ public final class AppModel {
     static func loadTagsCollapsed() -> Bool { AppDefaults.store.object(forKey: SidebarPart.tagsCollapsedKey) as? Bool ?? true }
     /// Sum per tag for the sidebar, as `loadTagSums` last read them.
     var tagSums: [Int64: TagTotal] = [:]
-    /// Observed: the header waits for it (`shownTagSum`).
-    var tagSumsLoaded: TagSumsRequest?
+    @ObservationIgnored var tagSumsLoaded: TagSumsRequest?
     /// Parts of the sidebar switched off (`SidebarPart`).
     var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
         didSet {
@@ -2680,7 +2682,7 @@ public final class AppModel {
         resetSubscriptionState()
         resetNavigationHistory()
         accountsLoaded = false
-        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; tagSums = [:]; tagSumsLoaded = nil; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
+        groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
         historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]

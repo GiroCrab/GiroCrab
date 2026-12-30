@@ -5,16 +5,16 @@
 //! tags from one pass over their links. A split booking's parts carry their own
 //! tags (#2773).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::params_from_iter;
 
 use crate::error::CoreError;
-use crate::models::BookingFilter;
+use crate::models::{BookingFilter, CurrencyAmount};
 use crate::vault::Vault;
 
 /// Bookings and their sum for one tag (or for the untagged bookings).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TagTotal {
     /// `None` = bookings without any tag.
@@ -24,6 +24,10 @@ pub struct TagTotal {
     /// carry the tag (#2773), with a category filter only those of that category,
     /// like the list's sums.
     pub sum_cents: i64,
+    /// The same for each currency `sum_cents` leaves out (#569), sorted by currency; none that adds up to zero.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub other_currencies: Vec<CurrencyAmount>,
 }
 
 /// A tag's live bookings on one account.
@@ -131,11 +135,11 @@ impl Vault {
     }
 }
 
-/// Bookings and sum per tag of the `(booking id, part uuid, share)` entries `kept` (those of
+/// Bookings and sum per tag of the `(booking id, part uuid, share, other currency)` entries `kept` (those of
 /// one booking next to each other), plus the untagged row; one pass over the live tags' links.
 fn totals_of(
     db: &rusqlite::Connection,
-    kept: Vec<(i64, String, i64)>,
+    kept: Vec<(i64, String, i64, Option<String>)>,
 ) -> Result<Vec<TagTotal>, CoreError> {
     // booking -> (part uuid, tag) of its live tags
     let mut links: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
@@ -153,12 +157,12 @@ fn totals_of(
         let (booking, part, tag) = row?;
         links.entry(booking).or_default().push((part, tag));
     }
-    let mut per_tag: HashMap<i64, (u32, i64)> = HashMap::new();
-    let (mut untagged_count, mut untagged_sum) = (0u32, 0i64);
+    // `None` = without a tag
+    let mut per_tag: HashMap<Option<i64>, Tally> = HashMap::new();
     // this booking's sum per tag (`None` = its entries without a tag), reused
     let mut sums: Vec<(Option<i64>, i64)> = Vec::new();
     let mut entries = kept.into_iter().peekable();
-    while let Some((id, part, share)) = entries.next() {
+    while let Some((id, part, share, other)) = entries.next() {
         let tags = links.get(&id).map(Vec::as_slice).unwrap_or_default();
         let mut add = |part: &str, share: i64| {
             let mut tagged = false;
@@ -171,40 +175,44 @@ fn totals_of(
             }
         };
         add(&part, share);
-        while let Some((_, part, share)) = entries.next_if(|e| e.0 == id) {
+        while let Some((_, part, share, _)) = entries.next_if(|e| e.0 == id) {
             add(&part, share);
         }
         for (tag, sum) in sums.drain(..) {
-            match tag {
-                Some(tag) => {
-                    let e = per_tag.entry(tag).or_default();
-                    e.0 += 1;
-                    e.1 = e.1.saturating_add(sum);
-                }
-                None => {
-                    untagged_count += 1;
-                    untagged_sum = untagged_sum.saturating_add(sum);
-                }
-            }
+            let tally = per_tag.entry(tag).or_default();
+            tally.count += 1;
+            // a booking has one currency, also for its parts
+            let total = match &other {
+                None => &mut tally.sum,
+                Some(currency) => tally.others.entry(currency.to_uppercase()).or_default(),
+            };
+            *total = total.saturating_add(sum);
         }
     }
     let mut out: Vec<TagTotal> = per_tag
         .into_iter()
-        .map(|(tag, (count, sum))| TagTotal {
-            tag_id: Some(tag),
-            booking_count: count,
-            sum_cents: sum,
+        .map(|(tag_id, tally)| TagTotal {
+            tag_id,
+            booking_count: tally.count,
+            sum_cents: tally.sum,
+            other_currencies: tally
+                .others
+                .into_iter()
+                .filter(|(_, cents)| *cents != 0)
+                .map(|(currency, cents)| CurrencyAmount { currency, cents })
+                .collect(),
         })
         .collect();
-    out.sort_by_key(|t| t.tag_id);
-    if untagged_count > 0 {
-        out.push(TagTotal {
-            tag_id: None,
-            booking_count: untagged_count,
-            sum_cents: untagged_sum,
-        });
-    }
+    out.sort_by_key(|t| (t.tag_id.is_none(), t.tag_id));
     Ok(out)
+}
+
+/// One tag while adding up.
+#[derive(Default)]
+struct Tally {
+    count: u32,
+    sum: i64,
+    others: BTreeMap<String, i64>,
 }
 
 /// Adds `share` to the sum of `tag` in `sums` (a booking's few tags: a linear search).

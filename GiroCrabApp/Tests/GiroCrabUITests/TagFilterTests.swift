@@ -115,6 +115,24 @@ final class TagFilterTests: XCTestCase {
         XCTAssertTrue(model.bookings.allSatisfy { carries($0, auto.id) && $0.accountId == first.accountId })
     }
 
+    /// The same from a view with filters of its own: leaving it must not take the tag along.
+    func testAccountCountsListTheirBookingsFromATag() async throws {
+        let auto = try tag("Auto"), urlaub = try tag("Urlaub")
+        let loaded = await model.loadTagAccountCounts(auto.id)
+        let first = try XCTUnwrap(loaded?.first { !$0.linked })
+        for start in [SidebarItem.tag(urlaub.id), .category(try XCTUnwrap(model.categories.first?.id))] {
+            model.sidebarSelection = start
+            try await awaitLoad()
+            model.directionFilter = .expense
+            model.showBookings(ofTag: auto.id, account: first.accountId)
+            try await awaitLoad()
+            XCTAssertEqual(model.sidebarSelection, .account(first.accountId))
+            XCTAssertEqual(model.tagFilter.tagIDs, [auto.id])
+            XCTAssertEqual(model.directionFilter, .all)
+            XCTAssertEqual(model.bookingCountLabel, Int(first.bookingCount))
+        }
+    }
+
     func testLinkedLoanRowListsTheRatesShownInTheLoan() async throws {
         let auto = try tag("Auto")
         let loaded = await model.loadTagAccountCounts(auto.id)

@@ -579,11 +579,15 @@ struct TagOverflowBadge: View {
     }
 }
 
-/// Reads the tag sums when their request changes, in a body of its own: only this modifier runs again for it.
+/// Reads the tag sums when their request changes, in a body of its own: only this modifier runs again for it. New ones
+/// wait a moment: an edit or a search changes the request before and after its reload.
 struct TagSumsLoader: ViewModifier {
     @Environment(AppModel.self) private var model
 
     func body(content: Content) -> some View {
-        content.task(id: model.tagSumsRequest) { await model.loadTagSums() }
+        content.task(id: model.tagSumsRequest) {
+            if !model.tagSums.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+            if !Task.isCancelled { await model.loadTagSums() }
+        }
     }
 }

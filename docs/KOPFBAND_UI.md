@@ -16,6 +16,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Konto | Saldo | Bank, IBAN, Inhaber, Notiz; bei Karten mit Limit der Verfügungsrahmen |
 | Konten-Filter | Summe der gewählten Konten, nur Hauptwährung | – |
 | Kategorie | Summe im Zeitraum | – |
+| Tag | Summe im Zeitraum, von den Buchungen der Liste (folgt Suche und allen Filtern) | – |
 | Neue Umsätze | Anzahl | Eingänge · Ausgänge (Euro, erst wenn alle geladen sind) |
 | Ohne Kategorie | Anzahl | – |
 | Sparpläne & Investitionen | monatlich investiert | aktive Sparpläne |
