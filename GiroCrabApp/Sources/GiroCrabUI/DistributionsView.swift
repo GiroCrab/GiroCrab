@@ -27,8 +27,12 @@ struct DistributionSettings: Equatable {
     var pickedOnTile = false
     /// The years of the chart that compares months, by colour; nil: the newest three.
     var comparedYears: [Int?]?
+    /// „Zahlungen“ lists every payment, not one line per security.
+    var single = false
     /// „Monatsübersicht“: the oldest year first
     var yearsAscending = true
+    var sort = DistributionSort()
+    var paymentSort = DistributionPaymentSort()
 }
 
 /// Year (nil: every year) and month (`YYYY-MM`) chosen in the distributions, and the settings to find again on the way back.
@@ -128,14 +132,14 @@ struct DistributionsView: View {
                     tableCard
                     if let month = pickedMonth, !(state.settings.pickedOnTile && year != nil) { monthCard(month) }
                     if searching {
-                        Text("Die Suche filtert die Zahlungen der Monate und die Liste je Wertpapier. Kennzahlen, Diagramm und Tabelle zählen alle.")
+                        Text("Die Suche filtert die Monate und „Zahlungen“ nach Wertpapier. Kennzahlen, Diagramm und „Monatsübersicht“ zählen alles.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                     }
                     if let year {
                         monthTilesCard(year)
                         if let month = pickedMonth, state.settings.pickedOnTile { monthCard(month) }
                     }
-                    securitiesCard
+                    paymentsCard
                     dataNote
                 }
             }
@@ -805,104 +809,71 @@ struct DistributionsView: View {
         #endif
     }
 
-    // MARK: securities
+    // MARK: every payment
 
-    private var securitiesCard: some View {
-        let positions = showsYields ? yieldPositions : [:]
-        let lastYear = Dictionary((data.primaryLastYear?.securities ?? []).map { ($0.key, $0.amounts.grossCents) }, uniquingKeysWith: +)
-        let foundKeys = Set(found.map { "\($0.currency)|\(DistributionPayment.key($0))" })
-        let groups = data.period(year).map { c in
-            (currency: c.currency, securities: searching ? c.securities.filter { foundKeys.contains("\(c.currency)|\($0.key)") } : c.securities)
-        }.filter { !$0.securities.isEmpty }
+    /// „Zahlungen“ of the period, also while a month is picked (its payments have a card of their own): one line per security, or every payment with the way to its activity.
+    private var paymentsCard: some View {
+        let title = Text("Zahlungen").appFont(.headline)
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Zahlungen").appFont(.headline)
-            if showsYields {
-                Text(yieldHasNetOnly ? "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto."
-                    : "Positionsrendite: Brutto der letzten zwölf Monate.")
-                    .appFont(.caption).foregroundStyle(Theme.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { title; Spacer(minLength: 0); listPicker.fixedSize() }
+                VStack(alignment: .leading, spacing: 8) { title; listPicker }
             }
-            Divider()
-            if data.period(year).isEmpty {
-                Text("Für diesen Zeitraum sind keine Ausschüttungen gespeichert.").appFont(.callout).foregroundStyle(Theme.secondary)
-            } else if searching && groups.isEmpty {
-                Text("Kein Wertpapier passt zur Suche.").appFont(.callout).foregroundStyle(Theme.secondary)
-            }
-            ForEach(groups, id: \.currency) { c in
-                if data.period(year).count > 1 {
-                    Text(c.currency == currency ? "In \(currencyName)" : "Zusätzlich in \(c.currency)")
-                        .appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.secondary).padding(.top, 4)
-                }
-                VStack(spacing: 0) {
-                    ForEach(Array(c.securities.enumerated()), id: \.element.key) { i, s in
-                        let p = positions[s.key]
-                        let y = c.currency == currency
-                            ? DistributionYield.make(grossCents: lastYear[s.key] ?? 0, valueCents: p?.value ?? 0, costCents: p?.cost ?? 0)
-                            : DistributionYield()
-                        securityRow(s, currency: c.currency, yield: y)
-                            .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                }
-            }
+            if state.settings.single { singlePayments } else { securities }
         }
         .card()
     }
 
-    private func securityRow(_ s: DistributionSecurity, currency: String, yield: DistributionYield) -> some View {
-        // from the shown activities: the core's last payment may lie after the Stichtag
-        let newest = transactions.filter { $0.direction == .dividend && $0.currency == currency && DistributionPayment.key($0) == s.key }
-            .max { $0.bookingDate < $1.bookingDate }
-        var last = newest.map {
-            String(localized: "Zuletzt \(DateText.medium($0.bookingDate)): \(Money.format($0.netCents, currency: currency))")
-        } ?? ""
-        if let t = newest, t.quantity > 0, let share = DistributionPayment.perShare(t) {
-            let quantity = t.quantity.formatted(.number.precision(.fractionLength(0...4)))
-            last += " · " + String(localized: "\(quantity) Stück je \(Money.format(share, currency: currency))")
+    private var listPicker: some View {
+        Picker("Darstellung", selection: Bindable(state).settings.single) {
+            Text("Je Wertpapier").tag(false)
+            Text("Einzeln").tag(true)
         }
-        let yields = [yield.current.map { String(localized: "Positionsrendite (12 M) \(Self.percent($0))") },
-                      yield.onCost.map {
-                          yield.current == nil ? String(localized: "Positionsrendite auf den Einstand (12 M) \(Self.percent($0))")
-                              : String(localized: "auf den Einstand \(Self.percent($0))")
-                      }].compactMap { $0 }
-        // the key is the ISIN, else the WKN, else the name
-        let wkn = s.isin.isEmpty && s.key != s.name ? s.key : ""
-        return HStack(alignment: .top, spacing: 10) {
-            PaymentLogoIcon(isin: s.isin, wkn: wkn, name: s.name, classification: classes[s.key], size: 30)
-            securityText(s, currency: currency, last: last, yields: yields)
-        }
-        .padding(.vertical, 6).padding(.horizontal, 6)
-        .frame(minHeight: 44)
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 
-    private func securityText(_ s: DistributionSecurity, currency: String, last: String, yields: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(s.name.isEmpty ? s.key : s.name).sensitive(.securityNames).lineLimit(2)
-                Spacer()
-                Text(Money.format(s.amounts.netCents, currency: currency)).sensitive(.amounts)
-                    .monospacedDigit().fontWeight(.semibold).fixedSize()
-            }
-            let count = DistributionRhythm.paymentsLine(Int(s.amounts.count), rhythm: until == nil ? s.rhythm : nil,
-                                                        running: until == nil && (year == nil || year == currentYear))
-            if wide {
-                HStack(spacing: 6) {
-                    Text(count)
-                    Text(verbatim: "·")
-                    Text(last).sensitive(.amounts)
-                    if !yields.isEmpty {
-                        Text(verbatim: "·")
-                        Text(yields.joined(separator: ", ")).sensitive(.amounts)
-                    }
-                }
-                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(count)
-                    Text(last).sensitive(.amounts)
-                    if !yields.isEmpty { Text(yields.joined(separator: ", ")).sensitive(.amounts) }
-                }
-                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
-            }
+    @ViewBuilder
+    private var singlePayments: some View {
+        let payments = DistributionPayment.paid(found, year: year, today: today)
+        if payments.isEmpty {
+            nothingPaid
+        } else {
+            DistributionPaymentsList(payments: payments, currency: currency, depotNames: depotNames, classes: classes, wide: showsColumns,
+                                     sort: Bindable(state).settings.paymentSort,
+                                     jump: { activityJump($0) }, menu: { paymentMenu($0) })
         }
+    }
+
+    private var nothingPaid: some View {
+        Text(searching ? "Keine Zahlung passt zur Suche." : "Noch keine Zahlung in diesem Zeitraum.")
+            .appFont(.callout).foregroundStyle(Theme.secondary)
+    }
+
+    @ViewBuilder
+    private var securities: some View {
+        let groups = DistributionSecurityRow.groups(
+            data, year: year, today: today, transactions: transactions, positions: yieldPositions, showsYields: showsYields,
+            keys: searching ? Set(found.map { "\($0.currency)|\(DistributionPayment.key($0))" }) : nil)
+        if groups.isEmpty {
+            nothingPaid
+        } else {
+            securitiesNote.appFont(.caption).foregroundStyle(Theme.secondary)
+            DistributionSecuritiesTable(
+                groups: groups,
+                heading: { c in
+                    groups.count == 1 && c == currency ? nil
+                        : c == currency ? String(localized: "In \(currencyName)") : String(localized: "Zusätzlich in \(c)")
+                },
+                showsRhythm: until == nil, showsYields: showsYields, running: until == nil && showsYields,
+                depotNames: depotNames, classes: classes, wide: showsColumns, sort: Bindable(state).settings.sort)
+        }
+    }
+
+    private var securitiesNote: Text {
+        guard showsYields else { return Text("Netto im Zeitraum.") }
+        return yieldHasNetOnly ? Text("Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto.")
+            : Text("Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate.")
     }
 
     // MARK: notes

@@ -1035,6 +1035,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #4195: a portal the user signs in to in the browser window has a start page and hosts in
+    /// AppModel.qml, or is listed there as unsupported. With neither, its window opens empty.
+    #[test]
+    fn every_browser_portal_has_a_start_page_or_is_listed_as_unsupported() {
+        let qml = include_str!("../qml/AppModel.qml");
+        let between = |start: &str, end: &str| {
+            let rest = qml.split_once(start).expect(start).1;
+            rest.split_once(end).expect(end).0
+        };
+        let urls = between("function portalURL(kind) {", "\n    }");
+        let hosts = between("function portalHosts(kind) {", "\n    }");
+        let mut unsupported: Vec<String> =
+            serde_json::from_str(&format!("[{}]", between("unsupportedPortals: [", "]"))).unwrap();
+        let mut without_page = Vec::new();
+        for d in girocrab_core::bank_catalog() {
+            // the core's label for a login that happens only in the portal's own page
+            if d.secret_label != "(Anmeldung im Browser-Fenster)" {
+                continue;
+            }
+            let kind = format!("{:?}", d.kind);
+            let has_url = urls.contains(&format!("case \"{kind}\": return \"https://"));
+            let has_hosts = hosts.contains(&format!("case \"{kind}\": return [\""));
+            assert_eq!(has_url, has_hosts, "{kind}: portalURL and portalHosts");
+            if !has_url {
+                without_page.push(kind);
+            }
+        }
+        without_page.sort();
+        unsupported.sort();
+        assert_eq!(without_page, unsupported);
+    }
+
     #[test]
     fn trade_republic_host_on_label_boundaries() {
         let tr = vec!["traderepublic.com".to_string()];
