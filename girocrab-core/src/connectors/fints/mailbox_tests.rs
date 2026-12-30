@@ -755,6 +755,21 @@ fn an_account_replaced_in_the_user_parameters_still_counts() {
 }
 
 #[test]
+fn a_repeated_account_list_does_not_make_an_account_its_own_rival() {
+    // the bank sends the list with every dialog: the account of the other bank replaces and is
+    // replaced each time, depot A stays the one listed last
+    let depot = |blz: &str| {
+        let reference = format!("{DEPOT_A}::280:{blz}");
+        listed(&reference, "", "HKWPD:1+HKPOF:1+HKKAA:1")
+    };
+    let list = depot_listed_as("599999999::280:12030000") + &depot("10000000") + &depot("12030000");
+    let own = format!("::{DEPOT_A}::280:12030000");
+    let other = format!("::{DEPOT_A}::280:10000000");
+    let (loaded, _) = fetch_listed(list, DEPOT_A, &[&own, &other]);
+    assert_eq!(loaded, [own.as_str()]);
+}
+
+#[test]
 fn titles_leave_the_account_out() {
     let (acc, _) = account(GIRO, "0000202051", &[]);
     for (subject, title) in [

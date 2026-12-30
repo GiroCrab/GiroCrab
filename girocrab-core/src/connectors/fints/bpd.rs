@@ -697,9 +697,14 @@ impl FinTsConnector {
                 let key = |u: &UpdAccount| {
                     let blz = if u.blz.is_empty() { &self.blz } else { &u.blz };
                     let kind = super::accounts::kind_from_code(u.kind_code);
-                    (blz.clone(), u.iban.clone(), kind, u.is_depot())
+                    let number = (u.account_number.clone(), u.sub_account.clone());
+                    (number, blz.clone(), u.iban.clone(), kind, u.is_depot())
                 };
-                if key(&old) != key(existing) {
+                let (old_key, new_key) = (key(&old), key(existing));
+                if old_key != new_key {
+                    // the list comes with every dialog: the account now listed is not replaced
+                    self.upd_replaced
+                        .retain(|r| key(r) != old_key && key(r) != new_key);
                     self.upd_replaced.push(old);
                 }
             } else {
