@@ -427,6 +427,7 @@ struct RestoreOutcome {
 
 /// Result of a confirmed restore that also asked about legacy RAH-10 keys.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConfirmedRestoreOutcome {
     /// Whether the vault pages were replaced. `false` means the vault changed
     /// since the preview shown to the user and must be previewed again.
