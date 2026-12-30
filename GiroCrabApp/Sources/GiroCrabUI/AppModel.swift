@@ -2071,6 +2071,7 @@ public final class AppModel {
                 defer { key.resetBytes(in: 0..<key.count) }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
+                self.vaultKeyRead(created: VaultKeyManager.shared.lastUnlockCreatedKey, vaultExists: existingSize > 0)
                 guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: key) else { return }
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
@@ -2246,15 +2247,21 @@ public final class AppModel {
                     return
                 }
                 if pasted != current {
+                    // First, so that quitting halfway never hides the reminder.
+                    let backedUp = AppDefaults.store.bool(forKey: Self.vaultBackedUpKey)
+                    self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
                         try VaultKeyManager.shared.importKey(pasted, replacing: current)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
-                        try? v.rekey(newKey: current)
+                        if (try? v.rekey(newKey: current)) != nil, backedUp {
+                            AppDefaults.store.set(true, forKey: Self.vaultBackedUpKey) // the backup still is of this key
+                        }
                         throw error
                     }
+                    self.vaultRekeyed()
                 }
                 await cloud.sync(vault: v)
                 // Locked (or swapped) during the awaits: a released vault is never shown again.
@@ -2273,6 +2280,10 @@ public final class AppModel {
     /// key leaves the clipboard; the buttons count down to it (#909).
     var isCopyingVaultKey = false
     var vaultKeyCopiedUntil: Date?
+    /// Counts key changes: a copy that waited for Touch ID meanwhile is dropped.
+    @ObservationIgnored var vaultKeyGeneration = 0
+    /// The key generation of the last backup made with accounts in it, see `backupSaved()`.
+    @ObservationIgnored var backupGeneration: Int?
     /// Tests replace both: no Keychain, no real clipboard.
     @ObservationIgnored var exportVaultKey: () async throws -> String = { try await VaultKeyManager.shared.exportKeyBase64() }
     @ObservationIgnored var putVaultKeyOnClipboard: (String) -> Bool = { VaultKeyManager.copyKeyToPasteboard($0) }
@@ -2306,6 +2317,7 @@ public final class AppModel {
                         return (v, try v.accountCount() == 0 && connections.isEmpty)
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
@@ -2342,6 +2354,7 @@ public final class AppModel {
                         return
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
+                    self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
                     keepFile = true
                     self.vaultState = .unlocking

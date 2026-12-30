@@ -437,7 +437,12 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
         )?;
     }
     Vault::purge_connection_secrets(conn, id)?;
+    // what the app keeps under the row's own profile goes too, unless a login still uses it
+    let profile = crate::connectors::advanzia::profile_of(conn, id)?;
     conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
+    if !profile.is_empty() && !crate::connectors::advanzia::profile_in_use(conn, &profile)? {
+        Vault::add_portal_store_removal(conn, &profile)?;
+    }
     Ok(())
 }
 
