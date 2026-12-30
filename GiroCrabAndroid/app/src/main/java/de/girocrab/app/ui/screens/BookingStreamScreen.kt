@@ -841,7 +841,7 @@ private fun AnalyticsPanel(
                         }
                         if (topState.fromCore) {
                             Text(
-                                "Monatssummen und Kategorien gelten für die gewählten Konten und den Zeitraum; Suche und Filter ändern nur die angezeigten Buchungen.",
+                                "Monatssummen umfassen ganze Kalendermonate – auch Buchungen außerhalb des gewählten Zeitraums, wenn er mitten im Monat beginnt oder endet. Kategorien berücksichtigen die gewählten Konten, den Zeitraum und Filter nach Kategorie, Tag, Betrag und Richtung; Suche und Dokumentfilter ändern nur die angezeigten Buchungen.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

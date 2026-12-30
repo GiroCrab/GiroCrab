@@ -4712,7 +4712,7 @@ class AppViewModel(
 
     /** Core ids are numeric; a demo id here would write to the wrong row, so it fails loudly. */
     private fun coreId(id: String): Long =
-        id.toLongOrNull() ?: throw IllegalStateException("Dieser Eintrag kann nicht geändert werden.")
+        id.toLongOrNull() ?: throw IllegalStateException("Dieser Eintrag kann nicht verwendet werden.")
 
     private fun errorText(what: String, e: Throwable): String =
         "$what fehlgeschlagen: " + (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)

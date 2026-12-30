@@ -1371,7 +1371,7 @@ class AppViewModelWriteTest {
 
         val error = vm.state.value.error
         assertNotNull(error)
-        assertTrue("unexpected message: $error", error!!.contains("kann nicht geändert werden"))
+        assertTrue("unexpected message: $error", error!!.contains("kann nicht verwendet werden"))
         assertTrue("nothing reached the core", vault.calls.isEmpty())
     }
 
@@ -2256,7 +2256,7 @@ class AppViewModelWriteTest {
         assertEquals("nichts an den Kern", 0, vault.accountCalls.size)
         assertTrue(
             "die Meldung sagt, warum: " + vm.state.value.error.orEmpty(),
-            vm.state.value.error.orEmpty().contains("kann nicht geändert werden"),
+            vm.state.value.error.orEmpty().contains("kann nicht verwendet werden"),
         )
     }
 

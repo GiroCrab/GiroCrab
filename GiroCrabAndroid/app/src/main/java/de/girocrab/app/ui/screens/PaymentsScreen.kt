@@ -666,7 +666,7 @@ fun PaymentsScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
                 listOf(
-                    Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus deinen Buchungen"),
+                    Triple(TARGET_PLANNED, "Geplante Zahlungen", "Von der Bank beauftragte Daueraufträge mit ihren Terminen sowie wiederkehrende Zahlungen, die GiroCrab aus deinen Buchungen erkennt"),
                     Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
                     Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
                     Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),

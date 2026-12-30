@@ -1529,7 +1529,7 @@ fun SettingsScreen(
             2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Bankzugänge") {
                 Text(
-                    "GiroCrab verwaltet Zugänge und Konten; Bank-PINs werden nicht gespeichert. Konten und Buchungen erscheinen nach dem Abruf.",
+                    "GiroCrab verwaltet Zugänge und Konten. Eine Bank-PIN wird nur auf deinen Wunsch verschlüsselt im Tresor gespeichert. Konten und Buchungen erscheinen nach dem Abruf.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (state.bankConnections.isEmpty()) {
