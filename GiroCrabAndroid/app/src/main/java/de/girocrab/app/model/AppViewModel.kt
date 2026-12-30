@@ -7329,13 +7329,18 @@ class AppViewModel(
      * 3.2b: A real loan is a core account with a Stand; own vaults go through
      * `createManualLoan`/`updateManualLoan`. The demo snapshot keeps its local record.
      */
-    fun upsertLoan(loan: ManualLoan, onResult: ((Boolean) -> Unit)? = null) = writeThrough(
+    fun upsertLoan(loan: ManualLoan, onResult: ((Boolean, String?) -> Unit)? = null) = writeThrough(
         "Darlehen speichern",
         local = { d ->
             val others = d.loans.filterNot { it.accountId == loan.accountId }
             d.copy(loans = others + loan)
         },
-        onResult = onResult,
+        onResult = onResult?.let { callback ->
+            { ok ->
+                val saved = ok || _state.value.demoActive
+                callback(ok, if (saved) null else _state.value.error ?: "Darlehen konnte nicht gespeichert werden.")
+            }
+        },
     ) { v ->
         val setup = CoreLoanSetup(
             name = loan.name.trim(),

@@ -79,7 +79,7 @@ private fun parseDate(s: String): LocalDate? = runCatching { LocalDate.parse(s.t
 @Composable
 fun PortfolioAndAssetsScreen(
     state: AppUiState,
-    onUpsertLoan: (ManualLoan, (Boolean) -> Unit) -> Unit,
+    onUpsertLoan: (ManualLoan, (Boolean, String?) -> Unit) -> Unit,
     onDeleteLoan: (String) -> Unit,
     onUpsertAsset: (TangibleAsset) -> Unit,
     onDeleteAsset: (String) -> Unit,
@@ -216,21 +216,22 @@ private fun HoldingRow(h: Holding, masked: Boolean) {
 // ---------------------------------------------------------------- Loans
 
 @Composable
-private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan, (Boolean) -> Unit) -> Unit, onDelete: (String) -> Unit) {
+private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan, (Boolean, String?) -> Unit) -> Unit, onDelete: (String) -> Unit) {
     val m = state.privacyMode
     var editing by remember { mutableStateOf<ManualLoan?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var editorError by remember { mutableStateOf<String?>(null) }
     val loans = state.data.loans
     ListWithAdd(
         total = "Restschuld gesamt: ${money(-loans.sumOf { it.remainingCents }, masked = m)}",
         empty = loans.isEmpty(),
         emptyText = "Keine Kredite oder Darlehen.",
         addLabel = "Kredit anlegen",
-        onAdd = { creating = true },
+        onAdd = { creating = true; editing = null; editorError = null },
         showAdd = !m,
     ) {
         items(loans, key = { it.accountId }) { l ->
-            Card(Modifier.fillMaxWidth().clickable(enabled = !m) { editing = l }) {
+            Card(Modifier.fillMaxWidth().clickable(enabled = !m) { editing = l; creating = false; editorError = null }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(l.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -272,18 +273,23 @@ private fun LoansTab(state: AppUiState, onUpsert: (ManualLoan, (Boolean) -> Unit
         LoanEditorDialog(
             initial = editing,
             saving = saving,
-            onDismiss = { if (!saving) { creating = false; editing = null } },
+            serverError = editorError,
+            onDismiss = { if (!saving) { creating = false; editing = null; editorError = null } },
             onSave = { loan ->
                 saving = true
-                onUpsert(loan) { ok ->
+                editorError = null
+                onUpsert(loan) { ok, message ->
                     saving = false
                     if (ok || state.vaultState != VaultState.Own) {
                         creating = false
                         editing = null
+                        editorError = null
+                    } else {
+                        editorError = message ?: "Darlehen konnte nicht gespeichert werden."
                     }
                 }
             },
-            onDelete = editing?.let { e -> { onDelete(e.accountId); editing = null } },
+            onDelete = editing?.let { e -> { onDelete(e.accountId); editing = null; editorError = null } },
         )
     }
 }
@@ -355,10 +361,12 @@ internal fun editedLoan(
 private fun LoanEditorDialog(
     initial: ManualLoan?,
     saving: Boolean = false,
+    serverError: String? = null,
     onDismiss: () -> Unit,
     onSave: (ManualLoan) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
+    var confirmDelete by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var principal by remember { mutableStateOf(initial?.originalCents?.let { plainCents(it) } ?: "") }
     var balance by remember { mutableStateOf(initial?.let { plainCents(it.anchorBalanceCents) } ?: "") }
@@ -392,12 +400,15 @@ private fun LoanEditorDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Field("Name", name, { name = it }, "z. B. Autokredit", KeyboardType.Text)
-                Field("Ursprünglicher Kreditbetrag (€)", principal, { principal = it })
-                Field("Restschuld am Stichtag (€)", balance, { balance = it })
-                Field("Sollzins p. a. in %", rate, { rate = it }, "z. B. 4,99")
-                Field("Stichtag (JJJJ-MM-TT)", stand, { stand = it }, keyboard = KeyboardType.Text)
+                Field("Name", name, { name = it }, "z. B. Autokredit", KeyboardType.Text, enabled = !saving)
+                Field("Ursprünglicher Kreditbetrag (€)", principal, { principal = it }, enabled = !saving)
+                Field("Restschuld am Stichtag (€)", balance, { balance = it }, enabled = !saving)
+                Field("Sollzins p. a. in %", rate, { rate = it }, "z. B. 4,99", enabled = !saving)
+                Field("Stichtag (JJJJ-MM-TT)", stand, { stand = it }, keyboard = KeyboardType.Text, enabled = !saving)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                serverError?.takeIf { it != error }?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
@@ -423,7 +434,30 @@ private fun LoanEditorDialog(
         dismissButton = {
             Row {
                 onDelete?.let { d ->
-                    IconButton(onClick = d) { Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error) }
+                    IconButton(
+                        onClick = { confirmDelete = true },
+                        enabled = !saving,
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Löschen", tint = MaterialTheme.colorScheme.error)
+                    }
+                    if (confirmDelete) {
+                        AlertDialog(
+                            onDismissRequest = { if (!saving) confirmDelete = false },
+                            title = { Text("Kredit löschen?") },
+                            text = {
+                                Text("„${initial?.name.orEmpty()}“ wird archiviert und gelöscht. Das lässt sich nicht rückgängig machen.")
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    enabled = !saving,
+                                    onClick = { confirmDelete = false; d() },
+                                ) { Text("Löschen") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") }
+                            },
+                        )
+                    }
                 }
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
@@ -586,6 +620,7 @@ private fun Field(
     onChange: (String) -> Unit,
     placeholder: String? = null,
     keyboard: KeyboardType = KeyboardType.Decimal,
+    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = value,
@@ -593,6 +628,7 @@ private fun Field(
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
         singleLine = true,
+        enabled = enabled,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = Modifier.fillMaxWidth(),
     )
