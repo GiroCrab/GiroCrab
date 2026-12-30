@@ -789,6 +789,38 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** 4.7: one securities activity of the selected depot (`Vault::list_security_transactions`). */
+data class SecurityTransactionRow(
+    val id: String,
+    val date: String,
+    val name: String,
+    val direction: String,
+    val quantity: Double,
+    val valueCents: Long,
+    val currency: String,
+)
+
+/** 4.7: one position of the selected depot's value history (`Vault::depot_value_positions`). */
+data class ValuePositionRow(
+    val id: String,
+    val name: String,
+    val currency: String,
+    val firstDate: String,
+    val lastDate: String,
+    val lastValueCents: Long,
+    val held: Boolean,
+)
+
+/** 4.7: one recognized savings plan (`Vault::depot_savings_plans`). */
+data class SavingsPlanRow(
+    val id: String,
+    val merchant: String,
+    val monthlyCents: Long,
+    val active: Boolean,
+    val lastDate: String,
+    val totalInvestedCents: Long,
+)
+
 /** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
 data class DepotValuePoint(
     val date: String,

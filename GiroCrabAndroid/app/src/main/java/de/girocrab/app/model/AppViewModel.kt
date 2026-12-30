@@ -384,6 +384,15 @@ data class AppUiState(
     val depotHistoryScopeKey: String? = null,
     /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
     val depotHistoryCurrency: String = "EUR",
+    /** 4.7: per-depot detail lists for the currently selected single depot. */
+    val depotDetailsAccountId: String? = null,
+    val depotSecurityTransactions: List<SecurityTransactionRow> = emptyList(),
+    val depotValuePositions: List<ValuePositionRow> = emptyList(),
+    val depotSavingsPlans: List<SavingsPlanRow> = emptyList(),
+    /** 4.7: lookback in months for the depot savings-plan recognition. */
+    val depotSavingsMonths: Int = 12,
+    val depotDetailsLoading: Boolean = false,
+    val depotDetailsError: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -866,6 +875,7 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
     @Volatile private var depotHistoryGen = 0
+    @Volatile private var depotDetailsGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -3979,6 +3989,87 @@ class AppViewModel(
             }
         }
         if (changed && days != null) loadDepotHistory()
+    }
+
+    /** 4.7: changes the savings-plan lookback and reloads the selected depot detail. */
+    fun setDepotSavingsMonths(months: Int) {
+        val bounded = months.coerceIn(1, 60)
+        _state.update { it.copy(depotSavingsMonths = bounded) }
+        setDepotDetailsAccount(_state.value.depotDetailsAccountId)
+    }
+
+    /** 4.7: loads activities, value positions and savings plans of one selected depot. */
+    fun setDepotDetailsAccount(accountId: String?) {
+        val gen = synchronized(recipientLock) {
+            ++depotDetailsGen
+            depotDetailsGen
+        }
+        if (accountId == null) {
+            _state.update {
+                it.copy(
+                    depotDetailsAccountId = null,
+                    depotSecurityTransactions = emptyList(),
+                    depotValuePositions = emptyList(),
+                    depotSavingsPlans = emptyList(),
+                    depotDetailsLoading = false,
+                    depotDetailsError = null,
+                )
+            }
+            return
+        }
+        val id = accountId.toLongOrNull()
+        val vault = ownVault?.takeIf {
+            _state.value.vaultState == VaultState.Own && id != null
+        }
+        _state.update {
+            it.copy(
+                depotDetailsAccountId = accountId,
+                depotSecurityTransactions = emptyList(),
+                depotValuePositions = emptyList(),
+                depotSavingsPlans = emptyList(),
+                depotDetailsLoading = vault != null,
+                depotDetailsError = null,
+            )
+        }
+        if (vault == null || id == null) return
+        lastWrite = viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching {
+                val txs = vault.listSecurityTransactions(id)
+                val positions = vault.depotValuePositions(id)
+                val plans = vault.depotSavingsPlans(id, _state.value.depotSavingsMonths, 0)
+                Triple(txs, positions, plans)
+            }
+            synchronized(recipientLock) {
+                if (cleared || gen != depotDetailsGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { (txs, positions, plans) ->
+                        _state.update {
+                            it.copy(
+                                depotSecurityTransactions = txs,
+                                depotValuePositions = positions,
+                                depotSavingsPlans = plans,
+                                depotDetailsLoading = false,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                depotSecurityTransactions = emptyList(),
+                                depotValuePositions = emptyList(),
+                                depotSavingsPlans = emptyList(),
+                                depotDetailsLoading = false,
+                                depotDetailsError = errorText("Depot-Details", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     /**
