@@ -596,7 +596,7 @@ fun BalanceHeaderCard(
                 Spacer(Modifier.width(6.dp))
             }
             if (onMarkAllChecked != null) {
-                HeaderPill("Alle als gelesen", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
+                HeaderPill("Alle als geprüft", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
                 Spacer(Modifier.width(6.dp))
             }
             HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)

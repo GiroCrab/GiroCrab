@@ -5202,7 +5202,7 @@ class AppViewModel(
         val coreIds = ids.mapNotNull { it.toLongOrNull() }
         if (coreIds.isEmpty()) return
         queueWriteWithAfter(
-            "Alle als gelesen",
+            "Alle als geprüft",
             write = { v -> v.setCheckedForIds(coreIds, true) },
             after = { _ -> _state.update { it.copy(undoCheckedIds = ids) } },
         )
@@ -5223,7 +5223,7 @@ class AppViewModel(
         val coreIds = ids.mapNotNull { it.toLongOrNull() }
         if (coreIds.isEmpty()) return
         queueWriteWithAfter(
-            "Alle als gelesen zurücknehmen",
+            "Alle als geprüft zurücknehmen",
             write = { v -> v.setCheckedForIds(coreIds, false) },
             after = { _ -> _state.update { it.copy(undoCheckedIds = emptyList()) } },
         )
