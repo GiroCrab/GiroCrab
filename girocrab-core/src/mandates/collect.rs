@@ -1,6 +1,7 @@
 //! Preparing a collection run: the chosen mandates become `pain.008` files,
 //! one per scheme and sequence type (a message carries exactly one of each).
 
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
 use crate::connectors::fints::pain008::{
@@ -12,6 +13,7 @@ use crate::i18n::{tr, trf};
 use crate::vault::Vault;
 
 use super::MandateScheme;
+use super::unclear::{CollectionStatus, settle};
 
 /// One debtor to collect from in this run.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -233,21 +235,63 @@ impl Vault {
         Ok(files)
     }
 
-    /// Records that these mandates were collected with the due date `due_date`
-    /// (their next collection is then `RCUR`, a one-off mandate stays `OOFF`).
+    /// After the user handed `files` to the bank by hand: records that their mandates were collected with
+    /// the due date `due_date` and switches off those whose last collection this was (`FNAL`). All or nothing.
+    pub fn mark_files_collected(
+        &self,
+        files: Vec<DebitFile>,
+        due_date: String,
+    ) -> Result<(), CoreError> {
+        let collected = files.iter().flat_map(|f| {
+            let last = f.sequence == SequenceType::Final.code();
+            f.mandate_ids.iter().map(move |id| (*id, last))
+        });
+        self.mark(collected, &due_date)
+    }
+
+    /// Like `mark_files_collected`, but leaves the mandates active: only for front ends that do not call that yet.
     pub fn mark_collected(&self, mandate_ids: Vec<i64>, due_date: String) -> Result<(), CoreError> {
-        check_date(&due_date)?;
+        self.mark(mandate_ids.into_iter().map(|id| (id, false)), &due_date)
+    }
+}
+
+impl Vault {
+    /// Refuses if a mandate is gone: it may live on under another reference, still to be collected.
+    fn mark(&self, collected: impl Iterator<Item = (i64, bool)>, due: &str) -> CoreResult<()> {
+        check_date(due)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        for id in mandate_ids {
-            tx.execute(
-                "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
-                   AND (last_collected IS NULL OR last_collected < ?2)",
-                rusqlite::params![id, due_date],
-            )?;
-            super::unclear::settle(&tx, id, &due_date, None)?;
+        for (id, last) in collected {
+            if !advance(&tx, id, due, last, None)? {
+                return Err(CoreError::invalid(tr("Das Mandat gibt es nicht mehr.")));
+            }
         }
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The mandate was collected for certain with the due date `due`: the next collection is `RCUR`, a one-off
+/// mandate is used up, and after the `last` one (`FNAL`) it is switched off. Call it in a transaction.
+/// `known`: see `settle`. Returns whether the mandate exists.
+pub(crate) fn advance(
+    db: &Connection,
+    mandate_id: i64,
+    due: &str,
+    last: bool,
+    known: Option<&CollectionStatus>,
+) -> CoreResult<bool> {
+    let found = db.execute(
+        "UPDATE mandates SET last_collected = max(COALESCE(last_collected, ''), ?2) WHERE id = ?1",
+        params![mandate_id, due],
+    )?;
+    settle(db, mandate_id, due, known)?;
+    if last {
+        // the switch-off is an edit: the stamp lets a vault merge carry it over
+        db.execute(
+            "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+            [mandate_id],
+        )?;
+    }
+    Ok(found > 0)
 }

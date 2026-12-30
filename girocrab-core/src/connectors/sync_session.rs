@@ -364,6 +364,7 @@ impl SyncSession {
                     }
                     data.tan_medium_entered = f.tan_medium_entered;
                     data.statements_account = f.statements_account;
+                    data.quiet = !self.interactive.load(Ordering::SeqCst);
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     let _ = self.stored.set(summary.clone());
                     // Done once stored, also with warnings (an account that failed, a list cut

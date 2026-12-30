@@ -7,7 +7,7 @@ import GiroCrabCore
 struct AssetSectionCard<Content: View>: View {
     let title: LocalizedStringKey
     @AppStorage private var expanded: Bool
-    /// Offered while the card is folded: ends the filter its drawing set, so nothing works unseen.
+    /// Ends the filter the drawing set. In the title's line: there it moves nothing, and a folded card offers it, too.
     private let clearFilter: (() -> Void)?
     let content: () -> Content
 
@@ -21,6 +21,20 @@ struct AssetSectionCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // one line at every width and text size: the button gives up its name before anything wraps
+            ViewThatFits(in: .horizontal) {
+                titleLine(namesButton: true)
+                titleLine(namesButton: false)
+            }
+            if expanded { content() }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(CompositionSurface())
+    }
+
+    private func titleLine(namesButton: Bool) -> some View {
+        HStack {
             Button {
                 withAnimation(Motion.animation(.easeInOut(duration: 0.2))) { expanded.toggle() }
             } label: {
@@ -28,7 +42,7 @@ struct AssetSectionCard<Content: View>: View {
                     Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Text(title).appFont(.subheadline, weight: .semibold)
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
                 #if os(iOS)
                 .mobileTouchTarget()
@@ -38,24 +52,23 @@ struct AssetSectionCard<Content: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? Text("Ausgeklappt") : Text("Eingeklappt"))
-            if expanded {
-                content()
-            } else if let clearFilter {
-                ShowAllSlicesButton(action: clearFilter)
+            if let clearFilter {
+                Button(action: clearFilter) {
+                    Group {
+                        if namesButton {
+                            Label("Filter aufheben", systemImage: "xmark.circle.fill")
+                        } else {
+                            Image(systemName: "xmark.circle.fill").accessibilityLabel("Filter aufheben")
+                        }
+                    }
+                    #if os(iOS)
+                    .mobileTouchTarget()
+                    #endif
+                }
+                .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
+                .help("Filter aufheben")
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CompositionSurface())
-    }
-}
-
-private struct ShowAllSlicesButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) { Label("Alle anzeigen", systemImage: "xmark.circle.fill") }
-            .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
     }
 }
 
@@ -92,7 +105,7 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
     @ViewBuilder var grouping: (Bool) -> Grouping
     @ViewBuilder var footer: () -> Footer
     @AppStorage private var displayRaw: String
-    /// "Alle anzeigen": the "Weitere (n)" slice is unfolded into its positions.
+    /// The "Weitere (n)" slice is unfolded into its positions.
     @State private var showAll = false
     /// Sharing the picture is an export: not in privacy mode or with a locked vault.
     @Environment(AppModel.self) private var model: AppModel?
@@ -120,19 +133,10 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
         Binding(get: { CompositionDisplay(rawValue: displayRaw) ?? .ring }, set: { displayRaw = $0.rawValue })
     }
 
-    /// The other view may have the card folded: a filter set before the switch can still be ended.
-    private var clearWhileFolded: (() -> Void)? {
-        #if os(macOS)
-        filter != nil ? { filter = nil } : nil
-        #else
-        nil
-        #endif
-    }
-
     var body: some View {
         let all = slices
         let total = all.reduce(Int64(0)) { $0 + $1.cents }
-        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey, clearFilter: clearWhileFolded) {
+        AssetSectionCard(title: "Zusammensetzung", expandedKey: expandedKey, clearFilter: Self.filters(filter, all) ? { filter = nil } : nil) {
             controls
             if let note {
                 Text(note).appFont(.caption).foregroundStyle(BandText.secondary)
@@ -144,17 +148,8 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
                 let selected = (display.wrappedValue == .tiles ? tiles : display.wrappedValue == .ring ? ring : all)
                     .first { filter != nil && $0.memberKeys == filter }?.id
                 CompositionDrawing(display: display.wrappedValue, all: all, total: total, currency: currency,
-                                   foldsRing: foldsRing, showAll: showAll, selected: selected, select: choose)
-                if CompositionDrawing.isFolded(display.wrappedValue, all: all, foldsRing: foldsRing) || showAll {
-                    Button { withAnimation(Motion.animation(.easeInOut(duration: 0.2))) { showAll.toggle() } } label: {
-                        Label(showAll ? String(localized: "Weniger anzeigen") : String(localized: "Alle \(all.count) anzeigen"),
-                              systemImage: showAll ? "chevron.up.circle" : "list.bullet")
-                    }
-                    .buttonStyle(.plain).appFont(.caption).foregroundStyle(BandText.control)
-                }
-                if filter != nil {
-                    ShowAllSlicesButton { filter = nil }
-                }
+                                   foldsRing: foldsRing, showAll: showAll, selected: selected, select: choose,
+                                   toggleAll: { withAnimation(Motion.animation(.easeInOut(duration: 0.2))) { showAll.toggle() } })
             } else {
                 Text(emptyText).appFont(.caption).foregroundStyle(BandText.secondary)
             }
@@ -162,7 +157,12 @@ struct SliceCompositionCard<Grouping: View, Footer: View>: View {
         }
     }
 
-    /// A click on a slice filters the list to its positions; the same slice again, or "Alle anzeigen", ends it.
+    /// Whether the filter still shows something here: a position can be gone, or belong to another view.
+    static func filters(_ keys: Set<String>?, _ slices: [DepotSlice]) -> Bool {
+        keys.map { keys in slices.contains { !$0.memberKeys.isDisjoint(with: keys) } } ?? false
+    }
+
+    /// A click on a slice filters the list to its positions; the same slice again, or "Filter aufheben", ends it.
     private func choose(_ s: DepotSlice) {
         filter = filter == s.memberKeys ? nil : s.memberKeys
     }

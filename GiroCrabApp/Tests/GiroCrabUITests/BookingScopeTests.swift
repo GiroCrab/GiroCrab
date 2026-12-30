@@ -49,6 +49,8 @@ final class BookingScopeTests: XCTestCase {
     func testSavingsPlanBookingKeepsItsInspector() async throws {
         let expected = try ids(for: .investments)
         let bookingID = try XCTUnwrap(expected.first)
+        // iPhone and iPad open without a selected booking; the filter replaces a selection, it does not make one
+        model.selectedBookingID = try XCTUnwrap(model.bookings.first { $0.flow == .consumption }).id
         model.selectScope(.investments)
         try await awaitBookings(expected)
 

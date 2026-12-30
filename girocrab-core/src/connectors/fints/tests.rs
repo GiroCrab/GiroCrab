@@ -4704,6 +4704,83 @@ async fn mt940_fallback_does_not_store_a_booking_the_camt_fetch_stored_again() {
     assert_eq!(ids, ["camt:REF1"]);
 }
 
+#[tokio::test]
+async fn bookings_already_in_the_balance_are_not_added_to_it_again() {
+    // #3770 (Consorsbank): the balance contains the bookings of 2025-01-03, its date does not
+    let earlier = ":20:0\r\n:25:1/1\r\n:28C:0/7\r\n:60F:C250102EUR4,00\r\n\
+        :61:2501020102C1,00N051NONREF\r\n:86:051?00Gutschrift?20SVWZ+Alt?32Test\r\n\
+        :62F:C250102EUR5,00\r\n-\r\n";
+    let newest = ":20:0\r\n:25:1/1\r\n:28C:0/8\r\n:60F:C250103EUR5,00\r\n\
+        :61:2501030103C20,00N051NONREF\r\n:86:051?00Gutschrift?20SVWZ+A?32Test A\r\n\
+        :61:2501030103C8,00N051NONREF\r\n:86:051?00Gutschrift?20SVWZ+B?32Test B\r\n\
+        :62F:C250103EUR33,00\r\n-\r\n";
+    let empty =
+        ":20:0\r\n:25:1/1\r\n:28C:0/7\r\n:60F:C250102EUR5,00\r\n:62F:C250102EUR5,00\r\n-\r\n";
+    let not_closed = newest.split(":62F:").next().unwrap();
+    // the opposite of `newest`: both together add up to nothing
+    let opposite = ":20:0\r\n:25:1/1\r\n:28C:0/7\r\n:60F:C250102EUR33,00\r\n\
+        :61:2501020102D28,00N051NONREF\r\n:86:051?00Lastschrift?20SVWZ+Alt?32Test\r\n\
+        :62F:C250102EUR5,00\r\n-\r\n";
+    let both_days = [("2025-01-03", 33_00), ("2025-01-02", 5_00)];
+    let cases = [
+        ("in the balance", "33,00", [earlier, newest], &both_days[..]),
+        // the bank's balance really is older: the later bookings are still added
+        ("older balance", "5,00", [earlier, newest], &both_days),
+        ("without closing", "5,00", [earlier, not_closed], &both_days),
+        // the last closing balance is an old one and proves nothing about the newest day
+        ("newest first", "5,00", [newest, earlier], &both_days),
+        ("old day empty", "5,00", [newest, empty], &both_days[..1]),
+        ("sum is zero", "5,00", [newest, opposite], &both_days),
+        (
+            "newest not closed",
+            "5,00",
+            [not_closed, opposite],
+            &both_days,
+        ),
+    ];
+    for (case, amount, statements, expected) in cases {
+        let balance = format!(
+            "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok.'\
+             HISAL:3:7:3+X+Girokonto+EUR+C:{amount}:EUR:20250102'"
+        );
+        let (url, _) = mock_bank(vec![
+            Box::leak(balance.into_boxed_str()),
+            reply_with_binary("HIKAZ:3:7:3+", &statements.concat()),
+        ]);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKSAL": [7], "HKKAZ": [7]}, "tan_required": {}});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc(
+            "0532013000",
+            "",
+            IBAN_A,
+            "Girokonto",
+            &["HKSAL", "HKKAZ"],
+        )];
+        let fetched = c.fetch(&test_ctx()).await.unwrap();
+
+        let dir = crate::test_support::TempDir::new("girocrab-3770");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![5u8; 32]).unwrap();
+        let kind = crate::models::ConnectorKind::FinTsGeneric;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        crate::connectors::store_fetch(&v, kind, conn, fetched).unwrap();
+        let page = v
+            .list_transactions(crate::models::BookingFilter {
+                with_balances: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let days: Vec<(&str, i64)> = page
+            .day_balances
+            .iter()
+            .map(|d| (d.date.as_str(), d.balance_cents))
+            .collect();
+        assert_eq!(days, expected, "{case}");
+    }
+}
+
 /// An HKWPD answer that carries no holdings statement and no error (#1743).
 const WPD_WITHOUT_DATA: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+3050::UPD nicht mehr aktuell.'";
 const WPD_WITH_DATA: &str = "HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'HIWPD:4:6:3+@10@:16R:GENL-'";

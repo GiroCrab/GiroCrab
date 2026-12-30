@@ -50,6 +50,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                ruleSaveError = nil
                 reloadSecuritySymbols()
             }
             showRuleEditor = false
@@ -337,8 +338,13 @@ public final class AppModel {
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
     private(set) var mainColumn: MainColumn = .bookings {
-        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
-        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`), and with it what a
+        // click there approved
+        didSet {
+            guard oldValue == .directDebits, mainColumn != oldValue else { return }
+            cancelOrderStart()
+            resumePaymentLink()
+        }
     }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
@@ -365,12 +371,14 @@ public final class AppModel {
     var untrackedSidebarSelection: SidebarItem? { _sidebarSelection }
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
-    var streamTopRequest = 0
+    var streamTopRequest = StreamTopRequest()
     /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
     /// after a jump to the end (`loadRestOfStream`, #2372).
     var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
+    /// Whether the waiting request is for a new period only (`StreamTopRequest.selections`).
+    @ObservationIgnored var streamTopKeepsFilters = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
     /// reload (the same queries again, on the main thread) is skipped.
     @ObservationIgnored var resetsSelectionBeforeReloadAll = false
@@ -419,7 +427,7 @@ public final class AppModel {
     }
     var period: Period = .all {
         didSet {
-            if oldValue != period { requestStreamTop(); dropMultiSelection() }
+            if oldValue != period { requestStreamTop(keepsFilters: true); dropMultiSelection() }
             guard !suspendsPeriodReload else { return }
             persistCategorySet()
             periodDidChange()
@@ -911,13 +919,22 @@ public final class AppModel {
         didSet { AppDefaults.store.set(Array(expandedCategories), forKey: Self.expandedCategoriesKey(demo: demoActive)) }
     }
     var showRuleEditor = false {
-        didSet { if showRuleEditor, rulesStale { reloadRules() } }
+        didSet {
+            if showRuleEditor, rulesStale { reloadRules() }
+            // an error that came while the editor was closing: its alert went down with it
+            if !showRuleEditor, let error = ruleSaveError {
+                ruleSaveError = nil
+                showError(error.title, error.message)
+            }
+        }
     }
     /// Rule match counts / investment dashboard are out of date (category change);
     /// reloaded when the rule editor opens or the Investments scope is shown.
     @ObservationIgnored var rulesStale = false
     @ObservationIgnored var dashboardStale = false
     var ruleDraft: Rule?
+    /// A failed save the rule editor still has to show; cleared by its „OK“ (`ruleSaveFailed`).
+    var ruleSaveError: (title: String, message: String)?
     #if os(macOS)
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0
@@ -1001,6 +1018,11 @@ public final class AppModel {
                 if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
                 return
             }
+            if let c = webLoginConnection, orderUsesBankDialog {
+                webLoginConnection = nil
+                _ = refusesFetch(c)
+                return
+            }
             // a portal login of "Alle Konten abrufen" closed: on with the next login once
             // its sheet is gone (RootView's onDismiss), so the next window is not opened
             // while this one is still being dismissed
@@ -1049,8 +1071,13 @@ public final class AppModel {
     /// Logins whose application was changed here and on another device (#962).
     /// Observed: the bank login sheet enables "Speichern" for them.
     var enableBankingLoginConflicts: Set<Int64> = []
+    /// The logins' keys in the store as of the last sync: a login can be forgotten there even
+    /// when the vault cannot list them while it is deleted.
+    @ObservationIgnored var enableBankingSyncKeys: [Int64: String] = [:]
     /// Closed on lock/reset so no running upload writes after it (#962).
     @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
+    /// How often each login (sync key) was deleted here since the app started (`forgetEnableBankingLogin`).
+    @ObservationIgnored var enableBankingForgetRequests: [String: Int] = [:]
     /// The personal vault while demo data is shown (nil if never unlocked).
     private(set) var ownVault: Vault? {
         didSet { if oldValue !== ownVault { reconcileLocalApiServer() } }
@@ -1089,16 +1116,19 @@ public final class AppModel {
     var toastHiding: [String]?
     /// The toast says that something was left unchanged: no success checkmark.
     var toastIsNotice = false
-    /// Text of the error alert. Clearing it also clears title and retry.
+    /// Text of the error alert. Setting it is a new error, so title, retry and alternatives come after it.
     var errorMessage: String? {
         didSet {
-            guard errorMessage == nil else { return }
-            let onClose = errorOnClose
             errorTitle = nil; errorRetry = nil; errorAlternatives = []
-            errorCloseTitle = nil; errorOnClose = nil
+            errorCloseTitle = nil
+            guard errorMessage == nil else { errorNumber += 1; return }
+            let onClose = errorOnClose
+            errorOnClose = nil
             onClose?()
         }
     }
+    /// Tells two errors with the same text apart (`ModelErrorAlert`).
+    private(set) var errorNumber = 0
     /// Title of the closing button (nil = "OK").
     var errorCloseTitle: String?
     /// Runs when the alert is closed with that button (not with retry or an alternative):
@@ -1245,6 +1275,15 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Fetches waiting for the banking policy (`startFetch`).
+    @ObservationIgnored var fetchesStarting = 0
+    /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
+    /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
+    /// Advanzia has a dialog of its own; it counts all the same.
+    var fetchUsesBankDialog: Bool {
+        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
+    var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
     /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
     @ObservationIgnored var queuedSyncTargets = SyncTargets()
