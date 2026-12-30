@@ -27,7 +27,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Abos & Verträge | Ausgaben im gewählten Takt (Euro) | Einnahmen |
 | Belege & Postbox | Anzahl Dokumente | – |
 
-Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band.
+Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band, außer neben „Monatlich investiert“.
 
 Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern) einzeilig; was nicht passt, entfällt von rechts. Auf dem iPhone bricht sie bei kompakter Breite auf so viele Zeilen um wie nötig, auch bei sehr großer Schrift (#3939).
 

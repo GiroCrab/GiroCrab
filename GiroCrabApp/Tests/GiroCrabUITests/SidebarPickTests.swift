@@ -113,9 +113,28 @@ final class SidebarPickTests: XCTestCase {
         XCTAssertEqual(model.balanceCurrency, "EUR")
         XCTAssertEqual(model.bookingBandFigure?.value, dollars)
         XCTAssertTrue(try tiles().contains(Money.format(12_00, currency: "USD")), try tiles().text)
-        XCTAssertFalse(try tiles().contains(Money.format(12_00, currency: "EUR")), try tiles().text)
         await model.selectionLoadTask?.value
         XCTAssertNotEqual(model.bookingBandFigure?.value, dollars)
+    }
+
+    /// The total of a group is read from its accounts: a sync that adds one changes its currency before the list is in.
+    func testAGroupTotalFollowsItsAccountsWhileTheListReloads() async throws {
+        let model = demo()
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 700_00)
+        model.reloadAll()
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Reise", moving: usd))
+        model.sidebarSelection = .userGroup(uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+
+        let eur = try vault.createOfflineAccount(name: "Euro", kind: .cash, currency: "EUR", openingCents: 500_00)
+        try vault.moveAccountToGroup(accountId: eur, groupUuid: uuid, index: nil)
+        model.selectionPlaceholderDelay = .seconds(60)
+        model.reloadAllInBackground()
+        XCTAssertFalse(model.selectionSettled)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(500_00, currency: "EUR"))
+        await model.selectionLoadTask?.value
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(500_00, currency: "EUR"))
     }
 
     /// The figure of the investment dashboard is no sum of bookings: no other currencies beside it.

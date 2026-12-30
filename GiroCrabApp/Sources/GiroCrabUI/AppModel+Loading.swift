@@ -1161,11 +1161,22 @@ extension AppModel {
         }
     }
 
-    /// Currency of the figures on screen (band, tiles, pie): that of the list they were loaded with. While the next
+    /// Currency of the figures loaded with the list on screen (tiles, pie, the sum of categories). While the next
     /// selection loads, `balanceCurrency` is already its currency.
     var shownCurrency: String {
         guard page != nil, let shown = shownListFilter else { return balanceCurrency }
         return sumCurrency(forAccounts: shown.accountIds)
+    }
+
+    /// Currency of `headerBalance`. Totals of accounts are read from the accounts as they are now (a sync may have added
+    /// one while the old list is still shown), so their currency is too; category sums came with the list.
+    var headerCurrency: String {
+        switch shownSelection {
+        case .account, .group, .bank, .userGroup: sumCurrency(forAccounts: accountIDs(for: shownSelection))
+        case .accounts: "EUR" // `headerBalanceUnsplit` adds up the euros only
+        case .allAccounts, .none: sumCurrency(forAccounts: shownAccountScope([]).0)
+        default: shownCurrency
+        }
     }
 
     /// „Saldo anzeigen“ changed (also from the settings window): switching it on
@@ -1996,7 +2007,7 @@ extension AppModel {
         }
         guard !isOrderSelection, let hb = headerBalance else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
-        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        guard split.currency == headerCurrency, split.cents != hb.cents else { return nil }
         return split.cents
     }
 
@@ -2021,7 +2032,7 @@ extension AppModel {
         guard let hb = headerBalance else { return nil }
         guard !isOrderSelection else { return hb }
         if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
-        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: balanceCurrency,
+        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: headerCurrency,
                                                  accounts: displayHeaderAccounts, enabled: showUsedCredit))
     }
 
@@ -2032,7 +2043,7 @@ extension AppModel {
         }
         guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
-        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        guard split.currency == headerCurrency, split.cents != hb.cents else { return nil }
         return split.cents
     }
 
