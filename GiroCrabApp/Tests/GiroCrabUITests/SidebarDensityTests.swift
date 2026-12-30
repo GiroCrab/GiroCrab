@@ -38,6 +38,19 @@ final class SidebarDensityTests: XCTestCase {
         XCTAssertFalse(SidebarDensity.compact.showsStatusLine)
     }
 
+    /// With bank logos on, compact rows have an icon and sit one step in, like the spacious ones (#4047).
+    func testCompactRowsAreIndentedWhenLogosAreOn() {
+        for density in SidebarDensity.allCases {
+            XCTAssertTrue(density.showsAccountIcons(logos: true))
+            XCTAssertEqual(density.accountInset(logos: true), DisclosureChevron.accountInset)
+        }
+        XCTAssertTrue(SidebarDensity.spacious.showsAccountIcons(logos: false))
+        #if os(macOS)
+        XCTAssertFalse(SidebarDensity.compact.showsAccountIcons(logos: false))
+        XCTAssertEqual(SidebarDensity.compact.accountInset(logos: false), DisclosureChevron.iconInset)
+        #endif
+    }
+
     func testInitialsOnlyWithSeveralOwners() {
         XCTAssertFalse(SidebarDensity.hasSeveralOwners([]))
         XCTAssertFalse(SidebarDensity.hasSeveralOwners(["Erika Mustermann", "erika mustermann ", ""]))

@@ -87,6 +87,43 @@ final class VaultKeyPasteboardTests: XCTestCase {
         XCTAssertEqual(pb.string(forType: .string), "später kopiert")
     }
 
+    func testQuittingClearsTheSecretOnly() {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copySecretToPasteboard("gcapi_demo", pasteboard: pb)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertNil(pb.string(forType: .string))
+
+        VaultKeyManager.copySecretToPasteboard("gcapi_demo", pasteboard: pb)
+        pb.clearContents()
+        pb.setString("später kopiert", forType: .string)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(pb.string(forType: .string), "später kopiert")
+    }
+
+    func testSecretIsClearedWhenItsTimeIsUp() async throws {
+        let pb = scratchPasteboard()
+        defer { pb.releaseGlobally() }
+        VaultKeyManager.copySecretToPasteboard("gcapi_demo", pasteboard: pb, lifetime: .milliseconds(100))
+        XCTAssertEqual(pb.string(forType: .string), "gcapi_demo")
+        try await earlierTimersHaveRun()
+        XCTAssertNil(pb.string(forType: .string))
+    }
+
+    /// Another app copies something while the secret is being written, or later.
+    func testSecretTimerKeepsWhatWasCopiedSince() async throws {
+        let (during, later) = (scratchPasteboard(), scratchPasteboard())
+        defer { during.releaseGlobally(); later.releaseGlobally() }
+        object_setClass(during, OvertakenPasteboard.self)
+        VaultKeyManager.copySecretToPasteboard("gcapi_demo", pasteboard: during, lifetime: .milliseconds(100))
+        VaultKeyManager.copySecretToPasteboard("gcapi_demo", pasteboard: later, lifetime: .milliseconds(100))
+        later.clearContents()
+        later.setString("später kopiert", forType: .string)
+        try await earlierTimersHaveRun()
+        XCTAssertEqual(during.string(forType: .string), "von einer anderen App")
+        XCTAssertEqual(later.string(forType: .string), "später kopiert")
+    }
+
     /// Returns once every timer that was due earlier has cleaned up: a copy on another pasteboard, due later, is gone.
     private func earlierTimersHaveRun() async throws {
         let later = scratchPasteboard()

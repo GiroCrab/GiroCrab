@@ -73,7 +73,7 @@ struct CommandPaletteView: View {
                 out.append(Item(title: s.title, subtitle: String(localized: "Ansicht"), symbol: "rectangle.split.3x1") { model.selectScope(s) })
             }
         }
-        if model.canTransfer {
+        if model.canOpenNewTransfer {
             out.append(Item(title: String(localized: "Überweisung senden"), subtitle: "\(action) · ⌘N", symbol: "paperplane") { model.openTransfer() })
         }
         if !model.bankingBlocksAll {
