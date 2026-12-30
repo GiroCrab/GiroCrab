@@ -238,7 +238,7 @@ final class DirectDebitTests: XCTestCase {
         await settle()
         XCTAssertFalse(model.collectionFiles.isEmpty, "the others can go out")
         XCTAssertNil(model.mandateError)
-        let form = { try DrawnContent(CollectionSheet().environment(model).frame(width: 900, height: 700)) }
+        let form = { try DrawnContent(CollectionSheet().environment(self.model).frame(width: 900, height: 700)) }
         XCTAssertTrue(try form().contains(AppModel.collectionFilesHandedIn), "still said next to the new files")
         // nor does a submission that did not go out (no PIN, no network): the files are still offered
         model.failDebitRun(CoreError.Network(message: "Netz"))
