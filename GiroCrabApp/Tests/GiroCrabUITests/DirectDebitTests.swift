@@ -223,6 +223,16 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.collectionLines.map(\.id), Array(before.dropFirst()))
         XCTAssertTrue(model.collectionFiles.isEmpty)
         XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged + " " + AppModel.collectionFilesHandedIn)
+        // an attempt that fails (more than SEPA allows) does not push the warning aside
+        let amount = model.collectionLines[0].amountText
+        model.collectionLines[0].amountText = "1000000000,00"
+        model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
+        await settle()
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        let failed = try XCTUnwrap(model.mandateError)
+        XCTAssertTrue(failed.hasSuffix(" " + AppModel.collectionFilesHandedIn), failed)
+        XCTAssertFalse(failed.contains(AppModel.collectionStatusChanged), "control, the failure is told: \(failed)")
+        model.collectionLines[0].amountText = amount
         model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
         await settle()
         XCTAssertFalse(model.collectionFiles.isEmpty, "the others can go out")
@@ -254,9 +264,12 @@ final class DirectDebitTests: XCTestCase {
         let files = model.collectionFiles.count
         XCTAssertGreaterThan(files, 0)
         // the core refuses a year with five digits
+        model.mandateError = AppModel.collectionFilesHandedIn
         model.markCollected(model.collectionFiles, dueDate: Date(timeIntervalSince1970: 300_000_000_000))
         await settle()
-        XCTAssertNotNil(model.mandateError)
+        let told = try XCTUnwrap(model.mandateError)
+        XCTAssertNotEqual(told, AppModel.collectionFilesHandedIn, "the failure is told")
+        XCTAssertTrue(told.hasSuffix(" " + AppModel.collectionFilesHandedIn), "and the files are still there: \(told)")
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertEqual(model.collectionFiles.count, files)
 

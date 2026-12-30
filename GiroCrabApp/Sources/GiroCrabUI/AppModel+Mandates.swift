@@ -87,6 +87,13 @@ extension AppModel {
         mandateError = [mandateError, change].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
+    /// What went wrong in the form. That dropped files may be at the bank stays said next to it.
+    private func tellFailure(_ error: any Error) {
+        let handedIn = mandateError?.contains(Self.collectionFilesHandedIn) == true
+        mandateError = describe(error)
+        if handedIn { tell(Self.collectionFilesHandedIn) }
+    }
+
     /// Why the files must not be used any more, else nil: a mandate in them is no longer ticked, or not as it was when
     /// they were built (another device can have changed its IBAN since).
     func whatChanged(since files: [DebitFile]) -> String? {
@@ -331,7 +338,7 @@ extension AppModel {
             } catch {
                 guard build == collectionBuild, items == collectionItems else { return }
                 collectionFiles = []
-                mandateError = describe(error)
+                tellFailure(error)
             }
         }
     }
@@ -347,7 +354,7 @@ extension AppModel {
                 mandateError = nil
             } catch {
                 // nothing was marked: the form stays open, else the mandates are ticked again next time
-                mandateError = describe(error)
+                tellFailure(error)
                 return
             }
             // after the final collection the mandate is done
