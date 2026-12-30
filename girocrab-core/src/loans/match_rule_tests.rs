@@ -1,4 +1,5 @@
 use super::*;
+use crate::loans::link_tests::{ALT, loans, named, rates_to, stored_links, with_loan};
 use crate::loans::tests::{balance, seed, setup, temp_vault};
 use crate::models::AccountKind;
 
@@ -275,59 +276,6 @@ fn an_archived_loan_keeps_only_payments_unlinked_from_it_open() {
     assert_eq!(links(&v), of_b);
 }
 
-fn named(v: &Vault, name: &str, balance: i64, expr: &str) -> i64 {
-    let mut s = setup("2026-07-01", balance, None, expr);
-    s.name = name.into();
-    v.create_manual_loan(s).unwrap()
-}
-
-/// A vault with the three rates and an archived loan ("Alt", 8,400.00) that got them by rule.
-fn with_archived_loan() -> (std::sync::Arc<Vault>, crate::test_support::TempDir) {
-    let (v, p) = temp_vault();
-    seed(&v);
-    let alt = named(&v, "Alt", 8_400_00, "Autobank");
-    v.set_account_archived(alt, true).unwrap();
-    (v, p)
-}
-
-/// The links of all bookings, exclusions included: booking key, loan name, source.
-fn stored_links(v: &Vault) -> Vec<(String, String, String)> {
-    v.db()
-        .unwrap()
-        .prepare(
-            "SELECT t.external_id, a.name, l.source FROM loan_links l
-               JOIN transactions t ON t.id = l.transaction_id
-               JOIN accounts a ON a.id = l.loan_account_id ORDER BY 1",
-        )
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
-/// The three rates' links from (loan, source).
-fn rates_to(l: [(&str, &str); 3]) -> Vec<(String, String, String)> {
-    (0..3)
-        .map(|i| (format!("r{i}"), l[i].0.into(), l[i].1.into()))
-        .collect()
-}
-
-/// The loans by name: archived, balance.
-fn loans(v: &Vault) -> Vec<(String, bool, i64)> {
-    v.db()
-        .unwrap()
-        .prepare(
-            "SELECT name, archived_unix IS NOT NULL, balance_cents FROM accounts
-              WHERE kind = 'loan' AND deleted_ms IS NULL ORDER BY name",
-        )
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
 fn loan_id(v: &Vault, name: &str) -> i64 {
     let sql = "SELECT id FROM accounts WHERE name = ?1 AND deleted_ms IS NULL";
     let db = v.db().unwrap();
@@ -340,14 +288,11 @@ fn booking(v: &Vault, key: &str) -> i64 {
     db.query_row(sql, [key], |r| r.get(0)).unwrap()
 }
 
-const ALT: (&str, &str) = ("Alt", "rule");
 const NEU: (&str, &str) = ("Neu", "rule");
 
 #[test]
 fn a_device_merged_before_and_after_archiving_shows_the_same_payments() {
-    let (a, pa) = temp_vault();
-    seed(&a);
-    let alt = named(&a, "Alt", 8_400_00, "Autobank");
+    let (a, pa, alt) = with_loan("Autobank");
     let (b, _pb) = temp_vault();
     merge(&b, &pa);
     a.set_account_archived(alt, true).unwrap();
@@ -355,17 +300,6 @@ fn a_device_merged_before_and_after_archiving_shows_the_same_payments() {
     for v in [&a, &b] {
         assert_eq!(stored_links(v), rates_to([ALT; 3]));
         assert_eq!(loans(v), [("Alt".into(), true, -7_500_00)]);
-    }
-}
-
-#[test]
-fn a_device_first_merged_after_archiving_gets_the_payments() {
-    let (a, pa) = with_archived_loan();
-    let (b, pb) = temp_vault();
-    for (into, from) in [(&b, &pa), (&b, &pa), (&a, &pb)] {
-        merge(into, from);
-        assert_eq!(stored_links(into), rates_to([ALT; 3]));
-        assert_eq!(loans(into), [("Alt".into(), true, -7_500_00)]);
     }
 }
 
@@ -380,6 +314,12 @@ fn an_archived_offline_loan_keeps_its_payments_on_another_device() {
     merge(&b, &pa);
     assert_eq!(stored_links(&b), rates_to([("Hausdarlehen", "rule"); 3]));
     assert_eq!(loans(&b), loans(&a));
+
+    // without an expression a new device gets none
+    a.set_loan_match_expr(id, String::new()).unwrap();
+    let (c, _pc) = temp_vault();
+    merge(&c, &pa);
+    assert_eq!(stored_links(&c), []);
 }
 
 #[test]
@@ -441,16 +381,15 @@ fn decisions_by_hand_and_splits_beat_the_links_of_an_archived_loan() {
 #[test]
 fn payments_of_an_active_loan_are_still_derived() {
     // two active loans match on this device: open, whatever the other one linked
-    let (a, pa) = temp_vault();
-    seed(&a);
-    named(&a, "Alt", 8_400_00, "Autobank");
+    let (_a, pa, _) = with_loan("Autobank");
     let (b, _pb) = temp_vault();
     named(&b, "Neu", 5_000_00, "Kreditvertrag");
     merge(&b, &pa);
     assert_eq!(stored_links(&b), []);
 
     // archived on the other device, active again here
-    let (a, pa) = with_archived_loan();
+    let (a, pa, alt) = with_loan("Autobank");
+    a.set_account_archived(alt, true).unwrap();
     let (b, _pb) = temp_vault();
     merge(&b, &pa);
     let alt = loan_id(&b, "Alt");
@@ -484,4 +423,44 @@ fn two_archived_loans_keep_their_payments_until_the_user_decides() {
         assert_eq!(stored_links(&a), rates_to([("Neu", "manual"), ALT, ALT]));
         assert_eq!(stored_links(&b), rates_to([("Neu", "manual"), NEU, NEU]));
     }
+}
+
+#[test]
+fn an_archived_account_that_is_no_loan_on_one_device_takes_no_payments() {
+    for changed_here in [true, false] {
+        let (a, pa) = temp_vault();
+        named(&a, "Alt", 8_400_00, "Autobank");
+        let (b, _pb) = temp_vault();
+        merge(&b, &pa);
+        // only A links the payments to the loan before it is archived
+        seed(&a);
+        crate::loans::apply_loan_rules(&a.db().unwrap()).unwrap();
+        for v in [&a, &b] {
+            v.set_account_archived(loan_id(v, "Alt"), true).unwrap();
+        }
+        seed(&b);
+        named(&b, "Neu", 5_000_00, "Kreditvertrag");
+        let v = if changed_here { &b } else { &a };
+        v.set_account_kind(loan_id(v, "Alt"), AccountKind::Cash)
+            .unwrap();
+        merge(&b, &pa);
+        assert_eq!(stored_links(&a), rates_to([ALT; 3]));
+        assert_eq!(stored_links(&b), rates_to([NEU; 3]));
+    }
+}
+
+#[test]
+fn an_archived_loan_takes_only_payments_that_match_its_corrected_expression() {
+    let (a, pa, alt) = with_loan("Autobank OR REWE");
+    let (b, pb) = temp_vault();
+    merge(&b, &pa);
+    let too_wide = links(&b);
+    assert_eq!(too_wide.len(), 4);
+    save(&a, alt, "Autobank");
+    a.set_account_archived(alt, true).unwrap();
+    merge(&a, &pb);
+    assert_eq!(stored_links(&a), rates_to([("Autokredit", "rule"); 3]));
+    // links a device already has stay
+    merge(&b, &pa);
+    assert_eq!(links(&b), too_wide);
 }
