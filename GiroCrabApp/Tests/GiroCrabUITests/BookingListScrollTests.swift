@@ -144,7 +144,7 @@ final class BookingListScrollTests: XCTestCase {
         for size in [AppTextSize.standard, .larger] {
             window.contentView = nil
             visibleIDs = []
-            try await openStream(density: .compact, roomy: true, textSize: size, layoutHeight: 1000)
+            try await openStream(density: .compact, roomy: true, textSize: size, layoutHeight: 1100)
             try await show(.allAccounts)
             let ids = model.visibleBookings.map(\.id)
             model.moveSelection(-.max)

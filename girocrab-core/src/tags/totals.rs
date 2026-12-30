@@ -15,7 +15,7 @@ use crate::vault::Vault;
 use crate::vault::bookings::{KeptEntry, NetCurrencies, SumsScope, sum_account_count, totals_set};
 
 /// Bookings and their sum for one tag (or for the untagged bookings).
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TagTotal {
     /// `None` = bookings without any tag.
@@ -34,6 +34,9 @@ pub struct TagTotal {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_other_currencies: Vec<CurrencyAmount>,
+    /// Separate net sums excluded from sum_cents, ordered by currency.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub other_currencies: Vec<CurrencyAmount>,
 }
 
 /// A tag's live bookings on one account.
@@ -205,6 +208,9 @@ fn totals_of(
             tally.count += 1;
             if counts {
                 tally.sum = tally.sum.saturating_add(sum);
+            } else {
+                let apart = tally.apart.entry(e.currency.to_uppercase()).or_default();
+                *apart = apart.saturating_add(sum);
             }
             if !in_net {
                 continue;
@@ -216,6 +222,13 @@ fn totals_of(
             *net = net.saturating_add(sum);
         }
     }
+    // like the other "Zusätzlich" lines: nothing left, nothing to name
+    let amounts = |per: BTreeMap<String, i64>| -> Vec<CurrencyAmount> {
+        per.into_iter()
+            .filter(|(_, cents)| *cents != 0)
+            .map(|(currency, cents)| CurrencyAmount { currency, cents })
+            .collect()
+    };
     let mut out: Vec<TagTotal> = per_tag
         .into_iter()
         .map(|(tag_id, tally)| TagTotal {
@@ -223,12 +236,8 @@ fn totals_of(
             booking_count: tally.count,
             sum_cents: tally.sum,
             net_cents: tally.net,
-            net_other_currencies: tally
-                .others
-                .into_iter()
-                .filter(|(_, cents)| *cents != 0)
-                .map(|(currency, cents)| CurrencyAmount { currency, cents })
-                .collect(),
+            net_other_currencies: amounts(tally.others),
+            other_currencies: amounts(tally.apart),
         })
         .collect();
     out.sort_by_key(|t| (t.tag_id.is_none(), t.tag_id));
@@ -242,6 +251,8 @@ struct Tally {
     sum: i64,
     net: i64,
     others: BTreeMap<String, i64>,
+    /// What `sum` leaves out.
+    apart: BTreeMap<String, i64>,
 }
 
 /// Adds `share` to the sum of `tag` in `sums` (a booking's few tags: a linear search).

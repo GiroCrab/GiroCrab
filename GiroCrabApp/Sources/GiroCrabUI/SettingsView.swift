@@ -653,6 +653,7 @@ struct SecuritySettings: View {
         #endif
     }
     @State private var confirmReset = false
+    @State private var keySharing = KeychainSharingSwitch.shared
     @Binding var showKeySheet: Bool
 
     /// What stays on the device. Names the one exception for PINs, off by default.
@@ -699,12 +700,12 @@ struct SecuritySettings: View {
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
                 Section {
-                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock() }
+                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock(freeingSpace: true) }
                 }
             }
             Section {
                 Button("App zurücksetzen …", systemImage: "trash", role: .destructive) { confirmReset = true }
-                    .disabled(model.isResettingApp)
+                    .disabled(!model.canResetApp)
                 Text("Löscht Tresor, Schlüssel, Einstellungen und Zwischenspeicher auf diesem Gerät und beginnt neu. Das lässt sich nicht rückgängig machen.")
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Zurücksetzen").appSectionHeader() }
@@ -719,7 +720,11 @@ struct SecuritySettings: View {
         .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
         // the choice is stored with the key and known only after the first unlock
-        .onChange(of: model.isUnlocked) { requireBiometrics = VaultKeyManager.shared.requireBiometrics }
+        .onChange(of: model.isUnlocked) {
+            requireBiometrics = VaultKeyManager.shared.requireBiometrics
+            keySharing.refresh() // a recovery or reset can end the sharing
+        }
+        .modifier(KeychainSharingQuestion(sharing: keySharing))
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
@@ -892,15 +897,14 @@ struct SyncFolderSection: View {
     @State private var pendingFolder: URL?
     @State private var wrongFolderHint: String?
     @State private var officialFolderPicked = false
-    @State private var keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
+    @State private var keySharing = KeychainSharingSwitch.shared
     @Binding var showKeySheet: Bool
     /// Shown in the section: a toast would land in the main window, behind Settings on macOS.
     @State private var keyCopyError: String?
-    @State private var keySharingError: String?
 
     @ViewBuilder private var keychainTradeOff: some View {
         if let text = KeychainSyncNote.tradeOff(available: VaultKeyManager.canShareViaICloudKeychain,
-                                                shared: keychainSync, syncEnabled: sync.isEnabled) {
+                                                shared: keySharing.isOn, syncEnabled: sync.isEnabled) {
             Text(text).appFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -913,19 +917,8 @@ struct SyncFolderSection: View {
                     guard on else { return }
                     Task {
                         // Share the vault key via iCloud Keychain (not as a file in iCloud Drive).
-                        if !keychainSync {
-                            keySharingError = nil
-                            do {
-                                try await VaultKeyManager.shared.setICloudKeychainSync(true)
-                                keychainSync = true
-                                model.noteSharing()
-                            } catch let error as VaultKeyManager.KeyError {
-                                switch error {
-                                case .otherKeyInICloud, .vaultNotOpened: keySharingError = error.localizedDescription
-                                default: break // e.g. not available in this build: the sync works without sharing
-                                }
-                            } catch {}
-                        }
+                        await keySharing.shareWithSync()
+                        model.noteSharing()
                         model.syncNow()
                     }
                 }
@@ -992,24 +985,20 @@ struct SyncFolderSection: View {
                 }
                 if let s = sync.lastStats { Text(s).appFont(.caption).foregroundStyle(.secondary) }
                 if let e = sync.lastError { Text(e).appFont(.caption).foregroundStyle(Theme.negative) }
+                if let note = sync.clockNote { Text(note).appFont(.caption).foregroundStyle(Theme.warning) }
                 #if os(macOS)
                 // „Ordner wählen …“ above grants access as well, without the system settings.
                 if sync.folderAccessDenied {
                     Button("Systemeinstellungen öffnen", systemImage: "gearshape") { openFilesAndFoldersSettings() }
                 }
                 #endif
-                Toggle("Tresor-Schlüssel über iCloud-Schlüsselbund teilen", isOn: $keychainSync)
-                    .onChange(of: keychainSync) { _, on in
-                        guard on != VaultKeyManager.shared.syncViaICloudKeychain else { return }
-                        keySharingError = nil
-                        Task {
-                            do { try await VaultKeyManager.shared.setICloudKeychainSync(on); model.noteSharing() }
-                            catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; keySharingError = error.localizedDescription }
-                        }
-                    }
+                Toggle("Tresor-Schlüssel über iCloud-Schlüsselbund teilen", isOn: Binding(
+                    get: { keySharing.isOn },
+                    set: { on in Task { await keySharing.request(on, in: model) } }
+                ))
                     // without the entitlement it could only fail (#909); switching off always works
-                    .disabled(!VaultKeyManager.canShareViaICloudKeychain && !keychainSync)
-                VaultKeyCopyErrorLabel(error: keySharingError ?? model.keySharingNotice)
+                    .disabled(keySharing.isBusy || !VaultKeyManager.canShareViaICloudKeychain && !keySharing.isOn)
+                VaultKeyCopyErrorLabel(error: keySharing.error ?? model.keySharingNotice)
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
@@ -1042,14 +1031,9 @@ struct SyncFolderSection: View {
                 .appFont(.caption).foregroundStyle(.secondary)
         } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
-        .onChange(of: model.isUnlocked) { _, open in
-            if open, keySharingError == VaultKeyManager.KeyError.vaultNotOpened.localizedDescription { keySharingError = nil }
-        }
         .onChange(of: model.keyAdoption) { _, state in
-            guard state != .working else { return }
-            // may no longer be true; the key can be stored although the sync with the folder failed
-            if state == .done || model.keySharingNotice != nil { keySharingError = nil }
-            keychainSync = VaultKeyManager.shared.syncViaICloudKeychain
+            // an error may no longer be true; the key can be stored although the sync with the folder failed
+            if state == .done || (state != .working && model.keySharingNotice != nil) { keySharing.refresh() }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
@@ -1303,6 +1287,109 @@ struct OwnProductIDField: View {
         guard model.focusOwnProductID else { return }
         model.focusOwnProductID = false
         focused = true
+    }
+}
+
+/// The switch that shares the vault key via iCloud Keychain. Unsharing deletes the
+/// synchronizable item, on every device: it asks first and stays on until then.
+@MainActor @Observable
+final class KeychainSharingSwitch {
+    /// One for the app: a run waiting for Touch ID goes on when the settings are closed and opened again.
+    static let shared = KeychainSharingSwitch(.shared)
+
+    private(set) var isOn: Bool
+    /// A change is waiting for Touch ID or being stored: no second one until it has ended.
+    private(set) var isBusy = false
+    /// Shown below the switch.
+    private(set) var error: String?
+    var confirming = false
+    @ObservationIgnored private let stored: () -> Bool
+    @ObservationIgnored private let removesKey: () -> Bool
+    @ObservationIgnored private let store: (_ on: Bool, _ mayRemoveSharedKey: Bool) async throws -> Void
+
+    convenience init(_ keys: VaultKeyManager) {
+        self.init(stored: { keys.syncViaICloudKeychain }, removesKey: { keys.stoppingRemovesSharedKey },
+                  store: { try await keys.setICloudKeychainSync($0, mayRemoveSharedKey: $1) })
+    }
+
+    /// `removesKey`: whether switching off takes the shared key away; otherwise there is nothing to ask.
+    init(stored: @escaping () -> Bool, removesKey: @escaping () -> Bool, store: @escaping (Bool, Bool) async throws -> Void) {
+        self.stored = stored
+        self.removesKey = removesKey
+        self.store = store
+        isOn = stored()
+    }
+
+    /// The settings were opened, or something else may have changed the stored state.
+    /// `keepingError`: why the change just made failed stays readable.
+    func refresh(keepingError: Bool = false) {
+        // SwiftUI resets it only while the alert is on screen: locking the app must not leave the question open.
+        confirming = false
+        guard !isBusy else { return }
+        isOn = stored()
+        if !keepingError { error = nil }
+    }
+
+    /// The user turned the switch. Off only asks (`confirming`) if the shared key goes.
+    func request(_ on: Bool) async {
+        guard !isBusy else { return }
+        if !on, stored(), removesKey() { confirming = true } else { await apply(on) }
+    }
+
+    /// The switch in the settings. The notice follows the change, not the question: a new one would end it (`KeychainSharingQuestion`).
+    func request(_ on: Bool, in model: AppModel) async {
+        await request(on)
+        if !confirming { model.noteSharing() }
+    }
+
+    /// Shows the new state at once and, however the change ends, the stored one afterwards.
+    /// `mayRemoveSharedKey`: the user said yes to the question; otherwise the shared key stays, whatever happened since.
+    func apply(_ on: Bool, mayRemoveSharedKey: Bool = false) async {
+        await run(on, mayRemoveSharedKey: mayRemoveSharedKey) { _ in true }
+    }
+
+    /// Switching on the sync shares the key as well. The sync works without that (e.g. not available
+    /// in this build), so only what the user can do something about is worth a message.
+    func shareWithSync() async {
+        await run(true) {
+            switch $0 as? VaultKeyManager.KeyError {
+            case .otherKeyInICloud, .vaultNotOpened: true
+            default: false
+            }
+        }
+    }
+
+    private func run(_ on: Bool, mayRemoveSharedKey: Bool = false, reporting: (Error) -> Bool) async {
+        guard !isBusy else { return }
+        isBusy = true
+        defer {
+            isOn = stored()
+            isBusy = false
+        }
+        error = nil
+        isOn = on
+        guard on != stored() else { return }
+        do { try await store(on, mayRemoveSharedKey) } catch { if reporting(error) { self.error = error.localizedDescription } }
+    }
+}
+
+/// The question before the shared key goes, and its end with the settings.
+struct KeychainSharingQuestion: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Bindable var sharing: KeychainSharingSwitch
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: model.keySharingNotice) { sharing.refresh(keepingError: true) } // pasting a key can end the sharing as well
+            .onAppear { sharing.refresh() }
+            .onDisappear { sharing.refresh() } // on iOS locking takes the settings away: no question may wait for the next time
+            .alert("Tresor-Schlüssel nicht mehr teilen?", isPresented: $sharing.confirming) {
+                Button("Nicht mehr teilen", role: .destructive) { Task { await sharing.apply(false, mayRemoveSharedKey: true); model.noteSharing() } }
+                Button("Abbrechen", role: .cancel) {}
+                    .keyboardShortcut(.defaultAction)
+            } message: {
+                Text("Liegt der Schlüssel dieses Geräts im iCloud-Schlüsselbund, wird er dort für alle Geräte entfernt; hier bleibt er gespeichert. Ein anderer Schlüssel bleibt dort liegen. Andere Geräte mit einer eigenen Kopie öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein.")
+            }
     }
 }
 

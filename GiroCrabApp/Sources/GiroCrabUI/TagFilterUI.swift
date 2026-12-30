@@ -134,7 +134,7 @@ struct TagFilterPopover: View {
                         .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
                         .frame(width: 8, height: 8)
                         .frame(width: 16 * textScale)
-                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 1).truncationMode(.tail).sensitive(.tagNames)
+                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 2).truncationMode(.tail).sensitive(.tagNames)
                 } toggle: {
                     model.toggleTagFilter(tag.id)
                 }
@@ -183,15 +183,23 @@ struct TagFilterPopover: View {
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
-    /// The sum and what is booked in other currencies (#569); „0,00 €“ only where there is nothing else.
-    private func amounts(_ total: TagTotal) -> String {
-        let others = total.netOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }
-        let own = total.netCents == 0 && !others.isEmpty ? [] : [Money.format(total.netCents, currency: currency)]
-        return (own + others).joined(separator: " · ")
+    private func figures(_ total: TagTotal?) -> some View {
+        VStack(alignment: stacksFigures ? .leading : .trailing, spacing: 2) {
+            mainFigures(total)
+            if let total, !total.netOtherCurrencies.isEmpty {
+                let extra = total.netOtherCurrencies.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+                Text("Zusätzlich: \(extra)")
+                    .appFont(.caption, monospacedDigit: true)
+                    .foregroundStyle(Theme.secondary)
+                    .multilineTextAlignment(stacksFigures ? .leading : .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .sensitive(.amounts)
+            }
+        }
     }
 
     @ViewBuilder
-    private func figures(_ total: TagTotal?) -> some View {
+    private func mainFigures(_ total: TagTotal?) -> some View {
         if totals == nil {
             ProgressView().controlSize(.mini)
         } else {
@@ -199,7 +207,7 @@ struct TagFilterPopover: View {
             let number = Text(count, format: .number)
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
-            let sum = Text(total.map(amounts) ?? "–")
+            let sum = Text(total.map { Money.format($0.netCents, currency: currency) } ?? "–")
                 .appFont(.callout, monospacedDigit: true)
                 .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
             if stacksFigures {

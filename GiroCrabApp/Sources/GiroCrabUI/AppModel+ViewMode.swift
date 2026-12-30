@@ -5,7 +5,7 @@ extension AppModel {
     /// A new installation starts in „Einfach“. Demo starts by launch option do not, so that pictures are reproducible.
     func startSimpleIfNew() {
         let stored = Bundle.main.bundleIdentifier.flatMap(AppDefaults.store.persistentDomain(forName:))
-        let isNew = !options.demoSeed && !Self.runningUnitTests
+        let isNew = !VaultKeyManager.isThrowAwayRun && !options.demoSeed && !Self.runningUnitTests
             && ViewSets.isNewInstallation(stored: stored, hasVault: Self.vaultMayHoldRealData)
         if isNew || options.demoNewUser { ViewSets().startSimple() }
     }

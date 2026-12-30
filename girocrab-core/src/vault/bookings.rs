@@ -2923,6 +2923,9 @@ impl Vault {
                 "Die Buchung ist aufgeteilt; ihre Teile haben eigene Kategorien. Entfernen Sie die Aufteilung, um ihr eine Kategorie zu geben.",
             )));
         }
+        if let Some(category) = category_id {
+            crate::planning::ensure_live_category(&db, category)?;
+        }
         write_manual_category(&db, transaction_id, category_id)
     }
 

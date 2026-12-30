@@ -162,6 +162,9 @@ $SPARKLE_BIN/generate_keys -x sparkle-private-key.txt
 ./scripts/notarize.sh --nightly                 # Nightly (rollender Pre-Release)
 ```
 
+Mit `--upload` bricht das Skript gleich am Anfang ab, wenn die iPhone- und iPad-Prüfung
+(`ios-release-check.yml`) für genau diesen Commit nicht bestanden ist, und nennt den Befehl zum Starten.
+
 Das Skript baut, signiert und notarisiert die App, packt sie in ein
 **Disk-Image** (`GiroCrab-macOS-arm64.dmg`, mit Verknüpfung zu „Programme“),
 signiert und notarisiert auch das Image, prüft die Version im Bundle, lädt das
