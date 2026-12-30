@@ -70,7 +70,9 @@ final class AppResetTests: XCTestCase {
         var cleared = false
         let resources = VaultResources(
             vaultURL: vault, clearSettings: { cleared = true }, clearKeychainItems: {}, clearKey: {})
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
         await model.resetApp(resources: resources, authenticate: false)
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "the next vault needs a backup of its own (#3032)")
         XCTAssertTrue(cleared)
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.path))
         XCTAssertFalse(model.isResettingApp)
