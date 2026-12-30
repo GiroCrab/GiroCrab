@@ -251,11 +251,8 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_terms SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
-    conn.execute(
-        "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
-        params![keep, dup],
-    )?;
-    // the newer search expression and extra repayments win, whichever account held them
+    // the newer terms, search expression and extra repayments win, whichever account held them
+    crate::loans::conditions::pass_on(conn, dup, keep)?;
     crate::loans::match_rule::pass_on_and_relink(conn, dup, keep)?;
     crate::loans::rate_history::pass_on(conn, dup, keep)?;
     let keep_has_holdings: bool = conn.query_row(
@@ -1589,6 +1586,57 @@ mod tests {
             })
             .unwrap();
         assert_eq!(entries, "2026-01-31=100000");
+    }
+
+    #[test]
+    fn dedup_takes_the_newer_loan_conditions_of_the_retired_account() {
+        let dir = crate::test_support::TempDir::new("girocrab-dedup-loan-newer");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let keep_acc = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+                .unwrap();
+            let g = db.last_insert_rowid();
+            let mut ids = Vec::new();
+            for n in [1, 2] {
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name)
+                     VALUES ('fints:52090000', 'VB', '1234567890')",
+                    [],
+                )
+                .unwrap();
+                let c = db.last_insert_rowid();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name) VALUES (?1, ?2, 'DE1', ?3)",
+                    params![c, g, format!("Darlehen {n}")],
+                )
+                .unwrap();
+                ids.push(db.last_insert_rowid());
+            }
+            // the retired account holds the later edit
+            for (acc, cents, ms) in [(ids[0], 70000, 2), (ids[1], 90000, 8)] {
+                db.execute(
+                    "INSERT INTO loan_conditions(account_id, payment_cents, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, cents, ms],
+                )
+                .unwrap();
+            }
+            ids[0]
+        };
+        assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+        let db = v.db().unwrap();
+        let rows: Vec<(i64, i64, i64)> = db
+            .prepare("SELECT account_id, payment_cents, updated_ms FROM loan_conditions")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(keep_acc, 90000, 8)]);
     }
 
     #[test]
