@@ -8,7 +8,10 @@ struct AdvanziaKeychainClient: @unchecked Sendable {
     var add: ([String: Any]) -> OSStatus
     var update: ([String: Any], [String: Any]) -> OSStatus
     var delete: ([String: Any]) -> OSStatus
-    static let system = Self(copy: { query in
+    /// A demo or `--fresh-vault` run can hold a restored backup with the user's logins: it must not
+    /// read, change or delete their passwords.
+    static var system: Self { VaultKeyManager.isThrowAwayRun ? .unavailable : device }
+    private static let device = Self(copy: { query in
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result as? Data)

@@ -56,8 +56,9 @@ einfügen …“ ändert nur dieses Gerät; liegt der eingefügte Schlüssel nic
 und die App sagt es. Aus iCloud verschwindet der Schlüssel nur beim Ausschalten des Teilens und bei „App zurücksetzen“, dann
 für alle Geräte. Eines, das den Tresor seit dem Update noch nicht geöffnet hat, braucht ihn danach wieder.
 
-Demo- und Entwicklerläufe (`--demo-seed`, `--fresh-vault`, `GIROCRAB_DEMO_SEED`, `GIROCRAB_NO_KEYCHAIN`) ändern den Schlüsselbund
-nicht, auch nicht beim Zurücksetzen, und öffnen nie den eigenen Tresor.
+Demo- und Entwicklerläufe (`--demo-seed`, `--fresh-vault`, `GIROCRAB_DEMO_SEED`, `GIROCRAB_NO_KEYCHAIN`) öffnen nie den eigenen
+Tresor, gleichen nichts ab und ändern weder den Tresor-Schlüssel noch den geteilten Enable-Banking-Zugang, auch nicht beim
+Zurücksetzen. Die Banking-Sperre und die kurze Probe, ob der Schlüsselbund erreichbar ist, gibt es auch dort.
 
 Passt kein gespeicherter Schlüssel, bietet der Sperrbildschirm „Schlüssel einfügen …“ an. Bekannte Grenze: Stammt der
 Schlüssel in iCloud von einem Gerät, das es nicht mehr gibt, lässt sich das Teilen nicht einschalten.

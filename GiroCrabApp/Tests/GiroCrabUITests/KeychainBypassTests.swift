@@ -1,3 +1,4 @@
+import Security
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -54,29 +55,59 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertTrue(names.contains("tresor.key"))
     }
 
-    func testResettingADemoKeepsTheSettings() {
-        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
-        let cloud = CloudSyncManager.shared
-        let wasOn = cloud.isEnabled
-        cloud.isEnabled = true
-        defer { cloud.isEnabled = wasOn }
-        VaultResources.current().clearSettings()
-        XCTAssertTrue(cloud.isEnabled)
+    /// A release build has no place for the user's own accounts in a demo run: the key is public, and
+    /// the vault would be missing at the next normal start.
+    func testADemoRunRefusesOwnAccounts() async {
+        let demo = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
+        VaultKeyManager.launchOptions = demo
+        let allowed = VaultKeyManager.allowsDeveloperVault
+        AppDefaults.store.set(false, forKey: AppModel.realDataKey)
+        defer {
+            VaultKeyManager.allowsDeveloperVault = allowed
+            AppDefaults.store.removeObject(forKey: AppModel.realDataKey)
+        }
+        let model = AppModel(options: demo)
+        var unlocks = 0, ran = false
+        model.requestOwnVaultUnlock = { unlocks += 1 }
+
+        VaultKeyManager.allowsDeveloperVault = false
+        let refusal = AppModel.ownVaultRefusal
+        XCTAssertNotNil(refusal)
+        model.runInOwnVault { ran = true }
+        XCTAssertEqual(model.toast, refusal)
+        model.toast = nil
+        model.showOwnVault()
+        XCTAssertEqual(model.toast, refusal)
+        model.adoptSyncKey(String(repeating: "ab", count: 32))
+        XCTAssertEqual(model.keyAdoption, .failed(refusal ?? ""))
+        XCTAssertEqual(model.vaultState, .open)
+        model.previewLock()
+        XCTAssertEqual(model.vaultState, .locked)
+        model.unlock()
+        XCTAssertEqual(model.vaultState, .open, "back in the demo")
+        XCTAssertTrue(model.demoActive)
+        XCTAssertFalse(model.hasOwnVault)
+        XCTAssertNil(model.pendingOwnVaultAction)
+        XCTAssertFalse(ran)
+        XCTAssertEqual(unlocks, 0)
+        // the demo bank stays usable
+        model.runInOwnVault(allowDemo: true) { ran = true }
+        XCTAssertTrue(ran)
+
+        VaultKeyManager.allowsDeveloperVault = true
+        model.runInOwnVault {}
+        XCTAssertEqual(unlocks, 1)
+        VaultKeyManager.launchOptions = .current
+        VaultKeyManager.allowsDeveloperVault = false
+        XCTAssertNil(AppModel.ownVaultRefusal, "a normal start is never refused")
     }
 
-    /// Whether the user has data says nothing about the demo's vault.
-    func testADemoDoesNotAskWhetherTheUserHasData() {
-        let key = "girocrab.hasRealData"
-        defer { AppDefaults.store.removeObject(forKey: key) }
-        func answers() -> Set<Bool> {
-            Set([true, false].map { stored in
-                AppDefaults.store.set(stored, forKey: key)
-                return AppModel.vaultMayHoldRealData
-            })
-        }
-        XCTAssertEqual(answers(), [true, false])
-        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
-        XCTAssertEqual(answers().count, 1, "only the demo's own file counts")
+    /// A restored backup can name the user's logins; their passwords belong to the installed app.
+    func testADemoRunHasNoPasswords() {
+        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--fresh-vault"], environment: [:])
+        // refused before the system sees the (incomplete) query
+        XCTAssertEqual(AdvanziaKeychainClient.system.add([:]), errSecNotAvailable)
+        XCTAssertEqual(AdvanziaKeychainClient.system.update([:], [:]), errSecNotAvailable)
     }
 
     func testBypassStillPromptsBiometricsExceptDemoSeedOrOptOut() {

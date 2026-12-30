@@ -120,8 +120,10 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// The vault then uses a separate file (`AppModel.vaultURL`) with a fixed throw-away key,
     /// so the real vault is neither opened nor modified.
     /// `GIROCRAB_NO_KEYCHAIN` is for development builds only: a release build would open an
-    /// empty vault under that fixed key that looks like the user's own. The demo seed
-    /// stays (its vault is a temporary file with invented data).
+    /// empty vault under that fixed key that looks like the user's own. The throw-away runs
+    /// stay, but a release build refuses an own vault there (`AppModel.ownVaultRefusal`).
+    /// Only this app's vault key and passwords are meant: the banking lock and the
+    /// probe item (`probeDataProtectionKeychain`) use the keychain here as well.
     public static var keychainBypassed: Bool {
         #if DEBUG
         if envFlag("GIROCRAB_NO_KEYCHAIN") { return true }
@@ -130,10 +132,20 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     /// A demo or `--fresh-vault` run, started by environment or by launch argument: nothing in
-    /// it belongs to the user, so it must not touch their vault, key, settings or log either.
+    /// it belongs to the user, so it must not touch their vault, key or log either, and settings
+    /// that go through `AppDefaults.store` stay in memory.
     static var isThrowAwayRun: Bool {
         envFlag("GIROCRAB_DEMO_SEED") || launchOptions.demoSeed || launchOptions.freshVault
     }
+
+    /// Whether a throw-away run may open `tresor-dev.girocrab`; tests replace it.
+    nonisolated(unsafe) static var allowsDeveloperVault: Bool = {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }()
 
     /// How this process was started; tests replace it.
     nonisolated(unsafe) static var launchOptions = LaunchOptions.current

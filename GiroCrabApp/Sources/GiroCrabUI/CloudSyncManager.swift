@@ -121,7 +121,8 @@ public final class CloudSyncManager {
 
     private var defaultMacICloudURL: URL? {
         // `resolve` creates or migrates the folder: in a test run that is the developer's own (#4117).
-        guard !AppModel.runningUnitTests else { return nil }
+        // A demo or development run never syncs (`sync`), so it needs no folder either.
+        guard !AppModel.runningUnitTests, !VaultKeyManager.keychainBypassed else { return nil }
         let cloudDocs = cloudDocsForTesting ?? Self.cloudDocsURL
         guard FileManager.default.fileExists(atPath: cloudDocs.path) else { return nil }
         // Only reached once sync is enabled (init / isEnabled / sync call it gated).

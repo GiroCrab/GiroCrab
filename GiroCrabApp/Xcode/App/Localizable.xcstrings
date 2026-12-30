@@ -13167,6 +13167,17 @@
         }
       }
     },
+    "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne die Demo-Option." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is a demo run. To add your own accounts, start GiroCrab without the demo option."
+          }
+        }
+      }
+    },
     "Das ist kein privater Schlüssel. Bitte die .pem-Datei wählen, die enablebanking.com beim Registrieren heruntergeladen hat." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19008,6 +19019,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unlocking cancelled."
+          }
+        }
+      }
+    },
+    "Entwickler-Tresor mit öffentlich bekanntem Schlüssel: bitte keine echten Zugangsdaten eintragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Developer vault with a publicly known key: please do not enter real credentials."
           }
         }
       }

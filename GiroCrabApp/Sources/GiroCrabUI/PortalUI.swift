@@ -370,6 +370,8 @@ func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // as for the passwords (`AdvanziaKeychainClient.system`): the browser data can be the user's
+    if VaultKeyManager.isThrowAwayRun { return true }
     // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
     // data store call while this process has made no data store yet, as right after an
     // unlock (#3210): make the default one first.

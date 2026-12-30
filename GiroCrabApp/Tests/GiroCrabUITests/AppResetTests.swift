@@ -64,6 +64,22 @@ final class AppResetTests: XCTestCase {
         XCTAssertFalse(r.filePaths.contains { $0.lastPathComponent.contains("banking-policy") })
     }
 
+    /// The whole reset in a demo run: only the demo's own vault goes.
+    func testResetInADemoRunLeavesTheUsersFiles() async throws {
+        let options = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
+        VaultKeyManager.launchOptions = options
+        defer { VaultKeyManager.launchOptions = .current }
+        let users = [touch("tresor.girocrab"), touch("tresor.girocrab-wal"), touch("tresor.key")]
+        let own = touch("tresor-dev.girocrab")
+        XCTAssertEqual(AppModel.vaultURL.lastPathComponent, own.lastPathComponent)
+        let model = AppModel(options: options)
+        var resources = VaultResources.current(vaultURL: own)
+        resources.clearKeychainItems = {} // never the real ones, even if the guard were gone
+        await model.resetApp(resources: resources, authenticate: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: own.path))
+        for url in users { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
+    }
+
     func testResetAppRestartsAtDemo() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = touch("tresor.girocrab")
