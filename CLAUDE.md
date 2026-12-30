@@ -134,8 +134,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
 Rules for text styles, fixed sizes and charts in the Swift app: [`.claude/rules/swift-ui.md`](.claude/rules/swift-ui.md) › Text size.
 
 ## Sensitive UI (bug report screenshots, #301/#384)
-Every new or changed view marks personal data and amounts with `.sensitive()`; sheets and popovers use `.capturableSheet` /
-`.capturablePopover`. Read [`.claude/rules/swift-ui.md`](.claude/rules/swift-ui.md) › Sensitive UI before changing a view.
+Every new or changed view marks personal data with `.sensitive()` and amounts with `.sensitive(.amounts)`; sheets and popovers use
+`.capturableSheet` / `.capturablePopover`. Read [`.claude/rules/swift-ui.md`](.claude/rules/swift-ui.md) › Sensitive UI before changing a view.
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.
