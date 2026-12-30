@@ -4,14 +4,15 @@
 # start it again, pick.sh then sends the second attempt to GitHub.
 # Needs GH_TOKEN (actions: write) and REPO.
 set -euo pipefail
-label=macmini-ci
+label=${LABEL:-macmini-ci}        # also used for the own Linux servers (ci-linux-runner/watch.sh)
+workflow=${WORKFLOW:-ci.yml}
 age=${AGE:-600}         # a job waiting this long ...
 settle=${SETTLE:-180}   # ... while the Mac runs nothing, twice this far apart: the Mac is gone
 pause=${PAUSE:-30}
 
 run_field() { gh api "repos/$REPO/actions/runs/$1" --jq ".$2"; }
 newest_run() {
-  gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+  gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" \
     -f branch="$1" -f per_page=1 --jq '.workflow_runs[0].id'
 }
 
@@ -20,7 +21,7 @@ newest_run() {
 mac_jobs() {
   local status runs run
   for status in in_progress queued; do
-    runs=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+    runs=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/$workflow/runs" \
       -f status="$status" -f per_page=100 --jq '.workflow_runs[].id') || return 1
     for run in $runs; do
       gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq ".jobs[]
@@ -49,7 +50,7 @@ restart() {
   still=$(stuck) || return 1
   grep -qx "$run" <<<"$still" || return 0
 
-  echo "No Mac runner for run $run; running it again on GitHub."
+  echo "No runner ($label) for run $run; running it again on GitHub."
   gh run cancel "$run" -R "$REPO" || return 1
   for _ in $(seq 1 30); do
     status=$(run_field "$run" status) || status=""
