@@ -649,7 +649,8 @@ fn rule_hits<'a>(
 }
 
 /// Takes over loan conditions (`loan_conditions`), search expressions (`loan_match_rules`), manual loans and their hand-made links from an attached vault
-/// (`other`). Rule links are re-derived afterwards.
+/// (`other`). Rule links of active loans are re-derived afterwards; those of loans archived here
+/// are taken over (`take_archived_rule_link`), because the rules no longer link to them (#4253).
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     conditions::merge_attached(conn, acc_map)?;
     match_rule::merge_attached(conn, acc_map)?;
@@ -690,7 +691,7 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
     let mut st = conn.prepare(&format!(
         "SELECT t.account_id, t.external_id, t.import_fp, {part_col}, l.loan_account_id, l.source, {stamp_col}
            FROM other.loan_links l JOIN other.transactions t ON t.id = l.transaction_id
-          WHERE l.source != 'rule' AND t.deleted_ms IS NULL"
+          WHERE t.deleted_ms IS NULL"
     ))?;
     let rows: Vec<(i64, String, String, String, i64, String, i64)> = st
         .query_map([], |r| {
@@ -716,6 +717,16 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         } else {
             crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped)
         };
+        let (loan_live, loan_archived, loan_currency): (bool, bool, String) = conn.query_row(
+            // includes soft-deleted rows
+            "SELECT deleted_ms IS NULL, archived_unix IS NOT NULL, currency FROM accounts WHERE id = ?1",
+            [loan],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let by_rule = source == "rule";
+        if by_rule && !loan_archived {
+            continue;
+        }
         // the booking's key first; the fingerprint only when exactly one
         // booking carries it (a pair the merge has not renamed yet)
         let by_key: Option<(i64, bool)> = conn
@@ -745,12 +756,6 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 }
             }
         };
-        let (loan_live, loan_currency): (bool, String) = conn.query_row(
-            // includes soft-deleted rows
-            "SELECT deleted_ms IS NULL, currency FROM accounts WHERE id = ?1",
-            [loan],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
         if let (Some(tx), true) = (tx, loan_live) {
             if !part_uuid.is_empty() {
                 let part_exists: bool = conn.prepare_cached(
@@ -774,7 +779,9 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
                 // a loan account pays no loan
                 kind != "loan" && same_currency(&tx_currency, &loan_currency)
             };
-            if currency_ok {
+            if currency_ok && by_rule {
+                take_archived_rule_link(conn, tx, loan)?;
+            } else if currency_ok {
                 let local: Option<(String, i64)> = conn
                     .prepare_cached(
                         "SELECT source, updated_ms FROM loan_links
@@ -807,6 +814,24 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
     }
     drop(st);
     apply_loan_rules(conn)?;
+    Ok(())
+}
+
+/// Links booking `tx` to `loan`, which is archived here, as another device's rules did (#4253).
+/// It replaces a rule link to an active loan. A decision by hand stays, and so does a rule link to
+/// another archived loan: taking the incoming one would swap the two devices' links on every merge.
+/// A split booking gets no link, as in `candidates`.
+fn take_archived_rule_link(conn: &Connection, tx: i64, loan: i64) -> CoreResult<()> {
+    conn.prepare_cached(
+        "INSERT INTO loan_links(transaction_id, part_uuid, loan_account_id, source)
+         SELECT ?1, '', ?2, 'rule'
+          WHERE NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = ?1)
+         ON CONFLICT(transaction_id, part_uuid) DO UPDATE SET loan_account_id = ?2
+          WHERE source = 'rule'
+            AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = loan_links.loan_account_id
+                               AND a.archived_unix IS NOT NULL AND a.deleted_ms IS NULL)",
+    )?
+    .execute(params![tx, loan])?;
     Ok(())
 }
 
