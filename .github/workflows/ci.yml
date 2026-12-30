@@ -175,6 +175,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          LOCAL_API: ${{ steps.f.outputs.macos_local_api }}
         run: echo "swift=$(scripts/ci-mac-runner/swift-tested.sh)" >> "$GITHUB_OUTPUT"
       # Where the Swift job runs (scripts/ci-mac-runner/README.md)
       - name: Pick the macOS runner
@@ -487,7 +488,7 @@ jobs:
 
   swift:
     needs: changes
-    if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true' && needs.changes.outputs.swift-tested != 'true'
+    if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true' && (github.event_name != 'push' || needs.changes.outputs.swift-tested != 'true')
     runs-on: ${{ needs.changes.outputs.mac-runner || 'macos-latest' }}
     timeout-minutes: 45
     env:

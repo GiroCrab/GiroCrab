@@ -10,7 +10,8 @@ filter="${@: -1}"
 case "$2" in
   */workflows/*) [ "$RUNS" != error ] || exit 1; json=$RUNS ;;
   */runs/7/jobs*) [ "$SWIFT" != error ] || exit 1
-    json='{"jobs":[{"id":1,"name":"rust","conclusion":"success"},{"id":2,"name":"swift","conclusion":'$SWIFT'}]}' ;;
+    json='{"jobs":[{"id":1,"name":"rust","conclusion":"success"},{"id":2,"name":"swift","conclusion":'$SWIFT',
+      "steps":[{"name":"Core tests of macOS-specific code (local API)","conclusion":"'${LOCAL:-skipped}'"}]}]}' ;;
 esac
 jq -r "$filter" <<<"$json"
 GH
@@ -33,6 +34,10 @@ check false push 1 '{"workflow_runs":[]}' '"success"'
 check false push 1 "$(run merge_group def)" '"success"'
 check false push 1 "$(run pull_request abc)" '"success"'
 check false push 2 "$queue" '"success"'
+LOCAL_API=true check false push 1 "$queue" '"success"'
+LOCAL_API=true LOCAL=success check true push 1 "$queue" '"success"'
+LOCAL_API=false check true push 1 "$queue" '"success"'
+grep -q 'name: Core tests of macOS' "$here/../../.github/workflows/ci.yml" || { echo "FAIL: step renamed in ci.yml"; fail=1; }
 for event in merge_group pull_request workflow_dispatch; do check false $event 1 "$queue" '"success"'; done
 [ $fail = 0 ] && echo "swift-tested.sh: ok"
 exit $fail
