@@ -8,11 +8,12 @@ final class KeychainSharingSwitchTests: XCTestCase {
     private var stored = true
     private var calls: [Bool] = []
     private var failure: Error?
+    private var removesKey = true
     /// Runs while the change waits for Touch ID.
     private var whileWaiting: (() async -> Void)?
 
     private func makeSwitch() -> KeychainSharingSwitch {
-        KeychainSharingSwitch(stored: { self.stored }, store: { on in
+        KeychainSharingSwitch(stored: { self.stored }, removesKey: { self.removesKey }, store: { on in
             self.calls.append(on)
             if let whileWaiting = self.whileWaiting {
                 self.whileWaiting = nil
@@ -47,6 +48,16 @@ final class KeychainSharingSwitchTests: XCTestCase {
         XCTAssertFalse(sharing.confirming)
         XCTAssertFalse(sharing.isOn)
         XCTAssertEqual(calls, [])
+    }
+
+    /// Before the vault was opened iCloud Keychain stays as it is, so there is nothing to warn about.
+    func testSwitchingOffBeforeTheVaultWasOpenedDoesNotAsk() async {
+        removesKey = false
+        let sharing = makeSwitch()
+        await sharing.request(false)
+        XCTAssertFalse(sharing.confirming)
+        XCTAssertFalse(sharing.isOn)
+        XCTAssertEqual(calls, [false])
     }
 
     func testConfirmedItStopsSharing() async {
@@ -115,7 +126,7 @@ final class KeychainSharingSwitchTests: XCTestCase {
 
     /// The sync works without the shared key; only another vault's key in iCloud needs an answer.
     func testSwitchingOnTheSyncReportsOnlyTheKeyOfAnotherVault() async {
-        for (error, reported) in [(.iCloudSyncUnavailable, false), (.cancelled, false), (.otherKeyInICloud, true)] as [(VaultKeyManager.KeyError, Bool)] {
+        for (error, reported) in [(.iCloudSyncUnavailable, false), (.cancelled, false), (.otherKeyInICloud, true), (.vaultNotOpened, true)] as [(VaultKeyManager.KeyError, Bool)] {
             stored = false
             failure = error
             let sharing = makeSwitch()

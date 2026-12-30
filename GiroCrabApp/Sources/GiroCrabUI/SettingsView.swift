@@ -728,7 +728,7 @@ struct SecuritySettings: View {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund und damit auf Ihren anderen Geräten, z. B. am Mac: dort angelegte Tresore und iCloud-Drive-Sicherungen sind dann nicht mehr lesbar), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach \(VaultKeyManager.shared.biometryName) oder Ihrem Gerätecode gefragt.")
+            Text("Der Tresor mit allen Konten und Buchungen, der Tresor-Schlüssel (auch im iCloud-Schlüsselbund: Hat ein anderes Gerät, z. B. Ihr Mac, den Schlüssel nur von dort, kann es seinen Tresor danach nicht mehr öffnen; auch Sicherungen in iCloud Drive können unlesbar werden), Ihr Enable-Banking-Zugang und alle Einstellungen werden gelöscht. Ohne eigenes Backup sind die Daten verloren. Zugriffe bei Ihren Banken und Dokumente in Ihrem Dokumentenordner bleiben bestehen. Zur Bestätigung werden Sie nach \(VaultKeyManager.shared.biometryName) oder Ihrem Gerätecode gefragt.")
         }
     }
 }
@@ -917,6 +917,7 @@ struct SyncFolderSection: View {
                     Task {
                         // Share the vault key via iCloud Keychain (not as a file in iCloud Drive).
                         await keySharing.shareWithSync()
+                        model.noteSharing()
                         model.syncNow()
                     }
                 }
@@ -991,11 +992,11 @@ struct SyncFolderSection: View {
                 #endif
                 Toggle("Tresor-Schlüssel über iCloud-Schlüsselbund teilen", isOn: Binding(
                     get: { keySharing.isOn },
-                    set: { on in Task { await keySharing.request(on) } }
+                    set: { on in Task { await keySharing.request(on); model.noteSharing() } }
                 ))
                     // without the entitlement it could only fail (#909); switching off always works
                     .disabled(keySharing.isBusy || !VaultKeyManager.canShareViaICloudKeychain && !keySharing.isOn)
-                VaultKeyCopyErrorLabel(error: keySharing.error)
+                VaultKeyCopyErrorLabel(error: keySharing.error ?? model.keySharingNotice)
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }
@@ -1028,6 +1029,10 @@ struct SyncFolderSection: View {
                 .appFont(.caption).foregroundStyle(.secondary)
         } header: { Text("Abgleich zwischen Geräten").appSectionHeader() }
         .onChange(of: sync.keyMismatch) { _, bad in if bad { showKeySheet = true } }
+        .onChange(of: model.keyAdoption) { _, state in
+            guard state == .done else { return }
+            keySharing.refresh() // an error may no longer be true with the pasted key
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { r in
             if case .success(let url) = r {
                 Task {
@@ -1041,7 +1046,7 @@ struct SyncFolderSection: View {
             }
         }
         .alert("Tresor-Schlüssel nicht mehr teilen?", isPresented: $keySharing.confirming) {
-            Button("Nicht mehr teilen", role: .destructive) { Task { await keySharing.apply(false) } }
+            Button("Nicht mehr teilen", role: .destructive) { Task { await keySharing.apply(false); model.noteSharing() } }
             Button("Abbrechen", role: .cancel) {}
         } message: {
             Text("Der Schlüssel dieses Geräts liegt danach nicht mehr im iCloud-Schlüsselbund, hier bleibt er gespeichert. Andere Geräte mit einer eigenen Kopie des Schlüssels öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein.")
@@ -1303,11 +1308,15 @@ final class KeychainSharingSwitch {
     private(set) var error: String?
     var confirming = false
     @ObservationIgnored private let stored: () -> Bool
+    @ObservationIgnored private let removesKey: () -> Bool
     @ObservationIgnored private let store: (Bool) async throws -> Void
 
+    /// `removesKey`: before the vault was opened, switching off leaves iCloud Keychain alone.
     init(stored: @escaping () -> Bool = { VaultKeyManager.shared.syncViaICloudKeychain },
+         removesKey: @escaping () -> Bool = { VaultKeyManager.shared.vaultWasOpened },
          store: @escaping (Bool) async throws -> Void = { try await VaultKeyManager.shared.setICloudKeychainSync($0) }) {
         self.stored = stored
+        self.removesKey = removesKey
         self.store = store
         isOn = stored()
     }
@@ -1319,10 +1328,10 @@ final class KeychainSharingSwitch {
         error = nil
     }
 
-    /// The user turned the switch. Off only asks (`confirming`); `apply(false)` follows the answer.
+    /// The user turned the switch. Off only asks (`confirming`) if the shared key goes; `apply(false)` follows the answer.
     func request(_ on: Bool) async {
         guard !isBusy else { return }
-        if !on, stored() { confirming = true } else { await apply(on) }
+        if !on, stored(), removesKey() { confirming = true } else { await apply(on) }
     }
 
     /// Shows the new state at once and, however the change ends, the stored one afterwards.
@@ -1331,9 +1340,14 @@ final class KeychainSharingSwitch {
     }
 
     /// Switching on the sync shares the key as well. The sync works without that (e.g. not available
-    /// in this build), so only the key of another vault in iCloud is worth a message.
+    /// in this build), so only what the user can do something about is worth a message.
     func shareWithSync() async {
-        await run(true) { if case VaultKeyManager.KeyError.otherKeyInICloud = $0 { true } else { false } }
+        await run(true) {
+            switch $0 as? VaultKeyManager.KeyError {
+            case .otherKeyInICloud, .vaultNotOpened: true
+            default: false
+            }
+        }
     }
 
     private func run(_ on: Bool, reporting: (Error) -> Bool) async {

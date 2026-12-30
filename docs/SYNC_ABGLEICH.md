@@ -46,10 +46,18 @@ synchronisierbaren Eintrag ab, unabhängig davon, wo der Ordner liegt. Beim Eins
 mit aktiviert, wo er verfügbar ist (unsignierte Builds können ihn nicht nutzen). Ein zweites Gerät im selben Apple
 Account hat den Schlüssel damit ohne Zutun.
 
-Der geteilte Schlüssel ist eine zweite Kopie: Jedes Gerät behält seinen eigenen Eintrag und liest immer zuerst diesen. Liegt
-im iCloud-Schlüsselbund schon der Schlüssel eines anderen Tresors, ersetzt oder löscht GiroCrab ihn beim Teilen und beim
-Einfügen nicht, sondern bricht mit einer Meldung ab. Ist das Teilen aus, bleibt der Eintrag in iCloud beim Einfügen eines
-Schlüssels unberührt. Nur „App zurücksetzen“ löscht ihn in jedem Fall. Demo- und Entwicklerläufe ändern den Schlüsselbund nicht.
+Der geteilte Schlüssel ist eine zweite Kopie: Sobald ein Gerät den Tresor einmal geöffnet hat, behält es den Schlüssel auch
+selbst. Beim Entsperren probiert es zuerst diese eigene Kopie, dann den geteilten Schlüssel. Ausnahme: Liegt auf dem Gerät noch
+eine alte Kopie, die nicht zum Tresor passt, bleibt sie unverändert, und der passende Schlüssel liegt weiter nur in iCloud. Die
+App weist darauf hin; erst „Schlüssel einfügen …“ ersetzt die alte Kopie, vorher lässt sich das Teilen nicht ausschalten.
+Ist das Teilen an, in iCloud liegt aber kein oder ein anderer Schlüssel, steht das nach dem Öffnen unter dem Schalter. Liegt im iCloud-Schlüsselbund
+schon ein anderer Schlüssel, ersetzt GiroCrab ihn nicht: Beim Einschalten bricht es mit einer Meldung ab. „Schlüssel
+einfügen …“ ändert nur dieses Gerät; liegt der eingefügte Schlüssel nicht auch in iCloud, ist das Teilen hier danach aus,
+und die App sagt es. Aus iCloud verschwindet der Schlüssel nur beim Ausschalten des Teilens und bei „App zurücksetzen“, dann
+für alle Geräte. Eines, das den Tresor seit dem Update noch nicht geöffnet hat, braucht ihn danach wieder.
+
+Passt kein gespeicherter Schlüssel, bietet der Sperrbildschirm „Schlüssel einfügen …“ an. Bekannte Grenze: Stammt der
+Schlüssel in iCloud von einem Gerät, das es nicht mehr gibt, lässt sich das Teilen nicht einschalten.
 
 Von Hand übertragen wird nur, wenn der Schalter aus ist, nicht verfügbar ist oder das andere Gerät einen **anderen
 Apple Account** nutzt: **Tresor-Schlüssel kopieren** legt den Schlüssel für 60 Sekunden in die Zwischenablage (nicht als
@@ -62,6 +70,12 @@ inzwischen kopiert wurde, bleibt erhalten, außer eine andere App kopiert genau 
 geschieht das erst beim Aufwachen. Stürzt die App ab oder wird sie zwangsweise beendet, kann sie nicht aufräumen: Der
 Schlüssel bleibt dann liegen, bis etwas anderes kopiert wird. Auf iPhone und iPad gibt GiroCrab dem System das
 Ablaufdatum mit, dort muss die App dafür nicht laufen.
+
+**Hinweis zur Sicherung:** Unter Einstellungen › Sicherheit › Sicherung erinnert GiroCrab daran, den Tresor zu sichern, bis
+auf diesem Gerät einmal eine Sicherung mit Konten gespeichert wurde. Den Schlüssel zu kopieren genügt nicht: Die Kopie liegt
+nur kurz in der Zwischenablage. **Tresor sichern …** schreibt eine Datei, die mit ihrem Passwort auch dann öffnet, wenn der
+Schlüssel fehlt oder gewechselt hat. Bekommt dieses Gerät einen neuen Schlüssel, erscheint der Hinweis wieder. Ob die Datei
+noch vorhanden oder aktuell ist, weiß GiroCrab nicht.
 
 **Altlast aus v0.4.0:** Damals lag der Schlüssel als Datei `tresor.key` im iCloud-Ordner. GiroCrab löscht sie beim
 nächsten Abgleich. In iCloud-Versionen oder im Papierkorb kann sie noch liegen; einen Schlüsselwechsel gibt es bisher nicht.
