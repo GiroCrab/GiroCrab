@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::connectors::DebitJob;
 use crate::connectors::fints::pain008::{
     Collection, DebitVersion, Pain008, SequenceType, build_pain008,
 };
@@ -80,6 +81,39 @@ pub(crate) struct CollectionPlan {
     pub groups: Vec<CollectionGroup>,
 }
 
+impl super::Mandate {
+    /// What the bank gets for this mandate, due on `due` (`YYYY-MM-DD`).
+    fn collection(&self, amount_cents: i64, purpose: String, due: &str) -> Collection {
+        Collection {
+            debtor_name: self.debtor_name.clone(),
+            debtor_iban: self.debtor_iban.clone(),
+            debtor_bic: Some(self.debtor_bic.clone()).filter(|b| !b.is_empty()),
+            amount_cents,
+            purpose,
+            end_to_end_id: format!(
+                "{}-{}",
+                self.reference.chars().take(26).collect::<String>(),
+                due.replace('-', "")
+            ),
+            mandate_id: self.reference.clone(),
+            mandate_date: self.signed_date.clone(),
+        }
+    }
+
+    /// Whether `c` of `job` is what the mandate as it is now would give: it is active, and no debtor data,
+    /// reference, date, scheme or sequence type changed. Amount and purpose are the user's.
+    pub(super) fn still_gives(&self, c: &Collection, job: &DebitJob) -> bool {
+        let sequence = SequenceType::from_code(&self.next_sequence);
+        // the last collection under a mandate is the user's choice
+        let is_last =
+            job.sequence == SequenceType::Final && sequence == Some(SequenceType::Recurring);
+        self.active
+            && self.scheme.debit() == job.scheme
+            && (sequence == Some(job.sequence) || is_last)
+            && self.collection(c.amount_cents, c.purpose.clone(), &job.collection_date) == *c
+    }
+}
+
 impl Vault {
     /// Groups `items` by scheme and sequence type (stable order: scheme code,
     /// then sequence code) after checking creditor ID, mandates and date.
@@ -112,7 +146,6 @@ impl Vault {
             account.owner.clone()
         };
         let mut groups: BTreeMap<(String, String), CollectionGroup> = BTreeMap::new();
-        let due_compact = collection_date.replace('-', "");
         // one query instead of one per line: runs can have thousands of lines
         let by_id: std::collections::HashMap<i64, super::Mandate> = self
             .list_mandates(Some(account_id))?
@@ -151,20 +184,7 @@ impl Vault {
             } else {
                 item.purpose.clone()
             };
-            let c = Collection {
-                debtor_name: m.debtor_name.clone(),
-                debtor_iban: m.debtor_iban.clone(),
-                debtor_bic: Some(m.debtor_bic.clone()).filter(|b| !b.is_empty()),
-                amount_cents: item.amount_cents,
-                purpose,
-                end_to_end_id: format!(
-                    "{}-{}",
-                    m.reference.chars().take(26).collect::<String>(),
-                    due_compact
-                ),
-                mandate_id: m.reference.clone(),
-                mandate_date: m.signed_date.clone(),
-            };
+            let c = m.collection(item.amount_cents, purpose, collection_date);
             groups
                 .entry((m.scheme.debit().code().to_string(), seq.code().to_string()))
                 .or_insert_with(|| CollectionGroup {

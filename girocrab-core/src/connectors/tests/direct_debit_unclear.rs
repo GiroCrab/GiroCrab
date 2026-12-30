@@ -1126,3 +1126,109 @@ async fn a_collection_learned_of_during_the_login_stops_the_order() {
         }
     }
 }
+
+/// The mandate was edited while the login waited for its approval: what would go out is not what the
+/// mandate says any more.
+#[tokio::test]
+async fn a_mandate_changed_during_the_login_stops_the_order() {
+    type Change = fn(&mut MandateInput);
+    let changes: [(&str, Change, bool); 11] = [
+        ("nothing", |_| {}, false),
+        ("the note", |m| m.note = "x".into(), false),
+        // the user saw amount and purpose in the form
+        ("the usual amount", |m| m.default_amount_cents = 1, false),
+        (
+            "the usual purpose",
+            |m| m.default_purpose = "x".into(),
+            false,
+        ),
+        (
+            "the name",
+            |m| m.debtor_name = "Erika Beispiel".into(),
+            true,
+        ),
+        (
+            "the IBAN",
+            |m| m.debtor_iban = "DE02120300000000202051".into(),
+            true,
+        ),
+        ("the BIC", |m| m.debtor_bic = "BYLADEM1001".into(), true),
+        (
+            "the signature",
+            |m| m.signed_date = "2025-01-16".into(),
+            true,
+        ),
+        ("the scheme", |m| m.scheme = MandateScheme::B2b, true),
+        ("one-off", |m| m.one_off = true, true),
+        ("not active", |m| m.active = false, true),
+    ];
+    for (what, change, stops) in changes {
+        let (v, _dir) = vault();
+        let s = session(&v, "M-1", &day(9), Bank::LoginPush);
+        s.start().await.unwrap();
+        let m = mandate(&v, "M-1");
+        let mut input = MandateInput {
+            account_id: m.account_id,
+            debtor_name: m.debtor_name,
+            debtor_iban: m.debtor_iban,
+            debtor_bic: m.debtor_bic,
+            reference: m.reference,
+            signed_date: m.signed_date,
+            scheme: m.scheme,
+            one_off: m.one_off,
+            default_amount_cents: m.default_amount_cents,
+            default_purpose: m.default_purpose,
+            note: m.note,
+            active: m.active,
+        };
+        change(&mut input);
+        v.save_mandate(Some(m.id), input).unwrap();
+        let step = s.poll().await;
+        assert_eq!(s.awaits_order_approval(), !stops, "{what}");
+        if !stops {
+            step.unwrap();
+            continue;
+        }
+        let Err(CoreError::BankingBlocked { message }) = step else {
+            panic!("{what}: {step:?}")
+        };
+        assert!(message.contains("Dateien neu erzeugen"), "{message}");
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled, "{what}");
+        assert_eq!(stored(&v), [], "{what}");
+    }
+}
+
+/// The last collection under a mandate, chosen in the form, is no change of the mandate.
+#[tokio::test]
+async fn the_last_collection_of_a_mandate_goes_out() {
+    let (v, _dir) = vault();
+    submit(&v, "M-1", &day(1), Bank::Accepts).await.unwrap();
+    let m = mandate(&v, "M-1");
+    let item = CollectionItem {
+        mandate_id: m.id,
+        amount_cents: 1500,
+        purpose: "Letzter Beitrag".into(),
+        last_collection: true,
+    };
+    let known = v.collection_status([m.id]).unwrap();
+    let plan = v.plan_collection(m.account_id, &[item], &day(9)).unwrap();
+    let group = plan.groups.into_iter().next().unwrap();
+    assert_eq!(group.sequence.code(), "FNAL", "control");
+    let (mandate_ids, collections) = group.rows.into_iter().unzip();
+    let job = DebitJob {
+        source_iban: String::new(),
+        creditor_name: String::new(),
+        creditor_id: String::new(),
+        scheme: group.scheme.debit(),
+        sequence: group.sequence,
+        collection_date: day(9),
+        collections,
+        batch_booking: true,
+    };
+    v.ensure_collections_unchanged(&DebitSubmission {
+        job,
+        mandate_ids,
+        known,
+    })
+    .unwrap();
+}

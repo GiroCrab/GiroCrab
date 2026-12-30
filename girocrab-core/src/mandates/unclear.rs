@@ -175,7 +175,8 @@ impl Vault {
     }
 
     /// Right before `d` leaves for the bank: refuses if a mandate is gone or has a collection, certain
-    /// or unclear, that was not known when the order was started.
+    /// or unclear, that was not known when the order was started, or if it would no longer give the
+    /// collection that is about to leave (another debtor, another IBAN, not active any more).
     pub(crate) fn ensure_collections_unchanged(&self, d: &DebitSubmission) -> CoreResult<()> {
         let now = self.collection_status(d.mandate_ids.iter().copied())?;
         let same = d.mandate_ids.iter().all(|id| {
@@ -187,14 +188,28 @@ impl Vault {
                     .iter()
                     .all(|due| known.open.contains_key(due))
         });
-        if same {
-            return Ok(());
-        }
         // not `invalid`: nothing was entered wrongly
-        Err(CoreError::BankingBlocked {
-            message: tr("Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
-                .into(),
-        })
+        let changed = |message: &str| {
+            Err(CoreError::BankingBlocked {
+                message: message.into(),
+            })
+        };
+        if !same {
+            return changed(tr(
+                "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.",
+            ));
+        }
+        let mut still_right = d.mandate_ids.len() == d.job.collections.len();
+        for (id, collection) in d.mandate_ids.iter().zip(&d.job.collections) {
+            let mandate = self.mandate(*id)?;
+            still_right &= mandate.is_some_and(|m| m.still_gives(collection, &d.job));
+        }
+        if !still_right {
+            return changed(tr(
+                "Die Mandate haben sich seit dem Erzeugen der Dateien geändert. Bitte die Dateien neu erzeugen.",
+            ));
+        }
+        Ok(())
     }
 
     /// Before `d`, or its TAN, leaves for the bank.
