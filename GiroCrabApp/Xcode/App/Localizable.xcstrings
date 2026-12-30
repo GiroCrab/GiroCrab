@@ -2476,17 +2476,6 @@
         }
       }
     },
-    "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld of %lld bookings are split, and their parts have their own categories and loan assignments. Giving them the category “%@” removes their split and loan assignments."
-          }
-        }
-      }
-    },
     "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9117,6 +9106,17 @@
         }
       }
     },
+    "Bank-Adressen dieses Geräts bleiben erhalten, gespeicherte PINs nur für Bankzugänge, die auch in der Sicherung stehen. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device's bank addresses are kept, stored PINs only for bank connections that are also in the backup. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting."
+          }
+        }
+      }
+    },
     "Bank-Fähigkeiten kopieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12661,6 +12661,17 @@
       },
       "shouldTranslate" : false
     },
+    "Damit gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is lost as well: %@."
+          }
+        }
+      }
+    },
     "Darlehen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12756,6 +12767,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Loan assignment"
+          }
+        }
+      }
+    },
+    "Darlehenszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loan assignments"
           }
         }
       }
@@ -15098,17 +15120,6 @@
         }
       }
     },
-    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This booking is split, and its parts have their own categories and loan assignments. Giving it the category “%@” removes its split and loan assignments."
-          }
-        }
-      }
-    },
     "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15270,6 +15281,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The file names no currency."
+          }
+        }
+      }
+    },
+    "Die Daten in diesem Tresor haben sich gerade geändert. Bitte bestätigen Sie erneut." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The data in this vault has just changed. Please confirm again."
           }
         }
       }
@@ -15730,6 +15752,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The search ends after 90 seconds at the latest."
+          }
+        }
+      }
+    },
+    "Die Suche filtert die Monate und „Zahlungen“ nach Wertpapier. Kennzahlen, Diagramm und „Monatsübersicht“ zählen alles." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The search filters the months and “Payments” by security. Figures, chart and “Monthly overview” count everything."
           }
         }
       }
@@ -16259,6 +16292,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show these bookings in the list"
+          }
+        }
+      }
+    },
+    "Diese Daten werden durch den Inhalt der Sicherung ersetzt:" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This data will be replaced by the contents of the backup:"
           }
         }
       }
@@ -19367,6 +19411,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net refunds against their original booking"
+          }
+        }
+      }
+    },
+    "Erstattungszuordnungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refund assignments"
           }
         }
       }
@@ -24105,17 +24160,6 @@
         }
       }
     },
-    "Ihr Tresor enthält bereits Konten. Sie werden durch den Inhalt der Sicherung ersetzt. Bank-Adressen und gespeicherte PINs dieses Geräts bleiben erhalten. Vorhandene Abrufintervalle pro Bankzugang werden aus der Sicherung übernommen. Fehlt für einen Zugang ein Intervall, gilt der bisherige globale Wert dieses Geräts." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Your vault already contains accounts. They will be replaced by the contents of the backup. This device's bank addresses and stored PINs are kept. Per-connection fetch intervals are restored when present in the backup. Connections without an interval use this device's previous global setting."
-          }
-        }
-      }
-    },
     "Ihr Tresor ist eingerichtet, enthält aber noch keine Konten. So geht es weiter:" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25423,6 +25467,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Per share vs. previous year"
+          }
+        }
+      }
+    },
+    "Je Wertpapier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By security"
           }
         }
       }
@@ -29582,6 +29637,17 @@
         }
       }
     },
+    "Letzte Zahlung im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last payment in the period"
+          }
+        }
+      }
+    },
     "Letzten Abruf anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31012,6 +31078,17 @@
         }
       }
     },
+    "Mit den entfernten Teilen gehen auch verloren: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lost along with the removed parts: %@."
+          }
+        }
+      }
+    },
     "Mit einer Erstattung verknüpft" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32055,6 +32132,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net against the whole year before"
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period."
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period. Yield: gross of the last twelve months, only the net amount for some payments."
+          }
+        }
+      }
+    },
+    "Netto im Zeitraum. Rendite: Brutto der letzten zwölf Monate." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net in the period. Yield: gross of the last twelve months."
           }
         }
       }
@@ -33731,6 +33841,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Tags Yet"
+          }
+        }
+      }
+    },
+    "Noch keine Zahlung in diesem Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No payment in this period yet."
           }
         }
       }
@@ -37354,6 +37475,17 @@
         }
       }
     },
+    "Rendite %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield %@"
+          }
+        }
+      }
+    },
     "Rendite 12 Monate" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37361,6 +37493,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yield, 12 months"
+          }
+        }
+      }
+    },
+    "Rendite auf den Einstand %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yield on cost %@"
           }
         }
       }
@@ -41482,6 +41625,28 @@
         }
       }
     },
+    "Teile entfernen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts"
+          }
+        }
+      }
+    },
+    "Teile entfernen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove parts?"
+          }
+        }
+      }
+    },
     "Teile ergeben nicht den Betrag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44926,6 +45091,16 @@
         }
       }
     },
+    "Weitere Aktionen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More Actions"
+          }
+        }
+      }
+    },
     "Weitere Buchungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45061,6 +45236,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "More periods: month, quarter, year or a custom range"
+          }
+        }
+      }
+    },
+    "Weitere eigene Daten, z. B. Bankzugänge oder Vorlagen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other data of yours, such as bank connections or templates"
           }
         }
       }
@@ -46315,6 +46501,17 @@
         }
       }
     },
+    "Zeigt die letzte Zahlung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the last payment"
+          }
+        }
+      }
+    },
     "Zeigt in den Details einer Buchung alle Abschnitte, die sich dort mit „Anpassen“ ordnen lassen. Ausgeschaltet stehen dort Kopf, Aktionen und eine Zeile je Angabe." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47043,6 +47240,17 @@
         }
       }
     },
+    "Zuletzt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last"
+          }
+        }
+      }
+    },
     "Zuletzt %@: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47628,6 +47836,17 @@
         }
       }
     },
+    "auf Einstand" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "on cost"
+          }
+        }
+      }
+    },
     "auf den Einstand %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47834,6 +48053,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "for %lld of %lld positions"
+          }
+        }
+      }
+    },
+    "gerade eben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "just now"
           }
         }
       }

@@ -2149,23 +2149,42 @@ fn approval_reply_never_treats_ambiguous_codes_as_not_executed() {
             );
         }
     }
-    // Clear order-specific rejection (9210, limit 9380) without 9800:
-    // instant -> declined (user may resend as regular), regular -> error.
-    for raw in [
-        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
-        &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+    // Clear order-specific rejection (limit 9380) without 9800: regular -> error,
+    // instant -> declined (user may resend as regular). 9210 leaves both unknown (#4252).
+    for (raw, declined) in [
+        (
+            &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Empf\xe4ngerbank nicht erreichbar.'"[..],
+            false,
+        ),
+        (
+            &b"HIRMG:2:2+3060::Warnungen.'HIRMS:3:2:3+9380::Betrag \xfcbersteigt Limit.'"[..],
+            true,
+        ),
     ] {
         let r = reply(raw);
-        assert!(matches!(
-            classify_approval_reply(&r, true),
-            OrderReply::InstantDeclined(_)
-        ));
-        assert_eq!(classify_approval_reply(&r, false), OrderReply::Rejected);
+        let got = classify_approval_reply(&r, true);
+        assert_eq!(
+            matches!(got, OrderReply::InstantDeclined(_)),
+            declined,
+            "{got:?}"
+        );
+        let regular = classify_approval_reply(&r, false);
+        assert_eq!(regular == OrderReply::Rejected, declined, "{regular:?}");
+        if !declined {
+            for got in [got, regular] {
+                let OrderReply::Unknown(why) = got else {
+                    panic!("{got:?}")
+                };
+                assert!(why.contains("schon ausgeführt"), "{why}");
+                assert!(!why.contains("abgelehnt"), "{why}");
+            }
+        }
     }
     // Declined in the app, wrong TAN -> not executed.
     for raw in [
         &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9955::Auftrag abgelehnt.'"[..],
         &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9941::TAN ung\xfcltig.'"[..],
+        &b"HIRMG:2:2+9050::Fehler.'HIRMS:3:2:3+9210::Abgelehnt.'HIRMS:4:2:4+9941::TAN ung\xfcltig.'"[..],
     ] {
         assert_eq!(
             classify_approval_reply(&reply(raw), true),
@@ -6265,11 +6284,14 @@ async fn a_debit_refused_while_its_approval_is_under_way_is_remembered_as_unclea
     let day = crate::connectors::tests::direct_debit_unclear::day(10);
     let open = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:4+3955::Auftrag empfangen - Bitte freigeben.'";
     let plain = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auftrag abgelehnt.'";
+    let duplicate = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9390::Doppeleinreichung.'";
     // the caller still hears a refusal (the run keeps its files)
-    assert_eq!(
-        refused_debit(open, false).await,
-        (true, false, Some(day), false)
-    );
+    for answer in [open, duplicate] {
+        assert_eq!(
+            refused_debit(answer, false).await,
+            (true, false, Some(day.clone()), false)
+        );
+    }
     assert_eq!(refused_debit(open, true).await, (true, true, None, false));
     assert_eq!(
         refused_debit(plain, false).await,
@@ -6284,3 +6306,5 @@ async fn a_debit_whose_typed_tan_was_never_sent_is_not_unclear() {
         (false, false, None, true)
     );
 }
+
+mod balance_date;
