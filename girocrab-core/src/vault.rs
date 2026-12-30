@@ -835,6 +835,7 @@ impl Vault {
     #[uniffi::constructor]
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
+        free_space::refuse_reserved_name(&path)?;
         let lock = Self::acquire_lock(&path)?;
         free_space::remove_leftovers(&path);
         #[cfg(test)]
@@ -961,6 +962,7 @@ impl Vault {
     /// (replacing it), for the sync folder. Runs under the connection lock,
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
+        free_space::refuse_reserved_name(&dest_path)?;
         let raw_key = raw_key_sql("x'", &self.kept_key(), "'");
         Self::export_to(&*self.db()?, &dest_path, &raw_key)
     }

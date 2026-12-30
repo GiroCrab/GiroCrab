@@ -217,6 +217,7 @@ impl Vault {
     /// encrypted with `password` instead of the device key.
     pub fn write_backup(&self, dest_path: String, password: String) -> CoreResult<()> {
         let password = Zeroizing::new(password);
+        super::free_space::refuse_reserved_name(&dest_path)?;
         if password.is_empty() {
             return Err(CoreError::invalid(tr(
                 "Bitte ein Passwort für die Sicherung angeben.",

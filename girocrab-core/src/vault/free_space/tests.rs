@@ -8,7 +8,7 @@ use crate::test_support::TempDir;
 
 const PLENTY: u64 = u64::MAX;
 const KEY: [u8; 32] = [7; 32];
-const SIDECARS: [&str; 3] = ["", "-wal", ".compact"];
+const SIDECARS: [&str; 3] = ["", "-wal", STAGING_SUFFIX];
 
 type Hook = Box<dyn FnMut(&str)>;
 thread_local! {
@@ -68,6 +68,11 @@ fn leftovers(path: &Path) -> Vec<std::path::PathBuf> {
         .map(|f| f.unwrap().path())
         .filter(|f| f.file_name() != path.file_name() && f.file_name() != lock.file_name())
         .collect()
+}
+
+/// The working copy beside the vault at `path`.
+fn staging_of(path: &Path) -> std::path::PathBuf {
+    staging_path(path.to_str().unwrap()).unwrap().into()
 }
 
 fn size(path: &Path) -> u64 {
@@ -197,7 +202,7 @@ fn a_crash_at_any_point_loses_nothing() {
     let (images, source) = (crashes.clone(), path.clone());
     let mut stages = 0;
     let mut half_exported = false;
-    let staging = dir.join("v.girocrab.compact");
+    let staging = staging_of(&path);
     on_stage(move |stage| {
         if stage == "running" {
             // once, with the first pages in the copy
@@ -249,7 +254,7 @@ fn a_crash_at_any_point_loses_nothing() {
                 .unwrap()
                 .to_owned(),
         );
-        let staging = image.join("v.girocrab.compact");
+        let staging = staging_of(&image.join("v.girocrab"));
         assert_eq!(staging.exists(), !image.ends_with("1-exporting"));
         assert!(
             !std::fs::read(&staging)
@@ -304,9 +309,9 @@ fn stopping_ends_it_and_the_vault_opens_again() {
 #[test]
 fn stopping_interrupts_the_export() {
     let dir = TempDir::new("free-space-interrupt");
-    let (v, _path) = vault_with_deleted(&dir, 25);
+    let (v, path) = vault_with_deleted(&dir, 25);
     let expected = contents(&v);
-    let (staging, running) = (dir.join("v.girocrab.compact"), Arc::downgrade(&v));
+    let (staging, running) = (staging_of(&path), Arc::downgrade(&v));
     on_stage(move |stage| {
         assert_ne!(stage, "exported", "export was not interrupted");
         // the first pages are in the copy
@@ -362,7 +367,7 @@ fn a_failure_keeps_the_vault_usable() {
     let dir = TempDir::new("free-space-fail");
     let (v, path) = vault_with_deleted(&dir, 25);
     let expected = contents(&v);
-    let staging = dir.join("v.girocrab.compact");
+    let staging = staging_of(&path);
     std::fs::create_dir(&staging).unwrap();
     assert!(v.free_unused_space(PLENTY).is_err());
     std::fs::remove_dir(&staging).unwrap();
@@ -477,4 +482,57 @@ fn a_vault_with_other_pages_is_left_alone() {
         .unwrap();
     assert_eq!(page_size, 1024);
     assert!(unused * page_size > MIN_UNUSED_BYTES);
+}
+
+/// Only the own working copy is cleared away, never a vault that happens to have a similar name.
+#[test]
+fn another_vault_beside_it_stays() {
+    let dir = TempDir::new("free-space-beside");
+    let (v, path) = vault_with_deleted(&dir, 25);
+    drop(v);
+    let beside = dir.join("v.girocrab.compact");
+    open(&beside)
+        .set_setting("mine".into(), "1".into())
+        .unwrap();
+
+    let v = open(&path);
+    assert!(v.free_unused_space(PLENTY).unwrap());
+    drop(v);
+    open(&path);
+    assert!(beside.exists(), "the other vault was deleted");
+    let mine = open(&beside).get_setting("mine".into()).unwrap();
+    assert_eq!(mine.as_deref(), Some("1"));
+}
+
+/// What has the name of a working copy is deleted, so nothing of the user's gets it.
+#[test]
+fn vaults_and_backups_cannot_have_the_reserved_name() {
+    let dir = TempDir::new("free-space-reserved");
+    let path = dir.join("v.girocrab");
+    let v = open(&path);
+    let reserved = staging_of(&path).to_str().unwrap().to_owned();
+    for name in [&reserved, &reserved.to_uppercase()] {
+        assert!(Vault::open(name.clone(), KEY.to_vec()).is_err());
+        assert!(v.write_snapshot(name.clone()).is_err());
+        assert!(v.write_backup(name.clone(), "password-123".into()).is_err());
+    }
+    assert!(!Path::new(&reserved).exists());
+}
+
+/// With a very long name there is no room for that of the working copy: the vault stays as it is.
+#[cfg(unix)]
+#[test]
+fn a_very_long_name_only_keeps_the_file_large() {
+    let dir = TempDir::new("free-space-long");
+    let (v, short) = vault_with_deleted(&dir, 25);
+    let expected = contents(&v);
+    drop(v);
+    let path = dir.join(&"v".repeat(240));
+    std::fs::rename(short, &path).unwrap();
+    let v = open(&path);
+    assert!(v.free_unused_space(PLENTY).is_err());
+    assert_intact(&v, &expected);
+    drop(v);
+    assert!(leftovers(&path).is_empty());
+    assert_intact(&open(&path), &expected);
 }
