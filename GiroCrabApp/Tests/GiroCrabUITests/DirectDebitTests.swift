@@ -164,7 +164,7 @@ final class DirectDebitTests: XCTestCase {
     func testFilesWithOldMandateDataAreDropped() async throws {
         let due = Calendar.current.date(byAdding: .day, value: 5, to: Date())!
         let changes: [(String, Bool, (inout Mandate) -> Void)] = [
-            ("IBAN", false, { $0.debtorIban = "DE02120300000000202051" }), ("BIC", false, { $0.debtorBic = "BYLADEM1001" }),
+            ("IBAN", false, { $0.debtorIban = "DE89370400440532013000" }), ("BIC", false, { $0.debtorBic = "BYLADEM1001" }),
             ("name", false, { $0.debtorName = "Anders" }), ("reference", false, { $0.reference = "M-NEU" }),
             ("date", false, { $0.signedDate = "2020-01-02" }), ("scheme", false, { $0.scheme = $0.scheme == .core ? .b2b : .core }),
             ("sequence", false, { $0.nextSequence = "OOFF" }), ("inactive", false, { $0.active = false }),

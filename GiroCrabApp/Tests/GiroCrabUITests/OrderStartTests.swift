@@ -459,7 +459,7 @@ final class OrderStartTests: XCTestCase {
         let due = try await prepareCollection()
         let old = try XCTUnwrap(model.collectionLines.first(where: \.included)).mandate
         var draft = MandateDraft(old)
-        draft.iban = "DE02120300000000202051"
+        draft.iban = "DE89370400440532013000"
         XCTAssertNotEqual(old.debtorIban, draft.iban, "control")
         _ = try XCTUnwrap(model.vault).saveMandate(id: old.id, input: draft.input)
         model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
