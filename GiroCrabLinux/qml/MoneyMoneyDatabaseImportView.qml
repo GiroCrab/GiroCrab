@@ -247,8 +247,11 @@ ColumnLayout {
     // MARK: - Bank connections
 
     /// The bank's connection options (the core's catalogue; the live Enable
-    /// Banking list of the Mac app is not loaded here).
-    function connectionOptions(b) { return b.connection_options }
+    /// Banking list of the Mac app is not loaded here). A portal without a login page here (#4195)
+    /// only when its login exists already.
+    function connectionOptions(b) {
+        return b.connection_options.filter(o => b.existing_connection_id !== null || !AppModel.isUnsupportedPortal(o.connector))
+    }
     /// The accounts the import links to login `b`, the core's rule (#1437): chosen for import and
     /// going into a new account or one an earlier import owns. One merged into a bank-synced
     /// account still brings its bookings, but no connection for its login. "Neues Konto" goes

@@ -400,6 +400,150 @@ class Verdict(unittest.TestCase):
         self.assertIn("| `tests::same` | 🟩→🟩 grün → grün (beweist den Fix nicht) |  |", md)
 
 
+CASES = "girocrab-core/tests/bankdata"
+STORE_BUG = ("pub fn read(s: &str) -> i64 { s.parse().expect(\"unreadable case\") }\n"
+             "pub fn store(x: i64) -> i64 { if x > 5 { x } else { x + 1 } }\n")
+STORE_FIXED = STORE_BUG.replace("{ if x > 5 { x } else { x + 1 } }", "{ x + 1 }")
+# Same path, test name, update switch and message as the real runner.
+BANKDATA_RUNNER = '''
+use std::{fs, path::{Path, PathBuf}};
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    if dir.join("case.json").is_file() { out.push(dir.to_path_buf()); }
+    for e in fs::read_dir(dir).unwrap().flatten() { if e.path().is_dir() { walk(&e.path(), out); } }
+}
+#[test]
+fn bank_data_fixtures_match_their_golden_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bankdata");
+    let (mut dirs, mut failed) = (Vec::new(), Vec::new());
+    walk(&root, &mut dirs);
+    for dir in dirs {
+        let actual = crate::store::store(crate::store::read(&fs::read_to_string(dir.join("case.json")).unwrap()));
+        if std::env::var("BANKDATA_UPDATE").is_ok() {
+            fs::write(dir.join("expected.json"), format!("{actual} updated")).unwrap();
+        } else if fs::read_to_string(dir.join("expected.json")).unwrap() != actual.to_string() {
+            failed.push(dir.strip_prefix(&root).unwrap().display().to_string());
+        }
+    }
+    assert!(failed.is_empty(), "bank data fixtures differ from expected.json: {failed:?}; if intended, …");
+}
+'''
+
+
+class BankData(unittest.TestCase):
+    def test_only_files_of_a_case_count(self):
+        def cases(*rows):
+            return fp.bankdata_cases([(s, p, p) for s, p in rows])
+        self.assertEqual(cases(("A", f"{CASES}/bank/b/case.json"), ("M", f"{CASES}/bank/b/expected.json"),
+                               ("R", f"{CASES}/standard/abruf/a/expected.json")), ["bank/b", "standard/abruf/a"])
+        self.assertEqual(cases(("A", f"{CASES}/bank/new.v2/case.json"), ("A", f"{CASES}/bank/zwei Konten/case.json")),
+                         ["bank/new.v2", "bank/zwei Konten"])
+        self.assertEqual(cases(("D", f"{CASES}/bank/b/case.json"), ("M", f"{CASES}/README.md"),
+                               ("A", f"{CASES}/bank/b/raw.txt"), ("A", f"{CASES}/bank/./b/case.json"), ("A", f"{CASES}/../../src/x/case.json"),
+                               ("A", "other/girocrab-core/tests/bankdata/bank/b/case.json")), [])
+
+    def test_only_new_content_of_an_existing_golden_file_is_a_rewrite(self):
+        class Side:
+            def __init__(self, text):
+                self.read = text.get
+        def e(case):
+            return f"{CASES}/bank/{case}/expected.json"
+        rows = [("M", e("m"), e("m")), ("A", e("new"), e("new")), ("R", e("same2"), e("same")),
+                ("R", e("moved2"), e("moved")), ("D", e("gone"), e("gone")),
+                ("R", f"{CASES}/bank/split2/case.json", f"{CASES}/bank/split/case.json"),
+                ("A", e("split2"), e("split2")), ("D", e("split"), e("split")),
+                ("M", f"{CASES}/bank/input/case.json", f"{CASES}/bank/input/case.json")]
+        base = Side({e("m"): "1", e("same"): "1", e("moved"): "1", e("gone"): "1", e("split"): "1"})
+        head = Side({e("m"): "2", e("new"): "1", e("same2"): "1", e("moved2"): "2", e("split2"): "long"})
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/m", "bank/moved2", "bank/split2"])
+
+    def test_a_renamed_case_is_named_when_git_pairs_its_input_with_another_new_case(self):
+        class Side:
+            def __init__(self, **cases):
+                self.read = {f"{CASES}/bank/{c}/{f}.json": text for c, texts in cases.items()
+                             for f, text in zip(("case", "expected"), texts)}.get
+        def p(case, file):
+            return f"{CASES}/bank/{case}/{file}.json"
+        rows = [("R", p("new", "case"), p("old", "case")), ("A", p("renamed", "case"), p("renamed", "case")),
+                ("A", p("pure", "case"), p("pure", "case")), ("A", p("other", "case"), p("other", "case")),
+                ("D", p("old", "expected"), p("old", "expected"))]
+        rows += [("A", p(c, "expected"), p(c, "expected")) for c in ("new", "renamed", "pure", "other")]
+        base = Side(old=("X", "2"))
+        head = Side(new=("X", "3"), renamed=("X", "3"), pure=("X", "2"), other=("Y", "3"))
+        # "other" may be "old" with an edited input, "pure" is a copy with the old result
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/new", "bank/other", "bank/renamed"])
+
+    def test_a_new_case_next_to_a_deleted_one_with_another_input_is_named(self):
+        class Side:
+            def __init__(self, files):
+                self.read = files.get
+        def p(case, file):
+            return f"{CASES}/bank/{case}/{file}.json"
+        rows = [(s, p(c, f), p(c, f)) for s, c in (("D", "old"), ("A", "moved"), ("A", "same")) for f in ("case", "expected")]
+        base = Side({p("old", "case"): "X", p("old", "expected"): "2"})
+        head = Side({p("moved", "case"): "X2", p("moved", "expected"): "3", p("same", "case"): "X3", p("same", "expected"): "2"})
+        self.assertEqual(fp.bankdata_rewritten(rows, base, head), ["bank/moved"])
+        self.assertEqual(fp.bankdata_rewritten(rows[2:], base, head), [], "nothing deleted: only new cases")
+
+    def test_plan_stops_at_a_folder_name_the_runner_would_escape(self):
+        def rows(name, status="A"):
+            return [(status, f"{CASES}/bank/{name}/case.json", "")]
+        for name in ("a\u115fb", 'a"b', "a\\b", "a\tb", "a\nb", "a];b"):
+            with self.assertRaisesRegex(RuntimeError, "please rename"):
+                fp.check_bankdata_names(rows(name))
+            fp.check_bankdata_names(rows(name, "D"))
+        fp.check_bankdata_names(rows("Zwei Konten für März.v2"))
+
+    def test_every_case_in_the_repo_has_a_name_fix_proof_can_match(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        found = [f.relative_to(root).as_posix() for f in (root / CASES).rglob("case.json")]
+        self.assertTrue(found)
+        self.assertEqual([f for f in found if not fp.BANKDATA_CASE_RE.match(f)], [])
+        for name in ("a];b", "a\tb", 'a"b', "a`b", "a\u115fb"):
+            self.assertIsNone(fp.BANKDATA_CASE_RE.match(f"{CASES}/bank/{name}/case.json"))
+
+    def test_only_a_difference_in_a_changed_case_counts(self):
+        name = fp.BANKDATA_RUNNER["path"]
+        msg = 'bank data fixtures differ from expected.json: ["a/one", "a/two"]; if intended, …\n'
+        out = f"---- {name} stdout ----\n\nthread '{name}' panicked at x.rs:1:2:\n{msg}\nfailures:\n    {name}\n"
+        self.assertTrue(fp.bankdata_differs(out, ["a/two"]))
+        self.assertFalse(fp.bankdata_differs(out, ["a/tw"]))
+        self.assertFalse(fp.bankdata_differs(out.replace(msg, 'unknown connector "neu"\n'), ["a/two"]))
+        # The same text elsewhere in the log is not the runner's result.
+        other = f"---- {name} stdout ----\n\nthread '{name}' panicked at x.rs:1:2:\nunreadable\n\n"
+        self.assertFalse(fp.bankdata_differs(msg + other + out.replace(name, "other::test"), ["a/two"]))
+        self.assertFalse(fp.bankdata_differs(other.replace("\n\nthread", f"\n{msg}\nthread"), ["a/two"]))
+
+    def test_the_real_runner_has_the_name_and_message_fix_proof_looks_for(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        src = (root / fp.BANKDATA_RUNNER["file"]).read_text(encoding="utf-8")
+        self.assertIn(fp.BANKDATA_RUNNER["path"].rsplit("::", 1)[1], fp.rust_tests_in(src))
+        self.assertIn('"bank data fixtures differ from expected.json: {failed:?}; ', src)
+        self.assertIn('"--- {name}/expected.json\\n+++ actual\\n{}"', src)
+
+    def test_the_stored_log_names_a_differing_case_without_its_data(self):
+        printed = '--- bank/a/expected.json\n+++ actual\n{\n  "bookings": [\n    {\n      "purpose": "Miete"\n    }\n  ]\n}\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "run.log"
+            rc, text = fp.run_logged(["printf", "%s", printed + printed.replace("bank/a", "bank/b") + "test x ... FAILED\n"],
+                                     d, None, path, 30)
+            stored = path.read_text(encoding="utf-8")
+        self.assertEqual((rc, stored), (0, text))
+        for kept in ("--- bank/a/expected.json", "--- bank/b/expected.json", "\ntest x ... FAILED\n", "exit=0"):
+            self.assertIn(kept, stored.partition("(cwd:")[2])
+        self.assertNotIn("Miete", stored.partition("(cwd:")[2])
+
+    def test_the_stored_log_leaves_out_data_cut_off_by_the_timeout(self):
+        script = r'''printf -- '--- bank/a/expected.json\n+++ actual\n{\n  "purpose": "Mi""ete'; exec sleep 60'''
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "run.log"
+            rc, text = fp.run_logged(["sh", "-c", script], d, None, path, 1)
+            stored = path.read_text(encoding="utf-8")
+        self.assertEqual((rc, stored), (None, text))
+        for kept in ("\n--- bank/a/expected.json\n", "\n[fix-proof] exit=None"):
+            self.assertIn(kept, stored.partition("(cwd:")[2])
+        self.assertNotIn('"purpose"', stored.partition("(cwd:")[2])
+
+
 @unittest.skipUnless(shutil.which("cargo") and shutil.which("git"), "needs cargo and git")
 class EndToEnd(unittest.TestCase):
     """A real red -> green proof on a throwaway cargo workspace (offline, no dependencies)."""
@@ -603,6 +747,129 @@ class EndToEnd(unittest.TestCase):
         s = fp.combine(plan, [res])
         self.assertEqual(s["verdict"], "not_covered")
         self.assertFalse(fp.fails(s))
+
+    def bankdata(self, branch, files, remove=(), title="fix: store"):
+        """A small stand-in for girocrab-core and its fixture runner: the vault content is one number.
+        -> (plan, results) of a PR that writes `files` and deletes `remove`."""
+        self.git("checkout", "-q", "-b", branch, self.base)
+        self.addCleanup(self.git, "checkout", "-q", "main")
+        self.write({
+            "Cargo.toml": '[workspace]\nmembers = ["calc", "girocrab-core"]\nresolver = "2"\n',
+            "girocrab-core/Cargo.toml": '[package]\nname = "girocrab-core"\nversion = "0.1.0"\nedition = "2021"\n',
+            "girocrab-core/src/lib.rs": "pub mod connectors;\npub mod store;\n",
+            "girocrab-core/src/store.rs": STORE_BUG,
+            "girocrab-core/src/connectors/mod.rs": "#[cfg(test)]\nmod tests;\n",
+            "girocrab-core/src/connectors/tests/mod.rs": "mod bankdata;\n",
+            "girocrab-core/src/connectors/tests/bankdata.rs": BANKDATA_RUNNER,
+            f"{CASES}/bank/old/case.json": "1", f"{CASES}/bank/old/expected.json": "2",
+        })
+        fp.workspace_members.cache_clear()  # this branch has one member more
+        self.addCleanup(fp.workspace_members.cache_clear)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base with fixtures")
+        base = self.git("rev-parse", "HEAD").strip()
+        for path in remove:
+            self.git("rm", "-q", path)
+        self.write(files)
+        self.git("add", "-A")
+        self.git("commit", "-qm", title)
+        plan = fp.build_plan(self.repo, base, self.git("rev-parse", "HEAD").strip(), title, "")
+        logs = self.tmp / f"logs-{branch}"
+        logs.mkdir()
+        return plan, fp.run_rust(plan, self.repo, logs, timeout=600, log=lambda *_: None)
+
+    def test_changed_fixture_proves_a_fix(self):
+        """New and renamed cases are replayed on the base; BANKDATA_UPDATE must not reach the runner."""
+        os.environ["BANKDATA_UPDATE"] = "1"
+        self.addCleanup(os.environ.pop, "BANKDATA_UPDATE", None)
+        plan, res = self.bankdata("bd-proven", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/renamed/case.json": "1", f"{CASES}/bank/renamed/expected.json": "2",
+            f"{CASES}/standard/abruf/new/case.json": "10", f"{CASES}/standard/abruf/new/expected.json": "11",
+        }, remove=[f"{CASES}/bank/old/case.json", f"{CASES}/bank/old/expected.json"])
+        self.assertEqual([t["cases"] for t in plan["tests"]], [["bank/renamed", "standard/abruf/new"]])
+        self.assertEqual([t["status"] for t in res["tests"]], ["proven"])
+        self.assertIn('["standard/abruf/new"]', res["tests"][0]["reason"])  # not the renamed case
+        s = fp.combine(plan, [res])
+        # a pure rename changes no result; the new case could be the old one, moved and edited
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["standard/abruf/new"]))
+        self.assertEqual(self.git("status", "--porcelain"), "")  # golden files untouched
+
+    def test_same_test_path_in_another_crate_does_not_replace_the_runner(self):
+        plan, res = self.bankdata("bd-twin", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/new.v2/case.json": "10", f"{CASES}/bank/new.v2/expected.json": "11",
+            "calc/src/lib.rs": "#[cfg(test)]\nmod connectors;\n",
+            "calc/src/connectors/mod.rs": "mod tests;\n", "calc/src/connectors/tests/mod.rs": "mod bankdata;\n",
+            "calc/src/connectors/tests/bankdata.rs":
+                "#[test]\nfn bank_data_fixtures_match_their_golden_files() {}\n"})
+        self.assertEqual({t["package"]: t.get("cases") for t in plan["tests"]},
+                         {"calc": None, "girocrab-core": ["bank/new.v2"]})
+        self.assertEqual({t["package"]: t["status"] for t in res["tests"]}["girocrab-core"], "proven")
+
+    def test_fixture_the_base_cannot_read_is_no_proof(self):
+        plan, res = self.bankdata("bd-error", {
+            "girocrab-core/src/store.rs": STORE_FIXED.replace("s.parse()", 's.trim_start_matches("new:").parse()'),
+            f"{CASES}/bank/new/case.json": "new:10", f"{CASES}/bank/new/expected.json": "11"})
+        self.assertEqual([t["status"] for t in res["tests"]], ["base_error"])
+        s = fp.combine(plan, [res])
+        self.assertEqual(s["verdict"], "base_error")
+        self.assertTrue(fp.fails(s))
+        md = fp.render_summary(s)
+        self.assertIn("unreadable case", md)
+        self.assertNotIn("nicht gelaufen", md)
+        self.assertNotIn("Bestehendes Ergebnis geändert", md)  # a new case only
+
+    def test_fixture_result_rewritten_by_the_fix_is_named_for_review(self):
+        plan, res = self.bankdata("bd-rewritten", {
+            "girocrab-core/src/store.rs": STORE_BUG.replace("x + 1 }", "x + 2 }"),
+            f"{CASES}/bank/old/expected.json": "3"})
+        s = fp.combine(plan, [res])
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["bank/old"]))
+        self.assertIn("Bestehendes Ergebnis geändert: `bank/old`", fp.render_summary(s))
+
+    def test_moved_and_edited_case_is_named_when_git_takes_its_copy_for_the_rename(self):
+        plan, res = self.bankdata("bd-copy", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/moved/case.json": "10", f"{CASES}/bank/moved/expected.json": "11",
+            f"{CASES}/bank/new/case.json": "1", f"{CASES}/bank/new/expected.json": "2",
+        }, remove=[f"{CASES}/bank/old/case.json", f"{CASES}/bank/old/expected.json"])
+        self.assertIn(["R", f"{CASES}/bank/new/case.json", f"{CASES}/bank/old/case.json"], plan["changed"])
+        self.assertIn('["bank/moved"]', res["tests"][0]["reason"])  # the unchanged copy proves nothing
+        s = fp.combine(plan, [res])
+        self.assertEqual((s["verdict"], s["rewritten_cases"]), ("proven", ["bank/moved"]))
+
+    def test_unchanged_copy_of_a_case_is_no_proof(self):
+        plan, res = self.bankdata("bd-same", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/copy/case.json": "1", f"{CASES}/bank/copy/expected.json": "2"})
+        self.assertEqual([(t["cases"], t["status"]) for t in res["tests"]], [(["bank/copy"], "not_red")])
+        self.assertTrue(fp.fails(fp.combine(plan, [res])))
+
+    def test_fixture_that_is_green_without_the_fix_is_no_proof(self):
+        plan, res = self.bankdata("bd-green", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/new/case.json": "3", f"{CASES}/bank/new/expected.json": "4"})
+        self.assertEqual([t["status"] for t in res["tests"]], ["not_red"])
+        self.assertTrue(fp.fails(fp.combine(plan, [res])))
+
+    def test_golden_file_that_does_not_match_the_fix_fails(self):
+        plan, res = self.bankdata("bd-head", {
+            "girocrab-core/src/store.rs": STORE_FIXED,
+            f"{CASES}/bank/new/case.json": "10", f"{CASES}/bank/new/expected.json": "99"})
+        self.assertEqual([t["status"] for t in res["tests"]], ["head_failed"])
+        self.assertTrue(fp.fails(fp.combine(plan, [res])))
+
+    def test_fixture_without_production_change_is_not_judged(self):
+        plan, res = self.bankdata("bd-only", {f"{CASES}/bank/old/expected.json": "3"})
+        self.assertEqual((res["status"], res["runs"]), ("no_production", []))
+        self.assertEqual(fp.combine(plan, [res])["verdict"], "not_covered")
+
+    def test_deleted_fixture_is_no_test(self):
+        plan, res = self.bankdata("bd-deleted", {"girocrab-core/src/store.rs": STORE_FIXED},
+                                  remove=[f"{CASES}/bank/old/case.json", f"{CASES}/bank/old/expected.json"])
+        self.assertEqual((plan["tests"], res["runs"]), ([], []))
+        self.assertEqual(fp.combine(plan, [res])["verdict"], "missing")
 
     def test_fix_without_red_test_fails(self):
         self.git("checkout", "-q", "-b", "weak", self.base)

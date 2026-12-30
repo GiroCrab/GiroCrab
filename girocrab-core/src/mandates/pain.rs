@@ -52,7 +52,8 @@ impl Vault {
                 if !has && validate_creditor_id(&block.creditor_id) {
                     tx.execute(
                         "INSERT INTO creditor_ids(account_id, creditor_id, updated_ms) VALUES (?1, ?2, ?3)
-                         ON CONFLICT(account_id) DO UPDATE SET creditor_id = ?2, updated_ms = ?3",
+                         ON CONFLICT(account_id) DO UPDATE SET creditor_id = ?2,
+                             updated_ms = next_version_stamp(creditor_ids.updated_ms)",
                         rusqlite::params![
                             account_id,
                             block.creditor_id.trim().to_ascii_uppercase(),

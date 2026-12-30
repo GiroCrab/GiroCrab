@@ -532,6 +532,7 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
          DROP TABLE IF EXISTS other.transaction_splits;
          DROP TABLE IF EXISTS other.tags;
          DROP TABLE IF EXISTS other.transaction_tags;
+         DROP TABLE IF EXISTS other.hidden_part_tags;
          DROP TABLE IF EXISTS other.refund_links;
          CREATE TABLE other.accounts AS SELECT * FROM main.accounts WHERE id = {twin};
          CREATE TABLE other.transactions AS SELECT * FROM main.transactions WHERE account_id = {twin};
@@ -539,6 +540,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
              WHERE transaction_id IN (SELECT id FROM other.transactions);
          CREATE TABLE other.tags AS SELECT * FROM main.tags;
          CREATE TABLE other.transaction_tags AS SELECT * FROM main.transaction_tags
+             WHERE transaction_id IN (SELECT id FROM other.transactions);
+         CREATE TABLE other.hidden_part_tags AS SELECT * FROM main.hidden_part_tags
              WHERE transaction_id IN (SELECT id FROM other.transactions);
          CREATE TABLE other.refund_links AS SELECT * FROM main.refund_links
              WHERE refund_id IN (SELECT id FROM other.transactions) OR original_id IN (SELECT id FROM other.transactions)
@@ -630,8 +633,8 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     crate::refunds::merge_folded(conn, &booking_map)?;
     // stamped: a device still holding the rule on the twin's key loses
     conn.execute(
-        "UPDATE rules SET account_id = ?2, updated_ms = max(updated_ms + 1, ?3) WHERE account_id = ?1",
-        params![twin, bank, crate::dates::now_ms()],
+        "UPDATE rules SET account_id = ?2, updated_ms = next_version_stamp(updated_ms) WHERE account_id = ?1",
+        params![twin, bank],
     )?;
     conn.execute(
         "UPDATE OR IGNORE rule_accounts SET account_id = ?2 WHERE account_id = ?1",

@@ -1694,6 +1694,9 @@ fun SettingsScreen(
                     )
                 }
             }
+            // Mit eingebauter offizieller Registrierung bleibt die eigene Produkt-ID unsichtbar,
+            // solange GiroCrabs Registrierung aktiv ist (iOS `fintsRegistrationSection`).
+            if (!(state.fintsBuiltinAvailable && !state.useOwnFintsId)) {
             SettingsSection("FinTS-Produkt-ID") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "GiroCrab (integriert)", true to "Eigene ID").forEachIndexed { i, (own, label) ->
@@ -1734,6 +1737,7 @@ fun SettingsScreen(
                 }
             }
             }
+            }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             var showAllMerchants by remember { mutableStateOf(false) }
             SettingsSection("Händlererkennung") {
@@ -1765,8 +1769,16 @@ fun SettingsScreen(
                 )
                 val shown = if (showAllMerchants) merchantBuiltin else merchantBuiltin.take(100)
                 shown.forEach { m ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            m.name.ifBlank { m.key },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
                         Switch(
                             checked = m.enabled,
                             enabled = merchantEnabled && !state.demoActive && !state.saving,

@@ -332,7 +332,6 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         ("", o) => o.to_string(),
         (k, o) => format!("{k} · {o}"),
     };
-    let now = crate::dates::now_ms();
     let tx = conn.unchecked_transaction()?;
     // (account, external_id) is unique: the bank row's id moves aside first
     tx.execute(
@@ -376,8 +375,15 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
         "UPDATE transactions
             SET category_id = ?2, category_source = ?3, rule_id = ?4, note = ?5,
                 checked = MAX(checked, ?6),
-                category_ms = ?7, note_ms = ?7, checked_ms = ?7, text_ms = ?7,
-                tags_ms = CASE WHEN ?8 THEN 0 ELSE ?7 END
+                (category_ms, note_ms, checked_ms, text_ms, tags_ms) =
+                    (SELECT next_version_stamp(MAX(b.category_ms, transactions.category_ms)),
+                            next_version_stamp(MAX(b.note_ms, transactions.note_ms)),
+                            next_version_stamp(MAX(b.checked_ms, transactions.checked_ms)),
+                            next_version_stamp(MAX(b.text_ms, transactions.text_ms)),
+                            CASE WHEN ?7 THEN 0 ELSE next_version_stamp(MAX(b.tags_ms, transactions.tags_ms,
+                                COALESCE((SELECT MAX(h.tags_ms) FROM hidden_part_tags h
+                                           WHERE h.transaction_id IN (?1, ?8)), 0))) END
+                       FROM transactions b WHERE b.id = ?8)
           WHERE id = ?1",
         params![
             imported_id,
@@ -386,8 +392,8 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
             cat_from.rule,
             note,
             bank.checked,
-            now,
-            rule_tags
+            rule_tags,
+            bank_id
         ],
     )?;
     // the removed copy keeps the imported row's old id as a tombstone, so
@@ -401,10 +407,14 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     crate::sync_merge::soft_delete_booking(&tx, bank_id)?;
     // still without a category: the rules may know the kept text
     Vault::apply_rules_to(&tx, &std::collections::HashSet::from([imported_id]))?;
-    // the merge stamp for the tags too, unless the rules stamped them already
+    // the merge stamp for the tags too, unless the rules stamped them already; in any case later
+    // than what either booking only remembers (#3974)
     tx.execute(
-        "UPDATE transactions SET tags_ms = ?2 WHERE id = ?1 AND tags_ms = 0",
-        params![imported_id, now],
+        "UPDATE transactions SET tags_ms = next_version_stamp(h.ms)
+           FROM (SELECT COALESCE(MAX(tags_ms), 0) AS ms FROM hidden_part_tags
+                  WHERE transaction_id IN (?1, ?2)) AS h
+          WHERE transactions.id = ?1 AND transactions.tags_ms <= h.ms",
+        [imported_id, bank_id],
     )?;
     tx.commit()?;
     Ok(())

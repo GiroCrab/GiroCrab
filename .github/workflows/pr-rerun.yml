@@ -14,8 +14,8 @@ on:
 permissions:
   actions: write # re-run jobs
   contents: read
-  issues: write # reaction and answer
-  pull-requests: read
+  issues: write
+  pull-requests: write # reaction and answer (issues API on a PR needs this)
 
 jobs:
   rerun:
