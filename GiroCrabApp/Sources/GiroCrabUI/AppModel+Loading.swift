@@ -1038,12 +1038,20 @@ extension AppModel {
         loadCategorySuggestion(keepShown: true)
     }
 
-    /// After a reload: the multiple selection keeps only bookings the list still
-    /// shows (plus the inspector's own booking, which may be sticky).
+    /// After a reload, an edit or a click: the multiple selection keeps only bookings the list still shows. Any other would be
+    /// deleted or exported with them, unseen. The inspector's own booking, which may be sticky, stays only alone.
     func pruneMultiSelection() {
         guard !selectedBookingIDs.isEmpty else { return }
         let visible = Set(visibleBookings.map(\.id))
-        let kept = selectedBookingIDs.filter { visible.contains($0) || $0 == selectedBookingID }
+        var kept = selectedBookingIDs.intersection(visible)
+        if let id = selectedBookingID, !visible.contains(id), selectedBookingIDs.contains(id) {
+            if kept.isEmpty {
+                kept = [id]
+            } else {
+                // before the others go: of a multiple selection the auto review checks nothing
+                selectedBookingID = visibleBookings.first { kept.contains($0.id) }?.id
+            }
+        }
         if kept.count != selectedBookingIDs.count { selectedBookingIDs = kept }
     }
 
@@ -1084,14 +1092,10 @@ extension AppModel {
         listBalances = balances
         bookings = keepingLingeringRow(p.transactions)
         if let id = selectedBookingID, booking(withID: id) == nil, stickyBookingID != id {
-            if viewSwitchPending {
-                // a switch keeps what the new list still shows and otherwise selects nothing: a booking
-                // chosen unasked would start the auto review (#1808)
-                selectedBookingID = bookings.first { selectedBookingIDs.contains($0.id) }?.id
-            } else {
-                // „Neue Umsätze“: no booking selected unasked, auto review would check it
-                selectedBookingID = sidebarSelection == .newBookings ? nil : p.transactions.first?.id
-            }
+            // what the new list still shows of a multiple selection stays selected; otherwise a switch and
+            // „Neue Umsätze“ select nothing: a booking chosen unasked would start the auto review (#1808)
+            let kept = bookings.first { selectedBookingIDs.contains($0.id) }?.id
+            selectedBookingID = kept ?? (viewSwitchPending || sidebarSelection == .newBookings ? nil : p.transactions.first?.id)
         }
         viewSwitchPending = false
         pruneMultiSelection()

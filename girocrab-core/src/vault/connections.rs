@@ -953,22 +953,27 @@ impl Vault {
         for (stale, live, deleted) in stale_bookings {
             if !deleted {
                 // SET expressions see the old values of the live booking
+                // What the user cleared on it stays cleared (as in `copy_hold_entries`).
+                const TAKE: &str = "transactions.category_source <> 'manual' AND s.category_source = 'manual'
+                    AND NOT (transactions.category_source = 'none' AND transactions.category_ms > 1000000000)";
+                const TAKE_NOTE: &str = "transactions.note = '' AND transactions.note_ms = 0";
+                const TAKE_CHECK: &str =
+                    "transactions.checked = 0 AND transactions.checked_ms = 0 AND s.checked = 1";
                 tx.execute(
-                    "UPDATE transactions SET
-                        note = CASE WHEN transactions.note = '' THEN s.note ELSE transactions.note END,
-                        note_ms = CASE WHEN transactions.note = '' THEN s.note_ms ELSE transactions.note_ms END,
-                        checked = MAX(transactions.checked, s.checked),
-                        checked_ms = CASE WHEN transactions.checked = 0 AND s.checked = 1
-                                          THEN s.checked_ms ELSE transactions.checked_ms END,
-                        category_id = CASE WHEN transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                                           THEN s.category_id ELSE transactions.category_id END,
-                        category_ms = CASE WHEN transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                                           THEN s.category_ms ELSE transactions.category_ms END,
-                        category_source = CASE WHEN transactions.category_source <> 'manual' AND s.category_source = 'manual'
-                                               THEN 'manual' ELSE transactions.category_source END
-                       FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
-                               FROM transactions WHERE id = ?2) AS s
-                      WHERE transactions.id = ?1",
+                    &format!(
+                        "UPDATE transactions SET
+                            note = CASE WHEN {TAKE_NOTE} THEN s.note ELSE transactions.note END,
+                            note_ms = CASE WHEN {TAKE_NOTE} THEN s.note_ms ELSE transactions.note_ms END,
+                            checked = CASE WHEN {TAKE_CHECK} THEN 1 ELSE transactions.checked END,
+                            checked_ms = CASE WHEN {TAKE_CHECK} THEN s.checked_ms ELSE transactions.checked_ms END,
+                            category_id = CASE WHEN {TAKE} THEN s.category_id ELSE transactions.category_id END,
+                            category_ms = CASE WHEN {TAKE} THEN s.category_ms ELSE transactions.category_ms END,
+                            rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
+                            category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
+                           FROM (SELECT note, note_ms, checked, checked_ms, category_id, category_ms, category_source
+                                   FROM transactions WHERE id = ?2) AS s
+                          WHERE transactions.id = ?1"
+                    ),
                     params![live, stale],
                 )?;
                 // a manual category from the stale copy next to the live booking's parts (#1662)
@@ -2825,6 +2830,114 @@ mod tests {
             !stale_id.starts_with("mm-"),
             "no takeover candidate any more: {stale_id}"
         );
+    }
+
+    /// The live booking of `comdirect_vault` with a stale copy of it whose category was set
+    /// by hand; `on_live` prepares the live one, given the rule's category.
+    fn switch_with_a_category_on_the_stale_copy(
+        on_live: impl Fn(&Vault, i64, i64),
+    ) -> (
+        std::sync::Arc<Vault>,
+        i64,
+        i64,
+        crate::test_support::TempDir,
+    ) {
+        let dir = crate::test_support::TempDir::new("girocrab-switch-category");
+        let (v, c, giro, _, booking) = comdirect_vault(dir.path(), "v.db");
+        let category = |name: &str| {
+            v.create_category(name.into(), None, "tag".into(), "#000000".into())
+                .unwrap()
+        };
+        let (by_rule, by_hand) = (category("Regel"), category("Von Hand"));
+        let stale = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+                 VALUES (?1, 'mm-switch-rest-1', '2026-11-03', -8600, 'Vattenfall', 'Abschlag')",
+                [giro],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        v.set_transaction_category(stale, Some(by_hand)).unwrap();
+        v.update_transaction_note(stale, "Notiz".into()).unwrap();
+        v.set_transaction_checked(stale, true).unwrap();
+        on_live(&v, booking, by_rule);
+        v.switch_comdirect_access(c).unwrap();
+        (v, booking, by_hand, dir)
+    }
+
+    fn note_and_check_of(v: &Vault, booking: i64) -> (String, bool) {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT note, checked FROM transactions WHERE id = ?1",
+                [booking],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    fn category_of(v: &Vault, booking: i64) -> Option<i64> {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id FROM transactions WHERE id = ?1",
+                [booking],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_category_taken_over_by_a_switch_survives_the_deletion_of_the_old_rule() {
+        let (v, booking, by_hand, _dir) =
+            switch_with_a_category_on_the_stale_copy(|v, booking, by_rule| {
+                v.save_rule(crate::models::Rule {
+                    id: 0,
+                    name: "Strom".into(),
+                    category_id: by_rule,
+                    field: crate::models::RuleField::Counterparty,
+                    match_kind: crate::models::MatchKind::Keyword,
+                    pattern: "Vattenfall".into(),
+                    case_sensitive: false,
+                    min_amount_cents: None,
+                    max_amount_cents: None,
+                    account_ids: vec![],
+                    priority: 0,
+                    enabled: true,
+                    match_count: 0,
+                    tag_ids: vec![],
+                })
+                .unwrap();
+                v.apply_rules(true).unwrap();
+                assert_eq!(category_of(v, booking), Some(by_rule));
+            });
+        assert_eq!(category_of(&v, booking), Some(by_hand));
+        assert_eq!(note_and_check_of(&v, booking), ("Notiz".into(), true));
+        let rule = v
+            .list_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "Strom")
+            .unwrap();
+        v.delete_rule(rule.id).unwrap();
+        assert_eq!(category_of(&v, booking), Some(by_hand));
+    }
+
+    #[test]
+    fn a_switch_does_not_bring_back_what_was_cleared_by_hand() {
+        let (v, booking, _, _dir) =
+            switch_with_a_category_on_the_stale_copy(|v, booking, by_rule| {
+                v.set_transaction_category(booking, Some(by_rule)).unwrap();
+                v.set_transaction_category(booking, None).unwrap();
+                v.update_transaction_note(booking, "Alt".into()).unwrap();
+                v.update_transaction_note(booking, String::new()).unwrap();
+                v.set_transaction_checked(booking, true).unwrap();
+                v.set_transaction_checked(booking, false).unwrap();
+            });
+        assert_eq!(category_of(&v, booking), None);
+        assert_eq!(note_and_check_of(&v, booking), (String::new(), false));
     }
 
     #[test]

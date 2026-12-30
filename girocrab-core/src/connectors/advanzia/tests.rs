@@ -1399,6 +1399,42 @@ fn advanzia_sync_preserves_clear_across_rule_revisions() {
     }
 }
 
+/// Clearing the hold's category through the local interface counts like clearing it in the app.
+#[test]
+fn advanzia_sync_carries_a_clear_made_through_the_local_api() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    let category = transfer_category(&a, "Original");
+    a.set_transaction_category(hold, Some(category)).unwrap();
+    let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+    a.write_snapshot(file.clone()).unwrap();
+    let b = Vault::open(file, vec![7; 32]).unwrap();
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    let posting = rows(&b)[1].0;
+    assert_eq!(transaction_edits(&b, posting).0, Some(category));
+
+    let accounts = a.list_accounts().unwrap();
+    a.set_local_api_scope(crate::local_api::ShareScope {
+        enabled: true,
+        account_ids: accounts.iter().map(|a| a.id).collect(),
+        allow_edits: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let request = serde_json::json!({ "v": 1, "method": "set_category", "params": {
+        "transaction_ids": [hold], "category_id": null, "overwrite_manual": true
+    } });
+    let answer = a.local_api_request(&request.to_string());
+    assert!(answer.contains("\"changed\""), "{answer}");
+
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    for replica in [&a, &b] {
+        assert_eq!(transaction_edits(replica, posting).0, None);
+    }
+}
+
 #[test]
 fn advanzia_sync_distinguishes_explicit_hold_clears_from_other_empty_categories() {
     for (explicit, direct, refill) in [
