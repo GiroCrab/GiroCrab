@@ -5,7 +5,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -86,6 +89,8 @@ fun PortfolioAndAssetsScreen(
     onScope: (String?) -> Unit = {},
     /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
     onDepotHistoryDays: (Int?) -> Unit = {},
+    onOpenAssetHistory: (TangibleAsset) -> Unit = {},
+    onCloseAssetHistory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -99,8 +104,11 @@ fun PortfolioAndAssetsScreen(
         when (tab) {
             0 -> DepotTab(state, onScope, onDepotHistoryDays)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
-            else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
+            else -> AssetsTab(state, onUpsertAsset, onDeleteAsset, onOpenAssetHistory)
         }
+    }
+    if (state.assetHistoryItemId != null) {
+        AssetHistoryDialog(state, onCloseAssetHistory)
     }
 }
 
@@ -427,7 +435,12 @@ private fun LoanEditorDialog(
 // ---------------------------------------------------------------- Assets
 
 @Composable
-private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDelete: (String) -> Unit) {
+private fun AssetsTab(
+    state: AppUiState,
+    onUpsert: (TangibleAsset) -> Unit,
+    onDelete: (String) -> Unit,
+    onOpenHistory: (TangibleAsset) -> Unit,
+) {
     val m = state.privacyMode
     var editing by remember { mutableStateOf<TangibleAsset?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -445,14 +458,19 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
         if (!editable) {
             item {
                 Text(
-                    "Sachwerte lassen sich auf Android derzeit nur ansehen. Anlegen und Ändern pflegen Sie im Desktop-Client.",
+                    "Antippen zeigt den Wertverlauf. Anlegen und Ändern pflegen Sie im Desktop-Client.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         items(assets, key = { it.id }) { a ->
-            Card(Modifier.fillMaxWidth().then(if (editable) Modifier.clickable { editing = a } else Modifier)) {
+            val click = when {
+                editable -> Modifier.clickable { editing = a }
+                state.vaultState == de.girocrab.app.model.VaultState.Own -> Modifier.clickable { onOpenHistory(a) }
+                else -> Modifier
+            }
+            Card(Modifier.fillMaxWidth().then(click)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -536,6 +554,42 @@ private fun AssetEditorDialog(
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
         },
+    )
+}
+
+@Composable
+private fun AssetHistoryDialog(state: AppUiState, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(state.assetHistoryName.ifBlank { "Sachwertverlauf" }) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                when {
+                    state.assetHistoryLoading -> Text("Verlauf wird geladen …")
+                    state.assetHistoryError != null -> Text(
+                        state.assetHistoryError,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    state.assetHistoryPoints.isEmpty() -> Text("Keine Wertpunkte vorhanden.")
+                    else -> state.assetHistoryPoints.takeLast(90).reversed().forEach { point ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(point.date, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                money(point.valueCents, masked = state.privacyMode),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Schließen") } },
     )
 }
 
