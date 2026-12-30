@@ -315,7 +315,7 @@ final class FetchOrOrderTests: XCTestCase {
         let id = try vault.addBankConnection(connector: .quirion, displayName: "Test", loginName: "kunde")
         let quirion = try XCTUnwrap(try vault.listBankConnections().first { $0.id == id })
         model.orderEnding = true
-        model.openWebLogin(quirion)
+        model.requestFullSync(quirion)
         XCTAssertTrue(model.webLoginConnection == nil && model.toast == AppModel.skippedByOrder, "nor the other way round")
         model.orderEnding = false
         model.webLoginConnection = quirion

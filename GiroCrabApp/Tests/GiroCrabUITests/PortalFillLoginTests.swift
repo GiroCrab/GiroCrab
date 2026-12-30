@@ -513,7 +513,11 @@ final class PortalFillLoginTests: XCTestCase {
         model.quirionSession = former
 
         model.resetQuirionSession(quirion)
-        model.requestSync(quirion)
+        model.connections = [quirion]
+        model.showSettings = true   // on iPhone and iPad its window could not show over them
+        model.requestFullSync(quirion)
+        XCTAssertTrue(!model.showSettings && model.webLoginConnection == nil)
+        model.settingsDismissed()
         for _ in 0..<100 where model.quirionSession == nil { try await Task.sleep(for: .milliseconds(50)) }
         let session = try XCTUnwrap(model.quirionSession, "the login stays open without a fetch and blocks the scheduled ones")
         XCTAssertFalse(session === former)

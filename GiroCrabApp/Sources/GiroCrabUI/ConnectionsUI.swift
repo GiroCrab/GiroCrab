@@ -553,7 +553,12 @@ struct ConnectionEditSheet: View {
                                     dismiss()
                                     // locked or switched meanwhile: the login is not this vault's
                                     guard model.isUnlocked, model.vaultRevision == revision else { return }
-                                    model.openWebLogin(model.connections.first { $0.id == connection.id } ?? connection)
+                                    let current = model.connections.first { $0.id == connection.id } ?? connection
+                                    if connection.connector == .quirion {
+                                        model.requestFullSync(current)  // fetches by itself: closes Einstellungen, not beside an order
+                                    } else {
+                                        model.webLoginConnection = current
+                                    }
                                 } else if let message = draft.error {
                                     model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
                                 }
@@ -815,6 +820,7 @@ struct ConnectionEditSheet: View {
             .padding(14)
         }
         .macFrame(minWidth: 560, minHeight: 640)
+        .interactiveDismissDisabled(selection.saving)  // like "Abbrechen"
         .onAppear(perform: load)
         .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
@@ -979,6 +985,7 @@ struct ConnectionEditSheet: View {
 
     private var cancelBtn: some View {
         Button(hasChanges ? "Abbrechen" : "Schließen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+            .disabled(selection.saving)  // a fetch may start after it
     }
     private var saveBtn: some View {
         Button("Speichern") { saveAll() }

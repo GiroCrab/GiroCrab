@@ -617,13 +617,6 @@ extension AppModel {
         set { webLoginConnection = newValue }
     }
 
-    /// "Anmelden & Abrufen". quirion fetches by itself then: not beside an order.
-    func openWebLogin(_ connection: BankConnection) {
-        if connection.connector == .quirion, refusesFetch(connection) { return }
-        webLoginConnection = connection
-        updateQuirionSession()  // no view update sees the id change if a save just ended its fetch
-    }
-
     /// Starts the quirion fetch of `webLoginConnection`, whose `didSet` ends it.
     func updateQuirionSession() {
         guard let wanted = webLoginConnection, wanted.connector == .quirion, quirionSession == nil else { return }
