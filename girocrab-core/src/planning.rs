@@ -1773,21 +1773,24 @@ mod tests {
             .unwrap();
             id
         };
-        let net = |category_ids, account_ids, respect_in_total| {
-            let page = v
-                .list_transactions(BookingFilter {
-                    category_ids,
-                    account_ids,
-                    respect_in_total,
-                    ..Default::default()
-                })
-                .unwrap();
-            let others: Vec<_> = page
-                .net_other_currencies
-                .into_iter()
-                .map(|c| (c.currency, c.cents))
-                .collect();
-            (page.net_cents, others)
+        let net = |category_ids: Vec<i64>, account_ids: Vec<i64>, respect_in_total| {
+            // a page and the whole list are summed in different places
+            let [whole, page] = [0, 1].map(|limit| {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        category_ids: category_ids.clone(),
+                        account_ids: account_ids.clone(),
+                        respect_in_total,
+                        limit,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let others = page.net_other_currencies.into_iter();
+                let others: Vec<_> = others.map(|c| (c.currency, c.cents)).collect();
+                (page.net_cents, others)
+            });
+            assert_eq!(whole, page);
+            whole
         };
         let usd = |cents| vec![("USD".to_string(), cents)];
         // a split booking adds only its part
@@ -1795,19 +1798,24 @@ mod tests {
         assert_eq!(net(vec![food, trip], vec![], false), (-5_00, usd(-40_00)));
         // one account: its own currency is the sum
         assert_eq!(net(vec![food], vec![dollars], false), (-38_00, vec![]));
-        // also with a booking in another one, however the booking or the account writes it
+        assert_eq!(net(vec![food], vec![dollars; 2], false), (-38_00, vec![]));
+        // also with a booking in another one; without a currency it is in the account's
         tx(&v, "euro", "2025-03-02", -7_00, Some(food));
         let set = |sql: &str| v.db().unwrap().execute(sql, []).unwrap();
-        for (booking, account) in [("EUR", "USD"), ("", "usd")] {
+        let eur = vec![("EUR".to_string(), -7_00)];
+        for (booking, account, own) in [
+            ("EUR", "USD", (-38_00, eur.clone())),
+            ("eur", "usd", (-38_00, eur)),
+            ("", "USD", (-45_00, vec![])),
+        ] {
             set(&format!(
                 "UPDATE transactions SET currency = '{booking}', account_id = {dollars} WHERE external_id = 'euro'"
             ));
             set(&format!(
                 "UPDATE accounts SET currency = '{account}' WHERE id = {dollars}"
             ));
-            let eur = vec![("EUR".to_string(), -7_00)];
-            assert_eq!(net(vec![food], vec![dollars], false), (-38_00, eur.clone()));
-            assert_eq!(net(vec![food], vec![dollars], true), (-38_00, eur));
+            assert_eq!(net(vec![food], vec![dollars], false), own);
+            assert_eq!(net(vec![food], vec![dollars], true), own);
             assert_eq!(net(vec![food], vec![], false), (-12_00, usd(-38_00)));
         }
         set("UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'euro'");

@@ -1086,10 +1086,10 @@ pub struct BookingPage {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub next_cursor: Option<BookingCursor>,
-    /// Net sum of the matching bookings, transfers included: what the sidebar shows for a
-    /// category, for any selection. In the account's currency if exactly one is chosen, else in
-    /// EUR, and only bookings in it: the sums above also take other currencies booked on that one
-    /// account. As they do, counts the totals set with `respect_in_total`, and none before `cursor`.
+    /// Net sum of the matching bookings, transfers included, for any selection. In the account's
+    /// currency if exactly one is chosen, else in EUR, and only bookings in it: the sums above and
+    /// the category sums of the sidebar also take other currencies booked on that one account. As
+    /// the sums above, counts the totals set with `respect_in_total`, and none before `cursor`.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_cents: i64,

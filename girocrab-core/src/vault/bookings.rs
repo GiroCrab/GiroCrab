@@ -2192,10 +2192,10 @@ impl PageSums {
     }
 
     /// The net sums keep every currency apart, also within one account: the sums of `add`
-    /// take whatever is booked on a single account (`planning::counts_in_sums`).
+    /// take whatever is booked on a single account (`planning::counts_in_sums`). A booking
+    /// without a currency is in the account's, over several accounts in EUR.
     fn add_net(&mut self, currency: &str, share: i64) {
-        let currency = if currency.is_empty() { "EUR" } else { currency };
-        if currency.eq_ignore_ascii_case(&self.net_currency) {
+        if currency.is_empty() || currency.eq_ignore_ascii_case(&self.net_currency) {
             self.net += share;
         } else {
             *self.net_others.entry(currency.to_uppercase()).or_default() += share;
@@ -2788,8 +2788,9 @@ impl Vault {
 /// chosen, else EUR.
 fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<String, CoreError> {
     use rusqlite::OptionalExtension;
-    let currency: Option<String> = match filter.account_ids[..] {
-        [id] => db
+    let currency: Option<String> = match filter.account_ids.split_first() {
+        // the same id twice is one account (`sum_account_count`)
+        Some((id, rest)) if rest.iter().all(|other| other == id) => db
             .query_row("SELECT currency FROM accounts WHERE id = ?1", [id], |r| {
                 r.get(0)
             })
