@@ -278,6 +278,9 @@ public struct GiroCrabRootView: View {
             splashHold = false
         }
         .onChange(of: scenePhase) { _, phase in CloudSyncManager.shared.sceneChanged(phase) }
+        .onChange(of: CloudSyncManager.shared.clockNote) { old, note in
+            if old == nil, let note { model.showToast(note, notice: true) }
+        }
     }
 }
 
@@ -654,6 +657,7 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(BookingListCommands())
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)

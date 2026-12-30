@@ -257,6 +257,17 @@ fn english(de: &str) -> Option<&'static str> {
         "Sicherheitskopie des Tresors nicht angelegt ({0})" => {
             "Safety copy of the vault not made ({0})"
         }
+        "Tresor-Abgleich mit falscher Uhr: {0} vor" => "Vault sync with a wrong clock: {0} fast",
+        "Tresor-Abgleich mit falscher Uhr: {0} nach" => "Vault sync with a wrong clock: {0} slow",
+        "{0} Minuten" => "{0} minutes",
+        "{0} Stunden" => "{0} hours",
+        "{0} Tage" => "{0} days",
+        "Die Uhr dieses Geräts geht {0} vor. Beim Abgleich mit Ihren anderen Geräten können dadurch Änderungen verloren gehen. Stellen Sie Datum und Uhrzeit auf automatisch." => {
+            "This device's clock is {0} fast. Changes can get lost when syncing with your other devices. Set the date and time to automatic."
+        }
+        "Die Uhr dieses Geräts geht {0} nach. Beim Abgleich mit Ihren anderen Geräten können dadurch Änderungen verloren gehen. Stellen Sie Datum und Uhrzeit auf automatisch." => {
+            "This device's clock is {0} slow. Changes can get lost when syncing with your other devices. Set the date and time to automatic."
+        }
         "Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt" => {
             "Connection to the vault restored after a crash in the core"
         }
@@ -3288,9 +3299,6 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Überweisung wurde bereits ausgeführt." => "The transfer has already been executed.",
         "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." => {
             "The status of a mandate has changed. Please check your selection."
-        }
-        "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen." => {
-            "The bank may have accepted the collection anyway. Please check there before you submit it again."
         }
         "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
             "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."

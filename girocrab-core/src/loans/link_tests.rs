@@ -122,3 +122,70 @@ fn a_payment_mirrored_into_an_offline_loan_counts_once_when_also_linked() {
     assert_eq!(amounts, vec![-300_00, 250_00]);
     assert_eq!((page.income_cents, page.expense_cents), (0, -300_00));
 }
+
+pub(super) fn named(v: &Vault, name: &str, balance: i64, expr: &str) -> i64 {
+    let mut s = setup("2026-07-01", balance, None, expr);
+    s.name = name.into();
+    v.create_manual_loan(s).unwrap()
+}
+
+/// A vault with the three rates and a loan ("Alt", 8,400.00) that takes its payments by `expr`.
+pub(super) fn with_loan(expr: &str) -> (std::sync::Arc<Vault>, crate::test_support::TempDir, i64) {
+    let (v, p) = temp_vault();
+    seed(&v);
+    let alt = named(&v, "Alt", 8_400_00, expr);
+    (v, p, alt)
+}
+
+/// The links of all bookings, exclusions included: booking key, loan name, source.
+pub(super) fn stored_links(v: &Vault) -> Vec<(String, String, String)> {
+    v.db()
+        .unwrap()
+        .prepare(
+            "SELECT t.external_id, a.name, l.source FROM loan_links l
+               JOIN transactions t ON t.id = l.transaction_id
+               JOIN accounts a ON a.id = l.loan_account_id ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The three rates' links from (loan, source).
+pub(super) fn rates_to(l: [(&str, &str); 3]) -> Vec<(String, String, String)> {
+    (0..3)
+        .map(|i| (format!("r{i}"), l[i].0.into(), l[i].1.into()))
+        .collect()
+}
+
+/// The loans by name: archived, balance.
+pub(super) fn loans(v: &Vault) -> Vec<(String, bool, i64)> {
+    v.db()
+        .unwrap()
+        .prepare(
+            "SELECT name, archived_unix IS NOT NULL, balance_cents FROM accounts
+              WHERE kind = 'loan' AND deleted_ms IS NULL ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+pub(super) const ALT: (&str, &str) = ("Alt", "rule");
+
+#[test]
+fn a_device_first_merged_after_archiving_gets_the_payments() {
+    let (a, pa, alt) = with_loan("Autobank");
+    a.set_account_archived(alt, true).unwrap();
+    let (b, pb) = temp_vault();
+    for (into, from) in [(&b, &pa), (&b, &pa), (&a, &pb)] {
+        let p = from.join("loans.db").to_string_lossy().to_string();
+        into.merge_other_vault(p, vec![7u8; 32]).unwrap();
+        assert_eq!(stored_links(into), rates_to([ALT; 3]));
+        assert_eq!(loans(into), [("Alt".into(), true, -7_500_00)]);
+    }
+}

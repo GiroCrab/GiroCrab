@@ -39,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -643,13 +644,7 @@ fun PaymentsScreen(
     Scaffold(
         modifier = modifier,
         floatingActionButton = {
-            if (target == null) {
-                ExtendedFloatingActionButton(
-                    onClick = { prefill = null; showTransfer = true },
-                    icon = { Icon(Icons.Default.Add, null) },
-                    text = { Text("Überweisung") },
-                )
-            } else if (target == TARGET_STANDING_ORDERS && canStanding) {
+            if (target == TARGET_STANDING_ORDERS && canStanding) {
                 ExtendedFloatingActionButton(
                     onClick = { showStandingOrder = true },
                     icon = { Icon(Icons.Default.Add, null) },
@@ -658,75 +653,97 @@ fun PaymentsScreen(
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            if (state.demoActive) DemoHintBanner()
-            if (target == null) {
-                Text(
-                    "Zahlungen", style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                listOf(
-                    Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus dem Kern"),
-                    Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
-                    Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
-                    Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),
-                ).forEach { (key, title, detail) ->
-                    Card(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clickable { target = key },
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                if (target == null) {
+                    Column(
+                        Modifier.weight(1f).verticalScroll(rememberScrollState())
+                            .padding(bottom = if (state.demoActive) 56.dp else 0.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(title, style = MaterialTheme.typography.titleMedium)
-                                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Zahlungen", style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                        TransferHome(
+                            onNew = { prefill = null; showTransfer = true },
+                            onBatch = { showBatch = true },
+                            onQuickFill = {
+                                if (onScanQr != null) {
+                                    onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                                } else {
+                                    val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                                    if (parsed != null) {
+                                        prefill = parsed
+                                        pasteRevision++
+                                        showTransfer = true
+                                    } else {
+                                        pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                                    }
+                                }
+                            },
+                        )
+                        Text(
+                            "Weitere Zahlungen",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+                        )
+                        val destinations = listOf(
+                            Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus dem Kern"),
+                            Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
+                            Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
+                            Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),
+                        )
+                        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+                            Column {
+                                destinations.forEachIndexed { index, (key, title, _) ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable { target = key }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            title, style = MaterialTheme.typography.bodyLarge,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(Icons.Default.ChevronRight, null)
+                                    }
+                                    if (index < destinations.lastIndex) {
+                                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                                    }
+                                }
                             }
-                            Icon(Icons.Default.ChevronRight, null)
                         }
                     }
-                }
-                TransferHome(
-                    onNew = { prefill = null; showTransfer = true },
-                    onBatch = { showBatch = true },
-                    onQuickFill = {
-                        if (onScanQr != null) {
-                            onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
-                        } else {
-                            val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
-                            if (parsed != null) {
-                                prefill = parsed
-                                pasteRevision++
-                                showTransfer = true
-                            } else {
-                                pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
-                            }
+                } else {
+                    if (state.demoActive) DemoHintBanner()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { target = null }) {
+                            Icon(Icons.Default.ArrowBack, "Zurück zur Übersicht")
                         }
-                    },
+                        Text(
+                            when (target) {
+                                TARGET_PLANNED -> "Geplante Zahlungen"
+                                TARGET_DIRECT_DEBITS -> "Lastschriften"
+                                TARGET_STANDING_ORDERS -> "Daueraufträge"
+                                else -> "Abos & Verträge"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    }
+                    when (target) {
+                        TARGET_PLANNED -> PlannedTab(state, today, masked)
+                        TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked, onOpenCollection)
+                        TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
+                        else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring, onSetRecurringInterval)
+                    }
+                }
+            }
+            if (state.demoActive && target == null) {
+                DemoHintPill(
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 )
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { target = null }) {
-                        Icon(Icons.Default.ArrowBack, "Zurück zur Übersicht")
-                    }
-                    Text(
-                        when (target) {
-                            TARGET_PLANNED -> "Geplante Zahlungen"
-                            TARGET_DIRECT_DEBITS -> "Lastschriften"
-                            TARGET_STANDING_ORDERS -> "Daueraufträge"
-                            else -> "Abos & Verträge"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                }
-                when (target) {
-                    TARGET_PLANNED -> PlannedTab(state, today, masked)
-                    TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked, onOpenCollection)
-                    TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
-                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring, onSetRecurringInterval)
-                }
             }
         }
     }
@@ -847,6 +864,28 @@ fun DemoHintBanner(modifier: Modifier = Modifier) {
             Icon(Icons.Default.Science, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("Demo – Überweisungen werden nicht an eine Bank gesendet.", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** Compact translucent demo hint that floats over the payments overview. */
+@Composable
+private fun DemoHintPill(modifier: Modifier = Modifier) {
+    Surface(
+        modifier,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.88f),
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        tonalElevation = 2.dp,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Science, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Demo – Überweisungen werden nicht an eine Bank gesendet.", style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -2220,10 +2259,11 @@ private fun RecipientNotice(check: RecipientCheck?) {
 
 @Composable
 private fun TransferHome(onNew: () -> Unit, onBatch: () -> Unit, onQuickFill: () -> Unit) {
-    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
+        Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
         Text(
-            "Die IBAN wird live per Prüfsumme kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
+            "Die IBAN wird per Prüfsumme kontrolliert; den Namen gleicht die App mit Ihrem Verlauf ab. Die Bank prüft ihn erst bei der Freigabe (Verification of Payee).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedButton(onClick = onQuickFill, modifier = Modifier.fillMaxWidth()) {
@@ -2231,7 +2271,6 @@ private fun TransferHome(onNew: () -> Unit, onBatch: () -> Unit, onQuickFill: ()
             Spacer(Modifier.width(6.dp))
             Text("GiroCode / Rechnung einfügen")
         }
-        Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
         OutlinedButton(onClick = onBatch, modifier = Modifier.fillMaxWidth()) { Text("Sammelüberweisung") }
     }
 }

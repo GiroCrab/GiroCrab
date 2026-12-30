@@ -4,6 +4,31 @@ import GiroCrabCore
 import AppKit
 #endif
 
+#if os(macOS)
+/// ⌘A and ⌘C of the booking list. They sit on the split view, not on the list: a list that comes back (from
+/// „Vermögen“, a depot) gets its keyboard focus on the window's hosting view. A command on the list
+/// itself is in the hosting view of the column, which the responder chain no longer reaches then.
+struct BookingListCommands: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
+
+    func body(content: Content) -> some View {
+        let shown = model.mainColumn == .bookings && model.presentation == .bookings
+        content
+            // Bearbeiten › Alles auswählen selects all listed bookings
+            .onCommand(#selector(NSResponder.selectAll(_:)), perform: shown ? { model.selectAllBookings() } : nil)
+            // Bearbeiten › Kopieren copies the selected booking, and is disabled without one. Not `onCopyCommand`:
+            // that empties the clipboard then. The sidebar passes ⌘C on, but it means no booking there.
+            .onCommand(#selector(NSText.copy(_:)), perform: shown && model.selectedBooking != nil ? {
+                // asked now, not when the view was drawn: privacy mode is a setting the view does not observe
+                guard !model.sidebarHasKeyboardFocus, model.exportAllowed, redaction.allowsWholeBookingCopy,
+                      let booking = model.selectedBooking else { return }
+                copyToPasteboard(booking.clipboardLine)
+            } : nil)
+    }
+}
+#endif
+
 /// Column 2: calm booking stream. Fills the space between sidebar and
 /// inspector, bookings grouped into flat day sections separated by
 /// full-width dividers instead of cards. Design page: `docs/BUCHUNGSLISTE_UI.md`.
@@ -294,18 +319,10 @@ struct BookingStreamView: View {
             if model.quickLookURL != nil { model.quickLookURL = nil } else { model.quickLook(d) }
             return .handled
         }
-        #if os(macOS)
-        // Bearbeiten › Alles auswählen (⌘A) selects all listed bookings
-        .onCommand(#selector(NSResponder.selectAll(_:))) { model.selectAllBookings() }
-        // ⌘C copies the selected booking (Edit ▸ Copy)
-        .onCopyCommand {
-            guard redaction.allowsWholeBookingCopy, let b = model.selectedBooking else { return [] }
-            return [NSItemProvider(object: b.clipboardLine as NSString)]
-        }
-        #endif
+        // ⌘A and ⌘C: `BookingListCommands` on the split view
         .onKeyPress(characters: CharacterSet(charactersIn: "cCrR")) { press in
             guard !Self.isTypingText() else { return .ignored }
-            // leave ⌘C to the copy command above
+            // leave ⌘C to the copy command (`BookingListCommands`)
             guard !press.modifiers.contains(.command) else { return .ignored }
             guard model.options.screenshotPath == nil, let b = model.selectedBooking else { return .ignored }
             if press.characters.lowercased() == "c" {
