@@ -167,6 +167,7 @@ final class SidebarTagsTests: XCTestCase {
         model.tagsCollapsed = false
         await model.loadTagSums()
         XCTAssertFalse(model.tagSums.isEmpty)
+        model.vaultState = .unlocking
         await model.adoptOpenedOwnVault(try XCTUnwrap(other.vault), isEmpty: true) // shows a demo vault of its own
         XCTAssertTrue(model.tagSums.isEmpty)
         await model.loadTagSums()
