@@ -50,9 +50,10 @@ final class AppResetTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "the core has another name for it")
 
         copy = touch(copyName)
+        let sideFiles = ["-wal", "-shm", "-journal"].map { touch(copyName + $0) }
         try AppReset.perform(VaultResources(
             vaultURL: vault, clearSettings: {}, clearKeychainItems: {}, clearKey: {}))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        for url in [copy] + sideFiles { XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
     }
 
@@ -95,5 +96,44 @@ final class AppResetTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.path))
         XCTAssertFalse(model.isResettingApp)
         XCTAssertFalse(model.hasOwnVault)
+    }
+
+    /// The reset waits for work on the vault file. Unlocking meanwhile would bring the vault back.
+    func testNothingUnlocksWhileTheResetWaits() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = touch("tresor.girocrab")
+        let resources = VaultResources(vaultURL: vault, clearSettings: {}, clearKeychainItems: {}, clearKey: {})
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        let work = Task { try await model.trackBackupWork { for await _ in held {} } }
+        for _ in 0..<10_000 where !model.hasBackupWork { await Task.yield() }
+        model.keyAdoption = .working
+        let reset = Task { await model.resetApp(resources: resources, authenticate: false) }
+        for _ in 0..<10_000 where !model.isResettingApp { await Task.yield() }
+        guard model.isResettingApp else { release.finish(); return XCTFail("the reset did not wait") }
+
+        model.adoptSyncKey(Data(repeating: 7, count: 32).base64EncodedString())
+        XCTAssertEqual(model.keyAdoption, .idle, "the one running is dropped, no new one starts")
+        model.unlock()
+        XCTAssertNotEqual(model.vaultState, .unlocking)
+        model.pendingOwnVaultAction = {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vault.path), "control: the reset still waits")
+
+        release.finish()
+        try await work.value
+        await reset.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.path))
+        XCTAssertFalse(model.hasOwnVault)
+        XCTAssertNil(model.pendingOwnVaultAction)
+    }
+
+    func testNoResetWhileTheVaultIsBeingOpened() async {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = touch("tresor.girocrab")
+        model.vaultState = .unlocking
+        XCTAssertFalse(model.canResetApp)
+        await model.resetApp(
+            resources: VaultResources(vaultURL: vault, clearSettings: {}, clearKeychainItems: {}, clearKey: {}),
+            authenticate: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vault.path))
     }
 }

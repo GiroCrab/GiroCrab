@@ -2051,6 +2051,7 @@ public final class AppModel {
     /// In-flight backup/restore task holding an `ownVault` reference, awaited before
     /// `unlock()` opens the vault file again so the exclusive lock is released first.
     @ObservationIgnored private var pendingBackupTask: Task<Void, Never>?
+    var hasBackupWork: Bool { pendingBackupTask != nil }
     @ObservationIgnored private var pendingBackupID = 0
     /// The vault just locked whose file is being made smaller (`freeUnusedSpace`).
     @ObservationIgnored weak var freeingVault: Vault?
@@ -2090,7 +2091,8 @@ public final class AppModel {
     }
 
     func unlock() {
-        guard vaultState != .unlocking else { return }
+        // a reset waits for the vault file before it deletes it: nothing may open it meanwhile
+        guard vaultState != .unlocking, !isResettingApp else { return }
         demoDismissedLock = false
         lockPreview = false
         vaultState = .unlocking
@@ -2257,7 +2259,7 @@ public final class AppModel {
     /// Progress and failure are published in `keyAdoption`, so the sheet stays open
     /// and shows the reason instead of vanishing (#646).
     func adoptSyncKey(_ text: String) {
-        guard keyAdoption != .working else { return }
+        guard keyAdoption != .working, !isResettingApp else { return }
         let pasted: Data
         do { pasted = try VaultKeyManager.parseKey(text) } catch {
             keyAdoption = .failed(describe(error)); return
