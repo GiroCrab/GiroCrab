@@ -134,7 +134,7 @@ struct SubscriptionAddSheet: View {
                     .appFont(.caption).foregroundStyle(Theme.secondary)
             }
             Spacer()
-            Text(Money.format(s.amountCents, currency: model.allAccounts.first { $0.id == s.accountId }?.currency ?? "EUR")).monospacedDigit().foregroundStyle(amountStyle.ink(s.amountCents)).sensitive(.amounts)
+            Text(Money.format(s.amountCents, currency: s.currency)).monospacedDigit().foregroundStyle(amountStyle.ink(s.amountCents)).sensitive(.amounts)
             Button("Hinzufügen") { model.setSubscription(s, marked: true) }
                 .buttonStyle(.borderless)
         }

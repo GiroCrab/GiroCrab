@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -689,7 +690,7 @@ private fun FilterBar(
         androidx.compose.foundation.text.BasicTextField(
             value = search,
             onValueChange = onSearch,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).height(34.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp),
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
@@ -705,7 +706,7 @@ private fun FilterBar(
                             inner()
                         }
                         if (search.isNotEmpty()) {
-                            IconButton({ onSearch("") }, Modifier.size(28.dp)) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
+                            IconButton({ onSearch("") }) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
                         }
                     }
                 }

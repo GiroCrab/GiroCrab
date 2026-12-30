@@ -65,9 +65,11 @@ final class DistributionRedactionTests: XCTestCase {
         state.transactions = paid
     }
 
-    private func page(_ model: AppModel, _ depot: Account, _ state: DistributionsState, year: Int?, wide: Bool) -> some View {
-        DistributionsView(page: .account(depot.id), depots: [depot], until: "2026-12-15", assets: [], state: state, wide: wide, yearPick: .constant(year))
-            .environment(model).defaultAppStorage(InMemoryDefaults())
+    private func page(_ model: AppModel, _ depot: Account, _ state: DistributionsState, year: Int?, wide: Bool, split: Bool = false, query: String = "") -> some View {
+        let defaults = InMemoryDefaults()
+        defaults.set(split, forKey: ViewLayout.distributionsBySecurityKey)
+        return DistributionsView(page: .account(depot.id), depots: [depot], until: "2026-12-15", assets: [], state: state, wide: wide, query: query, yearPick: .constant(year))
+            .environment(model).defaultAppStorage(defaults)
             .frame(width: wide ? 1100 : 480, height: 3600, alignment: .top)
     }
 
@@ -77,7 +79,7 @@ final class DistributionRedactionTests: XCTestCase {
         fill(state, depot: 1)
         let data = state.data, day = try XCTUnwrap(DateText.date("2026-12-15"))
         // cut to the chart: its legend names the years, which stay visible
-        try assertHidesColor(DistributionYearMonthsChart(data: data, year: 2026, today: day, compares: true, wide: true, picked: nil) { _ in }
+        try assertHidesColor(DistributionYearMonthsChart(data: data, year: 2026, today: day, compares: true, split: false, wide: true, picked: nil) { _ in }
             .frame(width: 1000, height: 200, alignment: .bottom).clipped())
         try assertHidesColor(DistributionYearsChart(data: data, today: day, toDate: "bis heute", compares: true, wide: true) { _ in }.frame(width: 1000))
         try assertHidesColor(DistributionMonthTable(rows: DistributionMonthRow.make(data, years: [2025, 2026], total: true, today: day), currency: "EUR",
@@ -100,7 +102,8 @@ final class DistributionRedactionTests: XCTestCase {
         }
     }
 
-    /// One year and every year, wide and narrow, compared or not: every kind of figure is drawn somewhere and never left with amounts hidden, nor is a name with labels hidden.
+    /// One year and every year, wide and narrow, by security and one by one, compared and split: every kind of
+    /// figure is drawn somewhere and never left with amounts hidden, nor is a name with labels hidden.
     func testNoFigureAndNoNameIsLeftInAnyLayoutOfThePage() async throws {
         let model = demo()
         let depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage })
@@ -109,19 +112,20 @@ final class DistributionRedactionTests: XCTestCase {
         fill(state, depot: depot.id)
 
         let names = ["Musterfonds", "Beispielwerk"]
-        // the payments of the month picked; the other year is drawn as its sum
-        let figures = state.transactions.filter { $0.bookingDate.hasPrefix("2026-05") }
-            .flatMap { [Money.format($0.valueCents, currency: $0.currency), Money.format($0.netCents, currency: $0.currency)] }
+        // gross only of the month picked, the others are listed net
+        let figures = state.transactions.map { Money.format($0.netCents, currency: $0.currency) }
+            + state.transactions.filter { $0.bookingDate.hasPrefix("2026-05") }.map { Money.format($0.valueCents, currency: $0.currency) }
             + [Money.format(2_109), Money.format(387), 37.5.formatted(), Money.symbol("EUR"), Money.symbol("USD"), "%"]
         let heading = String(localized: "Monatsübersicht") // never hidden: the page is drawn at all
         var seen = Set<String>()
         for year in [nil, 2026] {
             for wide in [true, false] {
-                for compares in [false, true] {
+                for more in [false, true] {
                     state.pickedMonth = "2026-05"
-                    state.settings.compares = compares
-                    let layout = "\(year ?? 0) wide: \(wide) compared: \(compares)"
-                    let view = page(model, depot, state, year: year, wide: wide)
+                    state.settings.compares = more
+                    state.settings.single = more
+                    let layout = "\(year ?? 0) wide: \(wide) compared, split, one by one: \(more)"
+                    let view = page(model, depot, state, year: year, wide: wide, split: more)
                     let visible = try DrawnContent(view)
                     seen.formUnion((figures + names).filter(visible.contains))
                     let noAmounts = try DrawnContent(view.environment(\.reportRedaction, .amounts))
@@ -134,6 +138,39 @@ final class DistributionRedactionTests: XCTestCase {
             }
         }
         XCTAssertEqual(Set(figures + names).subtracting(seen), [], "never drawn, so not tested")
+    }
+
+    /// „Einzeln“ and „Nach Wertpapier aufteilen“ show something else only once chosen.
+    func testThePageStartsWithoutTheSplitAndTheSinglePayments() async throws {
+        let model = demo()
+        let depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage })
+        let state = DistributionsState()
+        try await host(page(model, depot, state, year: 2026, wide: true)) { state.loadedKey != nil }
+        fill(state, depot: depot.id)
+        func names(split: Bool) throws -> Int { try DrawnContent(page(model, depot, state, year: 2026, wide: true, split: split)).occurrences(of: "Beispielwerk") }
+        let start = try names(split: false)
+        XCTAssertEqual(try names(split: true), start + 1, "the legend names each security")
+        let rhythm = String(localized: "Anteil")
+        XCTAssertTrue(try DrawnContent(page(model, depot, state, year: 2026, wide: true)).contains(rhythm))
+        state.settings.single = true
+        XCTAssertFalse(try DrawnContent(page(model, depot, state, year: 2026, wide: true)).contains(rhythm))
+    }
+
+    /// The depot's search narrows a month card and the year before on it alike.
+    func testTheSearchNarrowsTheYearBeforeOnTheCardsToo() async throws {
+        let model = demo()
+        let depot = try XCTUnwrap(model.allAccounts.first { $0.kind == .brokerage })
+        let state = DistributionsState()
+        try await host(page(model, depot, state, year: 2026, wide: true)) { state.loadedKey != nil }
+        fill(state, depot: depot.id)
+        state.settings.compares = true
+        func drawn(_ query: String) throws -> DrawnContent { try DrawnContent(page(model, depot, state, year: 2026, wide: true, query: query)) }
+        let every = "2025: \(Money.format(15_316, currency: "EUR"))", one = "2025: \(Money.format(5_467, currency: "EUR"))"
+        let all = try drawn(""), searched = try drawn("Beispielwerk")
+        XCTAssertTrue(all.contains(every))
+        XCTAssertFalse(all.contains(one))
+        XCTAssertTrue(searched.contains(one), "only the payment of the security searched for")
+        XCTAssertFalse(searched.contains(every))
     }
 
     nonisolated private static let sap = "DE0007164600"

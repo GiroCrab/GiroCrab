@@ -1603,6 +1603,18 @@ fn store_fetch_inner(
             super::equateplus::prepare_import(&tx, connection_id, &mut data)?;
         }
         super::depot_split::follow_cash_half(&tx, connection_id, &mut data)?;
+        let today_iso = crate::dates::iso(crate::dates::today());
+        let is_fints = matches!(
+            kind,
+            ConnectorKind::FinTsGeneric
+                | ConnectorKind::VolksbankKasselGoettingen
+                | ConnectorKind::Direkt1822
+        );
+        let balances_before = if is_fints {
+            crate::bank_balance::readings(&tx, connection_id, &today_iso)?
+        } else {
+            HashMap::new()
+        };
         let generic_bank_name = descriptor(kind).name;
         // No name from the bank: the connection's display name (the bank picked
         // when adding it, or renamed later) beats the generic "FinTS-Bank".
@@ -1680,7 +1692,8 @@ fn store_fetch_inner(
                 continue;
             }
             tx.execute(
-                "UPDATE accounts SET name = ?4 WHERE connection_id = ?1 AND external_ref = ?2 AND name = ?3",
+                "UPDATE accounts SET name = ?4
+                  WHERE connection_id = ?1 AND external_ref = ?2 AND name = ?3 AND name_ms = 0",
                 params![connection_id, r, old_name, new_name],
             )?;
         }
@@ -1816,11 +1829,10 @@ fn store_fetch_inner(
                     continue;
                 }
                 if crate::sync_merge::retire_deleted_account(&tx, id)? {
-                    retired_after = tx.query_row(
-                        "SELECT deleted_ms + 1 FROM accounts WHERE id = ?1",
-                        [id],
-                        |r| r.get(0),
-                    )?;
+                    retired_after =
+                        tx.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
+                            r.get(0)
+                        })?;
                     existing = if kind == ConnectorKind::Dab && stored == Some(id) {
                         // The canonical reference is now free. A uniquely matching
                         // offline import takes its place without reviving the deleted row.
@@ -1966,7 +1978,7 @@ fn store_fetch_inner(
                         && acc.name == "Verrechnungskonto"
                     {
                         tx.execute(
-                            "UPDATE accounts SET name = ?1 WHERE id = ?2 AND name = 'Girokonto'",
+                            "UPDATE accounts SET name = ?1 WHERE id = ?2 AND name = 'Girokonto' AND name_ms = 0",
                             params![acc.name, id],
                         )?;
                     }
@@ -1983,18 +1995,7 @@ fn store_fetch_inner(
                         || acc.kind == AccountKind::BuildingSavings
                         || (acc.kind == AccountKind::Loan && kind == ConnectorKind::SchwaebischHall)
                     {
-                        let (group, sym, order) = group_for(acc.kind);
-                        let gid = Vault::ensure_group(&tx, group, sym, order)?;
-                        let changed = tx.execute(
-                            // a symbol the user picked (symbol_ms > 0) stays, and so
-                            // does a kind the user picked (kind_ms > 0, #2164)
-                            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3 WHERE id = ?4 AND kind <> ?1 AND kind_ms = 0 AND NOT (?1 = 'savings' AND kind IN ('time_deposit', 'building_savings'))",
-                            params![acc.kind.as_str(), acc.kind.sf_symbol(), gid, id],
-                        )?;
-                        if changed > 0 {
-                            // a history imported while it was another kind counts now (#578)
-                            crate::depot_values::rebuild(&tx, id, None)?;
-                        }
+                        follow_bank_kind(&tx, id, acc.kind)?;
                     }
                     id
                 }
@@ -2014,7 +2015,7 @@ fn store_fetch_inner(
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::now_ms().max(retired_after), include_in_total],
+                                crate::dates::next_version_stamp(retired_after), include_in_total],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;
@@ -2035,7 +2036,7 @@ fn store_fetch_inner(
                     ) && !is_amex_name(&acc.name)
                         && !is_amex_name(&bank_name)))
             {
-                crate::bank_balance::record(&tx, id, crate::dates::now_ms())?;
+                crate::bank_balance::record(&tx, id)?;
             }
             let credit_limit = data
                 .credit_limits
@@ -2652,8 +2653,43 @@ fn store_fetch_inner(
         if !data.security_transactions.is_empty() || !data.transactions.is_empty() {
             crate::security_transactions::link_cash_bookings(&tx)?;
         }
+        // An unclear order the bank now lists itself, by its reference, is certain: planned. Only
+        // if "Geplant" shows this very order (open, not past), not just an equal one: otherwise the
+        // user would see neither.
+        let unclear_like = format!("%{}%", super::transfer_session::UNCLEAR_STATUS);
+        let current_day = today();
+        for o in &data.scheduled_transfers {
+            let Some(id) = resolve(&o.account_ref) else {
+                continue;
+            };
+            if o.end_to_end_id.is_empty() || o.execution_date < current_day {
+                continue;
+            }
+            tx.execute(
+                "UPDATE transactions SET deleted_ms = ?1
+                  WHERE account_id = ?2 AND external_id = 'pending-' || ?3
+                    AND booking_text LIKE ?4 AND deleted_ms IS NULL
+                    AND EXISTS (
+                        SELECT 1 FROM planned_transfers p WHERE p.account_id = ?2
+                          AND p.settled_ms IS NULL AND p.execution_date = ?5
+                          AND p.recipient_iban = ?6 AND p.amount_cents = ?7
+                          AND p.bank_order_id = ?8 AND (?8 <> '' OR p.end_to_end_id = ?3))",
+                params![
+                    crate::dates::now_ms(),
+                    id,
+                    o.end_to_end_id,
+                    unclear_like,
+                    o.execution_date,
+                    o.recipient_iban,
+                    o.amount_cents,
+                    o.order_id
+                ],
+            )?;
+        }
         // Drop optimistic transfer bookings once the bank's real booking arrived
-        // (same account, amount and recipient IBAN; a batch: amount only) or after 14 days.
+        // (same account, amount and recipient IBAN; a batch: amount only) or after 14 days,
+        // for a scheduled order of unclear status counted from its execution date. The bank may
+        // book such an order early: then its end-to-end id tells.
         // Connectors that report their complete open-hold list (`hold_prefix`) manage
         // those holds below (#1111) so same-amount payments or >14d holds are not dropped early.
         // FinTS holds also when this fetch's list is incomplete (a failed or cut camt
@@ -2672,21 +2708,30 @@ fn store_fetch_inner(
                 AND external_id NOT LIKE 'pending-hold-portal-%'
                 AND external_id NOT LIKE ?3
                 AND (?2 = '' OR external_id NOT LIKE ?2 ESCAPE '\\') AND (
-                imported_unix < strftime('%s','now') - 14*86400 OR EXISTS (
+                (imported_unix < strftime('%s','now') - 14*86400
+                 AND (booking_text NOT LIKE ?4
+                      OR booking_date <= date('now', 'localtime', '-14 days')))
+                OR EXISTS (
                     SELECT 1 FROM transactions r WHERE r.account_id = transactions.account_id
                       AND r.deleted_ms IS NULL
                       AND r.external_id NOT LIKE 'pending-%' AND r.external_id NOT LIKE 'advanzia-hold-%' AND r.amount_cents = transactions.amount_cents
-                      AND (r.counterparty_iban = transactions.counterparty_iban
-                           -- a batch booking carries no recipient IBAN; banks put
-                           -- whatever they like there (often the own account). So a
-                           -- batch only matches a booking that says \"Sammel…\" itself,
-                           -- shortly after it was placed: a same-sized single payment
-                           -- must not hide it.
-                           OR (transactions.booking_text LIKE 'Sammelüberweisung%'
-                               AND (r.booking_text LIKE '%Sammel%' OR r.purpose LIKE '%Sammel%')
-                               AND r.booking_date <= date(transactions.booking_date, '+7 days')))
-                      AND r.booking_date >= transactions.booking_date))",
-            params![crate::dates::now_ms(), managed_hold_like, fints_hold_like],
+                      AND (r.end_to_end_id = substr(transactions.external_id, 9)
+                           OR (r.booking_date >= transactions.booking_date
+                               AND (r.counterparty_iban = transactions.counterparty_iban
+                               -- a batch booking carries no recipient IBAN; banks put
+                               -- whatever they like there (often the own account). So a
+                               -- batch only matches a booking that says \"Sammel…\" itself,
+                               -- shortly after it was placed: a same-sized single payment
+                               -- must not hide it.
+                               OR (transactions.booking_text LIKE 'Sammelüberweisung%'
+                                   AND (r.booking_text LIKE '%Sammel%' OR r.purpose LIKE '%Sammel%')
+                                   AND r.booking_date <= date(transactions.booking_date, '+7 days')))))))",
+            params![
+                crate::dates::now_ms(),
+                managed_hold_like,
+                fints_hold_like,
+                unclear_like
+            ],
         )?;
         // the bank's FinTS hold for an order replaces its optimistic booking (#3056)
         settle_by_new_holds(&tx, new_holds)?;
@@ -2822,7 +2867,6 @@ fn store_fetch_inner(
         // that came with this sync is in it, one the bank dates later is not, and the bookings
         // after today move it like a bank's balance (none is counted twice, whatever date the
         // bank gave).
-        let today_iso = crate::dates::iso(crate::dates::today());
         for (id, was_derived) in open_cards {
             match card_open_balance_until(&tx, id, Some(&today_iso))? {
                 Some(open) => {
@@ -2843,6 +2887,12 @@ fn store_fetch_inner(
                 None => {}
             }
         }
+        // An amount that already covers the new bookings, sent with an older date (#3770).
+        let delivered = account_ids
+            .iter()
+            .filter(|(r, _)| !data.balances_unknown.contains(r))
+            .map(|(_, id)| *id);
+        crate::bank_balance::date_current_balances(&tx, &balances_before, delivered, &today_iso)?;
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
         let mut same_file = 0u32;
@@ -5269,7 +5319,8 @@ fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> Core
 
 impl Vault {
     /// Optimistic booking after a confirmed transfer. It disappears as soon
-    /// as the bank's own booking for it arrives in a sync.
+    /// as the bank's own booking for it arrives in a sync. A scheduled one (only
+    /// recorded here when its outcome is unclear) carries its execution date.
     pub(crate) fn record_pending_transfer(
         &self,
         account_id: i64,
@@ -5284,7 +5335,7 @@ impl Vault {
             params![
                 account_id,
                 format!("pending-{}", job.end_to_end_id),
-                today(),
+                job.execution_date.clone().unwrap_or_else(today),
                 -job.amount_cents,
                 job.recipient_name,
                 job.recipient_iban,
@@ -5412,8 +5463,8 @@ impl Vault {
             if job.sequence == SequenceType::Final {
                 // the switch-off is an edit: the stamp lets a vault merge carry it over
                 tx.execute(
-                    "UPDATE mandates SET active = 0, updated_ms = ?2 WHERE id = ?1",
-                    params![id, crate::dates::now_ms()],
+                    "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
+                    [id],
                 )?;
             }
         }
@@ -5491,13 +5542,11 @@ fn adopt_past_deleted_twin(
         params![format!("{}#deleted-{deleted}", acc.external_ref), deleted],
     )?;
     tx.execute(
-        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms = ?3 WHERE id = ?4",
-        params![
-            connection_id,
-            acc.external_ref,
-            crate::dates::now_ms(),
-            twin
-        ],
+        // later than the deletion under this key, also one made by a clock ahead
+        "UPDATE accounts SET connection_id = ?1, external_ref = ?2, created_ms =
+                (SELECT next_version_stamp(IFNULL(d.deleted_ms, 0)) FROM accounts d WHERE d.id = ?3)
+          WHERE id = ?4",
+        params![connection_id, acc.external_ref, deleted, twin],
     )?;
     Ok(Some(twin))
 }
@@ -5583,30 +5632,32 @@ fn adopt_unlinked(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, acc.external_ref, id],
         )?;
-        let (stored, picked): (String, bool) = tx.query_row(
-            "SELECT kind, kind_ms > 0 FROM accounts WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        // like in the update of linked accounts in `store_fetch`: a kind the
-        // user picked stays (#2164)
-        let kept = picked
-            || (acc.kind == AccountKind::Savings
-                && matches!(stored.as_str(), "time_deposit" | "building_savings"));
-        if !kept && stored != acc.kind.as_str() {
-            let (group, sym, order) = group_for(acc.kind);
-            let gid = Vault::ensure_group(tx, group, sym, order)?;
-            tx.execute(
-                // a symbol the user picked (symbol_ms > 0) stays
-                "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END,
-                        group_id = ?3 WHERE id = ?4",
-                params![acc.kind.as_str(), acc.kind.sf_symbol(), gid, id],
-            )?;
-            // a history imported while it was another kind counts now (#578)
-            crate::depot_values::rebuild(tx, id, None)?;
-        }
+        follow_bank_kind(tx, id, acc.kind)?;
     }
     Ok(found)
+}
+
+/// The account takes the kind the bank reports. A kind the user picked stays (`kind_ms` > 0,
+/// #2164), and so does a Festgeld or Bausparvertrag the bank only calls savings (#1002, #1630).
+fn follow_bank_kind(tx: &rusqlite::Connection, id: i64, reported: AccountKind) -> CoreResult<()> {
+    let (stored, picked): (String, bool) = tx.query_row(
+        "SELECT kind, kind_ms > 0 FROM accounts WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let kept = picked
+        || (reported == AccountKind::Savings
+            && matches!(stored.as_str(), "time_deposit" | "building_savings"));
+    if kept || stored == reported.as_str() {
+        return Ok(());
+    }
+    Vault::apply_account_kind(tx, id, reported, Some(0))?;
+    tx.execute(
+        // a symbol the user picked (symbol_ms > 0) stays
+        "UPDATE accounts SET sf_symbol = ?2 WHERE id = ?1 AND symbol_ms = 0",
+        params![id, reported.sf_symbol()],
+    )?;
+    Ok(())
 }
 
 /// The kind a fetched account has after the fetch: the one picked in the app

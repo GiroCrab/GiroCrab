@@ -11,6 +11,7 @@ struct MerchantSignet: View {
     var categorySymbol: String = ""
     @Environment(\.textScale) private var textScale
     @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.onPendingRow) private var onPendingRow
     @Environment(\.listSelectionPalette) private var palette
     var size: CGFloat = 36
     var showNewDot = false
@@ -37,6 +38,10 @@ struct MerchantSignet: View {
         onSelection ? palette.readable(hex: merchant.colorHex) : Color.readable(hex: merchant.colorHex)
     }
 
+    private func tile(_ share: Double) -> RowTint {
+        RowTint(onSelection ? palette.tagFill : Color(hex: merchant.colorHex).opacity(share), pending: PendingRow.tile)
+    }
+
     var body: some View {
         let size = self.size * textScale   // grows with the text size (#343)
         // A logo loaded before "Aus" was picked must vanish at once, not after the task reran (#422).
@@ -53,55 +58,55 @@ struct MerchantSignet: View {
             // guess also catches small firms with a contract)
             if merchant.isPerson && (merchant.domainSource != "override" || sharpLogo == nil) {
                 // private person: calm circular initials
-                Circle().fill(Theme.personFill)
+                Circle().fill(RowTint(Theme.personFill, pending: PendingRow.tile))
                 Text(merchant.monogram)
                     .font(.system(size: size * 0.36, weight: .semibold))
-                    .foregroundStyle(Theme.personText)
+                    .foregroundStyle(RowTint(Theme.personText))
                     .sensitive() // a person's initials
             } else if let img = sharpLogo {
                 // downloaded favicon (Google s2, 128 px) – real brand logo
                 shape.fill(Color.white)
-                img.resizable().interpolation(.high).scaledToFit().padding(size * 0.14)
+                img.resizable().interpolation(.high).scaledToFit().padding(size * 0.14).grayscale(onPendingRow ? 1 : 0)
                     // a logo set by hand for a person or an own merchant can name them
                     .sensitive(Self.logoIsPersonal(isPerson: merchant.isPerson, known: merchant.known,
                                                    domainSource: merchant.domainSource) ? .personal : [])
             } else if !merchant.svgPath.isEmpty {
                 // simple-icons vector glyph in the brand colour
-                shape.fill(onSelection ? palette.tagFill : brand.opacity(0.09))
+                shape.fill(tile(0.09))
                 SVGPathShape(d: merchant.svgPath)
-                    .fill(brandInk, style: FillStyle(eoFill: false))
+                    .fill(RowTint(brandInk), style: FillStyle(eoFill: false))
                     .padding(size * 0.2)
             } else if let small = logo?.image, merchant.domainSource == "dictionary" || merchant.domainSource == "override" {
                 // small favicons only for known brands – a guessed domain must deliver a sharp logo
                 shape.fill(Color.white)
-                small.resizable().interpolation(.high).scaledToFit().padding(size * 0.2)
+                small.resizable().interpolation(.high).scaledToFit().padding(size * 0.2).grayscale(onPendingRow ? 1 : 0)
             } else if !merchant.known && merchant.sfSymbol == "chart.line.uptrend.xyaxis" {
-                shape.fill(onSelection ? palette.tagFill : brand.opacity(0.09))
+                shape.fill(tile(0.09))
                 Image(systemName: merchant.sfSymbol)
                     .font(.system(size: size * 0.42, weight: .medium))
-                    .foregroundStyle(brandInk)
+                    .foregroundStyle(RowTint(brandInk))
             } else if !merchant.known && !categorySymbol.isEmpty {
-                shape.fill(Theme.neutralTile)
+                shape.fill(RowTint(Theme.neutralTile, pending: PendingRow.tile))
                 Image(systemName: categorySymbol)
                     .font(.system(size: size * 0.42, weight: .medium))
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(RowTint(Theme.secondary))
             } else {
-                shape.fill(onSelection ? palette.tagFill : brand.opacity(0.10))
+                shape.fill(tile(0.10))
                 Text(merchant.monogram)
                     .font(.system(size: size * (merchant.monogram.count > 2 ? 0.30 : 0.40), weight: .bold))
-                    .foregroundStyle(brandInk)
+                    .foregroundStyle(RowTint(brandInk))
                     .minimumScaleFactor(0.6)
                     .sensitive(merchant.known ? [] : .personal) // initials of an unknown counterparty
             }
             // a person's circle has no frame; a logo set by hand for one gets the tile's
             if !merchant.isPerson || (merchant.domainSource == "override" && sharpLogo != nil) {
-                shape.strokeBorder(sharpLogo == nil ? brand.opacity(0.16) : Theme.border, lineWidth: 1)
+                shape.strokeBorder(RowTint(sharpLogo == nil ? brand.opacity(0.16) : Theme.border, pending: Theme.border), lineWidth: 1)
             }
         }
         .frame(width: size, height: size)
         .overlay(alignment: .topTrailing) {
             if showNewDot {
-                Circle().fill(Theme.accent).frame(width: 8, height: 8)
+                Circle().fill(RowTint(Theme.accent)).frame(width: 8, height: 8)
                     .overlay(Circle().stroke(Theme.card, lineWidth: 1.5))
                     .offset(x: 2, y: -2)
             }

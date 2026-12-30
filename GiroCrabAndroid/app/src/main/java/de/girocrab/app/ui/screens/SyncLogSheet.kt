@@ -53,14 +53,22 @@ fun syncLogOutcomeLabel(outcome: SyncLogOutcome): String = when (outcome) {
     SyncLogOutcome.SKIPPED -> "Übersprungen"
 }
 
-/** Dieselbe Filterung wie der Kern: alle Suchwörter müssen in Zugangsname oder Meldung vorkommen. */
-fun filterSyncLog(entries: List<SyncLogEntry>, search: String, onlyErrors: Boolean): List<SyncLogEntry> {
+/**
+ * Dieselbe Filterung wie der Kern: alle Suchwörter müssen in Zugangsname oder Meldung vorkommen.
+ * Im Privatmodus sind beide verdeckt, ein Suchwort findet dann nichts (sonst verrieten die Treffer den Text).
+ */
+fun filterSyncLog(
+    entries: List<SyncLogEntry>,
+    search: String,
+    onlyErrors: Boolean,
+    privacyMode: Boolean = false,
+): List<SyncLogEntry> {
     val terms = search.split(Regex("\\s+")).filter { it.isNotEmpty() }.map { it.lowercase(Locale.ROOT) }
     return entries.asSequence()
         .filter { !onlyErrors || it.outcome == SyncLogOutcome.ERROR || it.outcome == SyncLogOutcome.PARTIAL }
         .filter { e ->
-            val name = e.connectionName.lowercase(Locale.ROOT)
-            val message = e.message.lowercase(Locale.ROOT)
+            val name = if (privacyMode) "" else e.connectionName.lowercase(Locale.ROOT)
+            val message = if (privacyMode) "" else e.message.lowercase(Locale.ROOT)
             terms.all { term -> name.contains(term) || message.contains(term) }
         }
         .sortedByDescending { it.timestampMs }
@@ -93,7 +101,7 @@ fun SyncLogSheet(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
     var search by remember { mutableStateOf("") }
     var onlyErrors by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    val entries = filterSyncLog(state.syncLog, search, onlyErrors)
+    val entries = filterSyncLog(state.syncLog, search, onlyErrors, state.privacyMode)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
