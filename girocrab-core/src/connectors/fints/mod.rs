@@ -966,14 +966,14 @@ impl BankConnector for FinTsConnector {
                     num,
                 )]
             };
-            let default_acc = self.st.default_postfach_account.clone();
+            // Messages naming no account go to the account the user fetches from.
             let spk = self
                 .run_sparkasse_postfach(
                     ctx,
                     host,
                     &login_accounts,
                     &[wanted.as_str()],
-                    default_acc.as_deref(),
+                    Some(wanted.as_str()),
                 )
                 .await?;
             return Ok(FetchResult {
@@ -1059,14 +1059,13 @@ impl BankConnector for FinTsConnector {
             if let Some(host) = spk_host {
                 self.note_fints_statements_denied(wanted);
                 let login_accounts = to_login_accounts(&accounts);
-                let default_acc = self.st.default_postfach_account.clone();
                 let spk = self
                     .run_sparkasse_postfach(
                         ctx,
                         host,
                         &login_accounts,
                         &[wanted.as_str()],
-                        default_acc.as_deref(),
+                        Some(wanted.as_str()),
                     )
                     .await?;
                 result.documents = spk.documents;
@@ -1757,12 +1756,9 @@ impl BankConnector for FinTsConnector {
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
-            pf.documents = self
-                .stored
-                .postfach
-                .as_ref()
-                .map(|s| s.documents.clone())
-                .unwrap_or_default();
+            let stored = self.stored.postfach.clone().unwrap_or_default();
+            pf.documents.clone_from(&stored.documents);
+            pf.sources.clone_from(&stored.sources);
         }
         SecretJson::encode(&kept).ok()
     }

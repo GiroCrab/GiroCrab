@@ -5549,47 +5549,161 @@ async fn the_zero_of_a_debit_card_is_not_a_reported_balance() {
     assert!(r.balances_reported.is_empty());
 }
 
+struct StubPortal {
+    gets: std::sync::Mutex<std::collections::VecDeque<crate::connectors::sparkasse_postfach::Page>>,
+    posts:
+        std::sync::Mutex<std::collections::VecDeque<crate::connectors::sparkasse_postfach::Page>>,
+    bins:
+        std::sync::Mutex<std::collections::VecDeque<crate::connectors::sparkasse_postfach::Binary>>,
+}
+#[async_trait::async_trait]
+impl crate::connectors::sparkasse_postfach::Portal for StubPortal {
+    fn seed_cookies(&self, _: &[(String, String)]) {}
+    fn cookies(&self) -> Vec<(String, String)> {
+        vec![("DeviceID".into(), "dev1".into())]
+    }
+    async fn get(&self, _: &str) -> CoreResult<crate::connectors::sparkasse_postfach::Page> {
+        Ok(self.gets.lock().unwrap().pop_front().unwrap())
+    }
+    async fn post(
+        &self,
+        path: &str,
+        _: &[(String, String)],
+    ) -> CoreResult<crate::connectors::sparkasse_postfach::Page> {
+        if path.contains("logout") {
+            return Ok(crate::connectors::sparkasse_postfach::Page::default());
+        }
+        Ok(self.posts.lock().unwrap().pop_front().unwrap())
+    }
+    async fn post_binary(
+        &self,
+        _: &str,
+        _: &[(String, String)],
+    ) -> CoreResult<crate::connectors::sparkasse_postfach::Binary> {
+        Ok(self.bins.lock().unwrap().pop_front().unwrap())
+    }
+    async fn post_multipart(
+        &self,
+        _: &str,
+        _: &[(String, String)],
+    ) -> CoreResult<crate::connectors::sparkasse_postfach::Binary> {
+        Ok(self.bins.lock().unwrap().pop_front().unwrap())
+    }
+    async fn get_binary(
+        &self,
+        _: &str,
+    ) -> CoreResult<crate::connectors::sparkasse_postfach::Binary> {
+        Ok(self.bins.lock().unwrap().pop_front().unwrap())
+    }
+    async fn sca_status(
+        &self,
+        _: &str,
+    ) -> CoreResult<crate::connectors::sparkasse_postfach::ScaStatus> {
+        Ok(crate::connectors::sparkasse_postfach::ScaStatus::Approved)
+    }
+}
+/// A message naming no account lands on the account of an explicit statements fetch, on both
+/// ways into the e-Postfach; a file naming a foreign account stays unassigned.
+#[tokio::test]
+async fn sparkasse_messages_without_account_go_to_the_fetching_account() {
+    use crate::connectors::sparkasse_postfach::{Binary, Page, PostfachState};
+    let iban = "DE93290501010012345678";
+    let other = "DE64290501010087654321";
+    let inbox = r##"<html><body data-wfid="NBF_POSTBOX_INBOX">
+        <form action="/de/home/onlinebanking/e_postfach/Posteingang.html?sp:ac=p1" method="post">
+            <button type="submit" name="dl" disabled>Herunterladen</button>
+            <tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t1">
+                <a class="postbox-message" href="/doc1">DMSSB</a></td></tr>
+            <tr class="postbox-message-row"><td><input type="checkbox" name="cb" value="t2">
+                <a class="postbox-message" href="/doc2">Kontoauszug 1/2026 vom 01.12.2026 zu Konto 99999999</a></td></tr>
+        </form></body></html>"##;
+    let sammel = r#"<html><body data-wfid="NBF_POSTBOX_MULTIDOWNLOAD">
+        <form action="/de/home/onlinebanking/e_postfach/sammeldownload.html?sp:ac=m1" method="post">
+            <input type="submit" name="s" value="Senden">
+        </form></body></html>"#;
+    for direct in [false, true] {
+        let zip = crate::connectors::sparkasse_postfach::tests::build_zip(&[
+            (b"DMSSB.pdf", b"%PDF-1.4 a", false, true),
+            (b"Beiblatt.pdf", b"%PDF-1.4 b", false, true),
+            (b"Konto_0099999999-Auszug.pdf", b"%PDF-1.4 c", false, true),
+        ]);
+        let page = |body: &str| Page {
+            body: body.into(),
+            location: None,
+        };
+        let portal = std::sync::Arc::new(StubPortal {
+            gets: std::sync::Mutex::new([page(inbox)].into()),
+            posts: std::sync::Mutex::new([page(sammel)].into()),
+            bins: std::sync::Mutex::new(
+                [Binary {
+                    bytes: zip,
+                    content_type: "application/zip".into(),
+                    location: None,
+                }]
+                .into(),
+            ),
+        });
+        let (url, _) = mock_bank(vec![ACCEPT]);
+        let state = serde_json::json!({
+            "system_id": "123",
+            "sec_func": "923",
+            "tan_method_name": "pushTAN 2.0",
+            "tan_medium": "",
+            "versions": {"HKSAL": [7], "HKEKA": [3], "HKTAN": [7]},
+            "tan_required": {},
+            "postfach": PostfachState {
+                cookies: vec![("DeviceID".into(), "dev1".into())],
+                documents: Vec::new(),
+                sources: Default::default(),
+            }
+        });
+        let mut c = two_step_connector(&url, state);
+        c.blz = "29050101".into();
+        c.upd = [("12345678", iban), ("87654321", other)]
+            .map(|(n, i)| upd_acc(n, "", i, "Girokonto", &["HKSAL", "HKCAZ"]))
+            .into();
+        c.postfach_portal = Some(portal);
+        if direct {
+            c.postfach_only = true;
+            // even a sole Girokonto of the login yields to the fetching account
+            c.st.default_postfach_account = Some(other.into());
+            c.st.postfach_accounts = [(iban, "12345678"), (other, "87654321")]
+                .map(|(i, n)| {
+                    crate::connectors::sparkasse_postfach::LoginAccount::new(i.to_string(), i, n)
+                })
+                .into();
+        }
+        let ctx = ConnectContext {
+            documents: crate::connectors::Documents::StatementsOnly(iban.to_string()),
+            ..test_ctx()
+        };
+        let r = c.fetch(&ctx).await.unwrap();
+        let mut got: Vec<(&str, &str)> = r
+            .documents
+            .iter()
+            .map(|d| (d.file_name.as_str(), d.account_ref.as_str()))
+            .collect();
+        got.sort_unstable();
+        assert_eq!(
+            got,
+            [
+                ("Beiblatt.pdf", iban),
+                ("DMSSB.pdf", iban),
+                ("Konto_0099999999-Auszug.pdf", ""),
+            ],
+            "direct={direct} {:?}",
+            r.warnings
+        );
+    }
+}
+
 #[tokio::test]
 async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
     // #2633: Sparkasse BLZ (29050101) whose HIUPD omits HKEKA/HKEKP falls back
     // directly to the myif e-Postfach instead of returning the "no statements" hint.
-    use crate::connectors::sparkasse_postfach::{Binary, Page, Portal, PostfachState, ScaStatus};
+    use crate::connectors::sparkasse_postfach::{Binary, Page, PostfachState};
     use std::collections::VecDeque;
     use std::sync::Mutex;
-
-    struct StubPortal {
-        gets: Mutex<VecDeque<Page>>,
-        posts: Mutex<VecDeque<Page>>,
-        bins: Mutex<VecDeque<Binary>>,
-    }
-    #[async_trait::async_trait]
-    impl Portal for StubPortal {
-        fn seed_cookies(&self, _: &[(String, String)]) {}
-        fn cookies(&self) -> Vec<(String, String)> {
-            vec![("DeviceID".into(), "dev1".into())]
-        }
-        async fn get(&self, _: &str) -> CoreResult<Page> {
-            Ok(self.gets.lock().unwrap().pop_front().unwrap())
-        }
-        async fn post(&self, path: &str, _: &[(String, String)]) -> CoreResult<Page> {
-            if path.contains("logout") {
-                return Ok(Page::default());
-            }
-            Ok(self.posts.lock().unwrap().pop_front().unwrap())
-        }
-        async fn post_binary(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
-            Ok(self.bins.lock().unwrap().pop_front().unwrap())
-        }
-        async fn post_multipart(&self, _: &str, _: &[(String, String)]) -> CoreResult<Binary> {
-            Ok(self.bins.lock().unwrap().pop_front().unwrap())
-        }
-        async fn get_binary(&self, _: &str) -> CoreResult<Binary> {
-            Ok(self.bins.lock().unwrap().pop_front().unwrap())
-        }
-        async fn sca_status(&self, _: &str) -> CoreResult<ScaStatus> {
-            Ok(ScaStatus::Approved)
-        }
-    }
 
     let iban = "DE93290501010012345678";
     let inbox = r##"<html><body data-wfid="NBF_POSTBOX_INBOX">
@@ -5633,6 +5747,7 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_fints_offers_none() {
         "postfach": PostfachState {
             cookies: vec![("DeviceID".into(), "dev1".into())],
             documents: Vec::new(),
+            sources: Default::default(),
         }
     });
     let mut c = two_step_connector(&url, state);
@@ -5715,6 +5830,7 @@ async fn sparkasse_statements_fall_back_to_e_postfach_when_hkeka_returns_9370() 
         "postfach": PostfachState {
             cookies: vec![("DeviceID".into(), "dev1".into())],
             documents: Vec::new(),
+            sources: Default::default(),
         }
     });
     let mut c = two_step_connector(&url, state);
@@ -5805,10 +5921,12 @@ fn failed_fetch_keeps_postfach_trust_cookies_but_drops_unsaved_doc_ids() {
     c.stored.postfach = Some(PostfachState {
         cookies: Vec::new(),
         documents: vec!["old_doc|2026-01-01".into()],
+        sources: Default::default(),
     });
     c.st.postfach = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "fresh_dev".into())],
         documents: vec!["old_doc|2026-01-01".into(), "unsaved_doc|2026-02-01".into()],
+        sources: Default::default(),
     });
     c.postfach_changed = true;
     let kept: FinTsState = c.state_after_failed_fetch().unwrap().decode().unwrap();
@@ -5988,6 +6106,7 @@ async fn sparkasse_auto_statements_interactive_skip_clears_stale_cookie() {
     c.st.postfach = Some(PostfachState {
         cookies: vec![("DeviceID".into(), "expired".into())],
         documents: vec!["doc1|2026-01-01".into()],
+        sources: Default::default(),
     });
     c.upd = vec![upd_acc("12345678", "", iban, "Girokonto", &["HKSAL"])];
     c.postfach_portal = Some(portal.clone());

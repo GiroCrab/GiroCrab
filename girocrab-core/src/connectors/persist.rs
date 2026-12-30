@@ -2871,6 +2871,8 @@ fn store_fetch_inner(
         let mut postbox_added = 0u32;
         let mut documents_stored = 0u32;
         let mut same_file = 0u32;
+        // e-Postfach documents: received, stored, stored without an account, failed
+        let mut postfach = [0u32; 4];
         // switched off at a bank that delivers documents: the log says so
         let documents_off = !documents_enabled && kind_delivers_documents(kind);
         let documents_incomplete = data.documents_incomplete;
@@ -2966,6 +2968,19 @@ fn store_fetch_inner(
                     &d.delivered,
                 )
             };
+            if d.source_url
+                .starts_with(super::sparkasse_postfach::SOURCE_PREFIX)
+            {
+                postfach[0] += 1;
+                match &added {
+                    Ok(Some(_)) => {
+                        postfach[1] += 1;
+                        postfach[2] += u32::from(acc_id.is_none());
+                    }
+                    Ok(None) => {}
+                    Err(_) => postfach[3] += 1,
+                }
+            }
             if let Ok(Some(id)) = &added {
                 documents_stored += 1;
                 if match_rules.is_some() && booking_id.is_none() && acc_id.is_some() {
@@ -3008,6 +3023,33 @@ fn store_fetch_inner(
                 "mailbox: stored={documents_stored} of {} same_file={same_file}",
                 data.documents.len()
             ));
+        }
+        let [received, stored, unassigned, failed] = postfach;
+        if received > 0 {
+            crate::depot_debug::log(&format!(
+                "sparkasse postfach: received={received} saved={stored} unassigned={unassigned} duplicate_by_content={} failed={failed}",
+                received - stored - failed
+            ));
+            // Without a hint, a statements fetch that adds nothing to its account makes the
+            // app say the bank may offer no statements per FinTS (`statementsNote`).
+            if data.hints.is_empty() {
+                if stored == 0 && failed == 0 && data.warnings.is_empty() {
+                    data.hints.push(if received == 1 {
+                        tr("1 Dokument geladen, es war schon vorhanden.").into()
+                    } else {
+                        trf(
+                            "{0} Dokumente geladen, alle waren schon vorhanden.",
+                            &[&received],
+                        )
+                    });
+                } else if data.single_account {
+                    data.hints.push(if received == 1 {
+                        tr("1 Dokument aus dem Postfach geladen.").into()
+                    } else {
+                        trf("{0} Dokumente aus dem Postfach geladen.", &[&received])
+                    });
+                }
+            }
         }
         // listed, even when single documents did not come (those are in the warnings)
         let postbox_listed =
