@@ -231,6 +231,77 @@ final class AccountGroupsTests: XCTestCase {
         assertConsistent()
     }
 
+    /// „Nach Bank“ and „Nach Kontoart“ show no groups: without a message the move looks as if nothing happened (#4278).
+    func testMoveOutsideTheGroupViewNamesAccountAndGroup() throws {
+        for view in [AccountSidebarMode.byBank, .byKind] {
+            model.accountView = view
+            let visa = try account(.creditCard)
+            let target = try XCTUnwrap(groups.first { $0.uuid != visa.userGroupUuid })
+
+            model.toast = nil
+            model.moveAccount(visa.id, to: target.uuid)
+            XCTAssertEqual(try members(target.uuid).last, visa.id)
+            let moved = try XCTUnwrap(model.toast, "\(view): the sidebar stays the same and nothing is said")
+            XCTAssertTrue(moved.contains(visa.name) && moved.contains(target.name), moved)
+            for hidden in [ReportRedaction.personal, .labels] {
+                let shown = ToastText.shown(moved, hiding: model.toastHiding, redaction: hidden)
+                XCTAssertFalse(shown.contains(visa.name) || shown.contains(target.name), shown)
+            }
+
+            model.toast = nil
+            model.moveAccount(visa.id, to: nil)
+            XCTAssertEqual(ungrouped?.accounts.map(\.id), [visa.id])
+            let removed = try XCTUnwrap(model.toast, "\(view): leaving a group is not visible either")
+            XCTAssertTrue(removed.contains(visa.name), removed)
+            XCTAssertFalse(ToastText.shown(removed, hiding: model.toastHiding, redaction: .personal).contains(visa.name))
+            XCTAssertEqual(model.accountView, view, "the chosen view stays")
+        }
+    }
+
+    func testMoveThatIsVisibleSaysNothing() throws {
+        let visa = try account(.creditCard)
+        let target = try XCTUnwrap(groups.first { $0.uuid != visa.userGroupUuid })
+        model.accountView = .byGroup
+        model.moveAccount(visa.id, to: target.uuid)
+        XCTAssertNil(model.toast)
+
+        // the group editor shows the move itself
+        model.accountView = .byBank
+        model.showGroupManager = true
+        model.moveAccount(visa.id, to: nil)
+        XCTAssertNil(model.toast)
+        model.showGroupManager = false
+
+        // „Neue Gruppe …“ switches to the group view
+        let new = try XCTUnwrap(model.createUserGroup(name: "Neu", moving: visa.id))
+        XCTAssertEqual(try members(new), [visa.id])
+        XCTAssertEqual(model.accountView, .byGroup)
+        XCTAssertNil(model.toast)
+    }
+
+    func testFailedMoveShowsOnlyItsError() throws {
+        let visa = try account(.creditCard)
+        model.accountView = .byBank
+        model.moveAccount(visa.id, to: "gibt-es-nicht")
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.toast)
+        XCTAssertEqual(try account(.creditCard).userGroupUuid, visa.userGroupUuid)
+    }
+
+    /// The message names the account: nothing may be left for an open Settings window or the next unlock.
+    func testLockingDropsTheMessage() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let id = try XCTUnwrap(model.vault).createOfflineAccount(name: "Haushalt", kind: .cash, currency: "EUR", openingCents: 0)
+        model.reloadAll()
+        model.accountView = .byBank
+        model.moveAccount(id, to: nil)
+        XCTAssertEqual(model.toast?.contains("Haushalt"), true)
+
+        model.lock()
+        XCTAssertFalse(model.isUnlocked)
+        XCTAssertNil(model.toast)
+    }
+
     func testDropOnAccountRowInsertsAtThatPosition() throws {
         // drag & drop: dropping on row i calls moveAccount(_, to: group, at: i)
         let g = try XCTUnwrap(groups.first { $0.accounts.count >= 2 })

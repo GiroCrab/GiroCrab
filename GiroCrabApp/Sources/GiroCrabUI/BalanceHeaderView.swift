@@ -1357,6 +1357,7 @@ struct BalanceChart: View {
     @Environment(\.headerBandFill) private var bandFill
     private var ink: Color { onBand ? .white : chartColors?.ink ?? Theme.accent }
     @Environment(\.chartColors) private var chartColors
+    @Environment(\.reportRedaction) private var redaction
     let points: [DailyBalance]
     /// Currency of the points (the header chart: `AppModel.historyCurrency`).
     var currency = "EUR"
@@ -1680,12 +1681,17 @@ struct BalanceChart: View {
         return String(localized: "Von \(Money.format(first.cents, currency: cur)) am \(first.date.formatted(d)) auf \(Money.format(last.cents, currency: cur)) am \(last.date.formatted(d)). Tiefststand \(Money.format(low.cents, currency: cur)) am \(low.date.formatted(d)), Höchststand \(Money.format(high.cents, currency: cur)) am \(high.date.formatted(d)).")
     }
 
+    /// Amounts are hidden: the line stays, but VoiceOver reads no figure from it, neither the value nor the Audio Graph.
+    private var hidesAmounts: Bool { redaction.effective.contains(.amounts) }
+
     private var currentValue: String {
+        let hidden = hidesAmounts
         if drawStyle == .bars, let b = hover.bar {
-            return String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
+            return hidden ? barTitle(b) : String(localized: "\(barTitle(b)): Ø \(Money.format(b.averageCents, currency: currency)), Ende \(Money.format(b.closingCents, currency: currency))")
         }
-        guard let h = hover.point else { return summary }
-        return "\(h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))): \(Money.format(h.cents, currency: currency))"
+        guard let h = hover.point else { return hidden ? "" : summary }
+        let day = h.date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return hidden ? day : "\(day): \(Money.format(h.cents, currency: currency))"
     }
 
     private func barTitle(_ b: BalanceBucket) -> String {
@@ -1751,7 +1757,7 @@ struct BalanceChart: View {
                 }
             }
             .accessibilityAction(named: selectAccessibilityAction) { selectHovered() }
-            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency))
+            .accessibilityChartDescriptor(BalanceChartDescriptor(points: pts.map { ($0.date, $0.euros) }, currency: currency, hidesAmounts: hidesAmounts))
     }
 
     @ViewBuilder private var interactiveChart: some View {
@@ -2274,11 +2280,14 @@ private struct ObservationScope<Content: View>: View {
 }
 
 /// Audio Graph / VoiceOver chart description of the balance history.
-private struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
+struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
     let points: [(Date, Double)]
     var currency = "EUR"
+    /// Privacy mode: the graph has no data, neither to read nor to play.
+    var hidesAmounts = false
 
     func makeChartDescriptor() -> AXChartDescriptor {
+        let points = hidesAmounts ? [] : points
         let dates = points.map(\.0)
         let values = points.map(\.1)
         let lo = dates.first?.timeIntervalSince1970 ?? 0
@@ -2293,7 +2302,18 @@ private struct BalanceChartDescriptor: AXChartDescriptorRepresentable {
             name: String(localized: "Saldo"), isContinuous: true,
             dataPoints: points.map { AXDataPoint(x: $0.0.timeIntervalSince1970, y: $0.1) }
         )
-        return AXChartDescriptor(title: String(localized: "Saldoverlauf"), summary: nil, xAxis: x, yAxis: y, additionalAxes: [], series: [series])
+        return AXChartDescriptor(title: String(localized: "Saldoverlauf"), summary: nil, xAxis: x, yAxis: y, additionalAxes: [],
+                                 // the system averages every series and crashes our formatter on the NaN of an empty one
+                                 series: points.isEmpty ? [] : [series])
+    }
+
+    /// SwiftUI makes the descriptor once per view: without this an open graph keeps the old balances when privacy
+    /// mode is switched on (or another account is selected).
+    func updateChartDescriptor(_ descriptor: AXChartDescriptor) {
+        let new = makeChartDescriptor()
+        descriptor.xAxis = new.xAxis
+        descriptor.yAxis = new.yAxis
+        descriptor.series = new.series
     }
 }
 

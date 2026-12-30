@@ -536,8 +536,6 @@ pub struct FinTsConnector {
     /// The order was handed to the bank: from here on, an unclear reply or a
     /// lost connection means "result unknown", never "not executed".
     order_submitted: bool,
-    /// A direct debit was refused in an answer that would leave a transfer unknown.
-    refused_debit_may_be_open: bool,
     result: TransferResult,
     /// Order number the bank gave a changed scheduled transfer (HICSA), and the one it had.
     new_order_id: Option<String>,
@@ -647,7 +645,6 @@ impl FinTsConnector {
             dialog_hktan_version: None,
             stored: FinTsState::default(),
             order_submitted: false,
-            refused_debit_may_be_open: false,
             result: TransferResult::default(),
             new_order_id: None,
             old_order_id: String::new(),
@@ -1868,10 +1865,6 @@ impl BankConnector for FinTsConnector {
 
     fn order_submitted(&self) -> bool {
         self.order_submitted
-    }
-
-    fn refused_debit_may_be_open(&self) -> bool {
-        self.refused_debit_may_be_open
     }
 
     fn new_order_id(&self) -> Option<String> {

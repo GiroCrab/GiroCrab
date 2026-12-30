@@ -70,6 +70,11 @@ fn loan_schedule_for(input: LoanScheduleInput) -> Result<LoanSchedule, CoreError
 }
 
 #[uniffi::export]
+fn clock_warning() -> Option<String> {
+    crate::clock::clock_warning()
+}
+
+#[uniffi::export]
 fn privacy_level(data: ShownData) -> PrivacyLevel {
     crate::privacy::privacy_level(data)
 }

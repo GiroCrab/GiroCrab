@@ -10,7 +10,7 @@ use crate::error::CoreError;
 use crate::merchants::MerchantRules;
 use crate::models::{BookingFilter, FlowSide, KpiSide, kpi_side};
 use crate::vault::Vault;
-use crate::vault::bookings::{KeptEntry, net_currency, sql_int_list, totals_set};
+use crate::vault::bookings::{GroupedEntry, net_currency, sql_int_list, totals_set};
 
 /// What the bookings are grouped by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -126,7 +126,7 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, e: &KeptEntry<'_>, cents: i64) {
+    fn add(&mut self, e: &GroupedEntry<'_>, cents: i64) {
         self.bookings.add(e.booking_id);
         self.sum += cents;
         if (e.date, e.booking_id) > (self.newest.0.as_str(), self.newest.1) {
@@ -167,7 +167,7 @@ impl Lookup {
     }
 
     /// The group of `e`; categories one level below `base`, without one the top ones.
-    fn key(&self, by: BookingGroupBy, base: Option<i64>, e: &KeptEntry<'_>) -> Key {
+    fn key(&self, by: BookingGroupBy, base: Option<i64>, e: &GroupedEntry<'_>) -> Key {
         match by {
             BookingGroupBy::Counterparty => Key::Counterparty(e.merchant.clone()),
             BookingGroupBy::Category => self.category_key(base, e.category_id),

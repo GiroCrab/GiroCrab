@@ -1050,6 +1050,12 @@ pub struct BookingFilter {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub cursor: Option<BookingCursor>,
+    /// Several categories at once: entries in any of them or in `category_id`, with
+    /// `include_subcategories` also below them. A parent next to its child counts once.
+    /// Empty: no such filter. `uncategorized_only` wins over both.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub category_ids: Vec<i64>,
 }
 
 impl BookingFilter {
@@ -1101,6 +1107,19 @@ pub struct BookingPage {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub next_cursor: Option<BookingCursor>,
+    /// Net sum of the matching bookings, transfers included, for any selection. In the account's
+    /// currency if exactly one is chosen, else in EUR, and only bookings in it: the sums above and
+    /// the category sums of the sidebar also take other currencies booked on that one account. As
+    /// the sums above, counts the totals set with `respect_in_total`, and none before `cursor`.
+    /// A booking without a currency is in its account's here; the sums above take it as EUR
+    /// over several accounts.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_cents: i64,
+    /// The same for each currency `net_cents` leaves out (#569), sorted by currency; none that adds up to zero.
+    #[uniffi(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_other_currencies: Vec<CurrencyAmount>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1329,8 +1348,8 @@ pub struct CurrencyWealthHistory {
     pub points: Vec<WealthHistoryPoint>,
 }
 
-/// An amount in one currency: what a category holds in currencies other than EUR (#1049).
-#[derive(Debug, Clone, uniffi::Record)]
+/// An amount in one currency for a category or tag (#1049, #2346).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CurrencyAmount {
     pub currency: String,
