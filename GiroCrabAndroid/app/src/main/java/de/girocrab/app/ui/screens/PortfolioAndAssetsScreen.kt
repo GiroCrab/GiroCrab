@@ -39,7 +39,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
-import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
@@ -178,7 +177,7 @@ private fun DepotTab(
         val detailCurrency = state.data.accounts
             .firstOrNull { it.id == detailAccountId }?.currency ?: "EUR"
         if (detailAccountId != null && state.depotDetailsAccountId == detailAccountId &&
-            state.vaultState == VaultState.Own) {
+            state.vaultState == de.girocrab.app.model.VaultState.Own) {
             item {
                 Text("Wertpapieraktivitäten", style = MaterialTheme.typography.titleMedium)
             }
