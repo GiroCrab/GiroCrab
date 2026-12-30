@@ -54,14 +54,20 @@ final class OwnVaultSwitchTests: XCTestCase {
 
     func testEmptyVaultWithoutRequestStillShowsDemo() async throws {
         let v = try newOwnVault()
+        model.vaultState = .unlocking
+        let before = model.vault
         await model.adoptOpenedOwnVault(v, isEmpty: true)
+        XCTAssertFalse(model.vault === before, "the demo is loaded anew")
         XCTAssertTrue(model.isDemo)
         XCTAssertTrue(model.hasOwnVault)
     }
 
     func testOpenOwnVaultIsSwitchedToBeforeAction() async throws {
         let v = try newOwnVault()
+        model.vaultState = .unlocking
+        let before = model.vault
         await model.adoptOpenedOwnVault(v, isEmpty: true) // empty: demo shown, own vault open
+        XCTAssertFalse(model.vault === before, "the demo is loaded anew")
         XCTAssertTrue(model.isDemo)
         var ranVault: Vault?
         model.runInOwnVault { [model] in ranVault = model!.vault }

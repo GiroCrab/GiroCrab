@@ -1428,6 +1428,12 @@ fn english(de: &str) -> Option<&'static str> {
         "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen." => {
             "{0}: some of the transactions delivered could not be read. Bookings may be missing."
         }
+        "{0}: Die Bank hat Umsätze erst ab dem {1} geliefert, angefragt war ab dem {2}." => {
+            "{0}: the bank delivered transactions only from {1} on, requested were those from {2}."
+        }
+        "{0}: Die Bank hat für den Zeitraum ab dem {1} keine Umsätze geliefert." => {
+            "{0}: the bank delivered no transactions for the period from {1} on."
+        }
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen." => {
             "{0}: the bank refused the requested period. Only transactions from {1} on were fetched, older ones are missing."
         }
@@ -1530,8 +1536,11 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Betrag überschreitet das Limit des Kontos." => {
             "The amount exceeds the account limit."
         }
-        "Das Konto lässt diese Überweisung nicht zu." => {
-            "The account doesn’t allow this transfer."
+        "Die Bank meldet eine Doppeleinreichung; der Auftrag liegt ihr vielleicht schon vor." => {
+            "The bank reports a duplicate; it may already have the order."
+        }
+        "Die Bank meldet einen Fehler zum Auftrag. Nach der Freigabe kann er trotzdem schon ausgeführt sein." => {
+            "The bank reports an error for the order. After the approval it may still have been carried out."
         }
         "Das Konto ist für Überweisungen gesperrt." => "The account is blocked for transfers.",
         "PIN oder Zugangsdaten wurden abgelehnt." => "PIN or login details were rejected.",
@@ -3269,6 +3278,9 @@ fn english(de: &str) -> Option<&'static str> {
             "bunq accepted the cancellation, but the status is not confirmed yet."
         }
         "Die Überweisung wurde bereits ausgeführt." => "The transfer has already been executed.",
+        "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." => {
+            "The status of a mandate has changed. Please check your selection."
+        }
         "Die Bank kann den Einzug trotzdem angenommen haben. Bitte dort prüfen, bevor Sie ihn erneut einreichen." => {
             "The bank may have accepted the collection anyway. Please check there before you submit it again."
         }

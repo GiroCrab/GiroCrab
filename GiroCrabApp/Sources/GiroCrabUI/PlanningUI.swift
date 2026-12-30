@@ -71,6 +71,35 @@ extension AppModel {
         return try? await vaultOffMain { try $0.splitEditorState(transactionId: id) }
     }
 
+    /// What goes when the split of `booking` is removed; `nil`: could not be read.
+    func categoryReplacement(for booking: Booking) -> CategoryReplacement? {
+        try? vault?.categoryReplacement(transactionIds: [booking.id])
+    }
+
+    /// What goes with the parts of `booking` that `rows` no longer has, besides what the sheet shows of
+    /// them; `nil`: could not be read. A change after this makes the split state outdated, so
+    /// `saveSplits` refuses it (#4049).
+    func lostWithRemovedParts(_ rows: [TransactionSplitInput], for booking: Booking) -> [String]? {
+        guard let vault, let stored = try? vault.splitEditorState(transactionId: booking.id),
+              let links = try? vault.refundLinks(transactionId: booking.id).filter({ !$0.inactive }) else { return nil }
+        let refunds = Set(links.map { $0.refundId == booking.id ? $0.refundPart : $0.originalPart })
+        let shown = bookings.first { $0.id == booking.id } ?? booking
+        let loans = Set(shown.parts.filter { $0.loanAccountId != nil }.map(\.uuid))
+        let removed = stored.parts.filter { part in !rows.contains { $0.uuid == part.uuid } }
+        // the core hands the identity of a linked part on to the only new one with its amount (ADR 0004)
+        let gone = removed.filter { part in
+            !(refunds.union(loans).contains(part.uuid)
+                && removed.filter { $0.amountCents == part.amountCents }.count == 1
+                && rows.filter { $0.uuid == nil && $0.amountCents == part.amountCents }.count == 1)
+        }.map(\.uuid)
+        let staying = Set(stored.parts.filter { !gone.contains($0.uuid) }.flatMap { stored.tagsByUuid[$0.uuid] ?? [] } + stored.commonTagIds)
+        var lost: [String] = []
+        if !refunds.isDisjoint(with: gone) { lost.append(String(localized: "Erstattungszuordnungen")) }
+        if !loans.isDisjoint(with: gone) { lost.append(String(localized: "Darlehenszuordnungen")) }
+        if !gone.allSatisfy({ staying.isSuperset(of: stored.tagsByUuid[$0] ?? []) }) { lost.append(String(localized: "Tags")) }
+        return lost
+    }
+
     /// Error text, or `nil` on success. `splitState`: the one of the `splitEditorState` the edit is
     /// based on; when the stored split is another one by now, the core saves nothing (#4049).
     func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking, basedOn splitState: String) -> String? {
@@ -1167,12 +1196,11 @@ struct SplitSheet: View {
     @FocusState private var focusedPart: UUID?
     /// The part the share buttons fill: the one typed in last, else the last part.
     @State private var pickTarget: UUID?
-    /// Removing a split whose parts carry loan links asks first (#2345).
+    /// Removing a split whose parts carry refund or loan links asks first (#2345).
     @State private var confirmRemoveSplit = false
-
-    private var hasPartLoanLinks: Bool {
-        booking.parts.contains { $0.loanAccountId != nil }
-    }
+    @State private var lostLinks: CategoryReplacement?
+    /// Saving without some of the stored parts asks first when more goes with them than the sheet shows (#4049).
+    @State private var confirmRemovedParts: (rows: [TransactionSplitInput], lost: [String])?
 
     /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
     private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
@@ -1331,7 +1359,13 @@ struct SplitSheet: View {
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
-                        if hasPartLoanLinks {
+                        // as stored now: this sheet does not show the links
+                        guard let lost = model.categoryReplacement(for: booking) else {
+                            error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                            return
+                        }
+                        lostLinks = lost
+                        if !lost.lostLinks.isEmpty {
                             confirmRemoveSplit = true
                         } else {
                             store([])
@@ -1347,9 +1381,24 @@ struct SplitSheet: View {
                     let inputs = zip(parts, toSave).map { part, cents in
                         TransactionSplitInput(uuid: part.uuid, categoryId: part.categoryID, amountCents: cents, note: part.note)
                     }
-                    store(inputs)
+                    guard let lost = model.lostWithRemovedParts(inputs, for: booking) else {
+                        error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                        return
+                    }
+                    if lost.isEmpty { store(inputs) } else { confirmRemovedParts = (inputs, lost) }
                 }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || !canWrite)
+                .alert("Teile entfernen?",
+                       isPresented: Binding(get: { confirmRemovedParts != nil }, set: { if !$0 { confirmRemovedParts = nil } }),
+                       presenting: confirmRemovedParts) { request in
+                    Button("Teile entfernen", role: .destructive) {
+                        guard canWrite else { return }
+                        store(request.rows)
+                    }
+                    Button("Abbrechen", role: .cancel) {}
+                } message: { request in
+                    Text("Mit den entfernten Teilen gehen auch verloren: \(request.lost.formatted(.list(type: .and))).")
+                }
             }
         }
         .padding(22)
@@ -1361,7 +1410,11 @@ struct SplitSheet: View {
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            if let lostLinks, lostLinks.refunds {
+                Text("Damit gehen auch verloren: \(lostLinks.lostLinks.formatted(.list(type: .and))).")
+            } else {
+                Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            }
         }
         // "50 %" becomes the amount once the field is left (#1663)
         .onChange(of: focusedPart) { old, new in

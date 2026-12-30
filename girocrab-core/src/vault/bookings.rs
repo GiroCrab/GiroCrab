@@ -1608,6 +1608,21 @@ pub(crate) fn has_loan_account(db: &rusqlite::Connection, ids: &[i64]) -> Result
     )?)
 }
 
+/// `NotFound` when there is no such booking (deleted ones count).
+fn require_booking(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM transactions WHERE id = ?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    Err(CoreError::NotFound {
+        what: trf("Buchung {0}", &[&id]),
+    })
+}
+
 #[uniffi::export]
 impl Vault {
     /// Marks every booking matching `filter` as checked / unchecked in one
@@ -1707,6 +1722,8 @@ impl Vault {
             }
             deleted += 1;
         }
+        // a deleted payment no longer counts towards its loan
+        crate::loans::refresh_all(&tx)?;
         for account in accounts {
             crate::opening_balance::refresh(&tx, account)?;
         }
@@ -2824,45 +2841,39 @@ impl Vault {
         Ok(())
     }
 
-    /// Manual text correction of a booking's counterparty / purpose.
+    /// Manual text correction of a booking's counterparty / purpose. The text it already has is no edit.
     pub fn update_transaction_text(
         &self,
         transaction_id: i64,
         counterparty: String,
         purpose: String,
     ) -> Result<(), CoreError> {
-        let n = self.db()?.execute(
-            "UPDATE transactions SET counterparty = ?1, purpose = ?2, text_ms = next_version_stamp(text_ms) WHERE id = ?3",
+        let db = self.db()?;
+        db.execute(
+            "UPDATE transactions SET counterparty = ?1, purpose = ?2, text_ms = next_version_stamp(text_ms)
+              WHERE id = ?3 AND (counterparty IS NOT ?1 OR purpose IS NOT ?2)",
             params![
                 counterparty.trim(),
                 purpose.trim(),
                 transaction_id
             ],
         )?;
-        if n == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Buchung {0}", &[&transaction_id]),
-            });
-        }
-        Ok(())
+        require_booking(&db, transaction_id)
     }
 
-    /// Free-text user note of a booking (empty clears it).
+    /// Free-text user note of a booking (empty clears it). The note it already has is no edit.
     pub fn update_transaction_note(
         &self,
         transaction_id: i64,
         note: String,
     ) -> Result<(), CoreError> {
-        let n = self.db()?.execute(
-            "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms) WHERE id = ?2",
+        let db = self.db()?;
+        db.execute(
+            "UPDATE transactions SET note = ?1, note_ms = next_version_stamp(note_ms)
+              WHERE id = ?2 AND note IS NOT ?1",
             params![note.trim(), transaction_id],
         )?;
-        if n == 0 {
-            return Err(CoreError::NotFound {
-                what: trf("Buchung {0}", &[&transaction_id]),
-            });
-        }
-        Ok(())
+        require_booking(&db, transaction_id)
     }
 
     /// Count according to the same selection as the actual CSV.

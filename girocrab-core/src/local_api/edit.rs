@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{OptionalExtension, params, params_from_iter};
+use rusqlite::{OptionalExtension, params_from_iter};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
@@ -280,14 +280,6 @@ impl Vault {
         };
         let targets = targets(&db, scope, &ids)?;
         let tx = db.unchecked_transaction().map_err(CoreError::from)?;
-        let mut update = tx
-            .prepare(
-                "UPDATE transactions SET category_id = ?1, rule_id = NULL,
-                        category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
-                        category_ms = next_version_stamp(category_ms)
-                  WHERE id = ?2",
-            )
-            .map_err(CoreError::from)?;
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(t) = targets.get(&id) else {
@@ -304,9 +296,8 @@ impl Vault {
             } else if t.source == "manual" && !p.overwrite_manual {
                 "skipped_manual"
             } else {
-                update
-                    .execute(params![p.category_id, id])
-                    .map_err(CoreError::from)?;
+                // the app's own write: it also marks a cleared Advanzia hold
+                crate::vault::bookings::write_manual_category(&tx, id, p.category_id)?;
                 "changed"
             };
             results.push(ApiEditResult {
@@ -316,7 +307,6 @@ impl Vault {
                 previous_source: Some(t.source),
             });
         }
-        drop(update);
         tx.commit().map_err(CoreError::from)?;
         Ok(ApiCategoryEdit {
             category_id: p.category_id,
@@ -524,6 +514,13 @@ impl Vault {
                     CoreError::NotFound { what } => ApiError::invalid(format!("unknown {what}")),
                     other => ApiError::from(other),
                 })?;
+            // Every save gives a new `split_state`, also one that changes nothing: an unchanged
+            // state would confirm a guessed note that is not shared.
+            db.execute(
+                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
+                [transaction_id],
+            )
+            .map_err(CoreError::from)?;
         }
         let booking = self
             .booking_by_id_visible(&db, transaction_id, &shared)?

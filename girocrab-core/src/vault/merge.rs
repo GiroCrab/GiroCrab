@@ -95,6 +95,8 @@ impl Vault {
         crate::merchants::custom::merge_attached(&tx)?;
         // one device's category or loan link next to the other's split (#1662)
         crate::planning::enforce_split_rules(&tx)?;
+        // a login the merge brought back keeps its browser data and password
+        Self::keep_stores_in_use(&tx)?;
         let refund_changes: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM main.refund_links WHERE changed_ms > 0",
@@ -179,6 +181,7 @@ impl Vault {
             let has_notes =
                 crate::schema::has_column(&o, "main", "accounts", "note").unwrap_or(true);
             Self::migrate(&mut o)?;
+            crate::connectors::advanzia::rekey_gebuhrenfrei(&o)?;
             crate::sync_merge::fill_missing_uuids(&o)?;
             if !has_notes {
                 crate::user_groups::mark_old_build_notes(&o)?;
@@ -485,6 +488,15 @@ mod merge_tests {
                 b.merge_possible_duplicate(pair.bank.booking_id, pair.imported.booking_id, true)
                     .unwrap();
                 let kept = id_of(&b, "camt:P");
+                // builds from before step 65 stamped every field, also an untouched empty one
+                b.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET category_ms = text_ms, note_ms = text_ms,
+                                checked_ms = text_ms WHERE id = ?1",
+                        [kept],
+                    )
+                    .unwrap();
                 if marks {
                     let category = {
                         let c = b.db().unwrap();

@@ -29,6 +29,9 @@ final class AdvanziaWorkflow {
     private var submittedCode = false
     private var authorizationTicks = 0
     private var stalledTicks = 0
+    private var credentialTicks = 0
+    private var formAppeared = false
+    private var rejectionShown = false
     private var previousAuthentication = AdvanziaAuthentication.loading
     var candidates: [Account] {
         let legacy = session?.profile.legacyAccountId
@@ -42,6 +45,11 @@ final class AdvanziaWorkflow {
     var browser: PortalBrowser? { session?.portal }
     var active: Bool { !stopped && model?.isCurrent(pin) == true }
     var canSubmitCode: Bool { active && phase == .sms && !submittingCode }
+    /// Not while the page cannot be read: the session takes a password only for a form it sees.
+    var canSubmitPassword: Bool {
+        active && phase == .credentials && !submittingCode
+            && (previousAuthentication == .credentials || previousAuthentication == .rejected)
+    }
 
     init(connection: BankConnection, model: AppModel, pin: VaultPin,
          password: String? = nil, statementAccount: Int64? = nil, months: UInt8 = 0,
@@ -102,7 +110,8 @@ final class AdvanziaWorkflow {
     func advance() async {
         guard active, let session, phase != .failed, phase != .finished, !submittingCode else { return }
         await session.tick(loginName: connection.loginName)
-        guard active, !Task.isCancelled else { return }
+        // sent while the page was being read: what it said is outdated
+        guard active, !Task.isCancelled, !submittingCode else { return }
         if let failure = session.error { fail(failure); return }
         if session.ready {
             stalledTicks = 0
@@ -115,6 +124,9 @@ final class AdvanziaWorkflow {
         stalledTicks += 1
         if needsAccountChoice { showPrompt = true }
         let auth = session.authentication
+        // `.unknown` can be a page that could not be read just now, and the bank may take its notice
+        // away while the form stays: neither is progress.
+        if rejectionShown && ![.rejected, .unknown, .credentials].contains(auth) { rejectionShown = false; error = nil }
         switch auth {
         case .sms:
             if submittedCode {
@@ -128,18 +140,32 @@ final class AdvanziaWorkflow {
             phase = .app
             // A dismissed app hint stays dismissed while the same challenge waits.
             if previousAuthentication != .app { showPrompt = true }
+        case .credentials where rejectionShown:
+            stalledTicks = 0 // waits for the user, as below
+            // back from "Bankseite öffnen" after a timeout: the password field and the reason return
+            if phase != .credentials { showRejection() }
         case .credentials:
             phase = .signingIn
-            // Give saved credentials time to submit; never resubmit them in a loop.
-            if stalledTicks >= 8 { phase = .credentials; showPrompt = true }
+            // A slow page must not use up the time for the form. Only once: a page that keeps
+            // switching between loading and form still times out.
+            if !formAppeared { formAppeared = true; stalledTicks = 0 }
+            // Give saved credentials time to submit, counted from when the form appears
+            // (not while the page loads); never resubmit them in a loop.
+            // One unreadable tick in between is still the same form.
+            if ![.credentials, .unknown, .rejected].contains(previousAuthentication) { credentialTicks = 0 }
+            credentialTicks += 1
+            if credentialTicks >= 8 { phase = .credentials; showPrompt = true }
         case .rejected:
             if submittedCode {
                 submittedCode = false
                 fail(String(localized: "Advanzia hat die Anmeldung oder den Code abgelehnt. Prüfen Sie die Bankseite; GiroCrab wiederholt die Eingabe nicht automatisch."))
             } else {
-                phase = .credentials; showPrompt = true
-                error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
+                // Waits for the user, not for the bank: the timeout must not replace the reason.
+                stalledTicks = 0
+                showRejection()
             }
+        // The password field stays while the page cannot be read; `canSubmitPassword` holds it back.
+        case .unknown where phase == .credentials: break
         case .loading, .method, .unknown:
             phase = submittedCode ? .authorizing : .signingIn
         }
@@ -168,18 +194,19 @@ final class AdvanziaWorkflow {
         }
     }
     func submitPassword(_ password: String) {
-        guard active, phase == .credentials, !submittingCode, !password.isEmpty, let session else { return }
-        submittingCode = true; error = nil
+        guard canSubmitPassword, !password.isEmpty, let session else { return }
+        submittingCode = true; error = nil; rejectionShown = false
         codeTask = Task { [weak self] in
             guard let self else { return }
             defer { submittingCode = false; codeTask = nil }
             do {
                 try await session.submitCredentials(loginName: connection.loginName, password: password)
                 guard active, !Task.isCancelled else { return }
-                stalledTicks = 0; phase = .signingIn
+                stalledTicks = 0; credentialTicks = 0; phase = .signingIn
             } catch {
                 guard active, !Task.isCancelled else { return }
                 self.error = String(localized: "Das Passwort konnte nicht sicher übermittelt werden. Sie können es erneut versuchen oder die Bankseite öffnen.")
+                credentialTicks = 8 // the field stays, saved credentials had their time
                 phase = .credentials; showPrompt = true
             }
         }
@@ -229,7 +256,9 @@ final class AdvanziaWorkflow {
         defer {
             if let model, model.isCurrent(pin), attempted || failed > 0 {
                 let outcome: SyncLogOutcome = failed == 0 ? .ok : (added > 0 ? .partial : .error)
-                model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : .cancelled,
+                // closed on the way: what was stored until then stays (#4114)
+                let interrupted: SyncLogOutcome = added > 0 ? .partial : .cancelled
+                model.logSync(connectionID: connection.id, source: .statements, outcome: completed ? outcome : interrupted,
                               message: statementResult(added: added, failed: failed))
                 if added > 0 { model.documentsVersion += 1 }
             }
@@ -257,7 +286,6 @@ final class AdvanziaWorkflow {
                                 bankAccountId: account, profileId: profile, targetAccountId: target, statement: statement,
                                 pdfBase64: bytes) }
                             if stored { added += 1 }
-                            guard active, !Task.isCancelled else { return }
                         } catch is CancellationError { return }
                         catch let error as AdvanziaBrowserError where ["AUTH", "ACCOUNT", "TIMEOUT"].contains(error.code) {
                             failed += pending.count - index
@@ -268,11 +296,11 @@ final class AdvanziaWorkflow {
             }
         } catch is CancellationError { return }
         catch { failed += 1 }
+        completed = true // everything is loaded: closing the window now cancels nothing (#4114)
         guard active, !Task.isCancelled else { return }
         let result = attempted || failed > 0 ? statementResult(added: added, failed: failed) : nil
         model?.toast = [note, result ?? (note == nil ? String(localized: "Dokumentenabruf aus") : nil)]
             .compactMap { $0 }.joined(separator: " · ")
-        completed = true
         automatic.finish(success: true); phase = .finished
         cancel()
     }
@@ -285,6 +313,10 @@ final class AdvanziaWorkflow {
         return imported + " · " + retry
     }
 
+    private func showRejection() {
+        phase = .credentials; showPrompt = true; rejectionShown = true
+        error = String(localized: "Advanzia hat die Anmeldung abgelehnt. Bitte das Passwort prüfen und erneut bestätigen.")
+    }
     private func fail(_ message: String) {
         guard active else { return }
         phase = .failed; error = message; showPrompt = true
@@ -293,7 +325,7 @@ final class AdvanziaWorkflow {
     func resumeInBrowser() {
         guard active else { return }
         showBrowser = true; showPrompt = true
-        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; submittedCode = false }
+        if phase == .failed { phase = .signingIn; automatic.retry(); stalledTicks = 0; credentialTicks = 0; formAppeared = false; submittedCode = false }
     }
     func restart() {
         guard let model else { return }

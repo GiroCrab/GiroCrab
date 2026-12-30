@@ -262,6 +262,18 @@ impl TransferSession {
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
                 }
                 Ok(Phase::Ready) if st.stage == Stage::LoggingIn => {
+                    // The login or the account list may have waited for minutes: another device may
+                    // have collected since. Nothing is asked between this check and the order.
+                    if let OrderKind::Debit(d) = &st.order
+                        && let Err(e) = st
+                            .connector
+                            .prepare_direct_debit(&st.ctx, &d.job)
+                            .await
+                            .and_then(|()| self.vault.ensure_collections_unchanged(d))
+                    {
+                        phase = Err(e);
+                        continue;
+                    }
                     st.stage = Stage::Submitted;
                     self.mark_in_flight(st);
                     phase = match &st.order {
@@ -351,7 +363,8 @@ impl TransferSession {
     }
 
     /// Stores a booking marked "Status unklar" so the possibly executed order
-    /// stays visible (until the bank's booking arrives or 14 days pass).
+    /// stays visible (until the bank's booking arrives or 14 days pass, counted from the
+    /// execution date of a scheduled one). Never under "Geplant": those are certain.
     fn outcome_unknown(&self, st: &mut TransferState, mut reason: String) -> TransferStep {
         st.stage = Stage::OutcomeUnknown;
         st.in_flight = false;

@@ -81,7 +81,7 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
-use super::history::ListedPeriod;
+use super::history::{ListedPeriod, late_start_hint};
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, ScheduledTransferJob, StandingOrderJob,
@@ -368,6 +368,11 @@ impl UpdAccount {
     fn allows(&self, tx: &str) -> bool {
         self.allowed.is_empty() || self.allowed.contains(tx)
     }
+
+    /// A depot by its Kontoart or because the bank lists HKWPD for it.
+    fn is_depot(&self) -> bool {
+        kind_from_code(self.kind_code) == AccountKind::Brokerage || self.allowed.contains("HKWPD")
+    }
 }
 
 /// Consorsbank (BNP Paribas): see `docs/consorsbank-connector.md`.
@@ -470,6 +475,8 @@ pub struct FinTsConnector {
     product_version: String,
     /// Accounts from the user parameter data (HIUPD).
     upd: Vec<UpdAccount>,
+    /// Entries another account with the same number and sub-account took the place of in `upd`.
+    upd_replaced: Vec<UpdAccount>,
     /// A SEPA transfer (HKCCS/HKIPZ) is awaiting its TAN.
     transferring: bool,
     /// TAN medium name entered by the user (e.g. Postbank BestSign `SO:Gerät`);
@@ -481,6 +488,8 @@ pub struct FinTsConnector {
     /// The bank answered a statement request with 3997 ("nur teilweise
     /// ausgeführt"): it delivered less than the requested period.
     partial_statements: bool,
+    /// Start (ISO) sent with the last statement request (camt or MT940).
+    asked_since: String,
     /// A statement request still had pages left after the last one GiroCrab
     /// reads: the list is not complete (#1043).
     truncated_statements: bool,
@@ -615,10 +624,12 @@ impl FinTsConnector {
             product_id: String::new(),
             product_version: String::new(),
             upd: Vec::new(),
+            upd_replaced: Vec::new(),
             transferring: false,
             tan_medium_override: String::new(),
             tan_function_override: String::new(),
             partial_statements: false,
+            asked_since: String::new(),
             truncated_statements: false,
             unreadable_statements: false,
             sca_in_dialog: false,
@@ -1309,6 +1320,7 @@ impl BankConnector for FinTsConnector {
                     .as_ref()
                     .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
                 let mut read_all = false;
+                let earlier_errors = errors.len();
                 // camt left bookings unreadable and an empty loan answer sent us to MT940
                 let mut camt_unreadable = false;
                 if can_camt {
@@ -1422,6 +1434,19 @@ impl BankConnector for FinTsConnector {
                 let stored = !ctx.skipped_accounts.contains(label)
                     && ctx.only_account.as_ref().is_none_or(|o| o == label);
                 if read_all && stored {
+                    // a warning about these statements says enough
+                    if ctx.full_fetch && errors.len() == earlier_errors {
+                        let booked = txs
+                            .iter()
+                            .filter(|t| !t.external_id.starts_with(camt::HOLD_PREFIX));
+                        let oldest = booked.map(|t| t.booking_date.as_str()).min();
+                        not_offered.extend(late_start_hint(
+                            label,
+                            &self.asked_since,
+                            oldest,
+                            today,
+                        ));
+                    }
                     let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
                     self.st.listed.insert(label.clone(), period);
                 }
@@ -1812,13 +1837,25 @@ impl BankConnector for FinTsConnector {
         r
     }
 
-    async fn send_direct_debit(
+    async fn prepare_direct_debit(
         &mut self,
         ctx: &ConnectContext,
         job: &DebitJob,
-    ) -> CoreResult<Phase> {
+    ) -> CoreResult<()> {
         self.begin_order();
-        let r = self.start_direct_debit(ctx, job).await;
+        let r = self.build_direct_debit(ctx, job).await;
+        // also when it is ready: the session may still decide against sending it
+        self.transferring = false;
+        r
+    }
+
+    async fn send_direct_debit(
+        &mut self,
+        ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<Phase> {
+        self.transferring = true;
+        let r = self.send_built_debit(ctx).await;
         if r.is_err() {
             self.transferring = false;
         }

@@ -47,8 +47,10 @@ final class ActivityRevealTests: XCTestCase {
             model.sidebarSelection = .wealth
             model.wealthScope = .securities
             model.wealthShowsDistributions = true
-            // the comparison is found again like the month
-            let pick = DistributionPick(year: nil, month: String(t.bookingDate.prefix(7)), settings: DistributionSettings(compares: true))
+            // the list with every payment, sorted by amount: found again like the month
+            var settings = DistributionSettings(compares: true, single: true)
+            settings.paymentSort.toggle(.net)
+            let pick = DistributionPick(year: nil, month: String(t.bookingDate.prefix(7)), settings: settings)
             jump(model, t, pick)
             XCTAssertEqual(model.sidebarSelection, .account(t.accountId))
             XCTAssertEqual(model.depotTab, .activities)

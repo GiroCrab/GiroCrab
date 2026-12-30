@@ -136,6 +136,24 @@ final class AutoReviewTests: XCTestCase {
     }
 
     #if os(macOS)
+    /// A click checks its booking, which leaves „Neue Umsätze“ with the next click; ⌘ and ⇧ check nothing.
+    func testSelectingSeveralNewBookingsChecksOnlyThePlainClick() async throws {
+        model.autoReviewDelay = .onAccountSwitch
+        model.sidebarSelection = .newBookings
+        await model.selectionLoadTask?.value
+        let list = Array(model.visibleBookings.prefix(4))
+        XCTAssertEqual(list.count, 4)
+        model.selectBooking(list[0].id, fromListClick: true)
+        model.selectBooking(list[1].id, toggle: true, fromListClick: true)
+        XCTAssertEqual(model.selectedBookingIDs, [list[1].id])
+        model.selectBooking(list[2].id, toggle: true, fromListClick: true)
+        XCTAssertEqual(model.selectedBookingIDs, [list[1].id, list[2].id])
+        model.selectBooking(list[3].id, extend: true, fromListClick: true)
+        XCTAssertEqual(model.selectedBookingIDs, [list[2].id, list[3].id])
+        let open = Set(model.visibleBookings.filter { !$0.checked }.map(\.id))
+        XCTAssertEqual(list.map { open.contains($0.id) }, [false, true, true, true])
+    }
+
     func testAccountSwitchMarksPreviousAccountAndClickMarksOneBooking() async throws {
         let vault = try XCTUnwrap(model.vault)
         model.sidebarSelection = .allAccounts
