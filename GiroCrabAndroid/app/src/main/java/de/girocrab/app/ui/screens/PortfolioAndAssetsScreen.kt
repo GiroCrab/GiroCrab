@@ -437,8 +437,16 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset, (String?) -> 
     var saveError by remember { mutableStateOf<String?>(null) }
     val assets = state.data.assets
     val editable = state.vaultState == de.girocrab.app.model.VaultState.Own || state.demoActive
+    val editorAllowed = editable && !m
     val canEditAsset: (TangibleAsset) -> Boolean = { a ->
         state.demoActive || (state.vaultState == de.girocrab.app.model.VaultState.Own && a.priceSource == "manual")
+    }
+    LaunchedEffect(m) {
+        if (m) {
+            creating = false
+            editing = null
+            saveError = null
+        }
     }
     ListWithAdd(
         total = "Sachwerte gesamt: ${money(assets.sumOf { it.valueCents }, masked = m)}",
@@ -446,7 +454,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset, (String?) -> 
         emptyText = "Keine Sachwerte.",
         addLabel = "Sachwert anlegen",
         onAdd = { saveError = null; creating = true },
-        showAdd = editable,
+        showAdd = editorAllowed,
     ) {
         if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
             item {
@@ -458,7 +466,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset, (String?) -> 
             }
         }
         items(assets, key = { it.id }) { a ->
-            Card(Modifier.fillMaxWidth().then(if (canEditAsset(a)) Modifier.clickable { saveError = null; editing = a } else Modifier)) {
+            Card(Modifier.fillMaxWidth().then(if (canEditAsset(a) && !m) Modifier.clickable { saveError = null; editing = a } else Modifier)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(a.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -475,7 +483,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset, (String?) -> 
             }
         }
     }
-    if (editable && (creating || editing != null)) {
+    if (editorAllowed && (creating || editing != null)) {
         AssetEditorDialog(
             initial = editing,
             saving = saving,
@@ -528,10 +536,10 @@ private fun AssetEditorDialog(
         title = { Text(if (initial == null) "Sachwert anlegen" else "Sachwert bearbeiten") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Field("Name", name, { name = it }, "z. B. Fahrzeug, Immobilie", KeyboardType.Text)
-                Field("Aktueller Wert (€)", value, { value = it })
-                Field("Erwerbsdatum (JJJJ-MM-TT)", date, { date = it }, keyboard = KeyboardType.Text)
-                Field("Notiz", note, { note = it }, keyboard = KeyboardType.Text)
+                Field("Name", name, { name = it }, "z. B. Fahrzeug, Immobilie", KeyboardType.Text, enabled = !saving)
+                Field("Aktueller Wert (€)", value, { value = it }, enabled = !saving)
+                Field("Erwerbsdatum (JJJJ-MM-TT)", date, { date = it }, keyboard = KeyboardType.Text, enabled = !saving)
+                Field("Notiz", note, { note = it }, keyboard = KeyboardType.Text, enabled = !saving)
                 (error ?: saveError)?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -609,6 +617,7 @@ private fun Field(
     onChange: (String) -> Unit,
     placeholder: String? = null,
     keyboard: KeyboardType = KeyboardType.Decimal,
+    enabled: Boolean = true,
 ) {
     OutlinedTextField(
         value = value,
@@ -616,6 +625,7 @@ private fun Field(
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
         singleLine = true,
+        enabled = enabled,
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = Modifier.fillMaxWidth(),
     )

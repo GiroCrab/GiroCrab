@@ -7345,24 +7345,52 @@ class AppViewModel(
                 },
             )
         }
-        writeThrough("Sachwert speichern", local, onResult = { ok ->
-            val saved = ok || _state.value.demoActive
-            onResult(if (saved) null else _state.value.error ?: "Sachwert konnte nicht gespeichert werden.")
-        }) { v ->
+        writeThrough(
+            "Sachwert speichern",
+            local,
+            reloadOnFailedWrite = true,
+            onResult = { ok ->
+                val saved = ok || _state.value.demoActive
+                onResult(if (saved) null else _state.value.error ?: "Sachwert konnte nicht gespeichert werden.")
+            },
+        ) { v ->
             val itemId = asset.id.toLongOrNull()
             var accountId = asset.accountId.toLongOrNull()
             if (itemId == null) {
                 accountId = accountId
-                    ?: v.listTangibleAccountIds().firstOrNull()
+                    ?: v.listTangibleAccountIds().firstOrNull { id ->
+                        _state.value.data.accounts.any { it.id == id.toString() && !it.archived }
+                    }
                     ?: v.createTangibleAccount("Sachwerte")
             }
             if (accountId == null) throw IllegalStateException("Sachwert hat kein gültiges Konto.")
+            if (existing != null && itemId != null) {
+                val newDate = asset.acquiredDate.toString()
+                val oldPurchase = existing.acquiredDate.toString()
+                if (newDate != oldPurchase) {
+                    val overwritesLaterPoint = v.assetItemPointDates(itemId)
+                        .any { it > oldPurchase && it <= newDate }
+                    if (overwritesLaterPoint) {
+                        throw IllegalStateException(
+                            "Das neue Erwerbsdatum würde eine spätere Bestands- oder Wertänderung überschreiben. " +
+                                "Bitte ein Datum wählen, das davor liegt.",
+                        )
+                    }
+                }
+            }
             val quantity = existing?.quantity?.takeIf { it > 0.0 }
                 ?: asset.quantity.takeIf { it > 0.0 } ?: 1.0
             // The stored purchase-date value is the value of one piece on that date, not today's
             // total: keep it for metadata edits and use setAssetValue(today) for a value change.
             val startValue = existing?.startValueCents
                 ?: unitCentsForTotal(asset.valueCents, quantity, "Der Kaufwert")
+            // Validate the explicit value change before committing the setup. With a rejected
+            // acquisition-date collision the post-save quantity is still currentQuantity.
+            val valueUnit = if (existing != null && asset.valueCents != existing.valueCents) {
+                val currentQuantity = asset.currentQuantity.takeIf { it > 0.0 }
+                    ?: throw IllegalStateException("Für den aktuellen Wert fehlt die Stückzahl.")
+                unitCentsForTotal(asset.valueCents, currentQuantity, "Der aktuelle Wert")
+            } else null
             val savedId = v.saveAssetItem(
                 asset.copy(
                     id = itemId?.toString() ?: "",
@@ -7371,11 +7399,8 @@ class AppViewModel(
                     startValueCents = startValue,
                 ),
             )
-            if (existing != null && asset.valueCents != existing.valueCents) {
-                val currentQuantity = asset.currentQuantity.takeIf { it > 0.0 }
-                    ?: throw IllegalStateException("Für den aktuellen Wert fehlt die Stückzahl.")
-                val unit = unitCentsForTotal(asset.valueCents, currentQuantity, "Der aktuelle Wert")
-                v.setAssetValue(savedId, LocalDate.now().toString(), unit)
+            if (valueUnit != null) {
+                v.setAssetValue(savedId, LocalDate.now().toString(), valueUnit)
             }
         }
     }

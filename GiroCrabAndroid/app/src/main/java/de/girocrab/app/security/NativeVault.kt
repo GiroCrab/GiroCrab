@@ -352,6 +352,9 @@ interface OwnVault : AutoCloseable {
     fun createTangibleAccount(name: String): Long =
         throw UnsupportedOperationException("createTangibleAccount läuft hier nicht über den Kern")
 
+    /** 4.7: dates of all stored quantity/value points for an asset (for acquisition-date checks). */
+    fun assetItemPointDates(itemId: Long): List<String> = emptyList()
+
     /** 4.7: creates or updates a manual tangible asset (`Vault::save_asset_item`). */
     fun saveAssetItem(asset: TangibleAsset): Long =
         throw UnsupportedOperationException("saveAssetItem läuft hier nicht über den Kern")
@@ -2013,6 +2016,12 @@ class NativeVaultOpener {
         override fun createTangibleAccount(name: String): Long =
             (callWith("createTangibleAccount", name) as? Number)?.toLong()
                 ?: throw IllegalStateException("createTangibleAccount did not return an id")
+
+        override fun assetItemPointDates(itemId: Long): List<String> {
+            val assets = callNoArgs("listAllAssetItems") as? List<CoreAssetItem> ?: return emptyList()
+            val item = assets.firstOrNull { it.id == itemId } ?: return emptyList()
+            return (item.quantities.map { it.date } + item.values.map { it.date }).distinct()
+        }
 
         override fun saveAssetItem(asset: TangibleAsset): Long {
             val accountId = asset.accountId.toLongOrNull()
