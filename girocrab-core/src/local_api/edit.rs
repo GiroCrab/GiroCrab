@@ -524,6 +524,13 @@ impl Vault {
                     CoreError::NotFound { what } => ApiError::invalid(format!("unknown {what}")),
                     other => ApiError::from(other),
                 })?;
+            // Every save gives a new `split_state`, also one that changes nothing: an unchanged
+            // state would confirm a guessed note that is not shared.
+            db.execute(
+                "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
+                [transaction_id],
+            )
+            .map_err(CoreError::from)?;
         }
         let booking = self
             .booking_by_id_visible(&db, transaction_id, &shared)?

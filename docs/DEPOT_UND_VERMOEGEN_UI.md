@@ -258,8 +258,8 @@ Vorhandene Buchungen stehen weiter darunter; „Keine Buchungen“ erscheint dor
 
 - **Schrift**: `.appFont(...)` statt `.font(...)` (`scripts/lint-fonts.sh`). Feste Breiten/Höhen mit Text mit
   `@Environment(\.textScale)` multiplizieren; kein `minimumScaleFactor` als Notlösung.
-- **Datenschutz** (Problem-melden-Screenshot): Beträge, Salden, IBANs, Namen, Gegenparteien, Notizen und
-  Diagramme mit `.sensitive()`; Kategorie-, Wertpapier- und Klassennamen mit `.sensitive(.labels)`; eigene
+- **Datenschutz** (Problem-melden-Screenshot, Datenschutzmodus): Beträge, Salden, Anteile und Diagramme mit
+  `.sensitive(.amounts)`; IBANs, Namen, Gegenparteien und Notizen mit `.sensitive()`; Kategorie-, Wertpapier- und Klassennamen mit `.sensitive(.labels)`; eigene
   Sachwert-Namen als `.personal`. Das gilt auch für Treemap und Detailkarte. Datumsangaben, Banknamen und
   Fehlertexte bleiben sichtbar.
 - **Performance**: Kernaufrufe über 16 ms laufen über `model.vaultOffMain`; kein `list_transactions` für Zählungen

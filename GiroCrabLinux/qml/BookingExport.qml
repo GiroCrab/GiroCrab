@@ -187,8 +187,8 @@ QtObject {
     // MARK: - AppModel+Printing (export queries)
 
     /// Vault filter for an export: the list's filter with the sheet's accounts and period.
-    /// `ignoreListFilters` (CAMT.053) drops search, category, direction, tags, merchant and
-    /// review status, so the closing balance matches the bank's.
+    /// `ignoreListFilters` (CAMT.053) drops search, category, direction, tags, merchant,
+    /// amount and review status, so the closing balance matches the bank's.
     function exportFilter(accountIDs, preset, o, ignoreListFilters) {
         const filter = AppModel.currentFilter()
         filter.limit = 0
@@ -201,6 +201,8 @@ QtObject {
             filter.search = null
             filter.scope = "All"
             filter.merchant_key = null
+            filter.amount_min_cents = null
+            filter.amount_max_cents = null
             filter.direction = "All"
             filter.checked = null
             filter.tag_ids = []

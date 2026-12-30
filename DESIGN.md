@@ -282,6 +282,14 @@ Swift Charts liefert nur Skala und Namen, die Säulen malt ein `Canvas` in einem
 Karte (`ColumnPointer`), nie das Diagramm. Bisher nutzen es „Konsum vs. Investition“ und die Sparpläne eines Depots. Cashflow,
 Kategorie-Summen, Kontostand und Ausschüttungen zeichnen ihre Säulen noch selbst.
 
+### Kreisdiagramme
+
+Jeden Kreis der App zeichnet `PieRing.swift`: ein Ring ohne Verlauf mit schmalen Lücken, im Uhrzeigersinn ab zwölf Uhr. Unter dem Zeiger
+verblassen die übrigen Stücke auf 35 %, eine Karte nennt Name, Betrag und Anteil. Ein Klick auf ein Stück tut dasselbe wie einer auf
+seine Zeile in der Legende. Gibt es dort nichts zu öffnen, zeigt auf iPhone und iPad ein Tipp die Karte. Die Legende gehört zur
+jeweiligen Ansicht. Das Loch ist größer, wenn die Summe darin steht (Zusammensetzung).
+Der Kreis im Kopf ist im Datenschutzmodus verdeckt, denn die Größe eines Stücks verrät seinen Anteil.
+
 ### Flat Sections
 
 `.flatSection()` (`Formatting.swift`): kein Hintergrund, kein Rahmen, `sectionInset` / `sectionPadding` als
