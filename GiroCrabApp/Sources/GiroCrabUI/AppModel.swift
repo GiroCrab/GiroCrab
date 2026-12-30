@@ -2164,7 +2164,7 @@ public final class AppModel {
         pendingOwnVaultAction = nil
         if isEmpty && pending == nil {
             // Nothing synced yet: show demo bookings so the UI can be judged.
-            AppDefaults.store.set(false, forKey: Self.realDataKey)
+            if !VaultKeyManager.isThrowAwayRun { AppDefaults.store.set(false, forKey: Self.realDataKey) }
             await hop.value
             await openDemoVaultAsync(emptyVaultFallback: true) { self.ownVault === v && self.vaultState == .unlocking }
             // locked meanwhile: the lock screen stays
@@ -2655,7 +2655,8 @@ public final class AppModel {
     /// Real data may exist in the (encrypted, hence unreadable while locked) vault.
     /// Without a stored answer, an existing vault file counts as real data.
     nonisolated static var vaultMayHoldRealData: Bool {
-        if let v = AppDefaults.store.object(forKey: realDataKey) as? Bool { return v }
+        // the stored answer is about the user's own vault, not about a throw-away run's
+        if !VaultKeyManager.isThrowAwayRun, let v = AppDefaults.store.object(forKey: realDataKey) as? Bool { return v }
         return FileManager.default.fileExists(atPath: vaultURL.path)
     }
 

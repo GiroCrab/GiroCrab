@@ -110,7 +110,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         ProcessInfo.processInfo.environment[name].map { ["1", "true", "yes"].contains($0.lowercased()) } ?? false
     }
 
-    /// Developer bypass: with `GIROCRAB_NO_KEYCHAIN=1` or `GIROCRAB_DEMO_SEED=1` the Keychain
+    /// Developer bypass: with `GIROCRAB_NO_KEYCHAIN=1` or in a throw-away run the Keychain
     /// is never touched (ad-hoc `swift run` binaries get a new CDHash per build, so the
     /// "access key de.girocrab.vault" password prompt would reappear every time).
     /// The vault then uses a separate file (`AppModel.vaultURL`) with a fixed throw-away key,
@@ -122,13 +122,22 @@ public final class VaultKeyManager: @unchecked Sendable {
         #if DEBUG
         if envFlag("GIROCRAB_NO_KEYCHAIN") { return true }
         #endif
-        return envFlag("GIROCRAB_DEMO_SEED")
+        return isThrowAwayRun
     }
 
-    /// In bypass mode the real Touch ID check still runs, except for demo seed runs
+    /// A demo or `--fresh-vault` run, started by environment or by launch argument: nothing in
+    /// it belongs to the user, so it must not touch their vault, key, settings or log either.
+    static var isThrowAwayRun: Bool {
+        envFlag("GIROCRAB_DEMO_SEED") || launchOptions.demoSeed || launchOptions.freshVault
+    }
+
+    /// How this process was started; tests replace it.
+    nonisolated(unsafe) static var launchOptions = LaunchOptions.current
+
+    /// In bypass mode the real Touch ID check still runs, except for throw-away runs
     /// (no prompts) or when the user switched "require Touch ID" off.
     static var biometricsPromptInBypass: Bool {
-        !envFlag("GIROCRAB_DEMO_SEED") && shared.requireBiometrics
+        !isThrowAwayRun && shared.requireBiometrics
     }
 
     /// Whether `unlock()` asks for Touch ID / Face ID: always, except in some bypass runs.
@@ -554,6 +563,7 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// „App zurücksetzen“: removes the key, also from iCloud Keychain. The encrypted vault becomes unreadable!
     /// An item that cannot be deleted does not keep the others.
     public func destroyKey() {
+        guard !Self.keychainBypassed else { return }
         for query in ownQueries() + [sharedQuery(), biometricsOffQuery()] { _ = keychain.delete(query) }
         biometricsOff = false
         vaultKey = nil

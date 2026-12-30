@@ -13,6 +13,7 @@ final class KeychainBypassTests: XCTestCase {
     }
 
     override func tearDown() {
+        VaultKeyManager.launchOptions = .current
         for n in names { unsetenv(n) }
         AppDefaults.store.removeObject(forKey: VaultKeyManager.requireBiometricsDefaultsKey)
         super.tearDown()
@@ -32,6 +33,50 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertTrue(VaultKeyManager.keychainBypassed)
         setenv("GIROCRAB_DEMO_SEED", "0", 1)
         XCTAssertFalse(VaultKeyManager.keychainBypassed)
+    }
+
+    /// The launch arguments count like the environment: `--demo-seed` alone used to work on the
+    /// user's own vault, and „App zurücksetzen“ deleted it.
+    func testLaunchArgumentsAloneKeepAwayFromTheUsersData() {
+        for argument in ["--demo-seed", "--fresh-vault", "--keep-fresh-vault", "--demo-sync"] {
+            VaultKeyManager.launchOptions = LaunchOptions(arguments: [argument], environment: [:])
+            XCTAssertTrue(VaultKeyManager.keychainBypassed, argument)
+            XCTAssertFalse(VaultKeyManager.unlockAsksForBiometry, argument)
+            let names = VaultResources.current().filePaths.map(\.lastPathComponent)
+            XCTAssertTrue(names.contains("tresor-dev.girocrab"), argument)
+            XCTAssertFalse(names.contains("tresor.girocrab"), argument)
+            XCTAssertFalse(names.contains("tresor.key"), argument)
+        }
+        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--view", "alle"], environment: [:])
+        XCTAssertFalse(VaultKeyManager.keychainBypassed)
+        let names = VaultResources.current().filePaths.map(\.lastPathComponent)
+        XCTAssertTrue(names.contains("tresor.girocrab"))
+        XCTAssertTrue(names.contains("tresor.key"))
+    }
+
+    func testResettingADemoKeepsTheSettings() {
+        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
+        let cloud = CloudSyncManager.shared
+        let wasOn = cloud.isEnabled
+        cloud.isEnabled = true
+        defer { cloud.isEnabled = wasOn }
+        VaultResources.current().clearSettings()
+        XCTAssertTrue(cloud.isEnabled)
+    }
+
+    /// Whether the user has data says nothing about the demo's vault.
+    func testADemoDoesNotAskWhetherTheUserHasData() {
+        let key = "girocrab.hasRealData"
+        defer { AppDefaults.store.removeObject(forKey: key) }
+        func answers() -> Set<Bool> {
+            Set([true, false].map { stored in
+                AppDefaults.store.set(stored, forKey: key)
+                return AppModel.vaultMayHoldRealData
+            })
+        }
+        XCTAssertEqual(answers(), [true, false])
+        VaultKeyManager.launchOptions = LaunchOptions(arguments: ["--demo-seed"], environment: [:])
+        XCTAssertEqual(answers().count, 1, "only the demo's own file counts")
     }
 
     func testBypassStillPromptsBiometricsExceptDemoSeedOrOptOut() {
