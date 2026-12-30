@@ -493,8 +493,12 @@ fun RuleEditorDialog(
     )
     // The demo snapshot has no core to ask, so it can neither preview nor apply.
     val hasCore = !state.demoActive
-    LaunchedEffect(rule, hasCore) { if (hasCore) onPreview(rule) }
-    val valid = rule.hasAction && rule.hasCondition && rule.name.isNotBlank()
+    // An unreadable bound must not count as "no bound": the rule would match more than intended.
+    val minInvalid = minText.isNotBlank() && rule.minCents == null
+    val maxInvalid = maxText.isNotBlank() && rule.maxCents == null
+    val boundsInvalid = minInvalid || maxInvalid
+    LaunchedEffect(rule, hasCore, boundsInvalid) { if (hasCore && !boundsInvalid) onPreview(rule) }
+    val valid = rule.hasAction && rule.hasCondition && rule.name.isNotBlank() && !boundsInvalid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -524,12 +528,19 @@ fun RuleEditorDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        minText, { minText = it }, label = { Text("Betrag ab") }, singleLine = true,
+                        minText, { minText = it }, label = { Text("Betrag ab") }, singleLine = true, isError = minInvalid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
-                        maxText, { maxText = it }, label = { Text("Betrag bis") }, singleLine = true,
+                        maxText, { maxText = it }, label = { Text("Betrag bis") }, singleLine = true, isError = maxInvalid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
+                    )
+                }
+                if (boundsInvalid) {
+                    Text(
+                        "Bitte einen gültigen Betrag eingeben, z. B. -45,50, oder das Feld leer lassen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 // The range is signed like in the core: expenses need negative bounds.
@@ -563,6 +574,7 @@ fun RuleEditorDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    boundsInvalid -> Text("Keine Vorschau, solange ein Betrag ungültig ist.", style = MaterialTheme.typography.bodySmall)
                     state.rulePreviewLoading -> Text("Vorschau läuft …", style = MaterialTheme.typography.bodySmall)
                     state.rulePreviewError != null -> Text(
                         // A half-typed regex is not an app failure: say it here, not in a snackbar.
@@ -575,7 +587,7 @@ fun RuleEditorDialog(
                         style = MaterialTheme.typography.titleSmall,
                     )
                 }
-                state.rulePreview.take(5).forEach {
+                if (!boundsInvalid) state.rulePreview.take(5).forEach {
                     Text(
                         // The rows carry their own currency: a USD booking must not read as "10,00 €"
                         // (#2311 review). The euro sign stays only for EUR.
