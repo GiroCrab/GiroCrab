@@ -2220,6 +2220,7 @@ public final class AppModel {
                         }
                         throw error
                     }
+                    self.vaultRekeyed()
                 }
                 await cloud.sync(vault: v)
                 // Locked (or swapped) during the awaits: a released vault is never shown again.

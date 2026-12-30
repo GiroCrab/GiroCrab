@@ -53,7 +53,12 @@ extension AppModel {
     func vaultKeyChanged() {
         vaultKeyGeneration += 1
         vaultKeyCopiedUntil = nil
-        VaultKeyManager.clearCopiedKey()
         AppDefaults.store.removeObject(forKey: Self.vaultBackedUpKey)
+    }
+
+    /// The vault now opens with another key only: a copy of the earlier one is of no use to anyone.
+    /// Not after a reset: there it may be the last way to the data still in iCloud Drive.
+    func vaultRekeyed() {
+        VaultKeyManager.clearCopiedKey()
     }
 }

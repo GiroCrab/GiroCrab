@@ -189,14 +189,25 @@ final class VaultKeyCopyReminderTests: XCTestCase {
         let model = makeModel()
         model.putVaultKeyOnClipboard = { VaultKeyManager.copyKeyToPasteboard($0, pasteboard: pb) }
         _ = await model.copyVaultKey()
-        model.vaultKeyChanged()
+        model.vaultRekeyed()
         XCTAssertNil(VaultKeyManager.keyFromPasteboard(pb))
 
         _ = await model.copyVaultKey()
         pb.clearContents()
         pb.setString("Einkaufsliste", forType: .string)
-        model.vaultKeyChanged()
+        model.vaultRekeyed()
         XCTAssertEqual(pb.string(forType: .string), "Einkaufsliste", "what was copied since stays")
+    }
+
+    /// After a reset the copy may be the last way to the data still in iCloud Drive.
+    func testAResetLeavesTheCopy() async {
+        let pb = NSPasteboard(name: NSPasteboard.Name("de.girocrab.test.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        let model = makeModel()
+        model.putVaultKeyOnClipboard = { VaultKeyManager.copyKeyToPasteboard($0, pasteboard: pb) }
+        _ = await model.copyVaultKey()
+        model.vaultKeyChanged() // what the reset calls
+        XCTAssertEqual(VaultKeyManager.keyFromPasteboard(pb), key)
     }
     #endif
 
