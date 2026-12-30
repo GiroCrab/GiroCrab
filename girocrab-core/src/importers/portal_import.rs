@@ -2404,6 +2404,7 @@ pub(crate) fn fold_imported_parts(
 }
 
 /// Moves category, note and check mark from `from` to `to` where `to` has none,
+/// except what the user cleared there (as in `copy_hold_entries`),
 /// then deletes `from` (tombstone, so other devices drop it too).
 pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result<(), CoreError> {
     db.execute(
@@ -2411,19 +2412,21 @@ pub(crate) fn hand_over(db: &rusqlite::Connection, from: i64, to: i64) -> Result
                 (SELECT f.category_id, f.category_source, f.rule_id, next_version_stamp(transactions.category_ms)
                    FROM transactions f WHERE f.id = ?1)
           WHERE id = ?2 AND category_id IS NULL
+            AND category_ms <= 1000000000 -- a time is the user's: cleared by hand
             AND (SELECT category_id FROM transactions WHERE id = ?1) IS NOT NULL",
         [from, to],
     )?;
     db.execute(
         "UPDATE transactions SET (note, note_ms) =
                 (SELECT f.note, next_version_stamp(transactions.note_ms) FROM transactions f WHERE f.id = ?1)
-          WHERE id = ?2 AND trim(note) = ''
+          WHERE id = ?2 AND trim(note) = '' AND note_ms = 0
             AND trim((SELECT note FROM transactions WHERE id = ?1)) != ''",
         [from, to],
     )?;
     db.execute(
         "UPDATE transactions SET checked = 1, checked_ms = next_version_stamp(checked_ms)
-          WHERE id = ?2 AND checked = 0 AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
+          WHERE id = ?2 AND checked = 0 AND checked_ms = 0
+            AND (SELECT checked FROM transactions WHERE id = ?1) = 1",
         [from, to],
     )?;
     crate::refunds::move_booking(db, from, to)?;
@@ -6765,6 +6768,58 @@ mod hold_tests {
             ["2026-01-05 -10000"],
             "ambiguous: ask the user"
         );
+    }
+
+    /// A hold with a receipt stays open next to its posting until the receipt is moved there. What
+    /// the user cleared on the posting by then must not come back from the hold.
+    #[test]
+    fn a_settled_hold_does_not_refill_what_was_cleared_on_the_posting() {
+        let (v, conn, _dir) = vault();
+        let p = pending("P1", "2026-01-05", "10,00", "SHOP B");
+        sync(&v, conn, &body(&[], Some(&[p]))).unwrap();
+        let id = |external: &str| -> i64 {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT id FROM transactions WHERE external_id = ?1",
+                    [external],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let hold = id(&format!("{HOLD_PREFIX}id:P1"));
+        let receipt = v
+            .attach_document_to_booking(hold, "beleg.pdf".into(), b"%PDF-1.4 Beleg".to_vec())
+            .unwrap();
+        let b = body(&[posted("AT9", "2026-01-06", "10,00", "SHOP B")], Some(&[]));
+        sync(&v, conn, &b).unwrap();
+        let post = id("id:AT9");
+        assert_eq!(ids(&v).len(), 2, "the hold with a receipt stays");
+
+        let category = v
+            .create_category("Einkauf".into(), None, String::new(), String::new())
+            .unwrap();
+        for booking in [hold, post] {
+            v.set_transaction_category(booking, Some(category)).unwrap();
+            v.update_transaction_note(booking, "Notiz".into()).unwrap();
+            v.set_transaction_checked(booking, true).unwrap();
+        }
+        v.set_transaction_category(post, None).unwrap();
+        v.update_transaction_note(post, String::new()).unwrap();
+        v.set_transaction_checked(post, false).unwrap();
+        v.link_document(receipt, Some(post)).unwrap();
+        sync(&v, conn, &b).unwrap();
+        assert_eq!(ids(&v), ["id:AT9"], "the hold is settled");
+        let left: (Option<i64>, String, bool) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id, note, checked FROM transactions WHERE id = ?1",
+                [post],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(left, (None, String::new(), false));
     }
 
     #[test]

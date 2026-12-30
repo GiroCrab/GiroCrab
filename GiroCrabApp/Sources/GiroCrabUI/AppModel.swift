@@ -64,6 +64,7 @@ public final class AppModel {
             advanziaWorkflow?.cancel()
             // connection ids belong to one vault: the demo must not show the own vault's progress
             historyIncomplete = [:]
+            historyReports = [:]
             // account ids of another vault: an archived account of this one must not stay in the menu
             if vault !== oldValue { documentAccountIDs = [] }
             refreshSelectedAccountEligibility()
@@ -1283,6 +1284,8 @@ public final class AppModel {
     /// Bank dialogs retired by a sync or vault switch can still be closing.
     /// Their ownership outlives a vault revision; never carry the old connection ID.
     var closingSyncDialogs = 0
+    /// How often a fetch of each login told the state of its history (`rememberHistory`).
+    @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Requests in `withFreshBankingPolicy` that have not started yet.
