@@ -67,6 +67,7 @@ Gemeinsame Adapter teilen sich ihre Maintainer. Tester werden pro Zugangsweg gez
 | Scalable Capital | Direkt-API (inoffiziell) | `scalable` | 0 | 0 | Maintainer, Tester |
 | Schwäbisch Hall (Bausparen) | Browser-Portal (inoffiziell) | `schwaebischhall` | 0 | 0 | Maintainer, Tester |
 | Sharinbox (Société Générale) | Browser-Portal (inoffiziell) | `sharinbox` | 0 | 0 | Maintainer, Tester |
+| Stripe | Offizielle API | `stripe` | 0 | 0 | Maintainer, Tester |
 | Trade Republic | Direkt-API (inoffiziell) | `traderepublic` | 0 | 0 | Maintainer, Tester |
 | Trading 212 | Offizielle API | `trading212` | 0 | 0 | Maintainer, Tester |
 | Uberspace | Direkt-API (inoffiziell) | `uberspace` | 0 | 0 | Maintainer, Tester |

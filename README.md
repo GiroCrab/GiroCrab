@@ -141,7 +141,7 @@ GiroCrab übernimmt Umsätze, Kategorien und Notizen aus unterstützten Exportda
 
 **Direkt-API (inoffiziell):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [ING (Post-Box, inoffiziell)](docs/ing-postbox.md), [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
-**Offizielle API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
+**Offizielle API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, [Stripe](docs/stripe-connector.md), Trading 212
 
 **PSD2 (Enable Banking):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, N26, PayPal (DE), Revolut, Weitere Banken per PSD2 (Enable Banking)
 
@@ -304,7 +304,7 @@ which is only read. A preview shows what was recognised before anything is impor
 
 **Direct API (unofficial):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, unofficial)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [ING (Post-Box, unofficial)](docs/ing-postbox.md), [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
-**Official API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
+**Official API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, [Stripe](docs/stripe-connector.md), Trading 212
 
 **PSD2 (Enable Banking):** [Amazon Visa](docs/amazon-visa-connector.md), American Express, Bank Norwegian, C24, ING Business, More banks via PSD2 (Enable Banking), N26, PayPal (DE), Revolut
 
