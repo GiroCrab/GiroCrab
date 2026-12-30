@@ -3287,6 +3287,12 @@ fn english(de: &str) -> Option<&'static str> {
         "GiroCrab konnte sich diesen Einzug nicht merken: „Einzug vorbereiten“ warnt vor diesen Mandaten nicht." => {
             "GiroCrab could not remember this collection: preparing the next one will not warn about these mandates."
         }
+        "Der Einzug wurde nicht an die Bank gesendet: GiroCrab konnte ihn nicht vormerken." => {
+            "The collection was not sent to the bank: GiroCrab could not note it."
+        }
+        "Die TAN wurde nicht an die Bank gesendet, ohne sie führt die Bank den Einzug nicht aus. GiroCrab konnte ihn nicht vormerken." => {
+            "The TAN was not sent to the bank, and without it the bank does not execute the collection. GiroCrab could not note it."
+        }
         "Die Bank hat den Einzug bereits angenommen." => {
             "The bank has already accepted the collection."
         }

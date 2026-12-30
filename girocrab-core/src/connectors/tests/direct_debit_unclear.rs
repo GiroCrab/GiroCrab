@@ -428,7 +428,7 @@ async fn the_user_hears_that_it_could_not_be_remembered() {
     v.db()
         .unwrap()
         .execute_batch(
-            "CREATE TRIGGER full BEFORE INSERT ON settings
+            "CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.key LIKE 'mandate.unclear.%'
              BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
         )
         .unwrap();
@@ -707,22 +707,6 @@ async fn an_accepted_collection_is_not_unclear_at_the_next_start() {
         assert_eq!(unclear(&next, "M-1"), None);
         assert_eq!(mandate(&next, "M-1").last_collected, Some(day(5)));
     }
-}
-
-/// The user did not ask for payments to depend on this note.
-#[tokio::test]
-async fn a_collection_goes_out_although_its_note_cannot_be_stored() {
-    let (v, _dir) = vault();
-    v.db()
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.key LIKE 'mandate.sending.%'
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
-        )
-        .unwrap();
-    let step = submit(&v, "M-1", &day(5), Bank::Accepts).await.unwrap();
-    assert!(matches!(step, TransferStep::Finished { .. }));
-    assert_eq!(mandate(&v, "M-1").last_collected, Some(day(5)));
 }
 
 /// b collected for certain before it heard of the unclear collection on a.
