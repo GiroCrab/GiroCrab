@@ -4076,33 +4076,39 @@ class AppViewModel(
             _state.update { it.copy(assetPriceRefreshing = true) }
             g
         }
-        lastWrite = viewModelScope.launch(ioDispatcher) {
+        lastWrite = viewModelScope.launch {
             try {
-                val result = vault.refreshAssetPrices(force)
-                if (sameAssetPriceHandle(vault, gen) && result.requested) {
-                    val outcome = runWrite("Metallkurse aktualisieren", vault) {}
-                    if (outcome == WriteOutcome.Dropped) return@launch
-                }
+                val result = withContext(ioDispatcher) { vault.refreshAssetPrices(force) }
+                val outcome = if (sameAssetPriceHandle(vault, gen) && result.requested) {
+                    runWrite("Metallkurse aktualisieren", vault) {}
+                } else null
+                if (outcome == WriteOutcome.Dropped) return@launch
                 if (!sameAssetPriceOwner(vault, gen)) return@launch
                 val message = when {
                     result.error != null -> "Metallkurse konnten nicht geladen werden: ${result.error}"
-                    result.requested -> "Metallkurse aktualisiert"
+                    result.requested && outcome == WriteOutcome.Written -> "Metallkurse aktualisiert"
+                    result.requested -> null
                     else -> "Keine automatischen Metallkurse vorhanden."
                 }
-                _state.update { it.copy(notice = message) }
+                if (message != null) _state.update { it.copy(notice = message) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (ownVault === vault) {
-                    val refreshed = runCatching { vault.snapshot() }.getOrNull()
-                    synchronized(recipientLock) {
-                        if (refreshed != null && ownVault === vault) ownSnapshot = refreshed
-                        if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
-                            _state.update {
-                                it.copy(
-                                    notice = errorText("Metallkurse aktualisieren", e),
-                                    data = refreshed ?: it.data,
-                                )
+                    writeLock.withLock {
+                        if (ownVault !== vault) return@withLock
+                        val refreshed = withContext(ioDispatcher) {
+                            runCatching { vault.snapshot() }.getOrNull()
+                        }
+                        synchronized(recipientLock) {
+                            if (refreshed != null && !cleared && ownVault === vault) ownSnapshot = refreshed
+                            if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                                _state.update {
+                                    it.copy(
+                                        notice = errorText("Metallkurse aktualisieren", e),
+                                        data = refreshed ?: it.data,
+                                    )
+                                }
                             }
                         }
                     }
