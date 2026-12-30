@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxSize
 import de.girocrab.app.ui.theme.GiroColors
@@ -50,6 +51,7 @@ import de.girocrab.app.ui.theme.LocalGiroColors
 import de.girocrab.app.ui.theme.amountTextStyle
 import de.girocrab.app.ui.theme.tabular
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SegmentedButton
@@ -361,6 +363,7 @@ fun AnalyticsScreen(
             var selectedCategoryId by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
             var categoryMissing by remember { androidx.compose.runtime.mutableStateOf(false) }
             var editText by remember { androidx.compose.runtime.mutableStateOf("") }
+            var amountInvalid by remember { androidx.compose.runtime.mutableStateOf(false) }
             val income = monthly.lastOrNull()?.incomeCents ?: 0L
             val expense = monthly.lastOrNull()?.expenseCents ?: 0L
             Card(
@@ -411,7 +414,7 @@ fun AnalyticsScreen(
                         val col = if (frac > 1f) NegativeColor else if (frac > 0.85f) WarningColor else IncomeColor
                         Column(Modifier.clickable {
                             editing = row.id; addingBudget = false; selectedCategoryId = row.id
-                            categoryMissing = false; editText = (limit / 100).toString()
+                            categoryMissing = false; amountInvalid = false; editText = centsInput(limit)
                         }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
@@ -433,7 +436,7 @@ fun AnalyticsScreen(
                     }
                     androidx.compose.material3.TextButton(onClick = {
                         addingBudget = true; editing = null; selectedCategoryId = null
-                        categoryMissing = false; editText = "100"
+                        categoryMissing = false; amountInvalid = false; editText = "100"
                     }) {
                         Text("Budget hinzufügen / ändern")
                     }
@@ -488,18 +491,26 @@ fun AnalyticsScreen(
                                 }
                             }
                             androidx.compose.material3.OutlinedTextField(
-                                value = editText, onValueChange = { editText = it }, label = { Text("Limit pro Monat (€)") }, singleLine = true,
+                                value = editText, onValueChange = { editText = it; amountInvalid = false },
+                                label = { Text("Limit pro Monat (€)") }, singleLine = true,
+                                isError = amountInvalid,
+                                supportingText = if (amountInvalid) {
+                                    { Text("Bitte einen Betrag über 0 eingeben, z. B. 45,50") }
+                                } else null,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             )
                         }
                     },
                     confirmButton = {
                         androidx.compose.material3.TextButton(onClick = {
-                            val v = editText.replace(',', '.').toDoubleOrNull()
+                            val cents = parseCents(editText)
                             val categoryId = selectedCategoryId
                             if (categoryId == null) {
                                 categoryMissing = true
-                            } else if (v != null) {
-                                vm.setCategoryBudget(categoryId, (v * 100).toLong())
+                            } else if (cents == null) {
+                                amountInvalid = true
+                            } else {
+                                vm.setCategoryBudget(categoryId, cents)
                                 editing = null; addingBudget = false
                                 selectedCategoryId = null; categoryMissing = false
                             }

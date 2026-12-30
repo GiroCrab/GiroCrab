@@ -440,9 +440,6 @@ fun AddBankDialog(
 // Rule editor (#759)
 // ---------------------------------------------------------------------------------------------
 
-private fun parseRuleCents(s: String): Long? =
-    s.trim().replace(',', '.').toDoubleOrNull()?.let { Math.round(it * 100) }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleEditorDialog(
@@ -486,8 +483,8 @@ fun RuleEditorDialog(
         categoryId = categoryId,
         tagIds = tagIds,
         enabled = initial?.enabled ?: true,
-        minCents = parseRuleCents(minText),
-        maxCents = parseRuleCents(maxText),
+        minCents = parseBalanceCents(minText),
+        maxCents = parseBalanceCents(maxText),
         // Keep what the dialog does not edit, or saving would widen the rule to all accounts.
         caseSensitive = initial?.caseSensitive ?: false,
         accountIds = initial?.accountIds ?: emptySet(),
