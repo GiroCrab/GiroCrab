@@ -29,7 +29,7 @@ final class MacAutoLock {
         guard shared == nil, !AppModel.runningUnitTests else { return }
         let autoLock = MacAutoLock(
             isArmed: { [weak model] in model.map(armed) ?? false },
-            lock: { [weak model] _ in model?.lock() }
+            lock: { [weak model] _ in model?.lock(freeingSpace: true) }
         )
         autoLock.start()
         shared = autoLock

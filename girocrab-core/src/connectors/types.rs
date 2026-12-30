@@ -103,6 +103,11 @@ pub struct SyncSummary {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub approval_skipped: bool,
+    /// New documents of a statements fetch that did not go to the account asked for (no
+    /// account, or another one); 0 for every other sync.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub documents_elsewhere: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Enum)]
@@ -665,6 +670,8 @@ pub struct FetchResult {
     pub state: Option<SecretJson>,
     /// The fetch started with a TAN device name the user entered; `state` holds it (#3714).
     pub tan_medium_entered: bool,
+    /// External ref of the account whose statements were asked for; set by the sync session.
+    pub statements_account: Option<String>,
     /// Keep stored balances and add newly imported bookings to them
     /// (for sources that don't report a balance).
     pub adjust_balances: bool,
@@ -731,6 +738,10 @@ pub struct FetchResult {
     /// Cut down to one account ([`keep_only`](Self::keep_only)): the login's
     /// last sync time and its documents catch-up stay as they are.
     pub single_account: bool,
+    /// The account (external ref, after renames) that cut kept.
+    pub only_account: Option<String>,
+    /// Nobody started this sync ([`SyncSession`](super::SyncSession) sets it).
+    pub quiet: bool,
     /// Requests that failed while others worked (#1083): the sync still counts
     /// as done and reports them. An account's external ref in a text is
     /// replaced by the account's name when storing.
@@ -795,6 +806,7 @@ impl FetchResult {
         self.accounts_complete = false;
         self.account_inventory = None;
         self.single_account = true;
+        self.only_account = Some(renamed.unwrap_or_else(|| account_ref.to_owned()));
     }
 }
 
@@ -909,10 +921,6 @@ pub trait BankConnector: Send {
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
     fn order_submitted(&self) -> bool {
-        false
-    }
-    /// true if the bank refused a direct debit, but its answer leaves open whether it took the order.
-    fn refused_debit_may_be_open(&self) -> bool {
         false
     }
     /// true while the bank may still hold an order that could be paid

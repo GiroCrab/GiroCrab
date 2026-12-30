@@ -4,6 +4,7 @@ import GiroCrabCore
 
 /// The socket of the external analysis (#136) runs only for the own unlocked
 /// vault, only when enabled with a token, and goes away on lock, revoke and demo.
+/// It exists on macOS only; the settings behind it are tested on iOS as well.
 @MainActor
 final class LocalApiServerTests: XCTestCase {
     private var model: AppModel!
@@ -55,6 +56,7 @@ final class LocalApiServerTests: XCTestCase {
         await model.saveLocalApiScope(scope)
     }
 
+    #if os(macOS)
     func testStartsOnlyWhenEnabledWithAToken() async throws {
         try await enable()
         try await Task.sleep(for: .milliseconds(100))
@@ -107,6 +109,7 @@ final class LocalApiServerTests: XCTestCase {
         model.lock()
         XCTAssertNil(model.localApiStartError)
     }
+    #endif
 
     func testQuickSavesKeepTheNewest() async throws {
         let loaded = await model.loadLocalApiScope()
@@ -159,6 +162,7 @@ final class LocalApiServerTests: XCTestCase {
         XCTAssertEqual(stored?.shareNotes, true)
     }
 
+    #if os(macOS)
     func testAFailedStartIsRetried() async throws {
         let good = AppModel.localApiSocketPath
         AppModel.localApiSocketPathOverride = dir.appendingPathComponent(String(repeating: "x", count: 120)).path
@@ -173,6 +177,7 @@ final class LocalApiServerTests: XCTestCase {
         try await awaitRunning(true)
         XCTAssertNil(model.localApiStartError)
     }
+    #endif
 
     func testASaveThatCannotRunSaysSo() async throws {
         let loaded = await model.loadLocalApiScope()
@@ -183,6 +188,7 @@ final class LocalApiServerTests: XCTestCase {
         model.showOwnVault()
     }
 
+    #if os(macOS)
     func testANormalUnlockStartsTheSocket() async throws {
         try await enable()
         _ = await model.createLocalApiToken()
@@ -200,6 +206,7 @@ final class LocalApiServerTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .open)
         try await awaitRunning(true)
     }
+    #endif
 
     func testSwitchingAccessOffRevokesTheKey() async throws {
         _ = await model.createLocalApiToken()
@@ -221,6 +228,7 @@ final class LocalApiServerTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(afterOn).tokenSha256.isEmpty)
     }
 
+    #if os(macOS)
     func testANewKeyIsShownUntilItIsNoLongerValid() async throws {
         let first = await model.createLocalApiToken()
         XCTAssertNotNil(first)
@@ -247,7 +255,6 @@ final class LocalApiServerTests: XCTestCase {
         model.showOwnVault()
     }
 
-    #if os(macOS)
     /// A stand-in for the helper (runs in CI, where it is not built): a script
     /// printing `body` and exiting with `code`.
     private func fakeHelper(_ body: String, code: Int32 = 0) throws -> URL {
@@ -320,6 +327,19 @@ final class LocalApiServerTests: XCTestCase {
         let testJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(test.utf8)) as? [String: Any])
         let testEnv = ((testJSON["mcpServers"] as? [String: Any])?["girocrab"] as? [String: Any])?["env"] as? [String: String]
         XCTAssertEqual(testEnv?["GIROCRAB_API_SOCKET"], "/tmp/GiroCrab Test/girocrab.sock")
+    }
+    #else
+    /// On iOS no other app could reach the socket (`reconcileLocalApiServer`): nothing starts, not even with
+    /// the access stored as enabled and a key.
+    func testNoSocketOnIOS() async throws {
+        try await enable()
+        let token = await model.createLocalApiToken()
+        XCTAssertNotNil(token)
+        let stored = await model.loadLocalApiScope()
+        XCTAssertEqual(stored?.enabled, true)
+        XCTAssertFalse(model.isLocalApiRunning)
+        XCTAssertNil(model.localApiStartError)
+        XCTAssertFalse(socketExists)
     }
     #endif
 }

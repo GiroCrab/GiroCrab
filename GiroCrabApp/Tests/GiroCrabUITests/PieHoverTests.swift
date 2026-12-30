@@ -122,6 +122,10 @@ final class PieHoverTests: XCTestCase {
     }
 
     func testCompositionLegendMarkerOpacityPreservesRealSelectionDuringHover() {
+        XCTAssertEqual(CompositionLegend.textOpacity(id: "c", selected: "a", hovered: nil), 1, "a selection leaves every text readable")
+        XCTAssertEqual(CompositionLegend.textOpacity(id: "c", selected: "a", hovered: "b"), 0.5)
+        XCTAssertEqual(CompositionLegend.textOpacity(id: "a", selected: "a", hovered: "b"), 1)
+        XCTAssertEqual(CompositionLegend.textOpacity(id: "b", selected: nil, hovered: "b"), 1)
         XCTAssertEqual(CompositionLegend.markerOpacity(id: "a", selected: "a", hovered: "b"), 1.0)
         XCTAssertEqual(CompositionLegend.markerOpacity(id: "b", selected: "a", hovered: "b"), 0.75)
         XCTAssertEqual(CompositionLegend.markerOpacity(id: "c", selected: "a", hovered: "b"), 0.35)
