@@ -54,8 +54,9 @@ Ist das Teilen an, in iCloud liegt aber kein oder ein anderer Schlüssel, steht 
 schon ein anderer Schlüssel, ersetzt GiroCrab ihn nicht: Beim Einschalten bricht es mit einer Meldung ab. „Schlüssel
 einfügen …“ ändert nur dieses Gerät; liegt der eingefügte Schlüssel nicht auch in iCloud, ist das Teilen hier danach aus,
 und die App sagt es. Aus iCloud verschwindet der Schlüssel nur beim Ausschalten des Teilens und bei „App zurücksetzen“, dann
-für alle Geräte. Das Ausschalten lässt ihn liegen, wenn der Tresor seit dem Start noch nicht geöffnet war oder wenn dort ein
-anderer Schlüssel liegt als der dieses Tresors. Ein Gerät, das den Tresor seit dem Update noch nicht geöffnet hat, braucht ihn danach wieder.
+für alle Geräte. Das Ausschalten lässt ihn liegen, wenn der Tresor seit dem Start noch nicht geöffnet war, wenn dort ein
+anderer Schlüssel liegt als der dieses Tresors oder wenn die App-Version den iCloud-Schlüsselbund nicht erreicht. Kann der
+Schlüssel verschwinden, fragt die App vorher nach; ohne diese Zustimmung entfernt sie ihn beim Ausschalten nie. Ein Gerät, das den Tresor seit dem Update noch nicht geöffnet hat, braucht ihn danach wieder.
 
 Passt kein gespeicherter Schlüssel, bietet der Sperrbildschirm „Schlüssel einfügen …“ an. Bekannte Grenze: Stammt der
 Schlüssel in iCloud von einem Gerät, das es nicht mehr gibt, lässt sich das Teilen nicht einschalten.

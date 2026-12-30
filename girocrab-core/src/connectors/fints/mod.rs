@@ -368,6 +368,11 @@ impl UpdAccount {
     fn allows(&self, tx: &str) -> bool {
         self.allowed.is_empty() || self.allowed.contains(tx)
     }
+
+    /// A depot by its Kontoart or because the bank lists HKWPD for it.
+    fn is_depot(&self) -> bool {
+        kind_from_code(self.kind_code) == AccountKind::Brokerage || self.allowed.contains("HKWPD")
+    }
 }
 
 /// Consorsbank (BNP Paribas): see `docs/consorsbank-connector.md`.
@@ -470,6 +475,8 @@ pub struct FinTsConnector {
     product_version: String,
     /// Accounts from the user parameter data (HIUPD).
     upd: Vec<UpdAccount>,
+    /// Entries another account with the same number and sub-account took the place of in `upd`.
+    upd_replaced: Vec<UpdAccount>,
     /// A SEPA transfer (HKCCS/HKIPZ) is awaiting its TAN.
     transferring: bool,
     /// TAN medium name entered by the user (e.g. Postbank BestSign `SO:Gerät`);
@@ -617,6 +624,7 @@ impl FinTsConnector {
             product_id: String::new(),
             product_version: String::new(),
             upd: Vec::new(),
+            upd_replaced: Vec::new(),
             transferring: false,
             tan_medium_override: String::new(),
             tan_function_override: String::new(),
@@ -1370,6 +1378,10 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
+                            let booked_until = closing
+                                .as_ref()
+                                .filter(|c| balance.is_none_or(|b| b == c.cents))
+                                .and_then(|c| c.booked_until.clone());
                             let recovered = !t.is_empty();
                             camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {
@@ -1383,6 +1395,15 @@ impl BankConnector for FinTsConnector {
                                 if let Some(d) = c.date {
                                     balance_date = d;
                                 }
+                            }
+                            // The bank may date its balance before bookings that are in it
+                            // (Consorsbank, #3770): the running balance would add them again.
+                            // A depot's date is the day of its valuation.
+                            if kind != AccountKind::Brokerage
+                                && let Some(day) = booked_until
+                                && day > balance_date
+                            {
+                                balance_date = day;
                             }
                             ok_any = true;
                             let unreadable = std::mem::take(&mut self.unreadable_statements);
@@ -1816,13 +1837,25 @@ impl BankConnector for FinTsConnector {
         r
     }
 
-    async fn send_direct_debit(
+    async fn prepare_direct_debit(
         &mut self,
         ctx: &ConnectContext,
         job: &DebitJob,
-    ) -> CoreResult<Phase> {
+    ) -> CoreResult<()> {
         self.begin_order();
-        let r = self.start_direct_debit(ctx, job).await;
+        let r = self.build_direct_debit(ctx, job).await;
+        // also when it is ready: the session may still decide against sending it
+        self.transferring = false;
+        r
+    }
+
+    async fn send_direct_debit(
+        &mut self,
+        ctx: &ConnectContext,
+        _job: &DebitJob,
+    ) -> CoreResult<Phase> {
+        self.transferring = true;
+        let r = self.send_built_debit(ctx).await;
         if r.is_err() {
             self.transferring = false;
         }

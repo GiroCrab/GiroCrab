@@ -97,6 +97,7 @@ struct RuleEditorView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     #else
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
 
     @State private var selection: Int64?
@@ -107,7 +108,6 @@ struct RuleEditorView: View {
     @State private var searchText: String = ""
     @State private var ruleToDelete: Rule?
     @State private var isSaving = false
-    @State private var saveError: (title: String, message: String)?
     /// Matching bookings that carry all of a rule's tags (#580), loaded off main.
     @State private var tagCounts: [Int64: UInt32] = [:]
     /// Rules file being written / chosen (#1057).
@@ -230,50 +230,64 @@ struct RuleEditorView: View {
                 Divider()
                 exchangeBar
             }
+            .disabled(isSaving)
             .navigationTitle("Regeln")
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
             .toolbar {
                 ToolbarItem {
                     Button { newRule() } label: { Label("Neue Regel", systemImage: "plus") }
+                        .disabled(isSaving)
                 }
+                #if os(iOS)
+                // iOS shows only the toolbars of the columns, not one on the split view.
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu { applyAllButton } label: { Label("Mehr", systemImage: "ellipsis") }
+                }
+                // side by side, the detail column's button is enough
+                if sizeClass == .compact {
+                    ToolbarItem(placement: .confirmationAction) { doneButton }
+                }
+                #endif
             }
         } detail: {
-            if let current = draft {
-                RuleForm(rule: Binding(get: { draft ?? current }, set: { draft = $0 }),
-                         onSave: save, onDelete: { ruleToDelete = $0 })
-                    .id(draftRevision)
-            } else {
-                ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
+            Group {
+                if let current = draft {
+                    RuleForm(rule: Binding(get: { draft ?? current }, set: { draft = $0 }),
+                             onSave: save, onDelete: { ruleToDelete = $0 })
+                        .id(draftRevision)
+                } else {
+                    ContentUnavailableView("Keine Regel ausgewählt", systemImage: "wand.and.stars", description: Text("Regeln werden von oben nach unten ausgewertet – die erste passende Regel gewinnt. Reihenfolge per Drag & Drop in der Liste ändern."))
+                }
             }
+            .disabled(isSaving)
+            #if os(iOS)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { doneButton }
+            }
+            #endif
         }
         .macFrame(minWidth: 860, minHeight: 600)
         // the detail column's toolbar background must not poke into the rule list (as in the main window, #1531)
         .sidebarDividerToTop()
-        .disabled(isSaving)
+        #if os(macOS)
+        .disabled(isSaving) // on iOS this would block „Fertig“ too, which stays usable while a rule is saved
+        #endif
         .overlay {
             if isSaving { ProgressView("Speichern & anwenden") }
         }
+        #if os(macOS)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Fertig") {
-                    #if os(macOS)
-                    dismissWindow(id: RuleEditorWindow.id)
-                    #else
-                    dismiss()
-                    #endif
-                }
-            }
-            ToolbarItem(placement: .automatic) {
-                Button { model.applyAllRules() } label: { Label("Alle Regeln anwenden", systemImage: "play.fill") }
-                    .disabled(isSaving)
-            }
+            ToolbarItem(placement: .confirmationAction) { doneButton }
+            ToolbarItem(placement: .automatic) { applyAllButton }
         }
-        .alert(saveError?.title ?? "", isPresented: Binding(
-            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        #endif
+        // only „OK“ clears the error: an alert that goes down with the editor leaves it to the main view (`showRuleEditor`)
+        .alert(model.ruleSaveError?.title ?? "", isPresented: Binding(
+            get: { model.showRuleEditor && model.ruleSaveError != nil }, set: { _ in }
         )) {
-            Button("OK", role: .cancel) {}
+            Button("OK", role: .cancel) { model.ruleSaveError = nil }
         } message: {
-            Text(saveError?.message ?? "")
+            Text(model.ruleSaveError?.message ?? "")
         }
         .confirmationDialog("Regel löschen?",
                             isPresented: Binding(get: { ruleToDelete != nil }, set: { if !$0 { ruleToDelete = nil } }),
@@ -299,6 +313,21 @@ struct RuleEditorView: View {
             if let new, let r = model.rules.first(where: { $0.id == new }) { draft = r }
         }
         .ruleTagExchange(export: $exchange, importing: $importing)
+    }
+
+    private var doneButton: some View {
+        Button("Fertig") {
+            #if os(macOS)
+            dismissWindow(id: RuleEditorWindow.id)
+            #else
+            dismiss()
+            #endif
+        }
+    }
+
+    private var applyAllButton: some View {
+        Button { model.applyAllRules() } label: { Label("Alle Regeln anwenden", systemImage: "play.fill") }
+            .disabled(isSaving)
     }
 
     /// Bottom of the rule list: rules (with their tags) to and from a file (#1057),
@@ -397,10 +426,10 @@ struct RuleEditorView: View {
                 case .success(let count):
                     model.toast = String(localized: "Regel gespeichert – geänderte Buchungen: \(count)")
                 case .failure(let error):
-                    saveError = (String(localized: "Regel gespeichert, Anwenden fehlgeschlagen"), describe(error))
+                    model.ruleSaveFailed(String(localized: "Regel gespeichert, Anwenden fehlgeschlagen"), describe(error))
                 }
             } catch {
-                saveError = (String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
+                model.ruleSaveFailed(String(localized: "Regel konnte nicht gespeichert werden"), describe(error))
             }
         }
     }

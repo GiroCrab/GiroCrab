@@ -514,6 +514,7 @@ mod tests {
             last_collected: last.map(String::from),
             next_sequence: if last.is_some() { "RCUR" } else { "FRST" }.into(),
             unclear_due: None,
+            unclear_dues: Vec::new(),
         }
     }
 

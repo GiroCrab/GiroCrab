@@ -37,12 +37,13 @@ Sheet {
     // A table of many rows: wider than the single form (minWidth 760, idealWidth 920).
     sheetWidth: 920
     padding: 0
-    closePolicy: AppModel.transferBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: {
         reviewing = AppModel.demoSheet === "batch-transfer-confirm" && !demoReviewShown // screenshots
         demoReviewShown = true
         selection = ({})
     }
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: if (Payments.showBatchSheet) Payments.cancelBatchSheet()
 
     function removeSelected() {
@@ -204,10 +205,12 @@ Sheet {
         ListView {
             id: table
             Layout.fillWidth: true
+            readonly property real waitingHeight: waiting.visible ? waiting.implicitHeight + 8 : 0
             readonly property real chrome: head.implicitHeight + 28 + (kindPicker.visible ? kindPicker.implicitHeight + 10 : 0)
                 + (sheet.reviewing ? summary.implicitHeight + 24 + reviewFooter.implicitHeight : options.implicitHeight + 24 + editorFooter.implicitHeight + 20)
-                + columns.implicitHeight + 8 + messages.implicitHeight + buttonRow.implicitHeight + 34
-            Layout.preferredHeight: Math.max(160, Math.min(680 * Theme.textScale, sheet.maxBodyHeight) - chrome)
+                + columns.implicitHeight + 8 + messages.implicitHeight + buttonRow.implicitHeight + 34 + waitingHeight
+            // at most the room the window leaves (minimum height 480): the buttons below stay visible
+            Layout.preferredHeight: Math.max(60, Math.min(680 * Theme.textScale, sheet.maxBodyHeight) - chrome)
             clip: true
             model: Payments.batchRows
             boundsBehavior: Flickable.StopAtBounds
@@ -364,6 +367,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine { id: waiting }
         // MARK: buttons
         RowLayout {
             id: buttonRow
@@ -372,7 +376,7 @@ Sheet {
             spacing: 8
             Button { text: qsTr("Abbrechen"); onClicked: Payments.cancelBatchSheet() }
             Item { Layout.fillWidth: true }
-            Button { visible: sheet.reviewing; text: qsTr("Zurück"); onClicked: { sheet.reviewing = false; AppModel.transferError = "" } }
+            Button { visible: sheet.reviewing; text: qsTr("Zurück"); onClicked: { AppModel.cancelOrderStart(); sheet.reviewing = false; AppModel.transferError = "" } }
             Button {
                 visible: sheet.reviewing
                 text: qsTr("Jetzt mit TAN freigeben"); highlighted: true

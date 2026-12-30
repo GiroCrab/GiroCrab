@@ -15,6 +15,8 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.CryptoRefreshResult
+import de.girocrab.app.model.CryptoPositionRow
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
@@ -95,6 +97,8 @@ import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
 import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
+import uniffi.girocrab_core.CryptoPosition as CoreCryptoPosition
+import uniffi.girocrab_core.CryptoPriceRefresh as CoreCryptoPriceRefresh
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -340,6 +344,35 @@ interface OwnVault : AutoCloseable {
      */
     fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
         throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
+
+    /** 4.7: crypto accounts known to the core. */
+    fun listCryptoAccountIds(): List<Long> =
+        throw UnsupportedOperationException("listCryptoAccountIds läuft hier nicht über den Kern")
+
+    /** 4.7: creates a crypto account and returns its id. */
+    fun createCryptoAccount(name: String): Long =
+        throw UnsupportedOperationException("createCryptoAccount läuft hier nicht über den Kern")
+
+    /** 4.7: crypto positions of one account. */
+    fun listCryptoPositions(accountId: Long): List<CryptoPositionRow> =
+        throw UnsupportedOperationException("listCryptoPositions läuft hier nicht über den Kern")
+
+    /** 4.7: creates/updates one crypto position. */
+    fun saveCryptoPosition(
+        accountId: Long,
+        previousSymbol: String?,
+        symbol: String,
+        quantity: Double,
+        purchasePriceEur: Double?,
+    ): Unit = throw UnsupportedOperationException("saveCryptoPosition läuft hier nicht über den Kern")
+
+    /** 4.7: deletes one crypto position. */
+    fun deleteCryptoPosition(accountId: Long, symbol: String): Unit =
+        throw UnsupportedOperationException("deleteCryptoPosition läuft hier nicht über den Kern")
+
+    /** 4.7: refreshes crypto prices from the core's price source. */
+    suspend fun refreshCryptoPrices(): CryptoRefreshResult =
+        throw UnsupportedOperationException("refreshCryptoPrices läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -1980,6 +2013,56 @@ class NativeVaultOpener {
                     coverageChanged = it.coverageChanged,
                 )
             }
+        }
+
+        override fun listCryptoAccountIds(): List<Long> {
+            val raw = callWith("listCryptoAccountIds") as? List<*> ?: return emptyList()
+            return raw.mapNotNull { (it as? Number)?.toLong() }
+        }
+
+        override fun createCryptoAccount(name: String): Long =
+            (callWith("createCryptoAccount", name) as? Number)?.toLong()
+                ?: throw IllegalStateException("createCryptoAccount did not return an id")
+
+        override fun listCryptoPositions(accountId: Long): List<CryptoPositionRow> {
+            val raw = callWith("listCryptoPositions", accountId) as? List<*>
+                ?: throw IllegalStateException("listCryptoPositions lieferte keine Positionen")
+            return raw.map { row ->
+                val p = row as? CoreCryptoPosition
+                    ?: throw IllegalStateException("listCryptoPositions lieferte eine ungültige Position")
+                CryptoPositionRow(
+                    accountId = accountId.toString(),
+                    symbol = p.symbol,
+                    quantity = p.quantity,
+                    purchasePriceEur = p.purchasePriceEur,
+                    priceEur = p.priceEur,
+                    valueCents = p.valueCents,
+                )
+            }
+        }
+
+        override fun saveCryptoPosition(
+            accountId: Long,
+            previousSymbol: String?,
+            symbol: String,
+            quantity: Double,
+            purchasePriceEur: Double?,
+        ) {
+            callWith("saveCryptoPosition", accountId, previousSymbol, symbol, quantity, purchasePriceEur)
+        }
+
+        override fun deleteCryptoPosition(accountId: Long, symbol: String) {
+            callWith("deleteCryptoPosition", accountId, symbol)
+        }
+
+        override suspend fun refreshCryptoPrices(): CryptoRefreshResult {
+            val value = callSuspendWith("refreshCryptoPrices") as? CoreCryptoPriceRefresh
+                ?: throw IllegalStateException("refreshCryptoPrices lieferte kein Ergebnis")
+            return CryptoRefreshResult(
+                updated = value.updated.toInt(),
+                unknown = value.unknown,
+                error = value.error,
+            )
         }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =

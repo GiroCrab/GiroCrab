@@ -8,7 +8,8 @@ name: CI rerun (no runner)
 # `gh run rerun --failed` re-runs all failed and cancelled jobs, so a run with a real
 # failure (which needs a new push anyway) is left alone, as is a run cancelled by a newer
 # push (concurrency in `ci.yml`) and any run that is no longer the newest of its branch.
-# Also for `macos-rust-cache.yml`: it would try again only at the next core change on main.
+# Also for `macos-rust-cache.yml`: it would try again only at the next core change on main, and for
+# `ios-release-check.yml`: its job `result` only sums up the others, so it is no failure of its own.
 #
 # `workflow_run` runs in the base repository with a write token, also for fork PRs. Safe
 # here: it checks out nothing and runs no code from the PR. The branch name only goes
@@ -16,7 +17,7 @@ name: CI rerun (no runner)
 # sets them) are only printed and matched, never executed.
 on:
   workflow_run:
-    workflows: [CI, macOS-Rust-Cache]
+    workflows: [CI, macOS-Rust-Cache, iOS-Release-Check]
     types: [completed]
 
 permissions:
@@ -43,7 +44,7 @@ jobs:
           set -euo pipefail
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
             --jq '.jobs[] | select(.conclusion != null and .conclusion != "success"
-              and .conclusion != "skipped" and .conclusion != "neutral")
+              and .conclusion != "skipped" and .conclusion != "neutral" and .name != "result")
               | "\(.id) \(.conclusion) \(.name)"')
           starved=""
           while read -r id conclusion name; do

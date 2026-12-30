@@ -156,7 +156,9 @@ QtObject {
     function setActive(m, on) {
         const d = draftFrom(m)
         d.active = on
-        AppModel.coreAsync("save_mandate", { id: m.id, input: input(d) }, () => changed(), () => changed())
+        const gen = AppModel.vaultGeneration   // an answer for another vault than the one shown is dropped
+        AppModel.coreAsync("save_mandate", { id: m.id, input: input(d) }, () => { if (gen === AppModel.vaultGeneration) { error = ""; changed() } },
+                           e => { if (gen === AppModel.vaultGeneration) { error = AppModel.parseCoreError(e).message; changed() } })
     }
     function deleteMandate(m) {
         AppModel.coreAsync("delete_mandate", { id: m.id }, () => {
@@ -286,20 +288,22 @@ QtObject {
             error = ""
         }, e => { if (build === collectionBuild) { collectionFiles = []; error = AppModel.parseCoreError(e).message } })
     }
-    /// markCollected: after the files were handed to the bank by hand, the next collection of
-    /// these mandates is a follow-up (`RCUR`); after the final one (`FNAL`) the mandate is done.
+    /// markCollected: after the files were handed to the bank by hand, the next collection of these mandates
+    /// is a follow-up (`RCUR`); after the final one (`FNAL`) the mandate is done. The core stores all of it or nothing.
     function markCollected(files, due) {
-        const ids = [].concat(...files.map(f => f.mandate_ids))
-        AppModel.coreAsync("mark_collected", { mandate_ids: ids, due_date: Fmt.iso(due) }, () => finishMark(files),
-                           // nothing was marked: the form stays open, else the mandates are ticked again next time
-                           e => { error = AppModel.parseCoreError(e).message })
-    }
-    function finishMark(files) {
-        for (const f of files) if (f.sequence === "FNAL")
-            for (const id of f.mandate_ids) { const m = mandates.find(x => x.id === id); if (m) setActive(m, false) }
-        showCollectionSheet = false
-        collectionFiles = []
-        changed()
+        const gen = AppModel.vaultGeneration
+        AppModel.coreAsync("mark_files_collected", { files: files, due_date: Fmt.iso(due) }, () => {
+            if (gen !== AppModel.vaultGeneration) return
+            error = ""
+            showCollectionSheet = false
+            collectionFiles = []
+            changed()
+        }, e => {
+            if (gen !== AppModel.vaultGeneration) return
+            // nothing was marked: the form stays open, else the mandates are ticked again next time
+            error = AppModel.parseCoreError(e).message
+            changed()   // a mandate may be gone
+        })
     }
 
     // MARK: submit (AppModel+DirectDebitSubmit.swift)
@@ -319,15 +323,17 @@ QtObject {
     function submitCollection(due, b2bConfirmed, pin) {
         if (!account || !collectionFiles.length) return
         const acc = account.id
-        debitRun = { accountID: acc, items: collectionItems(), due: Fmt.iso(due), remaining: collectionFiles.slice(),
-                     total: collectionFiles.length, batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin }
+        const run = { accountID: acc, items: collectionItems(), due: Fmt.iso(due), remaining: collectionFiles.slice(),
+                      total: collectionFiles.length, batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin }
         error = ""
-        AppModel.withFreshBankingPolicy(() => {
+        AppModel.startOrder(() => JSON.stringify([account ? account.id : null, collectionItems(), Fmt.iso(collectionDue), collectionFiles]), () => {
             const gate = AppModel.bankingGateForAccount(acc)
-            if (gate) { error = gate.message; debitRun = null; return }
+            if (gate) { error = gate.message; return }
+            debitRun = run
             startNextGroup()
-        })
+        }, message => { error = message })
     }
+    onShowCollectionSheetChanged: if (!showCollectionSheet) AppModel.cancelOrderStart()
     function startNextGroup() {
         const run = debitRun
         if (!run || !run.remaining.length) return
