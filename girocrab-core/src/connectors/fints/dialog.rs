@@ -79,6 +79,7 @@ fn order_name(seg_id: &str) -> &'static str {
         "HKCDB" => tr("Daueraufträge"),
         "HKCSB" => tr("Terminüberweisungen"),
         "HKEKA" | "HKEKP" => tr("Kontoauszüge"),
+        "HKPOF" | "HKKAA" => tr("Dokumente aus dem Postfach"),
         _ => tr("diesen Auftrag"),
     }
 }
@@ -121,16 +122,51 @@ fn access_locked(reply: &BankReply) -> bool {
     reply.has("3938")
 }
 
-/// 9040 or 3938: `login_refused` reports it, and no request may carry the PIN again (not even
-/// an HKEND).
-fn ends_login(reply: &BankReply) -> bool {
-    reply.has("9040") || access_locked(reply)
+/// 9210 "Falsche Kunden-Id oder PIN" (akf Bank, #4122): a refused login like 9040. 9210 alone is
+/// any rejected order, so the text decides; the TAN medium, the customer *system* ID (#3412) and
+/// the PIN/TAN procedure are something else.
+fn customer_id_or_pin_refused(reply: &BankReply) -> bool {
+    fn words(part: &str) -> Vec<&str> {
+        part.split(|ch: char| !ch.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
+    reply.codes.iter().any(|c| {
+        let text = c.2.to_lowercase();
+        // "PIN/TAN", "PIN-TAN" and "PIN / TAN" name the procedure, not the PIN; in
+        // "Falsche PIN. TAN-Eingabe nicht möglich." the full stop separates the two
+        let names_pin = text
+            .split(|ch: char| !(ch.is_alphanumeric() || ch.is_whitespace() || "/-".contains(ch)))
+            .map(words)
+            .any(|part| {
+                (0..part.len())
+                    .any(|i| part[i] == "pin" && part.get(i + 1).is_none_or(|next| *next != "tan"))
+            });
+        // "Kunden-ID", "KundenID", "Kunden ID"; "Kundensystem-ID" contains neither
+        let joined = words(&text).concat();
+        let names_customer_id = joined.contains("kundenid") || joined.contains("kundenkennung");
+        let wrong = [
+            "falsch",
+            "ungültig",
+            "ungueltig",
+            "inkorrekt",
+            "nicht korrekt",
+            "fehlerhaft",
+        ];
+        c.0 == "9210" && wrong.iter().any(|w| text.contains(w)) && (names_pin || names_customer_id)
+    })
 }
 
-/// 9040: the bank refused the login name or the PIN/password. Explains it, warns
-/// about the lock and keeps the bank's text. No fallback may send the refused
-/// credentials again: every attempt counts towards the lock. 3938: the access is
-/// locked already; says how to lift the lock.
+/// 9040, 9210 for the customer ID or PIN, or 3938: `login_refused` reports it, and no request
+/// may carry the PIN again (not even an HKEND).
+fn ends_login(reply: &BankReply) -> bool {
+    reply.has("9040") || customer_id_or_pin_refused(reply) || access_locked(reply)
+}
+
+/// 9040 (some banks: 9210, see [`customer_id_or_pin_refused`]): the bank refused the login
+/// name, customer ID or PIN/password. Explains it, warns about the lock and keeps the
+/// bank's text. No fallback may send the refused credentials again: every attempt counts
+/// towards the lock. 3938: the access is locked already; says how to lift the lock.
 fn login_refused(reply: &BankReply) -> Option<CoreError> {
     if let Some(locked) = reply.code("3938") {
         return Some(CoreError::Bank {
@@ -144,21 +180,30 @@ fn login_refused(reply: &BankReply) -> Option<CoreError> {
             ),
         });
     }
-    if !reply.has("9040") {
+    let (code, explanation) = if reply.has("9040") {
+        (
+            "9040",
+            tr(
+                "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang.",
+            ),
+        )
+    } else if customer_id_or_pin_refused(reply) {
+        (
+            "9210",
+            tr(
+                "Anmeldename, Kunden-ID oder PIN wurden abgelehnt. Manche Banken vergeben neben dem Anmeldenamen eine eigene Kunden-ID. Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang.",
+            ),
+        )
+    } else {
         return None;
-    }
+    };
     let bank = match reply.check() {
         Err(CoreError::Bank { message, .. }) => message,
         _ => String::new(),
     };
     Some(CoreError::Bank {
-        code: "9040".into(),
-        message: format!(
-            "{} ({bank})",
-            tr(
-                "Anmeldename oder PIN wurden abgelehnt. Bei manchen Banken ist die PIN das Kennwort des Online-Bankings (z. B. Deutsche Bank: Kennwort der Deutsche Bank ID). Bitte prüfen, bevor Sie es erneut versuchen: Nach mehreren Fehlversuchen sperrt die Bank den Zugang."
-            )
-        ),
+        code: code.into(),
+        message: format!("{explanation} ({bank})"),
     })
 }
 
@@ -911,7 +956,7 @@ impl FinTsConnector {
             self.blz_rejected = true;
             reply.check()?;
         }
-        // a refused login (9040) ends here: the fallbacks below would send it again
+        // a refused login (9040, 9210) ends here: the fallbacks below would send it again
         if let Some(e) = self.refused_login(&reply) {
             return Err(e);
         }
@@ -944,7 +989,7 @@ impl FinTsConnector {
                 sec = self.sec();
             }
         }
-        // a fallback answered 9040: not the TAN medium retry below either
+        // a fallback refused the login: not the TAN medium retry below either
         if let Some(e) = self.refused_login(&reply) {
             return Err(e);
         }
@@ -1102,7 +1147,7 @@ impl FinTsConnector {
         if reply.errors().is_empty() && !access_locked(&reply) && self.dialog_id != "0" {
             return Ok((reply, true));
         }
-        // HKEND carries the PIN: a refused login (9040) or a locked access (3938) drops the
+        // HKEND carries the PIN: a refused login or a locked access (3938) drops the
         // dialog without it
         if ends_login(&reply) {
             self.reset_dialog();

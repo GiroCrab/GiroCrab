@@ -126,6 +126,9 @@ export global SettingsImportState {
     // ---- Abrufprotokoll
     in property <[SiRow]> log;
     in property <string> log-summary;
+    // what privacy mode shows instead: names and messages covered, nothing while a search is set
+    in property <[SiRow]> log-masked;
+    in property <string> log-masked-summary;
     in-out property <string> log-search;
     in-out property <bool> log-errors: false;
     in property <bool> clear-armed: false;
@@ -541,16 +544,16 @@ export component SettingsImportPanel inherits VerticalLayout {
             CheckBox { text: "Nur Fehler und Teilweise"; checked <=> SettingsImportState.log-errors; toggled => { SettingsImportState.log-reload(); } }
             Button { text: "Suchen"; clicked => { SettingsImportState.log-reload(); } }
         }
-        Info { text: SettingsImportState.log-summary; ink: root.muted; }
+        Info { text: root.privacy ? SettingsImportState.log-masked-summary : SettingsImportState.log-summary; ink: root.muted; }
         Rows {
             list-height: 200px;
             line: root.line; ink: root.ink; muted: root.muted; accent: root.accent;
-            rows: SettingsImportState.log; empty: "Noch keine Abrufe protokolliert";
+            rows: root.privacy ? SettingsImportState.log-masked : SettingsImportState.log; empty: "Noch keine Abrufe protokolliert";
         }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Button { text: "Als XML speichern …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.log-export(); } }
+            Button { text: "Als XML speichern …"; enabled: !SettingsImportState.busy && !root.privacy; clicked => { SettingsImportState.log-export(); } }
             Button { text: SettingsImportState.clear-armed ? "Wirklich leeren" : "Protokoll leeren"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.log-clear(); } }
         }
     }

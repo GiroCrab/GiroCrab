@@ -9,6 +9,10 @@ import SwiftUI
 /// even loaded), and every row that scrolled in set up its own defaults observers.
 extension EnvironmentValues {
     @Entry var bookingDensity: BookingDensity = .standard
+    /// More space above and below each row (`ViewLayout.roomyRowsKey`).
+    @Entry var roomyBookingRows = false
+    @Entry var showsInspectorColumn = true
+    @Entry var showsDetailOnSelection = false
     @Entry var negativeAmountStyle: NegativeAmountStyle = .neutral
     /// Accounts whose booking rows hide the category chip (GitHub #336).
     @Entry var hiddenCategoryChipAccounts: Set<Int64> = []
@@ -38,13 +42,19 @@ extension View {
 
 private struct ListSettingsEnvironment: ViewModifier {
     @AppStorage(BookingDensity.defaultsKey) private var density: BookingDensity = .standard
+    @AppStorage(ViewLayout.roomyRowsKey) private var roomyRows = false
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeStyle: NegativeAmountStyle = .neutral
     @AppStorage(ViewLayout.hiddenCategoryChipAccountsKey) private var hiddenCategoryChipAccounts = ""
     @AppStorage(ViewLayout.categoryChipsKey) private var showsCategoryChips = true
+    @AppStorage(ViewLayout.inspectorKey) private var showsInspector = true
+    @AppStorage(ViewLayout.detailOnSelectionKey) private var showsDetailOnSelection = false
 
     func body(content: Content) -> some View {
         content
             .environment(\.bookingDensity, density)
+            .environment(\.roomyBookingRows, roomyRows)
+            .environment(\.showsInspectorColumn, showsInspector)
+            .environment(\.showsDetailOnSelection, showsDetailOnSelection)
             .environment(\.negativeAmountStyle, negativeStyle)
             .environment(\.hiddenCategoryChipAccounts, ViewLayout.hiddenCategoryChipAccounts(raw: hiddenCategoryChipAccounts))
             .environment(\.showsCategoryChips, showsCategoryChips)

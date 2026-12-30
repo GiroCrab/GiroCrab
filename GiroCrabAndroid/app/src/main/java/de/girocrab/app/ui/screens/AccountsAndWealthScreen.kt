@@ -609,7 +609,7 @@ fun WealthOverview(w: WealthBreakdown, masked: Boolean, modifier: Modifier = Mod
         ), w.currency)
         CompositionBar("Zusammensetzung Verbindlichkeiten", w.liabilities, masked, listOf(
             Triple("Kredite", w.loans, GiroColors.Liabilities),
-            Triple("Kreditkarten", w.creditCards, Color(0xFFEF6C00)),
+            Triple("Kreditkarten", w.creditCards, GiroColors.WealthCreditCard),
         ), w.currency)
         // Silently dropping money in another currency would look like a complete total.
         if (w.foreignCurrencies.isNotEmpty() && !masked) {
@@ -718,16 +718,16 @@ private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = 
     }
 }
 
-/** Währung der an den Kern übergebenen Depot-IDs: eine einzelne Fremdwährung behalten, sonst EUR. */
+/** Währung der ausgewählten Depots: genau ein Depot behält seine Währung, sonst EUR. */
 fun depotHistoryCurrency(d: VaultSnapshot, scope: Scope): String {
-    val ids = when (scope) {
+    val depotIds = when (scope) {
         Scope.All -> return "EUR"
-        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId }
+        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId && it.kind == AccountKind.Depot }
             .mapNotNull { it.id.toLongOrNull() }.toSet()
         is Scope.OneAccount -> setOfNotNull(scope.accountId.toLongOrNull())
     }
-    if (ids.size != 1) return "EUR"
-    return d.accounts.firstOrNull { it.id.toLongOrNull() in ids }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
+    if (depotIds.size != 1) return "EUR"
+    return d.accounts.firstOrNull { it.id.toLongOrNull() in depotIds }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
 }
 
 /** Letzter zusammenhängender Abschnitt ohne Abdeckungswechsel: nur darin ist die Veränderung eine Performance. */

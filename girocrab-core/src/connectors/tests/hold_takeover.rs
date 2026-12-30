@@ -11,23 +11,33 @@ use crate::vault::Vault;
 struct Sync {
     v: Arc<Vault>,
     conn: i64,
+    kind: ConnectorKind,
     hold_prefix: &'static str,
     _dir: crate::test_support::TempDir,
 }
 
 impl Sync {
     fn new() -> Self {
+        Self::of(ConnectorKind::Comdirect, "pending-hold-comdirect-")
+    }
+
+    fn enable_banking() -> Self {
+        Self::of(ConnectorKind::EnableBanking, "pending-hold-eb-")
+    }
+
+    fn of(kind: ConnectorKind, hold_prefix: &'static str) -> Self {
         let dir = crate::test_support::TempDir::new("girocrab-hold-takeover");
         let path = dir.join("v.db").to_string_lossy().to_string();
         let v = Vault::open(path, vec![4u8; 32]).unwrap();
         v.seed_starter_categories().unwrap();
         let conn = v
-            .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+            .add_bank_connection(kind, String::new(), "login".into())
             .unwrap();
         Self {
             v,
             conn,
-            hold_prefix: "pending-hold-comdirect-",
+            hold_prefix,
+            kind,
             _dir: dir,
         }
     }
@@ -49,7 +59,7 @@ impl Sync {
             hold_prefix: Some(self.hold_prefix.into()),
             ..Default::default()
         };
-        store_fetch(&self.v, ConnectorKind::Comdirect, self.conn, data).unwrap();
+        store_fetch(&self.v, self.kind, self.conn, data).unwrap();
     }
 
     fn id(&self, external_id: &str) -> i64 {
@@ -60,6 +70,19 @@ impl Sync {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// As if everything so far had been stored 100 s earlier.
+    fn wait(&self) {
+        let sql = "UPDATE transactions SET imported_unix = imported_unix - 100";
+        self.v.db().unwrap().execute(sql, []).unwrap();
+    }
+
+    fn merge(&self, other: &Self) {
+        let path = other._dir.join("copy.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        other.v.write_snapshot(path.clone()).unwrap();
+        self.v.merge_other_vault(path, vec![4u8; 32]).unwrap();
     }
 
     /// A category no starter rule gives these bookings.
@@ -79,6 +102,17 @@ impl Sync {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap()
+    }
+
+    fn live(&self) -> Vec<String> {
+        let db = self.v.db().unwrap();
+        let mut q = db
+            .prepare("SELECT external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY 1")
+            .unwrap();
+        q.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     }
 
     fn categorise(&self, external_id: &str, note: &str) {
@@ -121,6 +155,28 @@ fn the_booking_takes_over_category_and_note_of_its_hold() {
     s.categorise("pending-hold-comdirect-a", "Geschenk");
     s.fetch(vec![booking("REF-1", "2026-05-19", -26_44)]);
     assert_eq!(s.entries("REF-1"), (Some(s.chosen()), "Geschenk".into()));
+}
+
+#[test]
+fn the_booking_takes_over_the_check_mark_of_its_hold() {
+    let s = Sync::new();
+    s.fetch(vec![hold("a", -26_44)]);
+    let checked = |external_id: &str| -> (bool, i64) {
+        s.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT checked, checked_ms FROM transactions WHERE external_id = ?1",
+                [external_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    s.v.set_transaction_checked(s.id("pending-hold-comdirect-a"), true)
+        .unwrap();
+    let by_hand = checked("pending-hold-comdirect-a");
+    s.fetch(vec![booking("REF-1", "2026-05-19", -26_44)]);
+    assert!(by_hand.0);
+    assert_eq!(checked("REF-1"), by_hand);
 }
 
 #[test]
@@ -201,4 +257,480 @@ fn a_cleared_note_keeps_its_time_when_only_the_category_is_taken() {
             )
             .unwrap();
     assert_eq!(note_ms, 5);
+}
+
+/// A hold of Enable Banking, whose id ends in the bank's reference.
+fn eb(reference: &str, cents: i64) -> RemoteTransaction {
+    RemoteTransaction {
+        external_id: format!("pending-hold-eb-{reference}"),
+        ..hold("", cents)
+    }
+}
+
+/// A hotel or petrol station books another amount than it reserved (#4045). With the bank's
+/// reference on both there is no doubt that they are one payment.
+#[test]
+fn a_booking_with_the_reference_of_its_hold_takes_over_whatever_the_amount() {
+    for (cents, taken) in [(-47_30, true), (-50_00, true), (47_30, false)] {
+        let s = Sync::enable_banking();
+        // a second open payment of the same amount must not matter
+        s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.fetch(vec![booking("R", "2026-05-29", cents)]);
+        assert_eq!(s.live(), ["R"], "{cents}: one booking, no hold left");
+        let (category, note) = if taken {
+            (Some(s.chosen()), "Hotel")
+        } else {
+            (None, "")
+        };
+        assert_eq!(s.entries("R"), (category, note.into()), "{cents}");
+    }
+}
+
+/// What the reference settles is out of the guess by amount, on both sides.
+#[test]
+fn the_reference_goes_before_the_amount() {
+    // booking R has the amount of hold S, whether or not hold R has entries
+    for r_has_entries in [true, false] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb("S", -30_00), eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-S", "Kino");
+        if r_has_entries {
+            s.categorise("pending-hold-eb-R", "Hotel");
+        }
+        s.fetch(vec![booking("R", "2026-05-19", -30_00)]);
+        let note = if r_has_entries { "Hotel" } else { "" };
+        assert_eq!(s.entries("R").1, note);
+    }
+    // hold and booking listed together for a while, then another payment of that amount
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.fetch(vec![eb("R", -50_00), booking("R", "2026-05-19", -50_00)]);
+    s.fetch(vec![
+        booking("R", "2026-05-19", -50_00),
+        booking("T", "2026-05-20", -50_00),
+    ]);
+    assert_eq!(s.entries("R").1, "Hotel");
+    assert_eq!(s.entries("T").1, "");
+}
+
+/// Hold S goes without its booking. That of R happens to have the amount of S, another payment too:
+/// two bookings S could mean, as without references.
+#[test]
+fn a_booking_settled_by_reference_still_leaves_doubt_about_another_hold() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("S", -30_00), eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-S", "Kino");
+    s.wait();
+    let day = "2026-05-19";
+    s.fetch(vec![booking("R", day, -30_00), booking("T", day, -30_00)]);
+    for id in ["R", "T"] {
+        assert_eq!(s.entries(id), (None, String::new()), "{id}");
+    }
+}
+
+/// Then only the amount is left to go by, as at any other bank.
+#[test]
+fn an_id_that_names_no_single_payment_is_no_reference() {
+    // placeholder, id made from the content
+    for id in ["0", "c0123456789abcdef"] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb(id, -50_00)]);
+        s.categorise(&format!("pending-hold-eb-{id}"), "Hotel");
+        s.fetch(vec![booking(id, "2026-05-19", -1_99)]);
+        assert_eq!(s.entries(id).1, "", "{id}");
+    }
+    // two bookings of one reference
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.fetch(vec![
+        booking("R", "2026-05-19", -10_00),
+        booking("R", "2026-05-19", -50_00),
+    ]);
+    let noted: i64 =
+        s.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT SUM(amount_cents) FROM transactions WHERE note = 'Hotel' AND deleted_ms IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(noted, -50_00);
+    // a deleted booking takes nothing, not even the reference's
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    s.fetch(vec![eb("R", -50_00), booking("R", "2026-05-19", -47_30)]);
+    let deleted = "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'R'";
+    s.v.db().unwrap().execute(deleted, []).unwrap();
+    s.fetch(vec![]);
+    assert_eq!(s.entries("R").1, "");
+    // an old booking of a reference the bank uses again
+    let s = Sync::enable_banking();
+    s.fetch(vec![booking("R", "2025-05-19", -9_00)]);
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.fetch(vec![]);
+    assert_eq!(s.entries("R").1, "");
+}
+
+/// The bank lists hold and booking together for a while (#4045).
+#[test]
+fn what_the_user_cleared_on_the_booking_stays_cleared() {
+    // `None`: nothing is cleared, the control that this way does take over
+    for hold_edited_later in [None, Some(false), Some(true)] {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(2));
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.wait();
+        let posted = || booking("R", "2026-05-19", -47_30);
+        s.fetch(vec![eb("R", -50_00), posted()]);
+        let Some(hold_edited_later) = hold_edited_later else {
+            s.fetch(vec![posted()]);
+            assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+            continue;
+        };
+        s.categorise("R", "x");
+        pause();
+        let id = s.id("R");
+        s.v.set_transaction_category(id, None).unwrap();
+        s.v.update_transaction_note(id, String::new()).unwrap();
+        if hold_edited_later {
+            pause();
+            s.categorise("pending-hold-eb-R", "Hotel Nord");
+        }
+        s.fetch(vec![posted()]);
+        assert_eq!(s.live(), ["R"]);
+        assert_eq!(s.entries("R"), (None, String::new()), "{hold_edited_later}");
+    }
+}
+
+/// The hold went, its booking is not listed yet, and an earlier payment had the same reference.
+#[test]
+fn a_booking_stored_before_the_hold_takes_nothing() {
+    for day in ["2026-05-16", "2026-05-18", "2026-05-19"] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![booking("R", day, -12_00)]);
+        s.wait();
+        s.fetch(vec![booking("R", day, -12_00), eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.fetch(vec![booking("R", day, -12_00)]);
+        assert_eq!(s.live(), ["R"]);
+        assert_eq!(s.entries("R"), (None, String::new()), "{day}");
+    }
+}
+
+/// Hold and booking are listed together, the booking dated a day earlier; the hold goes later, when
+/// another payment of its amount arrives.
+#[test]
+fn a_booking_listed_beside_its_hold_takes_over_when_the_hold_goes() {
+    for day in ["2026-05-17", "2026-05-19"] {
+        let s = Sync::enable_banking();
+        s.fetch(vec![eb("R", -50_00)]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        let posted = || booking("R", day, -50_00);
+        s.fetch(vec![eb("R", -50_00), posted()]);
+        s.fetch(vec![posted(), booking("T", "2026-05-19", -50_00)]);
+        assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()), "{day}");
+        assert_eq!(s.entries("T").1, "", "{day}");
+    }
+}
+
+/// A merge gives the rows new ids, in the order of their bank ids: `R1` before the hold, `z1` after it.
+#[test]
+fn what_a_merge_brought_does_not_change_which_booking_takes_over() {
+    for reference in ["R1", "z1"] {
+        let hold_id = format!("pending-hold-eb-{reference}");
+        let posted = || booking(reference, "2026-05-19", -50_00);
+        let other = || booking("T", "2026-05-20", -50_00);
+
+        // the phone knows the booking before it hears of the hold and its note
+        let (mac, phone) = (Sync::enable_banking(), Sync::enable_banking());
+        mac.fetch(vec![eb(reference, -50_00)]);
+        mac.wait();
+        mac.categorise(&hold_id, "Hotel");
+        phone.fetch(vec![posted()]);
+        phone.merge(&mac);
+        phone.fetch(vec![posted(), other()]);
+        mac.merge(&phone);
+        mac.fetch(vec![posted(), other()]);
+        // a new device gets both at once
+        let (old, new) = (Sync::enable_banking(), Sync::enable_banking());
+        old.fetch(vec![eb(reference, -50_00)]);
+        old.wait();
+        old.categorise(&hold_id, "Hotel");
+        old.fetch(vec![eb(reference, -50_00), posted()]);
+        new.merge(&old);
+        new.fetch(vec![posted(), other()]);
+        for (s, device) in [(&mac, "mac"), (&phone, "phone"), (&new, "new")] {
+            let label = format!("{reference}, {device}");
+            assert_eq!(s.entries(reference).1, "Hotel", "{label}");
+            assert!(s.entries(reference).0.is_some(), "{label}");
+            assert_eq!(s.entries("T"), (None, String::new()), "{label}");
+        }
+
+        // an earlier payment under the same reference
+        let (old, new) = (Sync::enable_banking(), Sync::enable_banking());
+        let earlier = || booking(reference, "2026-05-18", -12_00);
+        old.fetch(vec![earlier()]);
+        old.wait();
+        old.fetch(vec![earlier(), eb(reference, -50_00)]);
+        old.categorise(&hold_id, "Hotel");
+        new.merge(&old);
+        new.fetch(vec![earlier()]);
+        assert_eq!(new.entries(reference), (None, String::new()), "{reference}");
+    }
+}
+
+/// Hold S is booked, the booking of R is not listed yet: another payment of their amount gets
+/// nothing, as with two holds that name no reference.
+#[test]
+fn another_payment_does_not_get_the_entries_of_a_hold_without_its_booking() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let other = booking("T", "2026-05-20", -50_00);
+    s.fetch(vec![booking("S", "2026-05-19", -50_00), other]);
+    for id in ["S", "T"] {
+        assert_eq!(s.entries(id), (None, String::new()), "{id}");
+    }
+}
+
+/// Hold and booking `R` stored by one fetch: the order is not known, so the amount decides.
+#[test]
+fn of_a_booking_first_listed_beside_its_hold_only_the_same_amount_counts() {
+    for (cents, note) in [(-50_00, "Hotel"), (-12_00, "")] {
+        for reversed in [false, true] {
+            let s = Sync::enable_banking();
+            let mut list = vec![eb("R", -50_00), booking("R", "2026-05-18", cents)];
+            if reversed {
+                list.reverse();
+            }
+            s.fetch(list);
+            s.categorise("pending-hold-eb-R", "Hotel");
+            s.wait();
+            s.fetch(vec![booking("R", "2026-05-18", cents)]);
+            assert_eq!(s.entries("R").1, note, "{cents}, {reversed}");
+        }
+    }
+}
+
+/// Storing may take longer than a second: the time is the fetch's, not the row's.
+#[test]
+fn a_fetch_stores_all_its_bookings_under_one_time() {
+    let s = Sync::enable_banking();
+    let sql = "CREATE TEMP TABLE slow(n);
+        CREATE TEMP TRIGGER slow AFTER INSERT ON transactions BEGIN
+            INSERT INTO slow WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3000000)
+                SELECT count(*) FROM c;
+        END";
+    s.v.db().unwrap().execute_batch(sql).unwrap();
+    let list = (0..8).map(|i| booking(&format!("N{i}"), "2026-05-18", -1_00 - i));
+    s.fetch(list.collect());
+    let times = "SELECT count(DISTINCT imported_unix) FROM transactions";
+    let times: i64 =
+        s.v.db()
+            .unwrap()
+            .query_row(times, [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(times, 1);
+}
+
+/// Rules took a category back from the booking: that is no choice of the user's.
+#[test]
+fn a_booking_a_rule_left_without_category_takes_over() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let posted = || booking("R", "2026-05-19", -47_30);
+    s.fetch(vec![eb("R", -50_00), posted()]);
+    let sql = "UPDATE transactions SET category_id = NULL, category_source = 'none', category_ms = 2 WHERE external_id = 'R'";
+    s.v.db().unwrap().execute(sql, []).unwrap();
+    s.fetch(vec![posted()]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+}
+
+/// The bank may date the booking before the day its hold was first seen.
+#[test]
+fn a_booking_dated_shortly_before_its_hold_is_still_found_by_reference() {
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.fetch(vec![
+        booking("R", "2026-05-17", -50_00),
+        booking("T", "2026-05-19", -50_00),
+    ]);
+    assert_eq!(s.entries("R").1, "Hotel");
+    assert_eq!(s.entries("T").1, "");
+}
+
+/// Banks reuse references: a hold that was never booked, and much later another payment with its
+/// reference, or one in another currency.
+#[test]
+fn a_booking_long_after_the_hold_or_in_another_currency_is_another_payment() {
+    // the hold is of 2026-05-18, the account in EUR; an empty currency is the account's
+    for (hold_currency, day, currency, taken) in [
+        ("EUR", "2026-06-18", "EUR", true),
+        ("EUR", "2026-06-19", "EUR", false),
+        ("EUR", "2026-05-19", "CHF", false),
+        ("", "2026-05-19", "CHF", false),
+        ("", "2026-05-19", "EUR", true),
+        ("EUR", "2026-05-19", "", true),
+        ("eur", "2026-05-19", "EUR", true),
+    ] {
+        let s = Sync::enable_banking();
+        let currency_of = |currency: &str, t| RemoteTransaction {
+            currency: currency.into(),
+            ..t
+        };
+        s.fetch(vec![currency_of(hold_currency, eb("R", -50_00))]);
+        s.categorise("pending-hold-eb-R", "Hotel");
+        s.wait();
+        s.fetch(vec![currency_of(currency, booking("R", day, -3_00))]);
+        let expected = if taken {
+            (Some(s.chosen()), "Hotel".into())
+        } else {
+            (None, String::new())
+        };
+        let label = format!("{hold_currency:?} -> {day} {currency:?}");
+        assert_eq!(s.entries("R"), expected, "{label}");
+    }
+}
+
+/// The reference names a booking of another amount, a second new booking has the amount of the
+/// hold: a hotel that booked less, or a reference used again? Nobody gets the entries.
+#[test]
+fn reference_and_amount_that_name_two_bookings_leave_doubt() {
+    // `T` counts on the days and in the currency in which a reference would
+    for (day, currency, taken) in [
+        ("2026-05-10", "EUR", true),
+        ("2026-05-11", "EUR", false),
+        ("2026-05-19", "EUR", false),
+        ("2026-06-18", "EUR", false),
+        ("2026-06-19", "EUR", true),
+        ("2026-05-19", "", false),
+        ("2026-05-19", "CHF", true),
+    ] {
+        for reversed in [false, true] {
+            let s = Sync::enable_banking();
+            s.fetch(vec![eb("R", -50_00)]);
+            s.categorise("pending-hold-eb-R", "Hotel");
+            s.wait();
+            let mut list = vec![
+                booking("R", "2026-05-19", -47_30),
+                RemoteTransaction {
+                    currency: currency.into(),
+                    ..booking("T", day, -50_00)
+                },
+            ];
+            if reversed {
+                list.reverse();
+            }
+            s.fetch(list);
+            let expected = if taken {
+                (Some(s.chosen()), "Hotel".into())
+            } else {
+                (None, String::new())
+            };
+            assert_eq!(s.entries("R"), expected, "{day}, {currency:?}, {reversed}");
+            assert_eq!(
+                s.entries("T"),
+                (None, String::new()),
+                "{day}, {currency:?}, {reversed}"
+            );
+        }
+    }
+    // no doubt from another open hold
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    s.fetch(vec![booking("R", "2026-05-19", -47_30), eb("N", -50_00)]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+    // nor from a booking that was there before
+    let s = Sync::enable_banking();
+    let before = || booking("T", "2026-05-17", -50_00);
+    s.fetch(vec![before()]);
+    s.wait();
+    s.fetch(vec![before(), eb("R", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    s.fetch(vec![before(), booking("R", "2026-05-19", -47_30)]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+    // doubt when the hold with the reference of the second one is in another currency
+    let s = Sync::enable_banking();
+    let other = RemoteTransaction {
+        currency: "USD".into(),
+        ..eb("S", -50_00)
+    };
+    s.fetch(vec![eb("R", -50_00), other]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let day = "2026-05-19";
+    s.fetch(vec![booking("R", day, -47_30), booking("S", day, -50_00)]);
+    for id in ["R", "S"] {
+        assert_eq!(s.entries(id), (None, String::new()), "{id}");
+    }
+    // no doubt when the second one has a hold of its own
+    let s = Sync::enable_banking();
+    s.fetch(vec![eb("R", -50_00), eb("S", -50_00)]);
+    s.categorise("pending-hold-eb-R", "Hotel");
+    s.wait();
+    let day = "2026-05-19";
+    s.fetch(vec![booking("R", day, -47_30), booking("S", day, -50_00)]);
+    assert_eq!(s.entries("R"), (Some(s.chosen()), "Hotel".into()));
+    assert_eq!(s.entries("S"), (None, String::new()));
+}
+
+/// Hold R is in another currency or too old for the booking with its reference: that booking still
+/// is no other hold's, even with the amount of one.
+#[test]
+fn a_booking_that_names_one_hold_never_takes_the_entries_of_another() {
+    let day = "2026-05-19";
+    // the reference, currency and day of hold R, and whether hold B's entries are taken over
+    for (reference, currency, held, taken) in [
+        ("R", "USD", "2026-05-18", false),
+        ("R", "EUR", "2026-04-17", false),
+        // controls: no reference at all, then only the amount counts
+        ("0", "USD", "2026-05-18", true),
+        ("0", "EUR", "2026-04-17", true),
+    ] {
+        let s = Sync::enable_banking();
+        let other = RemoteTransaction {
+            currency: currency.into(),
+            booking_date: held.into(),
+            ..eb(reference, -50_00)
+        };
+        s.fetch(vec![other, eb("B", -47_30)]);
+        s.categorise("pending-hold-eb-B", "Kino");
+        s.wait();
+        s.fetch(vec![booking(reference, day, -47_30)]);
+        let note = if taken { "Kino" } else { "" };
+        assert_eq!(
+            s.entries(reference).1,
+            note,
+            "{reference} {currency} {held}"
+        );
+    }
+    // a reference on several bookings names none of them
+    let s = Sync::enable_banking();
+    let other = RemoteTransaction {
+        currency: "USD".into(),
+        ..eb("R", -50_00)
+    };
+    s.fetch(vec![other, eb("B", -47_30)]);
+    s.categorise("pending-hold-eb-B", "Kino");
+    s.wait();
+    s.fetch(vec![booking("R", day, -47_30), booking("R", day, -9_00)]);
+    let sql =
+        "SELECT SUM(amount_cents) FROM transactions WHERE note = 'Kino' AND deleted_ms IS NULL";
+    let noted: Option<i64> = s.v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(noted, Some(-47_30));
 }

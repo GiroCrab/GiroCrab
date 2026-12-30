@@ -58,6 +58,31 @@ final class AdvanziaWebKitTests: XCTestCase {
             }
         }
     }
+    /// The login form reports a refused login without `role="alert"`; notices of the bank are no refusal.
+    func testLoginErrorOfTheFormIsARejectionButANoticeIsNot() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 650), configuration: config)
+        defer { web.stopLoading() }
+        for (testID, expected) in [("loginalertbox", "credentials"), ("loginerrormsg", "rejected")] {
+            web.loadHTMLString("""
+            <html><body><form><div data-testid="\(testID)"><span>Fiktiver Text</span></div>
+            <input id="username"><input id="password" type="password"><button>Anmelden</button></form>
+            <script>window.fixtureReady="\(testID)";</script></body></html>
+            """, baseURL: nil)
+            var loaded = false
+            for _ in 0..<200 {
+                if (try? await web.evaluateJavaScript("window.fixtureReady") as? String) == testID && !web.isLoading { loaded = true; break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(loaded)
+            let state = try await web.callAsyncJavaScript(AdvanziaAuthenticationScripts.inspect,
+                arguments: ["location": ["origin": "https://id.advanzia.com"], "origin": "https://id.advanzia.com"],
+                in: nil, contentWorld: .page) as? String
+            XCTAssertEqual(state, expected)
+        }
+    }
+
     func testPDFBridgeTransfersBinaryThroughWebKit() async throws {
         _ = NSApplication.shared
         let config = WKWebViewConfiguration()

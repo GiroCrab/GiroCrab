@@ -132,6 +132,9 @@ enum Theme {
     static let personFill = Color(light: "#E2E8F0", dark: "#334155")
     static let personText = Color(light: "#475569", dark: "#CBD5E1")
     static let neutralTile = Color(light: "#F1F3F5", dark: "#273449")
+    /// Neutral grey tint of the workbench (rgba 128, 136, 150 at 15 %), the same in both schemes.
+    static let neutralTintHex = "#808896", neutralTintShare = 0.15
+    static let neutralTint = Color(hex: neutralTintHex).opacity(neutralTintShare)
     /// Main column surfaces of the colour style in the environment (`AppSurfaceStyle`):
     /// alternating booking rows, the day header band, sidebar and inspector.
     static let row = SurfaceToken(\.row)
@@ -172,8 +175,6 @@ enum Theme {
         return palette
         #endif
     }
-    /// Wide diagonal stripes behind a booking that is not booked yet.
-    static let pendingStripe = Color(light: "#E4E7EB", dark: "#2E3B52")
 }
 
 /// Opaque surfaces of one `AppSurfaceStyle`.
@@ -567,6 +568,13 @@ enum ReadableColor {
         return hexString(veil(r), veil(g), veil(b))
     }
 
+    /// `a` with `share` of `b` over it.
+    static func mix(_ a: String, _ b: String, _ share: Double) -> String {
+        let (r, g, blue) = rgb(a)
+        let (x, y, z) = rgb(b)
+        return hexString(r + share * (x - r), g + share * (y - g), blue + share * (z - blue))
+    }
+
     // MARK: - conversions (components 0…1)
 
     static func rgb(_ hex: String) -> (Double, Double, Double) {
@@ -649,6 +657,7 @@ extension ConnectorKind {
         case .advanzia: return "Advanzia Bank"
         case .edenred: return "Edenred"
         case .equatePlus: return "EquatePlus"
+        case .dab: return "DAB BNP Paribas"
         case .quirion: return "quirion"
         case .sharinbox: return "Sharinbox (Société Générale)"
         case .axaShareplan: return "AXA Mitarbeiter Shareplan"
@@ -701,6 +710,7 @@ extension ConnectorKind {
         case .advanzia: return "#243B77"
         case .edenred: return "#E5352D"
         case .equatePlus: return "#608B36"
+        case .dab: return "#007956"
         case .quirion: return "#D4005A"
         case .sharinbox: return "#E60028"
         case .axaShareplan: return "#00008F"
@@ -760,6 +770,7 @@ extension ConnectorKind {
         case .advanzia: return "AD"
         case .edenred: return "ER"
         case .equatePlus: return "EQ"
+        case .dab: return "D"
         case .quirion: return "Q"
         case .sharinbox: return "SG"
         case .axaShareplan: return "AX"

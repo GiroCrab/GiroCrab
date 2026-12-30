@@ -1,5 +1,6 @@
 // Multiline field over a one-line value (recipient and purpose): the line breaks stay in the
 // field, `edited` hands on the text with spaces instead. Return adds a line, Tab moves on.
+// A note keeps its line breaks: set and read `text`, leave `value` and `edited` alone.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -22,14 +23,21 @@ TextArea {
         font: field.font
     }
     readonly property real lineHeight: fieldMetrics.lineSpacing
-    Layout.minimumHeight: lines * lineHeight + topPadding + bottomPadding
+    // whole pixels: `clip` cuts off the lower edge of the frame otherwise
+    Layout.minimumHeight: Math.ceil(lines * lineHeight + topPadding + bottomPadding)
     // Long text wraps past the reserved lines; growing with it keeps the caret visible, the
     // sheet's ScrollView takes the extra height (#2777 review).
-    Layout.preferredHeight: Math.max(Layout.minimumHeight, contentHeight + topPadding + bottomPadding)
+    Layout.preferredHeight: Math.max(Layout.minimumHeight, Math.ceil(contentHeight + topPadding + bottomPadding))
     font.pixelSize: Theme.body
     wrapMode: TextEdit.Wrap
     selectByMouse: true
     clip: true
+    // Fusion draws no frame around a TextArea; without one the field is not recognizable as such.
+    background: Rectangle {
+        radius: 6
+        color: field.palette.base
+        border.color: field.activeFocus ? Theme.accent : Theme.withAlpha(Theme.tertiary, 0.5)
+    }
     /// The last accepted multiline text; an over-long edit is measured against it.
     property string settled: ""
 
@@ -49,7 +57,11 @@ TextArea {
         e.accepted = (takeReturn !== null && takeReturn()) || (maxLines > 0 && text.split(/\r\n|[\r\n\u2028\u2029]/).length >= maxLines)
     }
 
-    Component.onCompleted: { settled = value; text = value }
+    // without a `value` the text given at creation stays (a note)
+    Component.onCompleted: {
+        if (value !== "") text = value
+        settled = text
+    }
     onValueChanged: {
         if (oneLine(text) === value) return
         settled = value

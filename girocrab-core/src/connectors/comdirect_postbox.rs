@@ -3,13 +3,18 @@
 //! comdirect offers its PostBox (statements, Finanzreport, trade confirmations,
 //! tax documents) only through its REST API, while credit cards and transfers
 //! need FinTS. [`FintsWithPostbox`] wraps the FinTS connector of a comdirect
-//! login: it first logs in to the REST API (same login name and PIN, client id
-//! and secret from the settings, one session approval), downloads the PostBox
-//! PDFs and logs out again, then runs the FinTS dialog as usual. The downloads
-//! run in short batches, each answered with a [`ChallengeKind::Progress`] step,
-//! so the app shows how far it is instead of a stalled approval. The REST part
-//! never creates accounts or bookings, and a failure there only skips the
-//! documents: the FinTS sync goes on.
+//! login: FinTS runs first, from the login to the end of its dialog. Only then,
+//! still inside `fetch`, it logs in to the REST API (same login name and PIN,
+//! client id and secret from the settings, one session approval asked for
+//! through [`FetchPrompt`], ADR 0002) and downloads the PostBox PDFs. So a PIN
+//! that FinTS refuses never reaches the web login, where it could count as a
+//! second failed try (#3718).
+//!
+//! The downloads run in short batches, each announced with a
+//! [`ChallengeKind::Progress`] step, so the app shows how far it is instead of a
+//! stalled approval. The REST part never creates accounts or bookings. What
+//! FinTS fetched is not stored yet while it runs: an error, an expired approval
+//! or a skipped one only leaves documents out, it never fails the fetch.
 //!
 //! The REST API does not say which account a document belongs to. After the
 //! FinTS fetch, [`assign_account`] looks for the IBAN or account number of the
@@ -27,11 +32,11 @@ use serde_json::Value;
 
 use super::comdirect::ComdirectConnector;
 use super::{
-    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, FetchResult, Phase,
-    RemoteAccount,
+    BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, FetchPrompt,
+    FetchResult, Phase, PromptAnswer, RemoteAccount,
 };
 use crate::documents::RemoteDocument;
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
 use crate::models::AccountKind;
 use crate::secret::SecretJson;
@@ -112,32 +117,35 @@ impl PostboxSource for ComdirectConnector {
 const BATCH_DOCS: usize = 20;
 const BATCH_TIME: Duration = Duration::from_millis(1500);
 
-/// Where the wrapped sync stands.
-enum Stage {
-    /// REST login for the PostBox (challenge open).
-    Rest,
-    /// Approved: downloading the listed documents in batches.
-    Download { entries: Vec<Value>, next: usize },
-    /// The FinTS dialog.
-    Fints,
-}
+/// How long the web login waits for its approval in the bank's app. The app sets no limit during
+/// a fetch, and the bookings are only stored once this part is over. A TAN to type has no limit:
+/// like any TAN of a fetch it waits for the user, who enters it or leaves it out.
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) struct FintsWithPostbox {
     fints: Box<dyn BankConnector>,
     rest: Box<dyn PostboxSource>,
     /// Oldest document date to download (`YYYY-MM-DD`); empty = all.
     since: String,
-    stage: Stage,
+    /// The FinTS dialog is over: it is closed before the web login.
+    fints_ended: bool,
+}
+
+/// What the PostBox part brought.
+#[derive(Default)]
+struct Loaded {
     docs: Vec<RemoteDocument>,
     /// The PostBox listing worked (even when it held nothing new) and every
     /// listed document came: only then the PostBox counts as fetched.
     fetched: bool,
+    /// Something was left out, by the listing or by the user: the PostBox stays due.
+    partial: bool,
     /// `source_url` of the listed documents not downloaded because they are stored.
-    skipped: HashSet<String>,
+    stored: HashSet<String>,
     /// `source_url` of the listed documents that did not come.
     failed: Vec<String>,
     /// Why the PostBox part did not (fully) work, for the sync's warnings.
-    failure: Option<String>,
+    warnings: Vec<String>,
 }
 
 impl FintsWithPostbox {
@@ -165,158 +173,208 @@ impl FintsWithPostbox {
             fints,
             rest,
             since,
-            stage: Stage::Rest,
-            docs: Vec::new(),
-            fetched: false,
-            skipped: HashSet::new(),
-            failed: Vec::new(),
-            failure: None,
+            fints_ended: false,
         }
     }
 
-    /// Hands an open REST challenge to the app; once the REST login is
-    /// approved, lists the PostBox and starts the downloads. A failed login
-    /// or listing goes straight on to FinTS.
-    async fn after_rest(
-        &mut self,
-        ctx: &ConnectContext,
-        rest: CoreResult<Phase>,
-    ) -> CoreResult<Phase> {
-        match rest {
-            Ok(Phase::Challenge(mut c)) => {
-                c.title = trf("{0}: {1}", &[&self.rest.label(), &c.title]);
-                return Ok(Phase::Challenge(c));
-            }
-            Ok(Phase::Pending(mut c)) => {
-                c.title = trf("{0}: {1}", &[&self.rest.label(), &c.title]);
-                return Ok(Phase::Pending(c));
-            }
-            Ok(Phase::Ready) => match self.rest.list(&self.since).await {
-                Some(entries) => {
-                    crate::depot_debug::log(&format!(
-                        "postbox: {} documents since '{}'",
-                        entries.len(),
-                        self.since
-                    ));
-                    let incomplete = self.rest.listing_incomplete();
-                    self.fetched = !incomplete;
-                    if incomplete {
-                        self.failure = Some(
-                            tr("Die Liste der Dokumente konnte nicht vollständig gelesen werden.")
-                                .into(),
-                        );
-                    }
-                    if !entries.is_empty() {
-                        let total = entries.len();
-                        self.stage = Stage::Download { entries, next: 0 };
-                        return Ok(progress(&self.rest.label(), 0, total));
-                    }
-                }
-                None => {
-                    crate::depot_debug::log("postbox: listing failed");
-                    self.failure =
-                        Some(tr("Die Liste der Dokumente konnte nicht gelesen werden.").into());
-                }
-            },
-            Ok(Phase::ConfirmPayee(_)) => {
-                crate::depot_debug::log("postbox: unexpected payee check")
+    /// Logs in to the web side and downloads the documents. Never an error: the bookings are
+    /// fetched but not stored yet, so whatever goes wrong here may only cost documents.
+    async fn load_postbox(&mut self, ctx: &ConnectContext) -> Loaded {
+        let mut got = Loaded::default();
+        // an automatic sync has nobody to approve the login
+        let Some(prompt) = &ctx.prompt else {
+            return got;
+        };
+        match self.sign_in(ctx, prompt).await {
+            Ok(true) => {}
+            Ok(false) => {
+                crate::depot_debug::log("postbox: approval left out");
+                got.warnings
+                    .push(tr("Freigabe ausgelassen, die Dokumente wurden nicht geladen.").into());
+                return got;
             }
             Err(e) => {
                 crate::depot_debug::log(&format!(
                     "postbox: login failed ({})",
                     e.to_string().chars().take(60).collect::<String>()
                 ));
-                self.failure = Some(e.to_string().chars().take(300).collect());
+                got.warnings.push(e.to_string().chars().take(300).collect());
+                return got;
             }
         }
-        self.start_fints(ctx).await
+        if ctx.cancelled.is_set() {
+            return got;
+        }
+        let Some(entries) = self.rest.list(&self.since).await else {
+            crate::depot_debug::log("postbox: listing failed");
+            got.warnings
+                .push(tr("Die Liste der Dokumente konnte nicht gelesen werden.").into());
+            return got;
+        };
+        crate::depot_debug::log(&format!(
+            "postbox: {} documents since '{}'",
+            entries.len(),
+            self.since
+        ));
+        got.partial = self.rest.listing_incomplete();
+        if got.partial {
+            got.warnings.push(
+                tr("Die Liste der Dokumente konnte nicht vollständig gelesen werden.").into(),
+            );
+        }
+        got.fetched = self.download(ctx, prompt, &entries, &mut got).await && !got.partial;
+        got
     }
 
-    /// Downloads the next batch; reports progress or, when done, starts FinTS.
-    async fn download_batch(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
-        let Stage::Download { entries, next } = &mut self.stage else {
-            return self.start_fints(ctx).await;
-        };
-        let started = Instant::now();
-        let mut n = 0;
-        while *next < entries.len() && n < BATCH_DOCS && started.elapsed() < BATCH_TIME {
-            // every download marks the document read at the bank: none after a cancel
+    /// The web login up to its approval; `false` = the user left it out.
+    async fn sign_in(&mut self, ctx: &ConnectContext, prompt: &FetchPrompt) -> CoreResult<bool> {
+        // a cancelled FinTS fetch can end without an error
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
+        let mut started = tokio::time::Instant::now();
+        let mut phase = self.rest.begin(ctx).await?;
+        loop {
+            let (mut c, pending) = match phase {
+                Phase::Ready => return Ok(true),
+                Phase::Challenge(c) => {
+                    // a new question, e.g. after switching between app and TAN, has its own time
+                    started = tokio::time::Instant::now();
+                    (c, false)
+                }
+                // checked after the poll: an approval given in time still counts
+                Phase::Pending(_) if started.elapsed() >= APPROVAL_TIMEOUT => {
+                    return Err(CoreError::Authentication {
+                        message: tr("Die Freigabe ist abgelaufen.").into(),
+                    });
+                }
+                Phase::Pending(c) => (c, true),
+                Phase::ConfirmPayee(_) => {
+                    return Err(CoreError::protocol("postbox: unexpected payee check"));
+                }
+            };
+            let typed = matches!(c.kind, ChallengeKind::Code | ChallengeKind::ImageCode);
+            c.title = trf("{0}: {1}", &[&self.rest.label(), &c.title]);
+            c.message = format!(
+                "{}\n\n{}",
+                c.message,
+                tr(
+                    "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf."
+                )
+            );
+            let response = loop {
+                let question = if pending {
+                    Phase::Pending(c.clone())
+                } else {
+                    Phase::Challenge(c.clone())
+                };
+                match prompt.ask(question).await? {
+                    PromptAnswer::Skip => return Ok(false),
+                    // a late poll is no TAN: the question stays
+                    PromptAnswer::Poll if typed => {}
+                    PromptAnswer::Poll => break ChallengeResponse::Poll,
+                    PromptAnswer::Code(code) => break ChallengeResponse::Code(code),
+                }
+            };
             if ctx.cancelled.is_set() {
-                crate::depot_debug::log("postbox: cancelled, no further download");
-                return Ok(progress(&self.rest.label(), *next, entries.len()));
+                return Err(CoreError::SessionClosed);
             }
-            // A stored document is skipped: its download would mark it read again. Its stub
-            // stays so the stored copy still gets its account in `fetch`.
-            let stub = self.rest.stub(&entries[*next]);
-            if stub
-                .as_ref()
-                .is_some_and(|d| self.rest.is_known(&d.source_url))
+            phase = self.rest.respond(ctx, response).await?;
+        }
+    }
+
+    /// Downloads the listed documents in batches. Before each one the app shows how far it is;
+    /// its next poll starts the batch. `true` once every document is there.
+    async fn download(
+        &mut self,
+        ctx: &ConnectContext,
+        prompt: &FetchPrompt,
+        entries: &[Value],
+        got: &mut Loaded,
+    ) -> bool {
+        let mut next = 0;
+        let mut skipped = false;
+        while next < entries.len() {
+            match prompt
+                .ask(progress(&self.rest.label(), next, entries.len()))
+                .await
             {
-                if let Some(mut d) = stub {
-                    self.skipped.insert(d.source_url.clone());
-                    if let Some(bytes) = self.rest.stored_bytes(&d.source_url) {
-                        d.bytes = bytes.to_vec();
-                    }
-                    self.docs.push(d);
+                Ok(PromptAnswer::Skip) => {
+                    got.partial = true;
+                    skipped = true;
+                    break;
                 }
-            } else {
-                match self.rest.download(ctx, &entries[*next]).await {
-                    Some(d) => self.docs.push(d),
-                    None => self.docs.extend(stub),
-                }
+                Ok(_) => {}
+                Err(_) => return false, // cancelled: nothing of this sync is stored
             }
-            *next += 1;
-            n += 1;
+            let started = Instant::now();
+            let first = next;
+            while next < entries.len()
+                && next - first < BATCH_DOCS
+                && started.elapsed() < BATCH_TIME
+            {
+                // every download marks the document read at the bank: none after a cancel
+                if ctx.cancelled.is_set() {
+                    crate::depot_debug::log("postbox: cancelled, no further download");
+                    return false;
+                }
+                self.load_document(ctx, &entries[next], got).await;
+                next += 1;
+            }
         }
-        if *next < entries.len() {
-            return Ok(progress(&self.rest.label(), *next, entries.len()));
-        }
-        let loaded = self
-            .docs
-            .iter()
-            .filter(|d| !d.bytes.is_empty() || self.skipped.contains(&d.source_url))
-            .count();
+        // tried, but neither downloaded nor stored
+        let missing = next
+            - got
+                .docs
+                .iter()
+                .filter(|d| !d.bytes.is_empty() || got.stored.contains(&d.source_url))
+                .count();
         crate::depot_debug::log(&format!(
-            "postbox: {loaded} of {} documents downloaded",
+            "postbox: {} of {} documents downloaded",
+            next - missing,
             entries.len()
         ));
-        if loaded < entries.len() {
+        if skipped {
+            got.warnings.push(trf(
+                "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen.",
+                &[&(next - missing), &entries.len()],
+            ));
+        }
+        if missing > 0 {
             // the window must not move past what is missing: storing the result counts the
             // tries per document and gives up after `POSTBOX_TRIES`
-            self.fetched = false;
-            self.failed = self
+            got.failed = got
                 .docs
                 .iter()
                 .filter(|d| {
                     d.bytes.is_empty()
                         && !d.source_url.is_empty()
-                        && !self.skipped.contains(&d.source_url)
+                        && !got.stored.contains(&d.source_url)
                 })
                 .map(|d| d.source_url.clone())
                 .collect();
-            self.failure = Some(trf(
+            got.warnings.push(trf(
                 "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden.",
-                &[
-                    &(entries.len() - loaded),
-                    &entries.len(),
-                    &super::persist::POSTBOX_TRIES,
-                ],
+                &[&missing, &entries.len(), &super::persist::POSTBOX_TRIES],
             ));
         }
-        self.start_fints(ctx).await
+        missing == 0
     }
 
-    async fn start_fints(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
-        if ctx.cancelled.is_set() {
-            return Err(crate::error::CoreError::SessionClosed);
+    /// One listed document. A stored one is not downloaded: that would mark it read again. Its
+    /// stub stays so the stored copy still gets its account.
+    async fn load_document(&mut self, ctx: &ConnectContext, entry: &Value, got: &mut Loaded) {
+        let stub = self.rest.stub(entry);
+        if let Some(mut d) = stub.clone().filter(|d| self.rest.is_known(&d.source_url)) {
+            got.stored.insert(d.source_url.clone());
+            if let Some(bytes) = self.rest.stored_bytes(&d.source_url) {
+                d.bytes = bytes.to_vec();
+            }
+            got.docs.push(d);
+            return;
         }
-        self.rest.finish(ctx).await;
-        // the logout is a request of its own: a cancel may have come meanwhile
-        if ctx.cancelled.is_set() {
-            return Err(crate::error::CoreError::SessionClosed);
-        }
-        self.stage = Stage::Fints;
-        self.fints.begin(ctx).await
+        got.docs
+            .extend(self.rest.download(ctx, entry).await.or(stub));
     }
 }
 
@@ -326,7 +384,7 @@ fn progress(label: &str, done: usize, total: usize) -> Phase {
         kind: ChallengeKind::Progress,
         title: trf("{0} wird geladen", &[&label]),
         message: trf(
-            "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten.",
+            "Freigabe erhalten. {0} von {1} Dokumenten geladen.",
             &[&done, &total],
         ),
         method_name: String::new(),
@@ -340,11 +398,7 @@ fn progress(label: &str, done: usize, total: usize) -> Phase {
 #[async_trait]
 impl BankConnector for FintsWithPostbox {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
-        self.stage = Stage::Rest;
-        self.failure = None;
-        self.failed.clear();
-        let rest = self.rest.begin(ctx).await;
-        self.after_rest(ctx, rest).await
+        self.fints.begin(ctx).await
     }
 
     async fn respond(
@@ -352,62 +406,52 @@ impl BankConnector for FintsWithPostbox {
         ctx: &ConnectContext,
         response: ChallengeResponse,
     ) -> CoreResult<Phase> {
-        let polling = matches!(response, ChallengeResponse::Poll);
-        let result = match self.stage {
-            Stage::Rest => {
-                let rest = self.rest.respond(ctx, response).await;
-                self.after_rest(ctx, rest).await
-            }
-            Stage::Download { .. } => self.download_batch(ctx).await,
-            Stage::Fints => return self.fints.respond(ctx, response).await,
-        };
-        // The only error that escapes either PostBox stage is from starting FinTS.
-        // A later poll would call respond on a login that never started.
-        if polling {
-            result.map_err(super::after_approval_error)
-        } else {
-            result
-        }
+        self.fints.respond(ctx, response).await
     }
 
     async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
         let mut out = self.fints.fetch(ctx).await?;
+        // the web approval can take minutes: no FinTS dialog stays open for it
+        self.fints.finish(ctx).await;
+        self.fints_ended = true;
+        let mut got = self.load_postbox(ctx).await;
         let accounts: Vec<&RemoteAccount> = out
             .accounts
             .iter()
             .filter(|a| !ctx.skipped_accounts.contains(&a.external_ref))
             .collect();
         let mut matched = 0usize;
-        let mut docs = std::mem::take(&mut self.docs);
-        for d in &mut docs {
+        for d in &mut got.docs {
             if let Some(a) = self.rest.assign(d, &accounts) {
                 d.account_ref = a.external_ref.clone();
                 matched += 1;
             }
             // stored bytes only served to find the account: a copy the user deleted
             // during the sync must not come back
-            if self.skipped.contains(&d.source_url) {
+            if got.stored.contains(&d.source_url) {
                 d.bytes.clear();
             }
         }
         crate::depot_debug::log(&format!(
             "postbox: {matched} of {} documents got an account",
-            docs.len()
+            got.docs.len()
         ));
-        out.documents.extend(docs);
-        out.postbox_fetched = self.fetched;
-        out.postbox_partial = self.rest.listing_incomplete();
-        out.postbox_failed = std::mem::take(&mut self.failed);
-        if let Some(why) = self.failure.take() {
-            out.warnings
-                .push(trf("{0}: {1}", &[&self.rest.label(), &why]));
-        }
+        out.documents.extend(got.docs);
+        out.postbox_fetched = got.fetched;
+        out.postbox_partial = got.partial;
+        out.postbox_failed = got.failed;
+        let label = self.rest.label();
+        out.warnings.extend(
+            got.warnings
+                .iter()
+                .map(|why| trf("{0}: {1}", &[&label, why])),
+        );
         Ok(out)
     }
 
     async fn finish(&mut self, ctx: &ConnectContext) {
         self.rest.finish(ctx).await;
-        if matches!(self.stage, Stage::Fints) {
+        if !self.fints_ended {
             self.fints.finish(ctx).await;
         }
     }
@@ -714,11 +758,15 @@ mod tests {
         assert_eq!(assign("Information", text), None);
     }
 
-    // --- the wrapped sync: REST approval first, then FinTS ---
+    // --- the wrapped sync: FinTS first, then the REST approval ---
 
-    use crate::connectors::{Challenge, ChallengeKind};
+    use crate::connectors::{FetchPrompt, PromptAnswer, SyncSession, SyncStep};
+    use crate::error::CoreError;
     use crate::secret::SecretString;
     use std::sync::{Arc, Mutex};
+
+    /// How long the approval may take.
+    const FIVE_MINUTES: Duration = Duration::from_secs(300);
 
     fn push(title: &str) -> Challenge {
         Challenge {
@@ -745,16 +793,16 @@ mod tests {
     /// FinTS side: reports the invented accounts unless the login fails.
     struct Fints {
         log: Arc<Mutex<Vec<&'static str>>>,
-        offline: bool,
+        refused: bool,
     }
 
     #[async_trait]
     impl BankConnector for Fints {
         async fn begin(&mut self, _: &ConnectContext) -> CoreResult<Phase> {
             self.log.lock().unwrap().push("fints begin");
-            if self.offline {
-                return Err(crate::error::CoreError::Network {
-                    message: "offline".into(),
+            if self.refused {
+                return Err(CoreError::Authentication {
+                    message: "9942 PIN ungültig".into(),
                 });
             }
             Ok(Phase::Ready)
@@ -780,10 +828,10 @@ mod tests {
         polls: u32,
         login_fails: bool,
         docs: Option<Vec<RemoteDocument>>,
-        /// Cancel during this download index (to test the final-download race).
+        /// The approval never comes.
+        never_approved: bool,
+        /// Cancel during this download index.
         cancel_at: Option<usize>,
-        /// Cancel during the logout.
-        cancel_on_finish: bool,
         /// Keys already stored for this login: no repeated download.
         known: HashSet<String>,
         /// Stored PDF bytes of unassigned documents, for account assignment.
@@ -803,9 +851,18 @@ mod tests {
             }
             Ok(Phase::Challenge(push("Freigeben")))
         }
-        async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
+        async fn respond(&mut self, _: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+            // the dialog's link to the other method, as at Consorsbank
+            if let ChallengeResponse::Code(word) = &r {
+                self.polls = 0;
+                let mut c = push("Freigeben");
+                if word.expose() == "TAN" {
+                    c.kind = ChallengeKind::Code;
+                }
+                return Ok(Phase::Challenge(c));
+            }
             self.polls += 1;
-            Ok(if self.polls < 2 {
+            Ok(if self.polls < 2 || self.never_approved {
                 Phase::Pending(push("Freigeben"))
             } else {
                 Phase::Ready
@@ -847,11 +904,8 @@ mod tests {
         fn listing_incomplete(&self) -> bool {
             self.incomplete
         }
-        async fn finish(&mut self, ctx: &ConnectContext) {
+        async fn finish(&mut self, _: &ConnectContext) {
             self.log.lock().unwrap().push("rest finish");
-            if self.cancel_on_finish {
-                ctx.cancelled.set();
-            }
         }
     }
 
@@ -888,8 +942,8 @@ mod tests {
             polls: 0,
             login_fails,
             docs,
+            never_approved: false,
             cancel_at: None,
-            cancel_on_finish: false,
             known: HashSet::new(),
             stored_bytes: HashMap::new(),
             incomplete: false,
@@ -898,7 +952,7 @@ mod tests {
         let w = FintsWithPostbox::with_source(
             Box::new(Fints {
                 log: log.clone(),
-                offline: false,
+                refused: false,
             }),
             Box::new(rest),
             "2026-11-01".into(),
@@ -906,27 +960,59 @@ mod tests {
         (w, log)
     }
 
-    #[tokio::test]
-    async fn failed_fints_start_after_postbox_poll_is_not_a_retryable_poll_error() {
-        let c = ctx(&[]);
-        for docs in [vec![], vec![doc("Test", "Demo")]] {
-            let download = !docs.is_empty();
-            let (mut w, log) = wrapped(false, Some(docs));
-            w.fints = Box::new(Fints { log, offline: true });
-            w.begin(&c).await.unwrap();
-            w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-            if download {
-                w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+    /// Logs in and fetches; `answer` is the user, asked with every question of the fetch.
+    async fn sync(
+        w: &mut FintsWithPostbox,
+        c: &mut ConnectContext,
+        mut answer: impl FnMut(&Challenge) -> PromptAnswer,
+    ) -> (FetchResult, Vec<Challenge>) {
+        let (prompt, mut questions) = FetchPrompt::cancelled_by(c.cancelled.clone());
+        c.prompt = Some(prompt);
+        assert!(matches!(w.begin(c).await.unwrap(), Phase::Ready));
+        let mut asked = Vec::new();
+        let out = {
+            let mut fetch = w.fetch(c);
+            loop {
+                tokio::select! {
+                    biased;
+                    out = &mut fetch => break out.unwrap(),
+                    Some((q, reply)) = questions.recv() => {
+                        let (Phase::Challenge(q) | Phase::Pending(q)) = q else {
+                            panic!("no question for the user")
+                        };
+                        let _ = reply.send(answer(&q));
+                        asked.push(q);
+                    }
+                }
             }
-            assert!(matches!(
-                w.respond(&c, ChallengeResponse::Poll).await,
-                Err(crate::error::CoreError::SessionClosed)
-            ));
-        }
+        };
+        w.finish(c).await;
+        (out, asked)
+    }
+
+    /// [`sync`] with a user who approves the login and waits for the downloads.
+    async fn approved(w: &mut FintsWithPostbox, skipped: &[&str]) -> (FetchResult, Vec<Challenge>) {
+        sync(w, &mut ctx(skipped), |_| PromptAnswer::Poll).await
     }
 
     #[tokio::test]
-    async fn postbox_approval_comes_first_then_fints_runs() {
+    async fn a_pin_refused_by_fints_never_reaches_the_web_login() {
+        let (mut w, log) = wrapped(false, Some(Vec::new()));
+        w.fints = Box::new(Fints {
+            log: log.clone(),
+            refused: true,
+        });
+        let c = ctx(&[]);
+        assert!(matches!(
+            w.begin(&c).await,
+            Err(CoreError::Authentication { .. })
+        ));
+        w.finish(&c).await;
+        assert!(!log.lock().unwrap().contains(&"rest begin"));
+    }
+
+    #[tokio::test]
+    async fn fints_is_over_before_the_postbox_asks_for_its_approval() {
         let docs = vec![
             doc("Kontoauszug", "IBAN DE75 2004 1155 0765 4321 00"),
             doc(
@@ -935,41 +1021,33 @@ mod tests {
             ),
         ];
         let (mut w, log) = wrapped(false, Some(docs));
-        let c = ctx(&[]);
-        let Phase::Challenge(ch) = w.begin(&c).await.unwrap() else {
-            panic!("expected the PostBox approval")
-        };
-        assert_eq!(ch.title, "Postbox: Freigeben");
-        assert!(matches!(
-            w.respond(&c, ChallengeResponse::Poll).await.unwrap(),
-            Phase::Pending(_)
-        ));
-        assert!(log.lock().unwrap().iter().all(|s| s.starts_with("rest")));
-        // approved: the listing, then the downloads as a progress step
-        let Phase::Pending(p) = w.respond(&c, ChallengeResponse::Poll).await.unwrap() else {
-            panic!("expected the download progress")
-        };
-        assert_eq!(p.kind, ChallengeKind::Progress);
-        assert!(p.message.contains("0 von 2"), "{}", p.message);
-        // downloaded: REST logout, then the FinTS dialog
-        assert!(matches!(
-            w.respond(&c, ChallengeResponse::Poll).await.unwrap(),
-            Phase::Ready
-        ));
-        let out = w.fetch(&c).await.unwrap();
-        w.finish(&c).await;
+        let (out, asked) = approved(&mut w, &[]).await;
         assert_eq!(
             *log.lock().unwrap(),
             [
-                "rest begin",
-                "rest list",
-                "rest finish",
                 "fints begin",
                 "fints fetch",
-                "rest finish",
-                "fints finish"
+                "fints finish",
+                "rest begin",
+                "rest list",
+                "rest finish"
             ]
         );
+        // the approval, still open, then the downloads as a progress step
+        let kinds: Vec<_> = asked.iter().map(|q| q.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ChallengeKind::DecoupledPush,
+                ChallengeKind::DecoupledPush,
+                ChallengeKind::Progress
+            ]
+        );
+        for q in &asked[..2] {
+            assert_eq!(q.title, "Postbox: Freigeben");
+            assert!(q.message.contains("Abbrechen verwirft den ganzen Abruf"));
+        }
+        assert!(asked[2].message.contains("0 von 2"), "{}", asked[2].message);
         assert!(out.postbox_fetched);
         let refs: Vec<&str> = out
             .documents
@@ -987,11 +1065,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_postbox_login_does_not_stop_the_fints_sync() {
-        let (mut w, log) = wrapped(true, None);
-        let c = ctx(&[]);
-        assert!(matches!(w.begin(&c).await.unwrap(), Phase::Ready));
-        let out = w.fetch(&c).await.unwrap();
+    async fn failed_postbox_login_keeps_the_fints_result() {
+        let (mut w, _) = wrapped(true, None);
+        let (out, asked) = approved(&mut w, &[]).await;
+        assert!(asked.is_empty());
         assert!(!out.postbox_fetched, "the PostBox stays due");
         assert!(out.documents.is_empty());
         // the reason reaches the sync's warnings, not only the debug log
@@ -1002,10 +1079,114 @@ mod tests {
             out.warnings[0]
         );
         assert_eq!(out.accounts.len(), 4);
-        assert_eq!(
-            *log.lock().unwrap(),
-            ["rest begin", "rest finish", "fints begin", "fints fetch"]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_that_never_comes_only_costs_the_documents() {
+        let (mut w, log) = wrapped_with(false, Some(Vec::new()), |r| r.never_approved = true);
+        let mut c = ctx(&[]);
+        let (prompt, mut questions) = FetchPrompt::cancelled_by(c.cancelled.clone());
+        c.prompt = Some(prompt);
+        // the app polls every two seconds and sets no limit during a fetch
+        let app = tokio::spawn(async move {
+            while let Some((_, reply)) = questions.recv().await {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let _ = reply.send(PromptAnswer::Poll);
+            }
+        });
+        let started = tokio::time::Instant::now();
+        w.begin(&c).await.unwrap();
+        let out = w.fetch(&c).await.unwrap();
+        app.abort();
+        assert_eq!(started.elapsed(), FIVE_MINUTES);
+        assert_eq!(out.accounts.len(), 4);
+        assert!(!out.postbox_fetched && !out.postbox_partial);
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(
+            out.warnings[0].contains("Die Freigabe ist abgelaufen"),
+            "{}",
+            out.warnings[0]
         );
+        assert!(!log.lock().unwrap().contains(&"rest list"));
+    }
+
+    /// A sync session of the wrapped login with a vault to store into.
+    fn session(w: FintsWithPostbox) -> (SyncSession, Arc<crate::vault::Vault>) {
+        let dir = crate::test_support::thread_temp_path("gc-fints-first");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v.db").to_string_lossy().into();
+        let vault = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let kind = crate::models::ConnectorKind::FinTsGeneric;
+        let connection_id = vault
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let ctx = ConnectContext {
+            connection_id,
+            ..ctx(&[])
+        };
+        let session = SyncSession::new(vault.clone(), kind, Box::new(w), ctx, None);
+        (session, vault)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn web_errors_and_an_expired_approval_never_discard_what_fints_fetched() {
+        // the web login fails at once
+        let (s, vault) = session(wrapped(true, None).0);
+        let step = s.start().await.unwrap();
+        assert!(matches!(step, SyncStep::Finished { .. }), "{step:?}");
+        assert_eq!(vault.list_accounts().unwrap().len(), 4);
+
+        // the approval stays open for too long
+        let (s, vault) = session(wrapped_with(false, None, |r| r.never_approved = true).0);
+        let step = s.start().await.unwrap();
+        assert!(matches!(step, SyncStep::NeedsChallenge { .. }), "{step:?}");
+        assert!(s.is_fetching(), "the approval can be left out");
+        let step = s.poll().await.unwrap();
+        assert!(matches!(step, SyncStep::StillWaiting { .. }), "{step:?}");
+        tokio::time::advance(FIVE_MINUTES).await;
+        let SyncStep::Finished { summary } = s.poll().await.unwrap() else {
+            panic!("the sync must not wait for ever")
+        };
+        assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
+        assert_eq!(vault.list_accounts().unwrap().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn switching_back_to_the_app_approval_starts_its_time_anew() {
+        let (s, _vault) = session(wrapped(false, Some(Vec::new())).0);
+        s.start().await.unwrap();
+        s.submit_code("TAN".into()).await.unwrap();
+        // a TAN to type has no limit
+        tokio::time::advance(FIVE_MINUTES * 2).await;
+        s.submit_code("APP".into()).await.unwrap();
+        let step = s.poll().await.unwrap();
+        assert!(matches!(step, SyncStep::StillWaiting { .. }), "{step:?}");
+        let SyncStep::Finished { summary } = s.poll().await.unwrap() else {
+            panic!("approved, no documents")
+        };
+        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+    }
+
+    #[tokio::test]
+    async fn a_skipped_approval_only_leaves_the_documents_out() {
+        let (mut w, log) = wrapped(false, Some(vec![doc("Kontoauszug", "x")]));
+        let (out, asked) = sync(&mut w, &mut ctx(&[]), |_| PromptAnswer::Skip).await;
+        assert_eq!(asked.len(), 1);
+        assert_eq!(out.accounts.len(), 4);
+        assert!(!out.postbox_fetched, "the PostBox stays due");
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(!log.lock().unwrap().contains(&"rest list"));
+    }
+
+    #[tokio::test]
+    async fn an_automatic_sync_does_not_start_the_web_login() {
+        let (mut w, log) = wrapped(false, Some(Vec::new()));
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        let out = w.fetch(&c).await.unwrap();
+        assert_eq!(out.accounts.len(), 4);
+        assert!(!out.postbox_fetched && out.warnings.is_empty());
+        assert!(!log.lock().unwrap().contains(&"rest begin"));
     }
 
     #[tokio::test]
@@ -1014,25 +1195,57 @@ mod tests {
             .map(|i| doc(&format!("Information {i}"), "Neue Bedingungen"))
             .collect();
         let (mut w, _) = wrapped(false, Some(docs));
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        let mut seen = Vec::new();
-        loop {
-            match w.respond(&c, ChallengeResponse::Poll).await.unwrap() {
-                Phase::Pending(p) => seen.push(p.message),
-                Phase::Ready => break,
-                _ => panic!("unexpected step"),
-            }
-        }
+        let (out, asked) = approved(&mut w, &[]).await;
+        let seen: Vec<&str> = asked[2..].iter().map(|q| q.message.as_str()).collect();
         assert_eq!(seen.len(), 3, "{seen:?}");
         for (m, n) in seen.iter().zip(["0 von 45", "20 von 45", "40 von 45"]) {
             assert!(m.contains(n), "{m}");
         }
-        let out = w.fetch(&c).await.unwrap();
         assert_eq!(out.documents.len(), 45);
         // nothing in the texts names an account and the login has two Girokonten: none is chosen
         assert!(out.documents.iter().all(|d| d.account_ref.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn skipping_the_downloads_keeps_what_came_and_the_postbox_due() {
+        let docs: Vec<_> = (0..45)
+            .map(|i| doc(&format!("Information {i}"), "Neue Bedingungen"))
+            .collect();
+        let (mut w, _) = wrapped(false, Some(docs));
+        let (out, _) = sync(&mut w, &mut ctx(&[]), |q| {
+            if q.message.contains("20 von 45") {
+                PromptAnswer::Skip
+            } else {
+                PromptAnswer::Poll
+            }
+        })
+        .await;
+        assert_eq!(out.documents.len(), 20);
+        assert!(!out.postbox_fetched && out.postbox_partial);
+        assert!(out.postbox_failed.is_empty(), "the others were not tried");
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("20 von 45"), "{:?}", out.warnings);
+    }
+
+    #[tokio::test]
+    async fn skipping_the_downloads_does_not_count_a_failed_one_as_loaded() {
+        let mut docs: Vec<_> = (0..45)
+            .map(|i| doc(&format!("Information {i}"), "Neue Bedingungen"))
+            .collect();
+        docs[3] = doc("Fehler Steuermitteilung", "nicht geladen");
+        let (mut w, _) = wrapped(false, Some(docs));
+        let (out, _) = sync(&mut w, &mut ctx(&[]), |q| {
+            if q.message.contains("20 von 45") {
+                PromptAnswer::Skip
+            } else {
+                PromptAnswer::Poll
+            }
+        })
+        .await;
+        assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("19 von 45"), "{:?}", out.warnings);
+        assert!(out.warnings[1].contains("1 von 45"), "{:?}", out.warnings);
+        assert_eq!(out.postbox_failed.len(), 1);
     }
 
     #[tokio::test]
@@ -1042,12 +1255,7 @@ mod tests {
             doc("Finanzreport", "x"),
         ];
         let (mut w, _) = wrapped(false, Some(docs));
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        let out = w.fetch(&c).await.unwrap();
+        let (out, _) = approved(&mut w, &[]).await;
         assert!(out.documents[0].bytes.is_empty());
         assert_eq!(
             out.documents[0].account_ref, "123456700",
@@ -1068,60 +1276,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_download_after_a_cancel() {
+    async fn cancelled_during_the_approval_nothing_more_goes_to_the_web() {
         let (mut w, log) = wrapped(false, Some(vec![doc("Finanzreport", "x")]));
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        c.cancelled.set();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        assert!(w.docs.is_empty(), "nothing was downloaded");
-        assert!(!log.lock().unwrap().contains(&"fints begin"));
-    }
-
-    #[tokio::test]
-    async fn cancel_during_the_last_download_does_not_start_fints() {
-        let (mut w, log) = wrapped_with(false, Some(vec![doc("Kontoauszug", "x")]), |r| {
-            r.cancel_at = Some(0)
-        });
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        assert!(matches!(
-            w.respond(&c, ChallengeResponse::Poll).await,
-            Err(crate::error::CoreError::SessionClosed)
-        ));
-        assert!(
-            !log.lock().unwrap().contains(&"fints begin"),
-            "no FinTS login after a cancel"
-        );
-        // finish performs the single REST logout; start_fints did not call it twice
-        w.finish(&c).await;
+        let mut c = ctx(&[]);
+        let cancelled = c.cancelled.clone();
+        let (out, _) = sync(&mut w, &mut c, |_| {
+            cancelled.set();
+            PromptAnswer::Poll
+        })
+        .await;
+        assert!(out.documents.is_empty());
         assert_eq!(
-            log.lock()
-                .unwrap()
-                .iter()
-                .filter(|s| **s == "rest finish")
-                .count(),
-            1
+            log.lock().unwrap()[3..],
+            ["rest begin", "rest finish"],
+            "no listing after a cancel"
         );
     }
 
     #[tokio::test]
-    async fn cancel_during_the_logout_does_not_start_fints() {
-        let (mut w, log) = wrapped_with(false, Some(Vec::new()), |r| r.cancel_on_finish = true);
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        assert!(matches!(
-            w.respond(&c, ChallengeResponse::Poll).await,
-            Err(crate::error::CoreError::SessionClosed)
-        ));
-        w.finish(&c).await;
-        let log = log.lock().unwrap();
-        assert!(!log.contains(&"fints begin") && !log.contains(&"fints finish"));
+    async fn cancelled_during_fints_the_web_login_does_not_start() {
+        let (mut w, log) = wrapped(false, Some(Vec::new()));
+        let mut c = ctx(&[]);
+        c.cancelled.set();
+        let (_, asked) = sync(&mut w, &mut c, |_| PromptAnswer::Poll).await;
+        assert!(asked.is_empty());
+        assert!(!log.lock().unwrap().contains(&"rest begin"));
+    }
+
+    #[tokio::test]
+    async fn no_download_after_a_cancel() {
+        let docs = vec![doc("Finanzreport", "x"), doc("Kontoauszug", "y")];
+        let (mut w, _) = wrapped_with(false, Some(docs), |r| r.cancel_at = Some(0));
+        let (out, _) = approved(&mut w, &[]).await;
+        assert_eq!(out.documents.len(), 1, "only the one already on its way");
     }
 
     #[tokio::test]
@@ -1138,12 +1325,7 @@ mod tests {
                     .insert(stored.source_url.clone(), stored.bytes.clone());
             },
         );
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        let out = w.fetch(&c).await.unwrap();
+        let (out, _) = approved(&mut w, &[]).await;
         // the stored copy is skipped (no bank download) but gets its account from its bytes
         assert_eq!(out.documents[0].source_url, stored.source_url);
         assert!(
@@ -1168,67 +1350,40 @@ mod tests {
             .collect();
         let known: HashSet<String> = docs.iter().map(|d| d.source_url.clone()).collect();
         let (mut w, _) = wrapped_with(false, Some(docs), |r| r.known = known);
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        for _ in 0..4 {
-            w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        }
-        let out = w.fetch(&c).await.unwrap();
+        let (out, _) = approved(&mut w, &[]).await;
         assert!(out.postbox_fetched, "{:?}", out.warnings);
         assert!(out.postbox_failed.is_empty() && out.warnings.is_empty());
     }
 
     #[tokio::test]
     async fn incomplete_listing_keeps_the_postbox_due_while_still_downloading() {
-        let (mut w, _) = wrapped_with(false, Some(vec![doc("Finanzreport", "x")]), |r| {
-            r.incomplete = true
-        });
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        let out = w.fetch(&c).await.unwrap();
-        assert_eq!(out.documents.len(), 1, "successful entries are kept");
+        let docs = vec![
+            doc("Finanzreport", "x"),
+            doc("Fehler Kontoauszug", "nicht geladen"),
+        ];
+        let (mut w, _) = wrapped_with(false, Some(docs), |r| r.incomplete = true);
+        let (out, _) = approved(&mut w, &[]).await;
+        assert!(!out.documents[0].bytes.is_empty(), "what came is kept");
         assert!(!out.postbox_fetched, "the omitted part must be retried");
         assert!(out.postbox_partial);
-        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        // the failed download does not hide that the list itself was incomplete
+        assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
     }
 
     #[tokio::test]
-    async fn empty_postbox_goes_straight_to_fints() {
-        let (mut w, log) = wrapped(false, Some(Vec::new()));
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        assert!(matches!(
-            w.respond(&c, ChallengeResponse::Poll).await.unwrap(),
-            Phase::Ready
-        ));
-        assert!(w.fetch(&c).await.unwrap().postbox_fetched);
-        assert_eq!(
-            log.lock().unwrap()[..4],
-            ["rest begin", "rest list", "rest finish", "fints begin"]
-        );
+    async fn an_empty_postbox_counts_as_fetched() {
+        let (mut w, _) = wrapped(false, Some(Vec::new()));
+        let (out, asked) = approved(&mut w, &[]).await;
+        assert!(out.postbox_fetched);
+        assert_eq!(asked.len(), 2, "no download step");
     }
 
     #[tokio::test]
     async fn failed_postbox_listing_keeps_the_postbox_due() {
         let (mut w, _) = wrapped(false, None);
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        assert!(!w.fetch(&c).await.unwrap().postbox_fetched);
-    }
-
-    #[tokio::test]
-    async fn cancelled_postbox_approval_never_opens_the_fints_dialog() {
-        let (mut w, log) = wrapped(false, Some(Vec::new()));
-        let c = ctx(&[]);
-        w.begin(&c).await.unwrap();
-        w.finish(&c).await;
-        assert_eq!(*log.lock().unwrap(), ["rest begin", "rest finish"]);
+        let (out, _) = approved(&mut w, &[]).await;
+        assert!(!out.postbox_fetched);
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
     }
 
     #[tokio::test]
@@ -1236,15 +1391,8 @@ mod tests {
         // the joint account is skipped, the Girokonto and the depot remain: one Girokonto is evidence enough
         let docs = vec![doc("Kontoauszug", "IBAN DE75 2004 1155 0765 4321 00")];
         let (mut w, _) = wrapped(false, Some(docs));
-        let c = ctx(&[JOINT_IBAN]);
-        w.begin(&c).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
-        assert_eq!(
-            w.fetch(&c).await.unwrap().documents[0].account_ref,
-            GIRO_IBAN
-        );
+        let (out, _) = approved(&mut w, &[JOINT_IBAN]).await;
+        assert_eq!(out.documents[0].account_ref, GIRO_IBAN);
     }
 
     #[test]

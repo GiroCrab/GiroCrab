@@ -103,6 +103,40 @@ final class AdvanziaWorkflowTests: XCTestCase {
         await reopened.removePassword(model: model)
         XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: fake.client))
     }
+    /// mein.advanzia.com and mein.gebuhrenfrei.com are separate logins, even with the same user name.
+    func testTheSameUserNameAtTheOtherPortalDoesNotBlockSaving() async throws {
+        let pin = try XCTUnwrap(model.pinVault())
+        let ids = try await pin.run { v in
+            // only demo logins can be added in tests; the first is renamed to make room for the second
+            let other = try v.addAdvanziaConnection(loginName: "demo", portal: AdvanziaPortal.card.rawValue)
+            try v.updateBankConnection(connectionId: other, displayName: "Testkarte", loginName: "other")
+            return [try v.addAdvanziaConnection(loginName: "demo", portal: AdvanziaPortal.card.rawValue),
+                    try v.addAdvanziaConnection(loginName: "demo", portal: AdvanziaPortal.gebuhrenfrei.rawValue), other]
+        }
+        XCTAssertEqual(Set(ids).count, 3)
+        let connections = try await pin.run { try $0.listBankConnections() }
+        for id in ids.prefix(2) {
+            let connection = try XCTUnwrap(connections.first { $0.id == id })
+            let editor = AdvanziaConnectionSettingsState(keychain: FakeAdvanziaKeychain().client)
+            await editor.load(connectionID: id, model: model)
+            editor.authMethod = .app
+            let saved = await editor.save(connection: connection, name: "Testkarte", login: "demo", model: model)
+            XCTAssertNotNil(saved); XCTAssertNil(editor.error)
+            let method = try await pin.run { try $0.advanziaProfile(connectionId: id).authMethod }
+            XCTAssertEqual(method, "app")
+        }
+        // the same user name at the same portal stays refused
+        let other = try XCTUnwrap(connections.first { $0.id == ids[2] })
+        let editor = AdvanziaConnectionSettingsState(keychain: FakeAdvanziaKeychain().client)
+        await editor.load(connectionID: ids[2], model: model)
+        // in any spelling: the core would put both logins together
+        for taken in ["demo", "DEMO"] {
+            let refused = await editor.save(connection: other, name: "Testkarte", login: taken, model: model)
+            XCTAssertNil(refused, taken); XCTAssertNotNil(editor.error, taken)
+            let login = try await pin.run { try $0.listBankConnections().first { $0.id == ids[2] }?.loginName }
+            XCTAssertEqual(login, "other", taken)
+        }
+    }
     /// "Speichern" in the connection dialog is enabled by a change of only these fields.
     func testConnectionEditorReportsChangesOfPasswordSwitchAndMethod() async throws {
         let pin = try XCTUnwrap(model.pinVault())

@@ -37,7 +37,7 @@ Fenster und Hinweise.
 | wartet | leerer Kreis | „Wartet“ |
 | läuft | Aktivitätsanzeige | „Wird abgerufen …“, „Wartet auf Freigabe“, „TAN erforderlich“, „Anmeldung erforderlich“, „Angaben fehlen“, „Anmeldung im Browser-Fenster“ |
 | fertig | grüner Haken | „12 neue Buchungen“ und, falls vorhanden, was sonst der Hinweis nach dem Abruf sagt (neue Konten, unvollständige Historie, Postbox) |
-| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
+| übersprungen | Vorspul-Symbol | Grund: „Von Ihnen übersprungen“, „Abruf abgebrochen“, „Wegen Sicherheitssperre übersprungen“, „Während eines Auftrags ist kein Abruf möglich …“, eigener Ablauf (Advanzia), Datei-Import, Bitcoin Core über iCloud |
 | Fehler | rotes Kreuz | Fehlermeldung (auswählbar) |
 
 ## Fehler, Abbruch, Wiederholen
@@ -62,6 +62,10 @@ Fenster und Hinweise.
   alle offenen Zugänge. Den Grund nennt die Zeile.
 - Das Sperren des Tresors schließt das Fenster sofort.
 - Das Fenster lässt sich vor dem Ende nicht schließen, weder per Esc noch per Wischgeste.
+- Automatische Abrufe ruhen, solange der Lauf nicht zu Ende ist. Zeigt das Fenster nur noch das
+  Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
+  warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
+  „Alle abbrechen“ beendet auch ihn.
 
 ## Was es ersetzt
 

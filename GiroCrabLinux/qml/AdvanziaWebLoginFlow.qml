@@ -123,6 +123,10 @@ WebLoginFlow {
         const id = connection.id
         AppModel.corePromise("advanzia_profile", { connection_id: id }).then(p => {
             if (!connection || connection.id !== id) return
+            // synced from the Apple app: this flow only opens mein.advanzia.com
+            if (p.portal === "gebuhrenfrei") {
+                fail(qsTr("Zugänge über mein.gebuhrenfrei.com lassen sich unter Linux noch nicht abrufen.")); return
+            }
             // a card refresh needs the card saved for this login, and the login's only account to be it
             if (refreshRequest && (!p.has_account || !p.bank_account_id || p.portal === "tagesgeld"
                                    || !AppModel.refreshableAdvanziaCard(refreshRequest.account, id))) {
@@ -303,7 +307,8 @@ const visible = e => !e.disabled && e.getBoundingClientRect().width > 0 && e.get
 const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
 const codes = inputs.filter(e => ['text','tel','number','password'].includes(e.type) &&
   (e.autocomplete === 'one-time-code' || /(^|[_-])(otp|sms|tan|code|verification)([_-]|$)/i.test((e.name || '') + '_' + (e.id || ''))));
-const rejected = Array.from(document.querySelectorAll('[role="alert"],.alert-danger,.error-message'))
+// The login form marks its error (wrong password, blocked, server error) only with this test id.
+const rejected = Array.from(document.querySelectorAll('[role="alert"],.alert-danger,.error-message,[data-testid="loginerrormsg"]'))
   .some(e => visible(e) && (e.textContent || '').trim().length > 0);
 if (rejected) return 'rejected';
 if (codes.length === 1) return 'sms';

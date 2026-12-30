@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,9 +71,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.girocrab.app.model.Account
@@ -115,20 +121,13 @@ private val tnum = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnu
 
 private fun color(hex: Long) = Color(hex)
 
-/** Pure grouping helper: newest month first, subtotals per month. */
-data class MonthGroup(val month: YearMonth, val income: Long, val expense: Long, val items: List<Booking>)
+/** Pure grouping helper: newest month first. Header sums come from [StreamCoreTotals], not raw amounts. */
+data class MonthGroup(val month: YearMonth, val items: List<Booking>)
 
 fun groupByMonth(bookings: List<Booking>): List<MonthGroup> =
     bookings.groupBy { YearMonth.from(it.bookingDate) }
         .toSortedMap(compareByDescending { it })
-        .map { (m, l) ->
-            MonthGroup(
-                m,
-                l.filter { it.amountCents > 0 }.sumOf { it.amountCents },
-                l.filter { it.amountCents < 0 }.sumOf { it.amountCents },
-                l,
-            )
-        }
+        .map { (m, l) -> MonthGroup(m, l) }
 
 /**
  * Booking stream: balance header, filter bar and month-grouped list.
@@ -217,8 +216,30 @@ fun BookingStreamScreen(
             }
         }
         .filter { !docsOnly || it.documentCount > 0 }
-    val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
+    val groups = remember(shown) { groupByMonth(shown) }
+    val demo = state.vaultState == VaultState.Demo
+    val coreLoading = state.vaultState == VaultState.Own && state.streamCoreTotalsLoading
+    val monthStates = remember(shown, groups, data.categories, demo, coreLoading, state.streamCoreTotals) {
+        groups.associate { g ->
+            g.month to monthHeaderState(
+                monthBookings = g.items,
+                categories = data.categories,
+                demo = demo,
+                loading = coreLoading,
+                core = state.streamCoreTotals?.monthlyFlows?.get(g.month),
+            )
+        }
+    }
+    val topCategoriesState = remember(shown, data.categories, demo, coreLoading, state.streamCoreTotals) {
+        topCategoriesState(
+            bookings = shown,
+            categories = data.categories,
+            demo = demo,
+            loading = coreLoading,
+            core = state.streamCoreTotals?.topCategories,
+        )
+    }
     val uncheckedVisible = shown.filter { !it.checked }
     val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
     // onFetch dispatched async; latch synchronously so a second pull before state.syncBusy
@@ -280,9 +301,19 @@ fun BookingStreamScreen(
             }
         }
         item {
-            FilterBar(
+            BookingDensityBar(
                 compact = compact,
-                onCompact = { compact = it; onClearSelection() },
+                onCompact = { requested ->
+                    if (shouldChangeBookingDensity(compact, requested)) {
+                        compact = requested
+                        onClearSelection()
+                    }
+                },
+                count = shown.size,
+            )
+        }
+        item {
+            FilterBar(
                 search = state.search,
                 onSearch = onSearch,
                 range = range,
@@ -315,14 +346,14 @@ fun BookingStreamScreen(
                 onDocs = { docsOnly = it; onClearSelection() },
                 analytics = analytics,
                 onAnalytics = { analytics = it; onClearSelection() },
-                count = shown.size,
             )
         }
         item {
             Column {
                 AnimatedVisibility(analytics) {
                     AnalyticsPanel(
-                        shown, data.categories, masked, state.flowTotals,
+                        shown, masked, state.flowTotals,
+                        topState = topCategoriesState,
                         loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
                     )
                 }
@@ -339,7 +370,9 @@ fun BookingStreamScreen(
             }
         }
         groups.forEach { g ->
-            item(key = "h_${g.month}") { MonthHeader(g, masked) }
+            item(key = "h_${g.month}") {
+                MonthHeader(g, monthStates[g.month] ?: StreamSumsState.Missing, masked)
+            }
             items(g.items, key = { it.id }) { b ->
                 val suggestion = state.categorySuggestions[b.id]
                 val suggestedCategory = suggestion?.let { s ->
@@ -590,10 +623,52 @@ private fun HeaderPill(label: String, icon: androidx.compose.ui.graphics.vector.
 private fun maskIban(iban: String, masked: Boolean): String =
     if (masked) "•••• •••• ${iban.takeLast(4)}" else iban.chunked(4).joinToString(" ")
 
+/** Local presentation preference, not a booking filter (iOS: BookingDensity.swift). */
 @Composable
-private fun FilterBar(
+private fun BookingDensityBar(
     compact: Boolean,
     onCompact: (Boolean) -> Unit,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    val options = listOf(false to "Standard", true to "Kompakt")
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Buchungsdichte",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                bookingCountLabel(count),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        // 48 dp row height gives each segment a full MD3 touch target without shrinking chips.
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(48.dp)) {
+            options.forEachIndexed { index, (isCompact, label) ->
+                SegmentedButton(
+                    selected = compact == isCompact,
+                    onClick = { onCompact(isCompact) },
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    modifier = Modifier.testTag("booking-density-${if (isCompact) "compact" else "standard"}"),
+                ) {
+                    Text(label, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterBar(
     search: String,
     onSearch: (String) -> Unit,
     range: TimeRange,
@@ -610,13 +685,12 @@ private fun FilterBar(
     onDocs: (Boolean) -> Unit,
     analytics: Boolean,
     onAnalytics: (Boolean) -> Unit,
-    count: Int,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         androidx.compose.foundation.text.BasicTextField(
             value = search,
             onValueChange = onSearch,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).height(34.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).heightIn(min = 48.dp),
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
@@ -632,7 +706,7 @@ private fun FilterBar(
                             inner()
                         }
                         if (search.isNotEmpty()) {
-                            IconButton({ onSearch("") }, Modifier.size(28.dp)) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
+                            IconButton({ onSearch("") }) { Icon(Icons.Filled.Close, "Suche löschen", Modifier.size(16.dp)) }
                         }
                     }
                 }
@@ -662,9 +736,6 @@ private fun FilterBar(
                     modifier = Modifier.height(30.dp),
                     leadingIcon = { Icon(Icons.Filled.Insights, null, Modifier.size(16.dp)) },
                 )
-            }
-            item {
-                FilterChip(selected = compact, onClick = { onCompact(!compact) }, label = { Text("Kompakt", Modifier.padding(horizontal = 6.dp)) }, modifier = Modifier.height(30.dp))
             }
             items(tags, key = { it.id }) { t ->
                 FilterChip(
@@ -711,9 +782,9 @@ private fun DropdownChip(label: String, options: List<Pair<String, () -> Unit>>,
 @Composable
 private fun AnalyticsPanel(
     bookings: List<Booking>,
-    categories: List<Category>,
     masked: Boolean,
     flowTotals: FlowTotals?,
+    topState: TopCategoriesState,
     loading: Boolean = false,
 ) {
     // Im eigenen Tresor klassifiziert der Kern (#3148, wie iOS): Umbuchungen zwischen eigenen
@@ -723,10 +794,6 @@ private fun AnalyticsPanel(
         ?: bookings.filter { it.amountCents > 0 }.sumOf { it.amountCents }
     val expense = flowTotals?.expenseCents
         ?: bookings.filter { it.amountCents < 0 }.sumOf { -it.amountCents }
-    val top = bookings.filter { it.amountCents < 0 }
-        .groupBy { it.categoryId }
-        .mapValues { -it.value.sumOf { b -> b.amountCents } }
-        .entries.sortedByDescending { it.value }.take(5)
     Card(
         Modifier.fillMaxWidth().padding(12.dp),
         shape = MaterialTheme.shapes.medium,
@@ -750,18 +817,34 @@ private fun AnalyticsPanel(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (top.isNotEmpty()) {
-                Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
-                val max = top.first().value.coerceAtLeast(1)
-                top.forEach { (id, cents) ->
-                    val c = categories.firstOrNull { it.id == id }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(c?.name ?: "Ohne Kategorie", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = MaterialTheme.typography.bodySmall.fontSize)
-                        Box(
-                            Modifier.width((90f * cents / max).dp.coerceAtLeast(2.dp)).size(width = 90.dp, height = 6.dp)
-                                .clip(RoundedCornerShape(3.dp)).background(color(c?.colorHex ?: 0xFF9E9E9E)),
-                        )
-                        Text(formatMoney(cents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+            when (topState) {
+                is TopCategoriesState.Loading -> Text(
+                    "Top-Kategorien werden geladen …", style = MaterialTheme.typography.bodySmall,
+                )
+                is TopCategoriesState.Missing -> Text(
+                    "Top-Kategorien sind nicht verfügbar.", style = MaterialTheme.typography.bodySmall,
+                )
+                is TopCategoriesState.Ready -> {
+                    val top = topState.items
+                    if (top.isNotEmpty()) {
+                        Text("Top-Kategorien", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+                        val max = top.first().amountCents.coerceAtLeast(1)
+                        top.forEach { row ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(row.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+                                Box(
+                                    Modifier.width((90f * row.amountCents / max).dp.coerceAtLeast(2.dp)).size(width = 90.dp, height = 6.dp)
+                                        .clip(RoundedCornerShape(3.dp)).background(color(row.colorHex)),
+                                )
+                                Text(formatMoney(row.amountCents, masked = masked), Modifier.width(90.dp), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.bodySmall.fontSize)
+                            }
+                        }
+                        if (topState.fromCore) {
+                            Text(
+                                "Monatskopf und Kategorien aus dem Kern; Suche und Chips filtern nur die Zeilen",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             }
@@ -778,7 +861,7 @@ private fun SumRow(label: String, cents: Long, masked: Boolean) {
 }
 
 @Composable
-private fun MonthHeader(g: MonthGroup, masked: Boolean) {
+private fun MonthHeader(g: MonthGroup, totals: StreamSumsState, masked: Boolean) {
     Row(
         Modifier.fillMaxWidth().height(26.dp).background(MaterialTheme.colorScheme.surface).padding(start = 10.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -789,9 +872,15 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
         )
-        Text(formatMoney(g.income, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = LocalGiroColors.current.positive)
-        Spacer(Modifier.width(10.dp))
-        Text(formatMoney(g.expense, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when (totals) {
+            is StreamSumsState.Loading -> Text("…", fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is StreamSumsState.Missing -> Text("–", fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            is StreamSumsState.Ready -> {
+                Text(formatMoney(totals.sums.incomeCents, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = LocalGiroColors.current.positive)
+                Spacer(Modifier.width(10.dp))
+                Text(formatMoney(totals.sums.expenseCents, masked = masked), fontFamily = tabular, style = tnum, fontSize = MaterialTheme.typography.labelMedium.fontSize, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
@@ -824,12 +913,12 @@ private fun BookingRow(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 else Color.Transparent,
             )
-            .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 10.dp, end = 12.dp, top = bookingRowVerticalPadding(compact), bottom = bookingRowVerticalPadding(compact)),
         verticalAlignment = Alignment.Top,
     ) {
         Box(Modifier.padding(end = 8.dp).clickable(onClick = if (selectionActive) onClick else onToggleChecked)) {
             Surface(
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(bookingRowAvatarSize(compact)),
                 shape = CircleShape,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
             ) {
@@ -900,7 +989,7 @@ private fun BookingRow(
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (purposeLine.isNotBlank()) {
+                if (bookingRowShowsPurpose(compact, purposeLine)) {
                     Text(
                         if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
@@ -1024,3 +1113,23 @@ internal enum class BookingRowTapAction {
 internal fun bookingRowTapAction(selectionActive: Boolean): BookingRowTapAction =
     if (selectionActive) BookingRowTapAction.ToggleSelection
     else BookingRowTapAction.OpenDetail
+
+/**
+ * Local presentation density of the booking stream (iOS: `BookingDensity.swift`):
+ * never changes the vault or the booking filter, only how each row is rendered.
+ */
+internal fun bookingRowVerticalPadding(compact: Boolean): Dp = if (compact) 2.dp else 4.dp
+
+internal fun bookingRowAvatarSize(compact: Boolean): Dp = if (compact) 28.dp else 32.dp
+
+internal fun bookingRowShowsPurpose(compact: Boolean, purposeLine: String?): Boolean =
+    !compact && !purposeLine.isNullOrBlank()
+
+/** Matches the German singular/plural style used elsewhere in the UI (e.g. SyncFlow). */
+internal fun bookingCountLabel(count: Int): String =
+    if (count == 1) "1 Buchung" else "$count Buchungen"
+
+/** A tap on the already selected density segment is a no-op and must not clear selection. */
+internal fun shouldChangeBookingDensity(current: Boolean, requested: Boolean): Boolean =
+    requested != current
+
