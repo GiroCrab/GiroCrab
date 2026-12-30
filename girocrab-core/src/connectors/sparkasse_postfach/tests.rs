@@ -2339,3 +2339,12 @@ async fn progress_counts_all_pages_before_the_first_download() {
     assert_eq!(res.documents.len(), 2, "{:?}", res.warnings);
     assert!(!res.incomplete, "{:?}", res.warnings);
 }
+
+#[test]
+fn a_full_scan_of_long_pages_keeps_its_first_row() {
+    let mut state = PostfachState::default();
+    for n in 0..MAX_PAGES * 100 {
+        state.insert_doc(format!("row-{n}"), Vec::new());
+    }
+    assert!(state.contains_doc("row-0"));
+}

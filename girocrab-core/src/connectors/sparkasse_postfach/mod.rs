@@ -98,7 +98,7 @@ const MAX_LOGIN_STEPS: usize = 5;
 const MAX_PAGES: usize = 60;
 /// Documents per Sammeldownload, so the progress moves on within a page.
 const BATCH_DOCS: usize = 10;
-const MAX_KNOWN_DOCS: usize = 2000;
+const MAX_KNOWN_DOCS: usize = 10_000;
 const MAX_ZIP_ENTRIES: usize = 500;
 const MAX_ZIP_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
