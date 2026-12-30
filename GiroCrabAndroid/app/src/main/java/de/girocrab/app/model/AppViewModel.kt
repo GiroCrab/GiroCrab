@@ -481,6 +481,8 @@ data class AppUiState(
      * different vault; a temporary demo visit keeps the markers for the retained vault session.
      */
     val collectionUncertainAccountIds: Set<String> = emptySet(),
+    /** True only after the persisted uncertain-collection locks loaded for this vault. */
+    val collectionLocksLoaded: Boolean = false,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -1110,6 +1112,7 @@ class AppViewModel(
                     collectionUncertainAccountIds = if (sameHandle || uncertainMarksAfterLock) {
                         it.collectionUncertainAccountIds
                     } else emptySet(),
+                    collectionLocksLoaded = false,
                 )
             }
             uncertainMarksAfterLock = false
@@ -1523,6 +1526,7 @@ class AppViewModel(
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
                     collectionDraftDue = null,
+                    collectionLocksLoaded = true,
                     // `collectionUncertainAccountIds` bleibt auch im Demo-Modus erhalten, damit
                     // showOwnVault() denselben Tresor nicht ohne Bestätigung wieder freigibt.
                 )
@@ -5986,6 +5990,9 @@ class AppViewModel(
     private fun paymentMessage(e: Throwable, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
 
+    private fun collectionLocksPendingMessage(): String =
+        "Die gespeicherten Einzugssperren werden noch geladen. Bitte kurz warten."
+
     private fun collectionUncertainMessage(): String =
         "Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt. Bitte im Online-Banking " +
             "prüfen und erst danach neu vorbereiten."
@@ -6150,7 +6157,11 @@ class AppViewModel(
                 it.copy(
                     collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null,
-                    collectionError = if (chosen.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionError = when {
+                        !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        chosen.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
+                        else -> null
+                    },
                     collectionBusy = false, debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
@@ -6213,30 +6224,42 @@ class AppViewModel(
             // the same account cannot be overwritten by an older, unawaited clear (#4098 review).
             val persisted = vault != null && updatePersistedUncertain(vault, accountId, add = false)
             if (!persisted) {
-                _state.update {
-                    it.copy(
-                        collectionError = "Die Freigabe konnte nicht gespeichert werden. " +
-                            "Der Einzug bleibt für dieses Konto gesperrt.",
-                    )
+                synchronized(recipientLock) {
+                    if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own &&
+                        _state.value.collectionAccountId == accountId
+                    ) {
+                        _state.update {
+                            it.copy(
+                                collectionError = "Die Freigabe konnte nicht gespeichert werden. " +
+                                    "Der Einzug bleibt für dieses Konto gesperrt.",
+                            )
+                        }
+                    }
                 }
                 return@launch
             }
-            val gen = synchronized(recipientLock) {
+            var restartGen: Int? = null
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
                 if (accountId !in _state.value.collectionUncertainAccountIds) return@launch
-                collectionGen++
-                builtCollection = null
                 _state.update {
-                    it.copy(
-                        collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
-                        collectionFiles = emptyList(), collectionDue = null,
-                        collectionLines = null, collectionDraftDue = null, collectionError = null,
-                    )
+                    it.copy(collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId)
                 }
-                collectionGen
+                // Only the sheet still showing this account owns the reset and a new creditor read;
+                // a user who switched to B keeps B's draft, files and in-flight read.
+                if (_state.value.collectionOpen && _state.value.collectionAccountId == accountId) {
+                    collectionGen++
+                    builtCollection = null
+                    _state.update {
+                        it.copy(
+                            collectionFiles = emptyList(), collectionDue = null,
+                            collectionLines = null, collectionDraftDue = null, collectionError = null,
+                        )
+                    }
+                    restartGen = collectionGen
+                }
             }
-            // The generation bump discards the creditor-ID read started by `openCollection`; restart it
-            // under the new generation so acknowledging does not leave `creditorId` null.
-            accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
+            restartGen?.let { gen -> accountId.toLongOrNull()?.let { loadCreditorId(it, gen) } }
         }
     }
 
@@ -6279,7 +6302,11 @@ class AppViewModel(
                 it.copy(
                     collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
                     creditorId = null,
-                    collectionError = if (account.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionError = when {
+                        !it.collectionLocksLoaded -> collectionLocksPendingMessage()
+                        account.id in it.collectionUncertainAccountIds -> collectionUncertainMessage()
+                        else -> null
+                    },
                     debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
@@ -6405,6 +6432,10 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Lastschriftdateien erzeugen.") }
             return
         }
+        if (!_state.value.collectionLocksLoaded) {
+            _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
+            return
+        }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
             _state.update {
                 it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
@@ -6497,6 +6528,10 @@ class AppViewModel(
         }
         if (_state.value.privacyMode) {
             _state.update { it.copy(collectionOpen = true, collectionError = "Im Datenschutzmodus lassen sich keine Lastschriften einreichen.") }
+            return
+        }
+        if (!_state.value.collectionLocksLoaded) {
+            _state.update { it.copy(collectionOpen = true, collectionError = collectionLocksPendingMessage()) }
             return
         }
         if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
@@ -9401,31 +9436,55 @@ class AppViewModel(
      * Das Ergebnis gilt nur, solange derselbe Tresor offen ist (dieselbe Bindung wie [runWrite]).
      */
     private fun reloadSettings(vault: OwnVault) {
-        settingsLoad = viewModelScope.launch(Dispatchers.IO) {
-            val rows = try {
-                Triple(
-                    vault.listSettings().map(VaultSnapshotMapper::setting),
-                    vault.fintsProductIdMode(),
-                    vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty(),
-                )
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (ownVault === vault) {
-                    _state.update { it.copy(error = errorText("Einstellungen lesen", e)) }
+        settingsLoad = viewModelScope.launch {
+            var attempts = 0
+            while (true) {
+                var done = false
+                try {
+                    writeLock.withLock {
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            done = true
+                            return@withLock
+                        }
+                        val rows = withContext(ioDispatcher) {
+                            Triple(
+                                vault.listSettings().map(VaultSnapshotMapper::setting),
+                                vault.fintsProductIdMode(),
+                                vault.getSetting(COLLECTION_UNCERTAIN_KEY).orEmpty(),
+                            )
+                        }
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            done = true
+                            return@withLock
+                        }
+                        val persistedLocks = rows.third.split(',')
+                            .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                        _state.update {
+                            it.copy(
+                                settings = rows.first,
+                                useOwnFintsId = rows.second == FINTS_MODE_OWN,
+                                collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
+                                collectionLocksLoaded = true,
+                            )
+                        }
+                        done = true
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (ownVault === vault) {
+                        _state.update {
+                            it.copy(
+                                error = errorText("Einstellungen lesen", e),
+                                collectionLocksLoaded = false,
+                            )
+                        }
+                    }
                 }
-                return@launch
-            }
-            if (ownVault === vault) {
-                val persistedLocks = rows.third.split(',')
-                    .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-                _state.update {
-                    it.copy(
-                        settings = rows.first,
-                        useOwnFintsId = rows.second == FINTS_MODE_OWN,
-                        collectionUncertainAccountIds = it.collectionUncertainAccountIds + persistedLocks,
-                    )
-                }
+                if (done) return@launch
+                attempts++
+                if (attempts >= 3) return@launch
+                delay(1000L * attempts)
             }
         }
     }

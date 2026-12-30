@@ -662,6 +662,7 @@ class DebitApprovalExpiryTest {
         items: List<CollectionItem> = listOf(item),
         files: List<DebitFile> = listOf(file),
     ) {
+        awaitUntil { vm.state.value.collectionLocksLoaded }
         vm.openCollection("1")
         vm.buildCollectionFiles(1L, items, due.toString())
         vm.lastCollectionBuild?.let { awaitUntil { it.isCompleted } }
