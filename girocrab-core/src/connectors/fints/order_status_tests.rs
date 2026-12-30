@@ -427,6 +427,19 @@ async fn a_duplicate_is_unclear_and_never_a_plain_refusal() {
     }
 }
 
+/// The bank asks for the approval and reports an error in the same answer: it may have the order.
+#[tokio::test]
+async fn an_error_next_to_an_open_approval_is_unclear() {
+    for order in ALL {
+        for code in ["3955", "3956"] {
+            let answer = format!(
+                "HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+{code}::Bitte in der App freigeben.'"
+            );
+            assert_eq!(status(order, &[&answer]).await, Unclear, "{order:?} {code}");
+        }
+    }
+}
+
 /// Postbank after the approval of an instant transfer (#1121): no 0xxx, but the bank has taken the
 /// order and only its status is to be asked for. Any other order gets no such answer.
 #[tokio::test]
