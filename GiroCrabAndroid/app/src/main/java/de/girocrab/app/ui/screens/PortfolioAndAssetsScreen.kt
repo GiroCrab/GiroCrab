@@ -44,7 +44,6 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
-import de.girocrab.app.model.VaultState
 import de.girocrab.app.ui.theme.LocalGiroColors
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -433,9 +432,9 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
     var editing by remember { mutableStateOf<TangibleAsset?>(null) }
     var creating by remember { mutableStateOf(false) }
     val assets = state.data.assets
-    val editable = state.vaultState == VaultState.Own || state.demoActive
+    val editable = state.vaultState == de.girocrab.app.model.VaultState.Own || state.demoActive
     val canEditAsset: (TangibleAsset) -> Boolean = { a ->
-        state.demoActive || (state.vaultState == VaultState.Own && a.priceSource == "manual")
+        state.demoActive || (state.vaultState == de.girocrab.app.model.VaultState.Own && a.priceSource == "manual")
     }
     ListWithAdd(
         total = "Sachwerte gesamt: ${money(assets.sumOf { it.valueCents }, masked = m)}",
@@ -445,7 +444,7 @@ private fun AssetsTab(state: AppUiState, onUpsert: (TangibleAsset) -> Unit, onDe
         onAdd = { creating = true },
         showAdd = editable,
     ) {
-        if (state.vaultState == VaultState.Own) {
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
             item {
                 Text(
                     "Automatisch bepreiste Sachwerte werden im Desktop-Client bearbeitet; manuelle Sachwerte lassen sich hier anlegen und ändern.",
