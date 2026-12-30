@@ -200,8 +200,8 @@ final class DirectDebitTests: XCTestCase {
                 }
                 XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(name), \(moment)")
                 // only files the form had offered can be at the bank already
-                let told = AppModel.collectionFilesOutdated + (moment == "built" ? " " + AppModel.collectionFilesHandedIn : "")
-                XCTAssertEqual(model.mandateError, kept ? nil : told, "\(name), \(moment)")
+                XCTAssertEqual(model.mandateError, kept ? nil : AppModel.collectionFilesOutdated, "\(name), \(moment)")
+                XCTAssertEqual(model.droppedFilesMayBeHandedIn, !kept && moment == "built", "\(name), \(moment)")
                 XCTAssertTrue(model.collectionLines[0].included, "\(name): the tick stays")
             }
         }
@@ -222,23 +222,38 @@ final class DirectDebitTests: XCTestCase {
         await model.reloadMandates()
         XCTAssertEqual(model.collectionLines.map(\.id), Array(before.dropFirst()))
         XCTAssertTrue(model.collectionFiles.isEmpty)
-        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged + " " + AppModel.collectionFilesHandedIn)
+        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn)
         // an attempt that fails (more than SEPA allows) does not push the warning aside
         let amount = model.collectionLines[0].amountText
         model.collectionLines[0].amountText = "1000000000,00"
         model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
         await settle()
         XCTAssertTrue(model.collectionFiles.isEmpty)
-        let failed = try XCTUnwrap(model.mandateError)
-        XCTAssertTrue(failed.hasSuffix(" " + AppModel.collectionFilesHandedIn), failed)
-        XCTAssertFalse(failed.contains(AppModel.collectionStatusChanged), "control, the failure is told: \(failed)")
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertNotEqual(model.mandateError, AppModel.collectionStatusChanged, "control, the failure is told")
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn)
         model.collectionLines[0].amountText = amount
         model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
         await settle()
         XCTAssertFalse(model.collectionFiles.isEmpty, "the others can go out")
-        XCTAssertEqual(model.mandateError, AppModel.collectionFilesHandedIn, "still said next to the new files")
-        model.openCollection()
         XCTAssertNil(model.mandateError)
+        let form = { try DrawnContent(CollectionSheet().environment(model).frame(width: 900, height: 700)) }
+        XCTAssertTrue(try form().contains(AppModel.collectionFilesHandedIn), "still said next to the new files")
+        // nor does a submission that did not go out (no PIN, no network): the files are still offered
+        model.failDebitRun(CoreError.Network(message: "Netz"))
+        XCTAssertFalse(model.collectionFiles.isEmpty, "control")
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(try form().contains(AppModel.collectionFilesHandedIn))
+        model.markCollected(model.collectionFiles, dueDate: Date())
+        await settle()
+        XCTAssertFalse(model.droppedFilesMayBeHandedIn, "marked: done")
+
+        model.droppedFilesMayBeHandedIn = true
+        model.openCollection()
+        XCTAssertFalse(model.droppedFilesMayBeHandedIn, "another collection")
+        XCTAssertNil(model.mandateError)
+        XCTAssertFalse(try form().contains(AppModel.collectionFilesHandedIn))
     }
 
     /// The core refuses after the login because a mandate changed: the files must not be saved or marked either.
@@ -264,12 +279,9 @@ final class DirectDebitTests: XCTestCase {
         let files = model.collectionFiles.count
         XCTAssertGreaterThan(files, 0)
         // the core refuses a year with five digits
-        model.mandateError = AppModel.collectionFilesHandedIn
         model.markCollected(model.collectionFiles, dueDate: Date(timeIntervalSince1970: 300_000_000_000))
         await settle()
-        let told = try XCTUnwrap(model.mandateError)
-        XCTAssertNotEqual(told, AppModel.collectionFilesHandedIn, "the failure is told")
-        XCTAssertTrue(told.hasSuffix(" " + AppModel.collectionFilesHandedIn), "and the files are still there: \(told)")
+        XCTAssertNotNil(model.mandateError)
         XCTAssertTrue(model.showCollectionSheet)
         XCTAssertEqual(model.collectionFiles.count, files)
 

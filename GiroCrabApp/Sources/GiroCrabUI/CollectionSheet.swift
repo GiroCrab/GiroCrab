@@ -77,6 +77,11 @@ struct CollectionSheet: View {
                     .appFont(.callout).foregroundStyle(Theme.negative)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
+            if model.droppedFilesMayBeHandedIn {
+                Label(AppModel.collectionFilesHandedIn, systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.callout).foregroundStyle(Theme.negative)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
+            }
             if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             footer

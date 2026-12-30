@@ -90,6 +90,7 @@ extension AppModel {
         collectionFiles = run.remaining  // what the form offers when it comes back after a cancel or an error
         if run.remaining.isEmpty {
             debitRun = nil
+            droppedFilesMayBeHandedIn = false
             toast = String(localized: "Lastschriften eingereicht und unter „Geplant“ vorgemerkt")
             reloadAll()
         } else {

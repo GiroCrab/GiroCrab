@@ -894,6 +894,9 @@ public final class AppModel {
     var collectionFiles: [DebitFile] = [] { didSet { collectionBuild &+= 1; cancelOrderStart() } }
     /// The mandates the files were built from (`whatChanged`).
     @ObservationIgnored var collectionFileMandates: [Int64: Mandate] = [:]
+    /// Files the form had offered were dropped: they may be at the bank already (`collectionFilesHandedIn`). Said next to
+    /// `mandateError`, not in it, so that no error takes its place while files can be submitted. Ends with this collection.
+    var droppedFilesMayBeHandedIn = false
     /// Newest state of the files: a build that started before it (other date, a file accepted meanwhile) comes too late.
     @ObservationIgnored var collectionBuild = 0
     /// Due date of the collection being prepared. Not state of its sheet: that closes for the TAN and comes back after a cancel.

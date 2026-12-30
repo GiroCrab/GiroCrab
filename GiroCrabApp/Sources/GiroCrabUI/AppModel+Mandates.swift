@@ -78,20 +78,13 @@ extension AppModel {
         guard showCollectionSheet, debitRun == nil else { return }
         let dropped = dropOutdatedFiles()
         if unticked { tell(Self.collectionStatusChanged) }
-        if dropped { tell(Self.collectionFilesHandedIn) }
+        if dropped { droppedFilesMayBeHandedIn = true }
     }
 
     /// Next to what the form already says, e.g. that the order was cancelled.
     private func tell(_ change: String) {
         if mandateError?.contains(change) == true { return }
         mandateError = [mandateError, change].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
-    }
-
-    /// What went wrong in the form. That dropped files may be at the bank stays said next to it.
-    private func tellFailure(_ error: any Error) {
-        let handedIn = mandateError?.contains(Self.collectionFilesHandedIn) == true
-        mandateError = describe(error)
-        if handedIn { tell(Self.collectionFilesHandedIn) }
     }
 
     /// Why the files must not be used any more, else nil: a mandate in them is no longer ticked, or not as it was when
@@ -295,6 +288,7 @@ extension AppModel {
         collectionFiles = []
         collectionDue = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
         mandateError = nil
+        droppedFilesMayBeHandedIn = false
         showCollectionSheet = true
     }
 
@@ -332,13 +326,12 @@ extension AppModel {
                       build == collectionBuild, items == collectionItems else { return }
                 collectionFileMandates = mandates
                 collectionFiles = files
-                // stays next to the new files: that is where the user would submit them a second time
-                mandateError = mandateError?.contains(Self.collectionFilesHandedIn) == true ? Self.collectionFilesHandedIn : nil
+                mandateError = nil
                 dropOutdatedFiles()  // a mandate changed while they were being built
             } catch {
                 guard build == collectionBuild, items == collectionItems else { return }
                 collectionFiles = []
-                tellFailure(error)
+                mandateError = describe(error)
             }
         }
     }
@@ -354,7 +347,7 @@ extension AppModel {
                 mandateError = nil
             } catch {
                 // nothing was marked: the form stays open, else the mandates are ticked again next time
-                tellFailure(error)
+                mandateError = describe(error)
                 return
             }
             // after the final collection the mandate is done
@@ -363,6 +356,7 @@ extension AppModel {
             }
             showCollectionSheet = false
             collectionFiles = []
+            droppedFilesMayBeHandedIn = false
             mandatesVersion += 1
         }
     }

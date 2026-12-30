@@ -433,7 +433,8 @@ final class OrderStartTests: XCTestCase {
             XCTAssertTrue(model.showCollectionSheet)
             XCTAssertTrue(model.collectionFiles.isEmpty, "they contain the mandate")
             // files the form still offered can be at the bank already
-            XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged + (seen ? " " + AppModel.collectionFilesHandedIn : ""))
+            XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+            XCTAssertEqual(model.droppedFilesMayBeHandedIn, seen)
             XCTAssertEqual(Set(model.collectionLines.filter(\.included).map(\.id)), before.subtracting([id]))
             XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
             XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
@@ -511,7 +512,8 @@ final class OrderStartTests: XCTestCase {
         model.mandateError = "Eine ältere Meldung."
         model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
         XCTAssertFalse(model.collectionLines[i].included)
-        let told = "Eine ältere Meldung. \(AppModel.collectionStatusChanged) \(AppModel.collectionFilesHandedIn)"
+        let told = "Eine ältere Meldung. \(AppModel.collectionStatusChanged)"
+        XCTAssertTrue(model.droppedFilesMayBeHandedIn)
         XCTAssertEqual(model.mandateError, told)
         model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
         XCTAssertEqual(model.mandateError, told, "once")
