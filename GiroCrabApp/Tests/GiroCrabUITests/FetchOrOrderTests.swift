@@ -464,15 +464,16 @@ final class FetchOrOrderTests: XCTestCase {
         for running in [false, true] {
             let c = try login
             let before = fetches.count
-            model.syncAccountID = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived }).id
-            model.strictAccountSyncConnectionID = c.id
-            model.startSync(c, secret: "demo")
+            let hold = DispatchSemaphore(value: 0)
+            BankVault.strictHold = running ? nil : hold
+            defer { hold.signal(); BankVault.strictHold = nil }
+            try startStrictFetch(of: c)
             if running { try await waitUntil("the session") { model.activeSession != nil } }
-            else { try await Task.sleep(for: .milliseconds(50)) }  // `beginStrictAccountSync` takes 200 ms
+            else { try await waitUntil("the start") { BankVault.strictEntered } }
             XCTAssertEqual(model.activeSession != nil, running, "control")
             model.useVault(BankVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle()), demo: true)
             try await waitUntil("the accounts") { model.accountsLoaded && !model.transferAccounts.isEmpty }
-            if running { fetches[before].answer.open(.failure(Refused())) }
+            if running { fetches[before].answer.open(.failure(Refused())) } else { hold.signal() }
             try await waitUntil("nothing runs (\(running))") { model.syncingConnectionID == nil && model.activeSession == nil }
             try await end(try await runOrder(), .finished)
         }
