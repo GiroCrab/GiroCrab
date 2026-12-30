@@ -6211,7 +6211,16 @@ class AppViewModel(
         viewModelScope.launch {
             // Persist the release first and under the write lock, so a later uncertain lock for
             // the same account cannot be overwritten by an older, unawaited clear (#4098 review).
-            if (vault != null && !updatePersistedUncertain(vault, accountId, add = false)) return@launch
+            val persisted = vault != null && updatePersistedUncertain(vault, accountId, add = false)
+            if (!persisted) {
+                _state.update {
+                    it.copy(
+                        collectionError = "Die Freigabe konnte nicht gespeichert werden. " +
+                            "Der Einzug bleibt für dieses Konto gesperrt.",
+                    )
+                }
+                return@launch
+            }
             val gen = synchronized(recipientLock) {
                 if (accountId !in _state.value.collectionUncertainAccountIds) return@launch
                 collectionGen++
