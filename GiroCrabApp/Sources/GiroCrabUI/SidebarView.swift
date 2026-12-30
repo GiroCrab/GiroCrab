@@ -518,7 +518,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
+                name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -556,7 +556,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
+                    name: group.name, sfSymbol: group.sfSymbol, balances: AppModel.displaySectionBalances(group.accounts, enabled: usedCreditIDs),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -1052,8 +1052,9 @@ private struct SidebarSelectionList<Content: View>: View {
         let groupWidths = model.userGroups.flatMap { group in
             model.displayUserGroupBalances(group, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
-            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
+        let sectionWidths = (model.groups.map(\.accounts) + model.bankGroups.map(\.accounts)).flatMap { accounts in
+            AppModel.displaySectionBalances(accounts, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
+        }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
@@ -1279,7 +1280,7 @@ struct SectionHeader: View {
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     let name: String
     let sfSymbol: String
-    let balanceCents: Int64
+    let balances: [CurrencyAmount]
     /// The header's own sidebar item. Its selection flag (`sidebarRowSelection(for:)`) is read
     /// here, so a selection change re-runs only the old and the new header, not
     /// `SidebarView.body` (the whole outline).
@@ -1297,7 +1298,7 @@ struct SectionHeader: View {
 
     private var selected: Bool { model.sidebarRowSelection(for: item).isSelected }
 
-    private var sumColor: AnyShapeStyle {
+    private func sumColor(_ balanceCents: Int64) -> AnyShapeStyle {
         if balanceCents >= 0 || isOrderSection { return AnyShapeStyle(Theme.secondary) }
         if isLoanGroup { return AnyShapeStyle(Theme.loan) }
         return AnyShapeStyle(Theme.negative)
@@ -1305,7 +1306,7 @@ struct SectionHeader: View {
 
     /// An order section's sum is evidence (order sum after credits): shown
     /// positive, without a minus that would read like debt (#337).
-    private var displayCents: Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
+    private func displayCents(_ balanceCents: Int64) -> Int64 { isOrderSection ? abs(balanceCents) : balanceCents }
 
     var body: some View {
         HStack(alignment: .sidebarTreeTitle, spacing: DisclosureChevron.gap) {
@@ -1357,12 +1358,17 @@ struct SectionHeader: View {
             .foregroundStyle(SidebarInk.primary)
     }
 
+    /// One amount per currency, stacked as in `UserGroupHeader`.
     private var groupAmount: some View {
-        Text(Money.format(displayCents))
-            .sensitive(.amounts)
-            .appFont(.footnote, weight: .semibold, monospacedDigit: true)
-            .fixedSize()
-            .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor)
+        VStack(alignment: .trailing, spacing: 1) {
+            ForEach(balances, id: \.currency) { balance in
+                Text(Money.format(displayCents(balance.cents), currency: balance.currency))
+                    .sensitive(.amounts)
+                    .appFont(.footnote, weight: .semibold, monospacedDigit: true)
+                    .fixedSize()
+                    .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : sumColor(balance.cents))
+            }
+        }
     }
 
 }

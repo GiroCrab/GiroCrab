@@ -569,6 +569,34 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(model.headerBalance?.cents, g.balanceCents)
     }
 
+    /// The rows by kind and bank name every currency, like the groups; the euros stay what they were.
+    func testSectionsByKindAndBankShowEveryCurrency() throws {
+        for (cents, accounts) in model.groups.map({ ($0.balanceCents, $0.accounts) }) + model.bankGroups.map({ ($0.balanceCents, $0.accounts) }) {
+            let sums = AppModel.displaySectionBalances(accounts, enabled: [])
+            XCTAssertEqual(sums.last { $0.currency == "EUR" }?.cents ?? 0, cents, "\(accounts.map(\.name))")
+        }
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 700_00)
+        model.reloadAccounts()
+        let header = { [model] () throws -> DrawnContent in
+            let model = try XCTUnwrap(model)
+            let group = try XCTUnwrap(model.groups.first { $0.accounts.contains { $0.id == usd } })
+            return try DrawnContent(SectionHeader(name: group.name, sfSymbol: group.sfSymbol,
+                                                  balances: AppModel.displaySectionBalances(group.accounts, enabled: []),
+                                                  item: .group(group.id)).environment(model).frame(width: 300))
+        }
+        XCTAssertTrue(try header().contains(Money.format(700_00, currency: "USD")))
+        _ = try vault.createOfflineAccount(name: "Euro", kind: .cash, currency: "EUR", openingCents: 5_00)
+        model.reloadAccounts()
+        let cash = try XCTUnwrap(model.groups.first { $0.accounts.contains { $0.id == usd } })
+        XCTAssertEqual(AppModel.displaySectionBalances(cash.accounts, enabled: []).map(\.currency), ["USD", "EUR"])
+        let both = try header()
+        for text in [Money.format(700_00, currency: "USD"), Money.format(cash.balanceCents)] { XCTAssertTrue(both.contains(text), both.text) }
+        try vault.setAccountIncludeInTotal(accountId: usd, includeInTotal: false)
+        model.reloadAccounts()
+        XCTAssertFalse(try header().contains(Money.format(700_00, currency: "USD")), "left out of the total")
+    }
+
     // MARK: view switch & per-device state
 
     func testViewChoiceAndCollapseStatePersist() throws {
