@@ -534,6 +534,18 @@ pub(crate) fn join_duplicate(
     if takes_parts {
         // as if split here (#3974)
         hide_entries(conn, to, &[String::new()])?;
+    } else {
+        // The duplicate's parts disappear. Remember their last edits, including removals,
+        // before merge_duplicate_account transfers the hidden entries (#4335).
+        let [shown, hidden] = &sides[1];
+        let discarded: Vec<_> = shown
+            .iter()
+            .filter(|(part, state)| !part.is_empty() && hidden.get(*part) < Some(*state))
+            .map(|(part, _)| part.clone())
+            .collect();
+        if !discarded.is_empty() {
+            hide_entries(conn, from, &discarded)?;
+        }
     }
     conn.execute(
         "DELETE FROM transaction_tags WHERE transaction_id = ?1",
