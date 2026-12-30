@@ -5530,19 +5530,8 @@ impl Vault {
             }
         }
         for id in &d.mandate_ids {
-            tx.execute(
-                "UPDATE mandates SET last_collected = ?2 WHERE id = ?1
-                   AND (last_collected IS NULL OR last_collected < ?2)",
-                params![id, job.collection_date],
-            )?;
-            crate::mandates::settle_unclear(&tx, *id, &d.job.collection_date, d.known.get(id))?;
-            if job.sequence == SequenceType::Final {
-                // the switch-off is an edit: the stamp lets a vault merge carry it over
-                tx.execute(
-                    "UPDATE mandates SET active = 0, updated_ms = next_version_stamp(updated_ms) WHERE id = ?1",
-                    [id],
-                )?;
-            }
+            let last = job.sequence == SequenceType::Final;
+            crate::mandates::advance(&tx, *id, &job.collection_date, last, d.known.get(id))?;
         }
         tx.commit()?;
         Ok(())

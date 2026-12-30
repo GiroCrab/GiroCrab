@@ -177,7 +177,13 @@ extension AppModel {
         d.active = active
         let input = d.input
         Task { @MainActor in
-            _ = try? await vaultOffMain { try $0.saveMandate(id: m.id, input: input) }
+            do {
+                _ = try await requireVaultOffMain { try $0.saveMandate(id: m.id, input: input) }
+                mandateError = nil
+            } catch {
+                showBookingSheet = false  // iPhone: the details would cover the message on the page
+                mandateError = describe(error)
+            }
             mandatesVersion += 1
         }
     }
@@ -346,28 +352,23 @@ extension AppModel {
         }
     }
 
-    /// After the files were handed to the bank: the next collection of these
-    /// mandates is a follow-up (`RCUR`).
+    /// After the files were handed to the bank: the next collection of these mandates is a follow-up (`RCUR`),
+    /// after the final one (`FNAL`) the mandate is done. The core stores all of it or nothing.
     func markCollected(_ files: [DebitFile], dueDate: Date) {
-        let ids = files.flatMap(\.mandateIds)
         let due = DateText.iso(dueDate)
         Task { @MainActor in
+            defer { mandatesVersion += 1 }  // also after an error: a mandate may be gone
             do {
-                _ = try await vaultOffMain { try $0.markCollected(mandateIds: ids, dueDate: due) }
-                mandateError = nil
+                try await requireVaultOffMain { try $0.markFilesCollected(files: files, dueDate: due) }
             } catch {
                 // nothing was marked: the form stays open, else the mandates are ticked again next time
                 mandateError = describe(error)
                 return
             }
-            // after the final collection the mandate is done
-            for file in files where file.sequence == "FNAL" {
-                for id in file.mandateIds { if let m = mandates.first(where: { $0.id == id }) { setMandateActive(m, false) } }
-            }
+            mandateError = nil
             showCollectionSheet = false
             collectionFiles = []
             droppedFilesMayBeHandedIn = false
-            mandatesVersion += 1
         }
     }
 }

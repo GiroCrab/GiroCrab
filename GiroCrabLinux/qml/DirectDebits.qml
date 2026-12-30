@@ -156,7 +156,8 @@ QtObject {
     function setActive(m, on) {
         const d = draftFrom(m)
         d.active = on
-        AppModel.coreAsync("save_mandate", { id: m.id, input: input(d) }, () => changed(), () => changed())
+        AppModel.coreAsync("save_mandate", { id: m.id, input: input(d) }, () => { error = ""; changed() },
+                           e => { error = AppModel.parseCoreError(e).message; changed() })
     }
     function deleteMandate(m) {
         AppModel.coreAsync("delete_mandate", { id: m.id }, () => {
@@ -286,20 +287,19 @@ QtObject {
             error = ""
         }, e => { if (build === collectionBuild) { collectionFiles = []; error = AppModel.parseCoreError(e).message } })
     }
-    /// markCollected: after the files were handed to the bank by hand, the next collection of
-    /// these mandates is a follow-up (`RCUR`); after the final one (`FNAL`) the mandate is done.
+    /// markCollected: after the files were handed to the bank by hand, the next collection of these mandates
+    /// is a follow-up (`RCUR`); after the final one (`FNAL`) the mandate is done. The core stores all of it or nothing.
     function markCollected(files, due) {
-        const ids = [].concat(...files.map(f => f.mandate_ids))
-        AppModel.coreAsync("mark_collected", { mandate_ids: ids, due_date: Fmt.iso(due) }, () => finishMark(files),
-                           // nothing was marked: the form stays open, else the mandates are ticked again next time
-                           e => { error = AppModel.parseCoreError(e).message })
-    }
-    function finishMark(files) {
-        for (const f of files) if (f.sequence === "FNAL")
-            for (const id of f.mandate_ids) { const m = mandates.find(x => x.id === id); if (m) setActive(m, false) }
-        showCollectionSheet = false
-        collectionFiles = []
-        changed()
+        AppModel.coreAsync("mark_files_collected", { files: files, due_date: Fmt.iso(due) }, () => {
+            error = ""
+            showCollectionSheet = false
+            collectionFiles = []
+            changed()
+        }, e => {
+            // nothing was marked: the form stays open, else the mandates are ticked again next time
+            error = AppModel.parseCoreError(e).message
+            changed()   // a mandate may be gone
+        })
     }
 
     // MARK: submit (AppModel+DirectDebitSubmit.swift)

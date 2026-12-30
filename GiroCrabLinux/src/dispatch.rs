@@ -2542,7 +2542,7 @@ vault_methods! {
     export_mandates_csv(account_id)
     creditor_id(account_id) set_creditor_id(account_id, creditor_id) suggested_creditor_id()
     build_collection_files(account_id, items, collection_date)
-    mark_collected(mandate_ids, due_date)
+    mark_files_collected(files, due_date)
     mandate_bookings(mandate_id) open_mandate_returns(account_id)
     acknowledge_mandate_returns(mandate_id)
     // --- Tags (AppModel+Tags, TagsUI) ---
