@@ -341,6 +341,18 @@ async fn a_cancel_dropped_while_the_dialog_ends_is_remembered_all_the_same() {
     unclear_cancel(s.cancel().await);
 }
 
+/// The app ends while the dialog does: the bank has already accepted the collection.
+#[tokio::test(start_paused = true)]
+async fn an_accepted_collection_is_stored_before_the_dialog_ends() {
+    let (v, _dir) = vault();
+    let s = session(&v, "M-1", &day(5), Bank::HangsAtTheEnd);
+    s.start().await.unwrap();
+    cut(s.poll()).await;
+    let (next, _dir) = after_a_kill(&v);
+    assert_eq!(mandate(&next, "M-1").last_collected, Some(day(5)));
+    assert_eq!(unclear(&next, "M-1"), None, "certain");
+}
+
 /// The bank executed it before the cancel got there.
 #[tokio::test]
 async fn a_collection_executed_before_the_cancel_is_named_as_one() {

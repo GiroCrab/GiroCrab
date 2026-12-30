@@ -35,8 +35,9 @@ fn device(dir: &TempDir, name: &str, account_id: i64) -> Arc<Vault> {
         .unwrap();
     let sql = format!(
         "INSERT OR IGNORE INTO account_groups(id, name) VALUES (1, 'G');
-         INSERT INTO accounts(id, connection_id, group_id, external_ref, name, kind)
-         SELECT {account_id}, id, 1, 'DE1', 'Giro', 'checking' FROM bank_connections;"
+         INSERT INTO accounts(id, connection_id, group_id, external_ref, name, kind, iban)
+         SELECT {account_id}, id, 1, 'DE1', 'Giro', 'checking', '{}' FROM bank_connections;",
+        job().source_iban
     );
     v.db().unwrap().execute_batch(&sql).unwrap();
     v
@@ -75,6 +76,10 @@ fn every_device_learns_of_an_unclear_order_and_of_its_end() {
 
         let settler = if settled_on_a { &a } else { &b };
         settler.settle_unclear_standing_order("x".into()).unwrap();
+        // not even if its session is given up only now
+        settler
+            .note_standing_order(5, "x", &job(), State::Open)
+            .unwrap();
         let (first, second) = if a_first { (&a, &b) } else { (&b, &a) };
         for _ in 0..2 {
             merge(first, second);
@@ -95,8 +100,8 @@ fn it_stays_with_its_account_when_two_logins_become_one() {
     let (a, b) = (device(&dir, "a", 5), device(&dir, "b", 9));
     let duplicate = "INSERT INTO bank_connections(connector, display_name, login_name)
          SELECT connector, display_name, login_name FROM bank_connections;
-         INSERT INTO accounts(id, connection_id, group_id, external_ref, name, kind)
-         SELECT 6, max(id), 1, 'DE1', 'Giro', 'checking' FROM bank_connections;";
+         INSERT INTO accounts(id, connection_id, group_id, external_ref, name, kind, iban)
+         SELECT 6, max(id), 1, 'DE1', 'Giro', 'checking', 'DE02120300000000202051' FROM bank_connections;";
     a.db().unwrap().execute_batch(duplicate).unwrap();
     for (account_id, id) in [(5, "kept"), (6, "moved"), (6, "settled")] {
         a.note_standing_order(account_id, id, &job(), State::Open)
@@ -107,9 +112,12 @@ fn it_stays_with_its_account_when_two_logins_become_one() {
     a.note_standing_order(6, "running", &job(), State::Sending)
         .unwrap();
     assert_eq!(a.deduplicate_bank_connections().unwrap(), 1);
-    a.note_standing_order(6, "running", &job(), State::Open)
-        .unwrap();
-    let ids = |account: i64| ["kept", "moved", "running"].map(|id| (account, id.to_string()));
+    // one with its note, the other while the bank waits for the TAN
+    for id in ["running", "asked"] {
+        a.note_standing_order(6, id, &job(), State::Open).unwrap();
+    }
+    let all = ["asked", "kept", "moved", "running"];
+    let ids = |account: i64| all.map(|id| (account, id.to_string()));
     let sorted = |v: &Vault| {
         let mut all = unclear(v);
         all.sort();
@@ -193,9 +201,10 @@ fn what_is_no_note_stops_neither_the_opening_nor_a_merge() {
     assert_eq!(unclear(&b), [(9, "x".into())]);
 }
 
-/// A bank that shows the name check, and may already wait for the approval in its app.
+/// A bank that shows the name check, may already wait for the approval in its app, and may refuse.
 struct AsksName {
     app: bool,
+    refuses: bool,
 }
 
 #[async_trait]
@@ -204,7 +213,10 @@ impl BankConnector for AsksName {
         Ok(Phase::Ready)
     }
     async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
-        Ok(Phase::Ready)
+        match self.refuses {
+            true => Err(CoreError::invalid("refused")),
+            false => Ok(Phase::Ready),
+        }
     }
     async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
         Ok(FetchResult::default())
@@ -231,18 +243,39 @@ impl BankConnector for AsksName {
     }
 }
 
+fn session(v: &Arc<Vault>, app: bool, refuses: bool) -> TransferSession {
+    let bank = Box::new(AsksName { app, refuses });
+    let order = OrderKind::Standing(job());
+    TransferSession::new(v.clone(), bank, ConnectContext::default(), order, 5)
+}
+
 /// The bank waits for the user's word on the name, unless its app already asks for the approval.
 #[tokio::test]
 async fn an_order_given_up_at_the_name_check_is_unclear_only_if_the_app_asks_for_it() {
     for app in [false, true] {
         let dir = TempDir::new("standing-unclear-name");
         let v = device(&dir, "a", 5);
-        let order = OrderKind::Standing(job());
-        let bank = Box::new(AsksName { app });
-        let s = TransferSession::new(v.clone(), bank, ConnectContext::default(), order, 5);
+        let s = session(&v, app, false);
         s.start().await.unwrap();
         assert_eq!(read(&v.db().unwrap(), "main").unwrap().len(), app as usize);
         assert_eq!(s.cancel().await != CancelOutcome::Cancelled, app);
         assert_eq!(unclear(&v).len(), app as usize);
+    }
+}
+
+/// A backup restored meanwhile takes the running order for unclear.
+#[tokio::test]
+async fn a_clear_answer_settles_a_note_that_is_already_open() {
+    for refuses in [false, true] {
+        let dir = TempDir::new("standing-unclear-restored");
+        let v = device(&dir, "a", 5);
+        let s = session(&v, true, refuses);
+        s.start().await.unwrap();
+        recover_sending(&v.db().unwrap()).unwrap();
+        assert_eq!(unclear(&v).len(), 1);
+        assert_eq!(s.confirm_payee().await.is_err(), refuses);
+        assert_eq!(unclear(&v), []);
+        // kept as settled: it may be on another device already
+        assert_eq!(read(&v.db().unwrap(), "main").unwrap().len(), 1);
     }
 }

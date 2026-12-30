@@ -441,7 +441,7 @@ impl Vault {
                         crate::dates::now_ms()
                     ],
                 )?;
-                unclear::forget_sending(&tx, note_id)?;
+                unclear::answered(&tx, note_id)?;
                 tx.commit()?;
             }
         }

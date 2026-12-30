@@ -9,13 +9,14 @@
 //! state wins. `sending` says that the order is at the bank and its answer is missing. No front end
 //! sees it and the merge leaves it alone, so it is removed once the bank has answered. If the app ends
 //! before that, the next `Vault::open` makes it `open`: the vault lock rules out a session still
-//! running. An `open` note may be on other devices: it is never removed, only marked as `settled`, or
-//! the next merge would bring it back.
+//! running. A restored backup does the same, even while the order is still on its way. An `open` note
+//! may be on other devices: it is never removed, only marked as `settled`, or the next merge would
+//! bring it back.
 //!
-//! Only the user settles an `open` note. A fetch does not: an identical order that existed before
-//! would look like the confirmation.
+//! The user settles an `open` note, or a clear answer of the bank that arrives after all. A fetch does
+//! not: an identical order that existed before would look like the confirmation.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -104,7 +105,11 @@ fn write(db: &Connection, n: &Stored) -> CoreResult<()> {
     Vault::set_setting_inner(db, &key(n.account_id, &n.id), &value)
 }
 
+/// Only forward: another device may have settled the note while the order was still running here.
 fn move_to(db: &Connection, mut n: Stored, state: State) -> CoreResult<()> {
+    if n.note.state >= state {
+        return Ok(());
+    }
     n.note.state = state;
     write(db, &n)
 }
@@ -119,8 +124,8 @@ pub(crate) fn recover_sending(db: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// The bank has answered, or never got the order. An `open` note stays.
-pub(super) fn forget_sending(db: &Connection, id: &str) -> CoreResult<()> {
+/// Nothing is on its way any more. An `open` note stays.
+fn forget_sending(db: &Connection, id: &str) -> CoreResult<()> {
     if let Some(n) = find(db, id)?.filter(|n| n.note.state == State::Sending) {
         db.execute(
             "DELETE FROM main.settings WHERE key = ?1",
@@ -128,6 +133,19 @@ pub(super) fn forget_sending(db: &Connection, id: &str) -> CoreResult<()> {
         )?;
     }
     Ok(())
+}
+
+fn settle(db: &Connection, id: &str) -> CoreResult<()> {
+    match find(db, id)? {
+        Some(n) if n.note.state == State::Open => move_to(db, n, State::Settled),
+        _ => Ok(()),
+    }
+}
+
+/// The bank has clearly answered, or will never get the order.
+pub(super) fn answered(db: &Connection, id: &str) -> CoreResult<()> {
+    forget_sending(db, id)?;
+    settle(db, id)
 }
 
 /// The account `from` becomes part of `to`: its notes go with it.
@@ -179,6 +197,17 @@ impl Vault {
         if let Some(n) = find(&db, id)? {
             return move_to(&db, n, state);
         }
+        // the account may have become part of another one while the bank asked for the TAN
+        let account_id = db
+            .query_row(
+                "SELECT id FROM accounts
+                 WHERE deleted_ms IS NULL AND (id = ?1 OR iban = nullif(?2, ''))
+                 ORDER BY id != ?1, id LIMIT 1",
+                params![account_id, job.source_iban],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(account_id);
         let order = SentStandingOrder {
             sent_ms: crate::dates::now_ms(),
             recipient_name: job.recipient_name.clone(),
@@ -199,10 +228,16 @@ impl Vault {
         write(&db, &n)
     }
 
-    /// The bank certainly does not have the new standing order `id`.
+    /// The bank does not create the new standing order `id` before the next step from here.
     pub(crate) fn withdraw_standing_order(&self, id: &str) -> CoreResult<()> {
         let db = self.db()?;
         forget_sending(&db, id)
+    }
+
+    /// The bank certainly does not have the new standing order `id`, and will not get it.
+    pub(crate) fn standing_order_not_taken(&self, id: &str) -> CoreResult<()> {
+        let db = self.db()?;
+        answered(&db, id)
     }
 }
 
@@ -237,10 +272,7 @@ impl Vault {
     /// does not come back from another device.
     pub fn settle_unclear_standing_order(&self, id: String) -> Result<(), CoreError> {
         let db = self.db()?;
-        match find(&db, &id)? {
-            Some(n) if n.note.state == State::Open => move_to(&db, n, State::Settled),
-            _ => Ok(()),
-        }
+        settle(&db, &id)
     }
 }
 

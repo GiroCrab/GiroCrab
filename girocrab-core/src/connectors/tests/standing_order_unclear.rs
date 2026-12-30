@@ -89,6 +89,9 @@ async fn an_order_is_unclear_exactly_if_the_bank_may_have_it() {
                 ("dropped", _) => drop(s),
                 _ => {}
             }
+            // only an app that was killed learns of it at its next start
+            let known = open && end != "killed";
+            assert_eq!(unclear(&v).len(), usize::from(known), "{case}: at once");
             let (next, _dir) = after_a_kill(&v);
             assert_eq!(unclear(&next).len(), usize::from(open), "{case}");
             assert_eq!(notes(&next).len(), usize::from(open), "{case}: no trace");
@@ -151,22 +154,60 @@ async fn a_clear_answer_leaves_no_note() {
     }
 }
 
-/// Neither the list nor the note may keep the order from the user, nor the note the order from the bank.
+/// Ending the dialog waits for the network, and the app may end meanwhile.
+#[tokio::test(start_paused = true)]
+async fn an_accepted_order_is_stored_before_the_dialog_ends() {
+    let (v, _dir) = vault();
+    let before = v.list_standing_orders(vec![]).unwrap().len();
+    let s = session(&v, Action::Create, Bank::HangsAtTheEnd);
+    s.start().await.unwrap();
+    cut(s.poll()).await;
+    let (next, _dir) = after_a_kill(&v);
+    assert_eq!(notes(&next).len(), 0);
+    assert_eq!(next.list_standing_orders(vec![]).unwrap().len(), before + 1);
+}
+
+/// From now on nothing can be written to `table`.
+fn fill(v: &Vault, table: &str) {
+    let full = format!(
+        "CREATE TRIGGER full BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+    );
+    v.db().unwrap().execute_batch(&full).unwrap();
+}
+
 #[tokio::test]
-async fn a_failed_write_loses_neither_the_order_nor_its_note() {
-    for (table, noted) in [("standing_orders", 1), ("settings", 0)] {
+async fn an_accepted_order_that_cannot_be_listed_is_unclear() {
+    let (v, _dir) = vault();
+    fill(&v, "standing_orders");
+    let step = session(&v, Action::Create, Bank::Accepts).start().await;
+    let Ok(TransferStep::Finished { outcome }) = step else {
+        panic!("an accepted order must finish")
+    };
+    assert!(outcome.record_error.is_some());
+    assert_eq!(unclear(&v).len(), 1);
+}
+
+/// Neither the order nor its TAN: a bank that got it would never answer here.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_sent_that_cannot_be_noted() {
+    for (bank, asks_tan) in [(Bank::HangsOnOrder, false), (Bank::HangsOnTan, true)] {
         let (v, _dir) = vault();
-        let full = format!(
-            "CREATE TRIGGER full BEFORE INSERT ON {table}
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
-        );
-        v.db().unwrap().execute_batch(&full).unwrap();
-        let step = session(&v, Action::Create, Bank::Accepts).start().await;
-        let Ok(TransferStep::Finished { outcome }) = step else {
-            panic!("an accepted order must finish")
+        let s = session(&v, Action::Create, bank);
+        if asks_tan {
+            s.start().await.unwrap();
+        }
+        fill(&v, "settings");
+        let step = async {
+            match asks_tan {
+                true => s.submit_code("123456".into()).await,
+                false => s.start().await,
+            }
         };
-        assert_eq!(outcome.record_error.is_some(), noted == 1, "{table}");
-        assert_eq!(unclear(&v).len(), noted, "{table}");
+        let step = tokio::time::timeout(std::time::Duration::from_secs(1), step).await;
+        let error = step.expect("nothing was sent").unwrap_err().to_string();
+        assert!(error.contains("nicht angelegt"), "{error}");
+        assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+        assert_eq!(notes(&v).len(), 0);
     }
 }
 

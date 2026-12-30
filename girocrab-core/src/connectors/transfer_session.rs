@@ -70,8 +70,10 @@ impl OrderKind {
 enum Note {
     /// It, or its TAN, is about to leave.
     Sending,
-    /// The bank certainly does not have it, or executes nothing before the next step.
-    Withdrawn,
+    /// The bank executes nothing before the next step from here.
+    Waiting,
+    /// The bank certainly does not have it, and will not get it.
+    NotTaken,
     /// Nobody knows whether the bank has it.
     Unclear,
 }
@@ -127,11 +129,14 @@ impl TransferState {
     fn note(&self, vault: &Vault, note: Note) -> CoreResult<()> {
         match (&self.order, note) {
             (OrderKind::Debit(d), Note::Sending) => vault.record_sending_debit(d),
-            (OrderKind::Debit(d), Note::Withdrawn) => vault.withdraw_sending_debit(d),
+            (OrderKind::Debit(d), Note::Waiting | Note::NotTaken) => {
+                vault.withdraw_sending_debit(d)
+            }
             (OrderKind::Debit(d), Note::Unclear) => vault.record_unclear_debit(d),
             (OrderKind::Standing(o), note) if self.order.is_noted() => {
                 let state = match note {
-                    Note::Withdrawn => return vault.withdraw_standing_order(&self.note_id),
+                    Note::Waiting => return vault.withdraw_standing_order(&self.note_id),
+                    Note::NotTaken => return vault.standing_order_not_taken(&self.note_id),
                     Note::Sending => State::Sending,
                     Note::Unclear => State::Open,
                 };
@@ -244,10 +249,10 @@ impl TransferSession {
         })
     }
 
-    /// The bank certainly does not have the order, or executes nothing before the next step.
-    fn withdraw_in_flight(&self, st: &mut TransferState) {
+    /// `note`: [`Note::Waiting`] or [`Note::NotTaken`].
+    fn withdraw_in_flight(&self, st: &mut TransferState, note: Note) {
         if std::mem::take(&mut st.in_flight)
-            && let Err(e) = st.note(&self.vault, Note::Withdrawn)
+            && let Err(e) = st.note(&self.vault, note)
         {
             eprintln!("transfer: order not sent, still recorded: {e}");
         }
@@ -256,7 +261,7 @@ impl TransferSession {
     /// Only an approval in the bank's app can complete the order without another step from here.
     fn asked(&self, st: &mut TransferState, c: &Challenge) {
         if c.kind != ChallengeKind::DecoupledPush {
-            self.withdraw_in_flight(st);
+            self.withdraw_in_flight(st, Note::Waiting);
         }
     }
 
@@ -310,7 +315,7 @@ impl TransferSession {
                         && st.connector.order_submitted()
                         && error_leaves_outcome_unknown(&e);
                     if !unknown {
-                        self.withdraw_in_flight(st);
+                        self.withdraw_in_flight(st, Note::NotTaken);
                     }
                     st.connector.finish(&st.ctx).await;
                     if unknown {
@@ -329,7 +334,7 @@ impl TransferSession {
                 }
                 Ok(Phase::ConfirmPayee(check)) => {
                     if !st.connector.approval_open_in_app() {
-                        self.withdraw_in_flight(st);
+                        self.withdraw_in_flight(st, Note::Waiting);
                     }
                     st.payee_check = Some(check.clone());
                     return Ok(TransferStep::NeedsPayeeConfirmation { check });
@@ -380,8 +385,11 @@ impl TransferSession {
                         st.connector.finish(&st.ctx).await;
                         return Ok(step);
                     }
-                    st.connector.finish(&st.ctx).await;
-                    return match st.connector.transfer_result() {
+                    let result = st.connector.transfer_result();
+                    if !matches!(result, TransferResult::Executed { .. }) {
+                        st.connector.finish(&st.ctx).await;
+                    }
+                    return match result {
                         TransferResult::Executed { instant } => {
                             st.stage = Stage::Executed;
                             // The money is gone either way: a failed write is
@@ -392,6 +400,8 @@ impl TransferSession {
                                 .err()
                                 .map(|e| e.to_string());
                             st.in_flight = false;
+                            // stored before the dialog ends: that waits for the network
+                            st.connector.finish(&st.ctx).await;
                             Ok(TransferStep::Finished {
                                 outcome: TransferOutcome {
                                     instant,
@@ -506,7 +516,7 @@ impl Drop for TransferSession {
             let note = if st.connector.order_submitted() {
                 Note::Unclear
             } else {
-                Note::Withdrawn
+                Note::NotTaken
             };
             if let Err(e) = st.note(&self.vault, note) {
                 eprintln!("transfer: order given up, not recorded: {e}");
@@ -589,7 +599,7 @@ impl TransferSession {
         let executed = matches!(outcome, CancelOutcome::CancellationFailed { .. })
             && !connector.has_open_order();
         if outcome == CancelOutcome::Cancelled {
-            self.withdraw_in_flight(&mut st);
+            self.withdraw_in_flight(&mut st, Note::NotTaken);
             st.stage = Stage::Cancelled;
         } else if executed {
             st.stage = Stage::Executed;
