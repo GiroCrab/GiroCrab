@@ -15,7 +15,7 @@ enum ColumnChart {
     /// Room above the highest column for its amount.
     static let sumRoom: CGFloat = 18
 
-    /// The least height with room for two lines below the columns; less leaves out „bis heute“.
+    /// The least height with room for two lines below the columns; less leaves out „laufend“.
     static func leastHeight(_ textScale: CGFloat) -> CGFloat { 56 + 28 * textScale }
 
     /// The height on the iPhone and iPad. `least` is meant for the standard text size: larger names (two lines and the gap above
@@ -108,7 +108,7 @@ struct ColumnSum: View {
     }
 }
 
-/// The period under a column; the running one says that it is not over.
+/// The period under a column; the running one says that it is not over. Not „bis heute“: bookings dated later in it count too.
 struct ColumnLabel: View {
     let title: String
     var isRunning = false
@@ -116,7 +116,7 @@ struct ColumnLabel: View {
     var body: some View {
         VStack(spacing: 0) {
             Text(verbatim: title).foregroundStyle(Theme.secondary)
-            if isRunning { Text("bis heute").foregroundStyle(Theme.tertiary) }
+            if isRunning { Text("laufend").foregroundStyle(Theme.tertiary) }
         }
         .appFont(.caption2)
         .fixedSize()

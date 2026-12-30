@@ -193,17 +193,17 @@ final class ColumnChartTests: XCTestCase {
         XCTAssertEqual(columns.map(\.frame.midX), [25, 125])
     }
 
-    /// „bis heute“ goes before the columns do.
+    /// „laufend“ goes before the columns do.
     @MainActor func testTheRunningPeriodSaysSoWhereThereIsRoom() throws {
         let chart = { (height: CGFloat) in
             PeriodColumns(periods: [.init(key: "a", title: "Jan"), .init(key: "b", title: "Feb", isRunning: true)],
                           pieces: [self.piece("a", 10), self.piece("b", 20)], currency: "EUR", pointer: ColumnPointer())
                 .frame(width: 300, height: height)
         }
-        let toDate = String(localized: "bis heute")
-        XCTAssertEqual(try DrawnContent(chart(140)).occurrences(of: toDate), 1)
+        let running = String(localized: "laufend")
+        XCTAssertEqual(try DrawnContent(chart(140)).occurrences(of: running), 1)
         let low = try DrawnContent(chart(60))
-        XCTAssertFalse(low.contains(toDate), low.text)
+        XCTAssertFalse(low.contains(running), low.text)
         XCTAssertTrue(low.contains("Feb"), low.text)
     }
 
@@ -260,7 +260,7 @@ final class ColumnChartTests: XCTestCase {
                                   currency: "EUR", pointer: ColumnPointer())
         XCTAssertEqual(chart.spokenName(chart.periods[0]), "Jan")
         XCTAssertEqual(chart.spoken("a"), Money.format(0, currency: "EUR"), "nothing paid")
-        XCTAssertTrue(chart.spokenName(chart.periods[1]).contains(String(localized: "bis heute")))
+        XCTAssertTrue(chart.spokenName(chart.periods[1]).contains(String(localized: "laufend")))
         for part in ["World \(Money.format(5000, currency: "EUR"))", "Japan \(Money.format(2500, currency: "EUR"))"] {
             XCTAssertTrue(chart.spoken("b").contains(part), chart.spoken("b"))
         }

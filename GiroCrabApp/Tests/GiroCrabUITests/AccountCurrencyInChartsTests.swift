@@ -135,8 +135,8 @@ final class AccountCurrencyInChartsTests: XCTestCase {
         defaults.set(false, forKey: ViewLayout.cashflowCollapsedKey)
         model.sidebarSelection = .account(usd)
         let hiding = Hiding(), card = show(HidingCard(hiding: hiding), height: 300)
-        let shown = try await text(of: card, until: "bisheute")
-        XCTAssertTrue(shown.contains("bisheute"), shown)
+        let shown = try await text(of: card, until: "laufend")
+        XCTAssertTrue(shown.contains("laufend"), shown)
         // the columns only, not the dots of the legend
         let columns = NSRect(x: 40, y: 100, width: 640, height: 50)
         XCTAssertTrue(try drawsColor(in: picture(card, columns), .vivid))

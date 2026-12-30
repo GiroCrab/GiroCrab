@@ -36,7 +36,7 @@ struct PeriodColumns: View {
     struct Period: Equatable {
         let key: String
         let title: String
-        /// Not over yet („bis heute“).
+        /// Not over yet („laufend“).
         var isRunning = false
     }
 
@@ -146,7 +146,7 @@ struct PeriodColumns: View {
     }
 
     func spokenName(_ period: Period) -> String {
-        period.isRunning ? "\(period.title), \(String(localized: "bis heute"))" : period.title
+        period.isRunning ? "\(period.title), \(String(localized: "laufend"))" : period.title
     }
 
     /// „Konsum 120,00 € und Investiert 50,00 €“

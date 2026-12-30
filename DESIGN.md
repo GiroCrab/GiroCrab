@@ -267,9 +267,9 @@ abgeleitet von den [Ausschüttungen](docs/AUSSCHUETTUNGEN_UI.md):
 - **Skala:** rechts, mit Währung und gestrichelten Hilfslinien (`DistributionChart.axis`). Reicht die Höhe
   dafür nicht (große Schrift, Beträge an niedrigen Säulen), nennt sie nur 0 und einen runden Betrag. Keine senkrechten Linien außer am Jahresanfang.
 - **Beträge** über den Säulen, wenn alle Platz haben, sonst keiner.
-- **Zeitraum** darunter, der laufende mit „bis heute“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
+- **Zeitraum** darunter, der laufende mit „laufend“. Reicht die Breite nicht, steht nur jeder zweite, dritte … Name. Beginnen
   dabei mindestens zwei Jahre, stehen stattdessen die Jahre rechts einer gestrichelten Linie am Jahresanfang. Reicht die Höhe
-  nicht, entfallen „bis heute“ und die Beträge.
+  nicht, entfallen „laufend“ und die Beträge.
 - **Höhe:** `.columnChartHeight()`, ohne die Legende, mit `least:` nie niedriger (Cashflow, der mit der Liste scrollt). Auf iPhone und iPad wächst sie mit der Schriftgröße.
 - **Legende** darüber, ab zwei Farben.
 - **Hervorheben:** Die übrigen Zeiträume verblassen auf 40 %, eine Karte am Zeiger nennt die Beträge (`.columnCard`), auf iPhone
