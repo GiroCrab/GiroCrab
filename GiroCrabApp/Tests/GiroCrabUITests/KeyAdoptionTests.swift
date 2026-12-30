@@ -1,3 +1,4 @@
+import Security
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -84,10 +85,16 @@ final class KeyAdoptionTests: XCTestCase {
 
         var storedKey: Data?
         model.recoveryVaultURLOverride = url
-        model.storeRecoveredKeyHandler = { storedKey = $0 }
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey) // backed up once
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey) }
+        model.storeRecoveredKeyHandler = {
+            XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "forgotten before the new key is usable (#3032)")
+            storedKey = $0
+        }
         model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
         XCTAssertTrue(model.isMissingKeyRecoveryAllowed)
 
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
         model.adoptSyncKey(key.base64EncodedString())
         for _ in 0..<50 where model.keyAdoption == .working {
             try await Task.sleep(for: .milliseconds(50))
@@ -95,10 +102,43 @@ final class KeyAdoptionTests: XCTestCase {
 
         XCTAssertEqual(model.keyAdoption, .done)
         XCTAssertEqual(storedKey, key)
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "reminds again (#3032)")
         XCTAssertEqual(model.vaultState, .open)
         XCTAssertTrue(model.hasOwnVault)
         model.stopAutoSync()
         CloudSyncManager.shared.stopAutoSync()
+    }
+
+    /// A stored key that does not fit is no dead end, and a damaged file, which looks the same, stays as it is.
+    func test_paste_is_offered_when_the_stored_key_does_not_fit() async throws {
+        let key = Data(repeating: 0xAB, count: 32)
+        for damaged in [false, true] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("recover-damaged-\(UUID().uuidString).girocrab")
+            defer { for s in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + s) } }
+            if damaged {
+                try Data(repeating: 0x5C, count: 8192).write(to: url)
+            } else {
+                _ = try Vault.open(path: url.path, key: key).seedDemoData()
+            }
+            let before = try Data(contentsOf: url)
+            let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+            var storedKey: Data?
+            model.recoveryVaultURLOverride = url
+            model.storeRecoveredKeyHandler = { storedKey = $0 }
+            do {
+                _ = try await model.openOwnVault(path: url.path, key: Data(repeating: 1, count: 32), others: [Data(repeating: 2, count: 32)])
+                XCTFail("wrong keys")
+            } catch { model.vaultState = .failed(describe(error)) }
+            XCTAssertTrue(model.isMissingKeyRecoveryAllowed)
+
+            model.adoptSyncKey(key.base64EncodedString())
+            for _ in 0..<200 where model.keyAdoption == .working { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(model.hasOwnVault, !damaged)
+            XCTAssertEqual(storedKey, damaged ? nil : key)
+            if damaged { XCTAssertEqual(try Data(contentsOf: url), before) }
+            model.stopAutoSync()
+            CloudSyncManager.shared.stopAutoSync()
+        }
     }
 
     func test_locking_during_adoption_stays_locked() async throws {
@@ -132,6 +172,32 @@ final class KeyAdoptionTests: XCTestCase {
         cloud.stopAutoSync()
     }
 
+    /// `--fresh-vault`: the key in the keychain belongs to the user's real vault, not to this one.
+    func test_paste_into_the_developer_vault_leaves_the_real_key_alone() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("adopt-fresh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let cloud = CloudSyncManager.shared
+        cloud.setFolderForTesting(folder)
+        defer { cloud.setFolderForTesting(nil); try? FileManager.default.removeItem(at: folder) }
+
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let v = try AppModel.openSeededDemoVault(at: folder.appendingPathComponent("own.sqlite"), key: Data(repeating: 7, count: 32))
+        model.lock()
+        model.vaultState = .unlocking // like `unlock()`
+        await model.adoptOpenedOwnVault(v, isEmpty: false)
+        nonisolated(unsafe) var changed = false
+        model.keyManager = VaultKeyManager(keychain: AdvanziaKeychainClient(
+            copy: { _ in (errSecSuccess, Data(repeating: 9, count: 32)) }, add: { _ in changed = true; return errSecSuccess },
+            update: { _, _ in changed = true; return errSecSuccess }, delete: { _ in changed = true; return errSecSuccess }), ownerCheck: {})
+        model.adoptSyncKey(String(repeating: "ab", count: 32))
+        for _ in 0..<200 where model.keyAdoption == .working { try await Task.sleep(for: .milliseconds(50)) }
+
+        XCTAssertFalse(changed)
+        XCTAssertEqual(model.keyAdoption, .failed(VaultKeyManager.KeyError.throwAwayKey.localizedDescription))
+        model.stopAutoSync()
+        cloud.stopAutoSync()
+    }
+
     func test_paste_with_wrong_key_keeps_missing_key_recovery_open() async throws {
         let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
         guard !model.demoActive, !model.hasOwnVault else { throw XCTSkip("needs a locked, non-demo model") }
@@ -148,6 +214,8 @@ final class KeyAdoptionTests: XCTestCase {
         model.storeRecoveredKeyHandler = { storedKey = $0 }
         model.vaultState = .failed(VaultKeyManager.KeyError.keyMissing.localizedDescription)
 
+        AppDefaults.store.set(true, forKey: AppModel.vaultBackedUpKey)
+        defer { AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey) }
         model.adoptSyncKey(Data(repeating: 0x22, count: 32).base64EncodedString())
         for _ in 0..<50 where model.keyAdoption == .working {
             try await Task.sleep(for: .milliseconds(50))
@@ -155,6 +223,7 @@ final class KeyAdoptionTests: XCTestCase {
 
         guard case .failed = model.keyAdoption else { return XCTFail("expected .failed, got \(model.keyAdoption)") }
         XCTAssertNil(storedKey)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "the key did not change")
         XCTAssertFalse(model.hasOwnVault)
     }
 }

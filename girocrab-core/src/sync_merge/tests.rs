@@ -3452,6 +3452,72 @@ fn edited_text_syncs() {
     );
 }
 
+/// Saving the text or note a booking already has is no edit: the other device's stays.
+#[test]
+fn text_and_note_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-text-unchanged",
+        |a, b| {
+            let old = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            let old = text(b, old);
+            let [counterparty, purpose, note]: [String; 3] = old
+                .splitn(3, '/')
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            a.update_transaction_text(1, "Alpha".into(), "neu".into())
+                .unwrap();
+            a.update_transaction_note(1, "Notiz".into()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.update_transaction_text(1, counterparty, purpose).unwrap();
+            b.update_transaction_note(1, note).unwrap();
+        },
+        |v| {
+            let sql = "SELECT counterparty || '/' || purpose || '/' || note FROM transactions WHERE id = 1";
+            assert_eq!(text(v, sql), "Alpha/neu/Notiz");
+        },
+    );
+}
+
+/// Saving the parts a booking already has is no edit: the other device's stay.
+#[test]
+fn parts_saved_unchanged_are_no_edit() {
+    each_order(
+        "bk-splits-unchanged",
+        |a, b| {
+            a.set_transaction_splits(1, vec![split(None, -200), split(None, -300)])
+                .unwrap();
+            merge(b, a);
+            let stored = |v: &Vault| -> Vec<_> {
+                v.list_transaction_splits(1)
+                    .unwrap()
+                    .into_iter()
+                    .map(|p| crate::models::TransactionSplitInput {
+                        uuid: Some(p.uuid),
+                        category_id: p.category_id,
+                        amount_cents: p.amount_cents,
+                        note: p.note,
+                    })
+                    .collect()
+            };
+            let mut parts = stored(a);
+            (parts[0].amount_cents, parts[1].amount_cents) = (-100, -400);
+            a.set_transaction_splits(1, parts).unwrap();
+            // booking 2 was never split; a form that saves "no parts" changes nothing
+            a.set_transaction_splits(2, vec![split(None, -100), split(None, -200)])
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            b.set_transaction_splits(1, stored(b)).unwrap();
+            b.set_transaction_splits(2, vec![]).unwrap();
+        },
+        |v| {
+            assert_eq!(splits_of(v, 1), ["-:-100", "-:-400"]);
+            assert_eq!(splits_of(v, 2), ["-:-100", "-:-200"]);
+        },
+    );
+}
+
 #[test]
 fn incoming_splits_must_match_the_kept_bank_booking_amount() {
     let dir = temp_dir("split-amount-sync");

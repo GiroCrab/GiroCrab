@@ -285,6 +285,7 @@ impl Vault {
 
     fn purge_connection(db: &Connection, connection_id: i64) -> Result<(), CoreError> {
         crate::sync_merge::soft_delete_connection(db, connection_id)?;
+        crate::loans::refresh_all(db)?;
         Self::purge_connection_secrets(db, connection_id)
     }
 
