@@ -1187,6 +1187,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         capabilities: &[
             Capability::Transactions,
             Capability::Balances,
+            Capability::Documents,
             Capability::Securities,
         ],
         status: Status::TestingWanted,

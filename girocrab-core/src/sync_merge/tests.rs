@@ -8148,6 +8148,327 @@ fn portal_store_claim_and_confirm_stay_bound_to_the_live_login() {
     assert!(listed.lines().any(|l| l == other));
 }
 
+#[test]
+fn dab_creation_key_is_independent_even_for_demo_label() {
+    let dir = temp_dir("dab-creation-demo-key");
+    let v = open(&dir, "a.db");
+    let db = v.db().unwrap();
+    for label in ["demo", " Demo ", "DAB"] {
+        let a = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        let b = new_connection_key(&db, "dab", label, "70120400").unwrap();
+        assert_ne!(a, b);
+    }
+}
+
+#[test]
+fn dab_independent_accesses_with_same_label_stay_separate() {
+    // Includes legacy experimental rows with identical label-derived keys,
+    // and both blank and nonempty labels. A copied origin still matches.
+    for (tag, label) in [
+        ("named", "Same label"),
+        ("blank", ""),
+        ("magic", "demo"),
+        ("magic-spaced", " Demo "),
+    ] {
+        let dir = temp_dir(&format!("dab-label-{tag}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let add = |v: &Vault, reference: &str| {
+            let db = v.db().unwrap();
+            let key = key_of_connection("dab", label, "70120400");
+            db.execute(
+                "INSERT INTO bank_connections(connector,display_name,login_name,bank_code,created_ms,sync_key,sync_origins)
+                 VALUES ('dab','DAB',?1,'70120400',1,?2,json_array(lower(hex(randomblob(16)))))",
+                params![label,key],
+            ).unwrap();
+            let id = db.last_insert_rowid();
+            db.execute(
+                "INSERT OR IGNORE INTO account_groups(id,name) VALUES (1,'G')",
+                [],
+            )
+            .unwrap();
+            db.execute("INSERT INTO accounts(connection_id,group_id,external_ref,name) VALUES (?1,1,?2,?2)", params![id,reference]).unwrap();
+        };
+        add(&a, "cash:1234567890");
+        add(&b, "cash:2345678901");
+        both_ways(&a, &b);
+        let count = |v: &Vault| {
+            n(
+                v,
+                "SELECT COUNT(*) FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL",
+            )
+        };
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+        assert_eq!(
+            n(
+                &a,
+                "SELECT COUNT(DISTINCT connection_id) FROM accounts WHERE deleted_ms IS NULL"
+            ),
+            2
+        );
+        assert_eq!(
+            crate::vault::connections::deduplicate(&a.db().unwrap()).unwrap(),
+            0
+        );
+        both_ways(&a, &b);
+        assert_eq!(count(&a), 2);
+        assert_eq!(count(&b), 2);
+    }
+}
+
+#[test]
+fn deleting_dab_login_queues_its_keychain_separately() {
+    let dir = temp_dir("dab_keychain_cleanup");
+    let v = open(&dir, "a.db");
+    exec(
+        &v,
+        "INSERT INTO bank_connections(connector, display_name, login_name)
+         VALUES ('dab', 'DAB', 'demo'), ('enablebanking:amex', 'Amex', '')",
+    );
+    let dab = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'dab'",
+    );
+    let other = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'enablebanking:amex'",
+    );
+    let key = |id: i64| format!("web.portal_store.{id}");
+    let dab_profile = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let other_store = "0B6D2F81-9E3A-4C57-8D1B-2A4F6E9C0D35";
+    v.set_setting(key(dab), dab_profile.into()).unwrap();
+    v.set_setting(key(other), other_store.into()).unwrap();
+    v.delete_bank_connection(dab).unwrap();
+    v.delete_bank_connection(other).unwrap();
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(dab_profile)
+    );
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(other_store)
+    );
+    assert_eq!(v.get_setting(key(dab)).unwrap(), None);
+    assert_eq!(v.get_setting(key(other)).unwrap(), None);
+
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(dab_profile)
+    );
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(other_store)
+    );
+}
+
+#[test]
+fn dab_cleanup_empty_migration_does_not_dirty_vault() {
+    let dir = temp_dir("dab_cleanup_empty");
+    let v = open(&dir, "a.db");
+    let before = v.change_count();
+    v.migrate_dab_cleanup_queue().unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        v.change_count(),
+        before,
+        "empty startup cleanup must not trigger vault sync"
+    );
+    assert_eq!(
+        v.get_setting("web.dab_keychain.cleanup_v1".into()).unwrap(),
+        None
+    );
+
+    // A real WebKit-only deletion is typed at the time it is queued. It must not be copied
+    // to the DAB Keychain queue just because no legacy cleanup had been necessary before.
+    let portal = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    v.queue_portal_store_removal(portal.into()).unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(portal)
+    );
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into()).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn dab_cleanup_classifies_legacy_before_adding_new_webkit_removal() {
+    let dir = temp_dir("dab_cleanup_legacy_first");
+    let v = open(&dir, "a.db");
+    v.migrate_dab_cleanup_queue().unwrap();
+    let legacy = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let portal = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    // Legacy obligations may be present after reopening a previous vault snapshot.
+    v.set_setting("web.portal_store.removed".into(), legacy.into())
+        .unwrap();
+    v.queue_portal_store_removal(portal.into()).unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(legacy)
+    );
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(format!("{legacy}\n{portal}").as_str())
+    );
+}
+
+#[test]
+fn dab_cleanup_migration_leaves_ordered_portal_work_separate() {
+    let dir = temp_dir("dab_cleanup_ordered_portal");
+    let v = open(&dir, "a.db");
+    let legacy = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let ordered = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    // A build of main with Advanzia's ordered cleanup can already have
+    // queued an entry before the first DAB-capable build is installed.
+    v.set_setting(
+        "web.portal_store.removed".into(),
+        format!("{legacy}\n{ordered}"),
+    )
+    .unwrap();
+    v.set_setting(
+        "web.portal_store.removed_orders".into(),
+        format!("{ordered} some-order"),
+    )
+    .unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![legacy]);
+    let portal = v.portal_store_removals().unwrap();
+    assert_eq!(portal.len(), 2);
+    assert_eq!(portal[1].store_id, ordered);
+    assert_eq!(portal[1].order.as_deref(), Some("some-order"));
+    // Renew an order during cleanup; the earlier acknowledgement cannot
+    // discard it (the DAB migration does not interfere with Advanzia).
+    v.queue_portal_store_removal(ordered.into()).unwrap();
+    v.acknowledge_portal_store_removals(portal).unwrap();
+    assert_eq!(v.portal_store_removals().unwrap()[0].store_id, ordered);
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![legacy]);
+}
+
+#[test]
+fn dab_cleanup_restore_keeps_orphaned_obligations_not_a_live_profile() {
+    let dir = temp_dir("dab_cleanup_restore");
+    let v = open(&dir, "a.db");
+    let live = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let orphan = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    exec(
+        &v,
+        "INSERT INTO bank_connections(id,connector,display_name,login_name) VALUES (7,'dab','DAB','demo')",
+    );
+    v.set_setting("web.portal_store.7".into(), live.into())
+        .unwrap();
+    let backup = dir.join("a.bak").display().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.delete_bank_connection(7).unwrap();
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![live]);
+    v.set_setting(
+        "web.dab_keychain.removed".into(),
+        format!("{}\n{orphan}", live.to_lowercase()),
+    )
+    .unwrap();
+    v.set_setting("web.dab_keychain.cleanup_v1".into(), "1".into())
+        .unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(
+        v.get_setting("web.portal_store.7".into())
+            .unwrap()
+            .as_deref(),
+        Some(live)
+    );
+    assert_eq!(v.dab_keychain_removals().unwrap(), vec![orphan]);
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(orphan)
+    );
+    assert_eq!(
+        v.get_setting("web.dab_keychain.cleanup_v1".into())
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+}
+
+#[test]
+fn portal_cleanup_acknowledgement_preserves_new_deletions() {
+    let dir = temp_dir("portal_cleanup_ack");
+    let v = open(&dir, "a.db");
+    let portal = "web.portal_store.removed";
+    let keychains = "web.dab_keychain.removed";
+    let legacy = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let earlier_dab = "0B6D2F81-9E3A-4C57-8D1B-2A4F6E9C0D35";
+    let new_portal = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    let new_dab = "CBC162E1-595D-4F4F-B350-2BEFD85CADF0";
+    let list = |key: &str| v.get_setting(key.into()).unwrap();
+    v.set_setting(portal.into(), legacy.into()).unwrap();
+    v.set_setting(keychains.into(), earlier_dab.into()).unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(list(portal).as_deref(), Some(legacy));
+    assert_eq!(
+        list(keychains).as_deref(),
+        Some(format!("{earlier_dab}\n{legacy}").as_str())
+    );
+    let old_portal = v.portal_store_removals().unwrap();
+    // A worker has read the old lists. Deletions occurring while it removes
+    // external stores must survive its later acknowledgement of completed IDs.
+    exec(
+        &v,
+        "INSERT INTO bank_connections(connector, display_name, login_name)
+         VALUES ('dab', 'DAB', 'demo'), ('enablebanking:amex', 'Amex', '')",
+    );
+    let dab = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'dab'",
+    );
+    let other = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'enablebanking:amex'",
+    );
+    v.set_setting(format!("web.portal_store.{dab}"), new_dab.into())
+        .unwrap();
+    v.set_setting(format!("web.portal_store.{other}"), new_portal.into())
+        .unwrap();
+    v.delete_bank_connection(dab).unwrap();
+    v.delete_bank_connection(other).unwrap();
+
+    // Migration is one-time: do not copy newly typed portal entries again.
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        list(keychains).as_deref(),
+        Some(format!("{earlier_dab}\n{legacy}\n{new_dab}").as_str())
+    );
+    v.acknowledge_portal_store_removals(old_portal).unwrap();
+    assert_eq!(list(portal).as_deref(), Some(new_portal));
+    assert_eq!(
+        list(keychains).as_deref(),
+        Some(format!("{earlier_dab}\n{legacy}\n{new_dab}").as_str())
+    );
+    v.acknowledge_dab_keychain_removals(vec![earlier_dab.into(), legacy.into(), new_portal.into()])
+        .unwrap();
+    assert_eq!(list(keychains).as_deref(), Some(new_dab));
+    assert_eq!(list(portal).as_deref(), Some(new_portal));
+}
+
 fn connection_settings(v: &Vault, c: i64) -> i64 {
     n(
         v,

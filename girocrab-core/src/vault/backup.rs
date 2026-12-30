@@ -32,7 +32,8 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'fints.customer_id.%' \
      OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
-     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders')";
+     OR key IN ('web.portal_store.removed', 'web.portal_store.removed_orders', \
+     'web.dab_keychain.removed', 'web.dab_keychain.cleanup_v1')";
 
 #[cfg(test)]
 #[test]

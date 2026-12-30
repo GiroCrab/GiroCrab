@@ -186,6 +186,30 @@ final class SyncPollRetryTests: XCTestCase {
         }
     }
 
+    /// The vault object can survive a restore, but its log and connection IDs belong to the new revision.
+    func testAStoredFetchGivenUpDoesNotReportIntoARestoredVault() async throws {
+        let session = FakePollSession()
+        session.storesOnCancel = SyncSummary(accountsUpdated: 1, transactionsImported: 3, transactionsCategorized: 0,
+                                             transactionsSkippedArchived: 0, newAccounts: [], revokedAccounts: [],
+                                             postboxDocuments: nil, warnings: [], hints: [])
+        let model = try start(session)
+        let vault = try XCTUnwrap(model.vault)
+        let id = try XCTUnwrap(model.connections.first).id
+        let filter = SyncLogFilter(connectionId: id, onlyErrors: false, search: nil, limit: 1000)
+        let before = try vault.listSyncLog(filter: filter).count
+        let revision = model.vaultRevision
+        session.whileCancelling = { [unowned model] in model.useVault(vault, demo: true) }
+        model.cancelSync()
+        XCTAssertEqual(model.closingSyncDialogs, 1)
+        for _ in 0..<1000 where model.closingSyncDialogs != 0 { await Task.yield() }
+        XCTAssertTrue(session.cancelled)
+        XCTAssertEqual(model.closingSyncDialogs, 0)
+        XCTAssertTrue(model.vault === vault)
+        XCTAssertNotEqual(model.vaultRevision, revision)
+        XCTAssertEqual(try vault.listSyncLog(filter: filter).count, before)
+        XCTAssertNil(model.historyReports[id])
+    }
+
     /// "Überspringen" in "Alle Konten abrufen" is no cancelled fetch in the log either.
     func testSkippingALoginBeforeTheEndIsLoggedAsSkipped() async throws {
         let session = FakePollSession()

@@ -660,7 +660,11 @@ fn english(de: &str) -> Option<&'static str> {
         "Der DAB-Abruf ist in dieser Version nicht verfügbar." => {
             "DAB sync is not available in this version."
         }
+        "DAB: Das Dokument wurde gerade gelöscht. Bitte in einer späteren Sekunde erneut speichern." => {
+            "DAB: The document was just deleted. Save it again in a later second."
+        }
         "DAB: Konto oder Depot übersprungen." => "DAB: Account or portfolio skipped.",
+        "PDF bereits vorhanden." => "PDF already saved.",
         "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
             "DAB Tradingcenter (macOS). Optional quick sync stores the access number and identifier in the local macOS Keychain."
         }
@@ -676,7 +680,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitte bei DAB im Browserfenster abrufen." => {
             "Please fetch data in the DAB browser window."
         }
-
+        "DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren." => {
+            "DAB: Sync the relevant account or portfolio first."
+        }
         "quirion: Unvollständige oder ungültige Portalantwort. Es wurden keine Daten übernommen." => {
             "quirion: Incomplete or invalid portal response. No data was imported."
         }

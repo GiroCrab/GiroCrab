@@ -77,10 +77,12 @@ struct PinSheet: View {
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         saveLoginIfChanged()
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         if !inSyncRunWindow { dismiss() }
                         model.pendingLogin = nil
-                        model.webLoginConnection = currentConnection
+                        model.requestBrowserLogin(currentConnection)
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -94,10 +96,12 @@ struct PinSheet: View {
                         .appFont(.caption).foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button {
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         saveLoginIfChanged()
+                        guard model.canRequestBrowserLogin(currentConnection) else { return }
                         if !inSyncRunWindow { dismiss() }
                         model.pendingLogin = nil
-                        model.webLoginConnection = currentConnection
+                        model.requestBrowserLogin(currentConnection)
                     } label: {
                         Label("Im Browser-Fenster anmelden …", systemImage: "safari")
                     }
@@ -170,6 +174,7 @@ struct ConnectionEditSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let connection: BankConnection
+    let onSyncAfterDismiss: (Int64, Int) -> Void
 
     @State private var name = ""
     @State private var login = ""
@@ -201,6 +206,7 @@ struct ConnectionEditSheet: View {
     @State private var status: ConnectionStatus?
     @State private var confirmRemove: BankConnection?
     @State private var selection = AccountSelectionDraft()
+    @State private var savingSelection = false
     /// Document retrieval of this connection (only for banks that deliver documents).
     @State private var documentsSupported = false
     @State private var confirmResort = false
@@ -432,7 +438,9 @@ struct ConnectionEditSheet: View {
                     }
                     if documentsSupported {
                         Toggle("Dokumente abrufen", isOn: $documentsFetch)
-                            .help(isFinTs
+                            .help(connection.connector == .dab
+                                ? Text("Erlaubt den optionalen DAB-Postmanager-Abruf. Nur ungelesene Dokumente in den gewählten Suchfiltern werden automatisch geladen; ältere oder gelesene PDFs bitte manuell öffnen.")
+                                : isFinTs
                                 ? Text("Aus: keine neuen Dokumente, bereits gespeicherte bleiben.")
                                 : Text("Belege, Kontoauszüge und Postbox-Dokumente werden bei jedem Abruf geladen. Aus: keine neuen Dokumente, bereits gespeicherte bleiben. Beim Einschalten lädt der nächste Abruf fehlende Dokumente nach."))
                         // FinTS brings PDF statements only, per account (#1465)
@@ -490,9 +498,11 @@ struct ConnectionEditSheet: View {
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
-                            guard save() else { return }
+                            guard model.canRequestBrowserLogin(connection), save() else { return }
+                            let current = model.connections.first { $0.id == connection.id } ?? connection
+                            guard model.canRequestBrowserLogin(current) else { return }
                             dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            model.requestBrowserLogin(current)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         Button { importingStatement = true } label: { Label("CSV- oder PDF-Kontoauszug importieren …", systemImage: "doc.badge.plus") }
@@ -541,9 +551,11 @@ struct ConnectionEditSheet: View {
                 if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
                     Section {
                         Button {
-                            guard save() else { return }
+                            guard model.canRequestBrowserLogin(connection), save() else { return }
+                            let current = model.connections.first { $0.id == connection.id } ?? connection
+                            guard model.canRequestBrowserLogin(current) else { return }
                             dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            model.requestBrowserLogin(current)
                         } label: { Label("Anmelden & Abrufen", systemImage: "safari") }
                             .buttonStyle(.borderedProminent)
                         if savesPortalLogin {
@@ -602,7 +614,7 @@ struct ConnectionEditSheet: View {
                                     dismiss()
                                     model.fetchComdirectPostbox(model.connections.first { $0.id == connection.id } ?? connection)
                                 } label: { Label("Postbox jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                    .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                                    .disabled(model.syncingConnectionID != nil || documentsBlocked || savingSelection || selection.saving)
                             }
                         } header: {
                             Text("Postbox").appSectionHeader()
@@ -632,7 +644,7 @@ struct ConnectionEditSheet: View {
                                 dismiss()
                                 model.fetchComdirectPostbox(model.connections.first { $0.id == connection.id } ?? connection)
                             } label: { Label("Online-Archiv jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || savingSelection || selection.saving)
                         }
                     } header: {
                         Text("Online-Archiv").appSectionHeader()
@@ -657,12 +669,14 @@ struct ConnectionEditSheet: View {
                         }
                         if postbox {
                             Button {
-                                guard save() else { return }
+                                guard !savingSelection, !selection.saving, save() else { return }
+                                savingSelection = true
                                 // a changed account selection first, as for the normal fetch
                                 let id = connection.id
                                 let draft = selection
                                 // the sheet stays open until it is saved: a failed save keeps the edits
                                 Task { @MainActor in
+                                    defer { savingSelection = false }
                                     if await draft.saveIfChanged(model: model, connectionId: id) {
                                         dismiss()
                                         model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
@@ -671,7 +685,7 @@ struct ConnectionEditSheet: View {
                                     }
                                 }
                             } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
-                                .disabled(model.syncingConnectionID != nil || documentsBlocked || selection.saving)
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked || savingSelection || selection.saving)
                         }
                     } header: {
                         Text("Post-Box").appSectionHeader()
@@ -714,20 +728,22 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
-                Section {
-                    Picker("Beim nächsten Abruf", selection: $fullHistory) {
-                        Text("Ab dem neuesten Umsatz").tag("")
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
-                            Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                if connection.connector != .dab {
+                    Section {
+                        Picker("Beim nächsten Abruf", selection: $fullHistory) {
+                            Text("Ab dem neuesten Umsatz").tag("")
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
+                                Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                            }
                         }
+                    } header: {
+                        Text("Umsätze").appSectionHeader()
+                    } footer: {
+                        Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Umsätze").appSectionHeader()
-                } footer: {
-                    Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
                 Section {
                     // saved by the sheet's own Speichern, so there is a single place to confirm
@@ -750,7 +766,9 @@ struct ConnectionEditSheet: View {
                         }
                     }
                     if let t = connection.lastSyncUnix {
-                        LabeledContent("Letzter Abruf") { Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative) }
+                        LabeledContent(connection.connector == .dab ? String(localized: "Letzter Konto-/Depotabruf") : String(localized: "Letzter Abruf")) {
+                            Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative)
+                        }
                     }
                     if isTR || isComdirect || [.fnz, .quirion].contains(connection.connector) {
                         Button("Dokumente neu einsortieren …") { confirmResort = true }
@@ -758,9 +776,11 @@ struct ConnectionEditSheet: View {
                     }
                     if isTR {
                         Button {
-                            guard save() else { return }
+                            guard model.canRequestBrowserLogin(connection), save() else { return }
+                            let current = model.connections.first { $0.id == connection.id } ?? connection
+                            guard model.canRequestBrowserLogin(current) else { return }
                             dismiss()
-                            model.webLoginConnection = model.connections.first { $0.id == connection.id } ?? connection
+                            model.requestBrowserLogin(current)
                         } label: { Label("Im Browser-Fenster anmelden …", systemImage: "safari") }
                     }
                     Button {
@@ -786,6 +806,7 @@ struct ConnectionEditSheet: View {
                 } header: { Text("Status").appSectionHeader() }
             }
             .formStyle(.grouped)
+            .disabled(savingSelection || selection.saving)
             Divider()
             ViewThatFits(in: .horizontal) {
                 // HIG: the default button (Return) is the rightmost one.
@@ -798,6 +819,7 @@ struct ConnectionEditSheet: View {
             .padding(14)
         }
         .macFrame(minWidth: 560, minHeight: 640)
+        .interactiveDismissDisabled(savingSelection || selection.saving)
         .onAppear(perform: load)
         .onDisappear { capabilitiesCopiedTask?.cancel() }
         .task {
@@ -962,12 +984,13 @@ struct ConnectionEditSheet: View {
 
     private var cancelBtn: some View {
         Button(hasChanges ? "Abbrechen" : "Schließen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+            .disabled(savingSelection || selection.saving)
     }
     private var saveBtn: some View {
         Button("Speichern") { saveAll() }
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
             .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-            .disabled(!hasChanges || selection.saving)
+            .disabled(!hasChanges || savingSelection || selection.saving)
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
@@ -998,6 +1021,7 @@ struct ConnectionEditSheet: View {
     @ViewBuilder private var removeBtn: some View {
         #if !os(macOS)
         Button("Bankzugang entfernen …", role: .destructive) { confirmRemove = connection }
+            .disabled(savingSelection || selection.saving)
         #endif
     }
     /// Icon only: "Speichern & abrufen".
@@ -1005,6 +1029,7 @@ struct ConnectionEditSheet: View {
         Button { saveAll(thenSync: true) } label: { Image(systemName: "arrow.triangle.2.circlepath") }
             .help("Speichern & abrufen")
             .accessibilityLabel(Text("Speichern & abrufen"))
+            .disabled(savingSelection || selection.saving)
             .disabled(connection.connector == .advanzia && (advanziaSettings.busy || !advanziaSettings.loaded))
     }
 
@@ -1035,6 +1060,7 @@ struct ConnectionEditSheet: View {
     /// `force`: a fetch starts right away, so the shown period is stored even when it is the one
     /// loaded: a full sync that finished while the sheet was open has deleted the stored one.
     private func saveFullHistoryIfChanged(force: Bool = false) -> Bool {
+        guard connection.connector != .dab else { return true }
         guard force || fullHistory != initialFullHistory else { return true }
         guard model.setFullHistory(connection.id, fullHistory) else { return false }
         initialFullHistory = fullHistory
@@ -1044,27 +1070,35 @@ struct ConnectionEditSheet: View {
     /// The login's settings and the account selection, saved together; a fetch only starts after
     /// the selection is stored (a switched-off account must not be fetched).
     private func saveAll(thenSync: Bool = false) {
+        guard !savingSelection, !selection.saving else { return }
         guard saveTanChoiceIfChanged(), !thenSync || saveFullHistoryIfChanged(force: true) else { return }
+        let revision = model.vaultRevision
         if connection.connector == .advanzia {
             guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return }
+            savingSelection = true
             Task { @MainActor in
-                guard let updated = await advanziaSettings.save(connection: connection, name: name, login: login, model: model) else { return }
+                defer { savingSelection = false }
+                guard let updated = await advanziaSettings.save(connection: connection, name: name, login: login, model: model),
+                      model.vaultRevision == revision else { return }
+                if thenSync { onSyncAfterDismiss(updated.id, revision) }
                 dismiss()
-                if thenSync { model.requestFullSync(updated) }
             }
             return
         }
         guard save() else { return }
+        savingSelection = true
         let id = connection.id
         let draft = selection
         Task { @MainActor in
+            defer { savingSelection = false }
             if await draft.saveIfChanged(model: model, connectionId: id) {
-                if thenSync, let c = model.connections.first(where: { $0.id == id }) { model.requestFullSync(c) }
+                guard model.vaultRevision == revision else { return }
+                if thenSync { onSyncAfterDismiss(id, revision) }
+                dismiss()
             } else if let message = draft.error {
                 model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
             }
         }
-        dismiss()
     }
 
     private func load() {

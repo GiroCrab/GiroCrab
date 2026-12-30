@@ -476,6 +476,7 @@ impl Vault {
         &self,
         id: i64,
         incarnation: i64,
+        source: SyncLogSource,
         outcome: SyncLogOutcome,
         message: &str,
         imported: u32,
@@ -499,7 +500,7 @@ impl Vault {
         tx.execute(
             "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![now, connection_id, name, SyncLogSource::Manual.as_str(), outcome.as_str(), safe_message, imported],
+            params![now, connection_id, name, source.as_str(), outcome.as_str(), safe_message, imported],
         )?;
         prune(&tx, now, KEEP_MS, MAX_BYTES)?;
         tx.commit()?;

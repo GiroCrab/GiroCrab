@@ -5,16 +5,16 @@ use crate::{
     error::{CoreError, CoreResult},
     i18n::tr,
     models::{AccountKind, ConnectorKind, Holding},
-    sync_log::SyncLogOutcome,
+    sync_log::{SyncLogOutcome, SyncLogSource},
     vault::Vault,
 };
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 
-// Part 1 provides storage but no browser UI. Part 2 enables this on macOS.
+// The browser UI is now included; expose DAB only on macOS.
 // Shared vaults can still contain DAB data, but new browser captures require this flag.
-pub(crate) const AVAILABLE: bool = false;
+pub(crate) const AVAILABLE: bool = cfg!(target_os = "macos");
 
 pub(crate) fn unavailable() -> CoreError {
     CoreError::InvalidInput {
@@ -463,12 +463,54 @@ pub(super) fn live_incarnation(
 
 #[uniffi::export]
 impl Vault {
+    /// Atomically allocate the local Keychain profile for the original live login.
+    pub fn dab_credential_profile(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        candidate: String,
+    ) -> CoreResult<String> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_credential_profile_inner(connection_id, incarnation, candidate)
+    }
+
+    /// Revoke the current local credential profile before attempting Keychain
+    /// removal. The abandoned profile is queued even if the operating system
+    /// cannot remove its secret immediately.
+    pub fn dab_rotate_credential_profile(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        previous: String,
+        candidate: String,
+    ) -> CoreResult<()> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_rotate_credential_profile_inner(connection_id, incarnation, previous, candidate)
+    }
+
     /// Pin the incarnation of the live login before starting a browser batch.
     pub fn dab_sync_incarnation(&self, connection_id: i64) -> CoreResult<i64> {
         if !AVAILABLE {
             return Err(unavailable());
         }
         self.dab_sync_incarnation_inner(connection_id)
+    }
+
+    /// Confirm that an entirely excluded bank inventory hides no active known
+    /// account. This is a deliberate skip, not a successful data refresh.
+    pub fn dab_has_no_active_accounts(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_has_no_active_accounts_inner(connection_id, incarnation)
     }
 
     /// Called only after a full bank inventory was captured successfully.
@@ -499,6 +541,84 @@ impl Vault {
 }
 
 impl Vault {
+    fn dab_credential_profile_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        candidate: String,
+    ) -> CoreResult<String> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if !live_incarnation(&tx, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        let key = format!("web.portal_store.{connection_id}");
+        let removed = Self::setting_inner(&tx, crate::vault::accounts::DAB_KEYCHAINS_REMOVED)?
+            .unwrap_or_default();
+        let available = |id: &str| {
+            uuid::Uuid::parse_str(id).ok().is_some_and(|uuid| {
+                !removed
+                    .lines()
+                    .any(|entry| uuid::Uuid::parse_str(entry).ok() == Some(uuid))
+            })
+        };
+        let profile = match Self::setting_inner(&tx, &key)? {
+            Some(id) if available(&id) => id,
+            _ => {
+                if !available(&candidate) {
+                    return Err(invalid());
+                }
+                Self::set_setting_inner(&tx, &key, &candidate)?;
+                candidate
+            }
+        };
+        tx.commit()?;
+        Ok(profile)
+    }
+
+    fn dab_rotate_credential_profile_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        previous: String,
+        candidate: String,
+    ) -> CoreResult<()> {
+        let previous = uuid::Uuid::parse_str(&previous).map_err(|_| invalid())?;
+        let next = uuid::Uuid::parse_str(&candidate).map_err(|_| invalid())?;
+        if previous == next {
+            return Err(invalid());
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let key = format!("web.portal_store.{connection_id}");
+        if !live_incarnation(&tx, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        let stored = Self::setting_inner(&tx, &key)?.ok_or_else(invalid)?;
+        if uuid::Uuid::parse_str(&stored).ok() != Some(previous) {
+            return Err(invalid());
+        }
+        let queue = crate::vault::accounts::DAB_KEYCHAINS_REMOVED;
+        let mut removed = Self::setting_inner(&tx, queue)?.unwrap_or_default();
+        if removed
+            .lines()
+            .any(|id| uuid::Uuid::parse_str(id).ok() == Some(next))
+        {
+            return Err(invalid());
+        }
+        if !removed.lines().any(|id| id == stored) {
+            if !removed.is_empty() {
+                removed.push('\n');
+            }
+            removed.push_str(&stored);
+            Self::set_setting_inner(&tx, queue, &removed)?;
+        }
+        Self::set_setting_inner(&tx, &key, &candidate)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn dab_sync_incarnation_inner(&self, connection_id: i64) -> CoreResult<i64> {
         use rusqlite::OptionalExtension;
         crate::banking_gate::check_connector("dab")?;
@@ -511,6 +631,24 @@ impl Vault {
         )
         .optional()?
         .ok_or_else(invalid)
+    }
+
+    fn dab_has_no_active_accounts_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<bool> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !live_incarnation(&db, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        Ok(!db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1
+                AND deleted_ms IS NULL AND archived_unix IS NULL AND access_revoked=0)",
+            [connection_id],
+            |r| r.get::<_, bool>(0),
+        )?)
     }
 
     /// Called only after a full bank inventory was captured successfully.
@@ -589,7 +727,14 @@ impl Vault {
             ),
             Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
         };
-        let _ = self.log_dab_sync(connection_id, incarnation, outcome, &message, imported);
+        let _ = self.log_dab_sync(
+            connection_id,
+            incarnation,
+            SyncLogSource::Manual,
+            outcome,
+            &message,
+            imported,
+        );
         let _ = self.checkpoint();
         result
     }
@@ -623,10 +768,473 @@ impl super::BankConnector for WebOnlyConnector {
     }
 }
 
+enum DabDocumentAccount {
+    Active(Option<i64>),
+    Excluded,
+}
+
+fn dab_document_account_resolution(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+) -> CoreResult<DabDocumentAccount> {
+    if !(6..=16).contains(&number.len()) || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    // A held-back or declined product can have a selection entry before
+    // it has an account row. Its currency-free document is ambiguous too.
+    if super::account_selection::skipped_refs(db, connection_id)?
+        .iter()
+        .any(|reference| {
+            let parts: Vec<_> = reference.split(':').collect();
+            matches!(parts.as_slice(), ["cash" | "depot", n] if *n == number)
+                || matches!(parts.as_slice(), ["cash", currency, n]
+                    if currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase())
+                        && *n == number)
+        })
+    {
+        return Ok(DabDocumentAccount::Excluded);
+    }
+    use rusqlite::params;
+    let (count, account, depots, currencies, archived): (i64, Option<i64>, i64, i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), MIN(id), COUNT(CASE WHEN external_ref = ?3 THEN 1 END),
+                COUNT(DISTINCT currency), COUNT(CASE WHEN archived_unix IS NOT NULL THEN 1 END)
+         FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL
+         AND (external_ref IN (?2, ?3) OR external_ref GLOB ?4)",
+            params![
+                connection_id,
+                format!("cash:{number}"),
+                format!("depot:{number}"),
+                format!("cash:[A-Z][A-Z][A-Z]:{number}")
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+    // The Postmanager supplies no currency. An excluded sibling might be
+    // the actual owner of the PDF, so accept only entirely active numbers.
+    if archived > 0 {
+        return Ok(DabDocumentAccount::Excluded);
+    }
+    // Keep distinct active cash currencies under the same login unassigned.
+    if count > 1 && depots == 0 && currencies == count {
+        return Ok(DabDocumentAccount::Active(None));
+    }
+    if count != 1 {
+        return Err(CoreError::InvalidInput {
+            message: tr("DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren.")
+                .into(),
+        });
+    }
+    Ok(DabDocumentAccount::Active(account))
+}
+
+fn dab_document_account(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+) -> CoreResult<Option<i64>> {
+    match dab_document_account_resolution(db, connection_id, number)? {
+        DabDocumentAccount::Active(account) => Ok(account),
+        DabDocumentAccount::Excluded => Err(invalid()),
+    }
+}
+
+// A vault's numeric connection ID is local. Hash the portable connection
+// identity, so the document source also survives remapping without exposing
+// the login name in document metadata.
+fn dab_source_prefix(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<String> {
+    use sha2::{Digest, Sha256};
+    let identity = crate::sync_merge::connection_key(db, connection_id)?;
+    Ok(format!(
+        "dab:v2:{}",
+        hex::encode(Sha256::digest(identity.as_bytes()))
+    ))
+}
+
+fn dab_source(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+    document_id: &str,
+) -> CoreResult<String> {
+    if !(1..=32).contains(&document_id.len()) || !document_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    Ok(format!(
+        "{}:post:{number}:{document_id}",
+        dab_source_prefix(db, connection_id)?
+    ))
+}
+
+fn dab_post_known(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+    document_id: &str,
+) -> CoreResult<bool> {
+    Ok(
+        crate::documents::source_known(db, &dab_source(db, connection_id, number, document_id)?)?
+        // The pre-release connector used a local ID. Keep recognizing its
+        // existing documents; the merge also pairs DAB copies by content.
+        || crate::documents::source_known(db, &format!("dab:{connection_id}:post:{number}:{document_id}"))?,
+    )
+}
+
+#[uniffi::export]
+impl Vault {
+    pub fn dab_post_needed(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_post_needed_inner(connection_id, incarnation, number, document_id)
+    }
+
+    /// Check account-local availability before opening another document.
+    pub fn dab_post_account_available(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_post_account_available_inner(connection_id, incarnation, number)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_dab_post(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.import_dab_post_inner(
+            connection_id,
+            incarnation,
+            number,
+            title,
+            received,
+            bytes,
+            document_id,
+        )
+    }
+
+    /// Require a known product number within this connection.
+    pub fn import_dab_pdf(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+    ) -> CoreResult<bool> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.import_dab_pdf_inner(connection_id, incarnation, number, title, received, bytes)
+    }
+}
+
+impl Vault {
+    fn dab_post_needed_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
+            return Err(invalid());
+        }
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !live_incarnation(&db, connection_id, incarnation)?
+            || !super::documents_fetch_on(&db, connection_id)?
+        {
+            return Err(invalid());
+        }
+        dab_document_account(&db, connection_id, &number)?;
+        Ok(!dab_post_known(&db, connection_id, &number, &document_id)?)
+    }
+
+    /// After a received PDF fails to save, distinguish a now-excluded or
+    /// unknown account from a connection-wide failure. The latter must stop
+    /// a browser batch before any further unread documents are opened.
+    fn dab_post_account_available_inner(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+    ) -> CoreResult<bool> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if !live_incarnation(&db, connection_id, incarnation)?
+            || !super::documents_fetch_on(&db, connection_id)?
+        {
+            return Err(invalid());
+        }
+        // False is reserved for a deliberate exclusion. Unknown, invalid
+        // or ambiguous numbers remain errors, never a successful skip.
+        match dab_document_account_resolution(&db, connection_id, &number)? {
+            DabDocumentAccount::Active(_) => Ok(true),
+            DabDocumentAccount::Excluded => Ok(false),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import_dab_post_inner(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+        document_id: String,
+    ) -> CoreResult<bool> {
+        let result = self.save_dab_pdf(
+            connection_id,
+            incarnation,
+            number,
+            title,
+            received,
+            bytes,
+            Some(document_id),
+        );
+        self.log_dab_pdf(connection_id, incarnation, result)
+    }
+
+    /// Require a known product number within this connection.
+    fn import_dab_pdf_inner(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+    ) -> CoreResult<bool> {
+        let result = self.save_dab_pdf(
+            connection_id,
+            incarnation,
+            number,
+            title,
+            received,
+            bytes,
+            None,
+        );
+        self.log_dab_pdf(connection_id, incarnation, result)
+    }
+}
+impl Vault {
+    fn log_dab_pdf(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        result: CoreResult<bool>,
+    ) -> CoreResult<bool> {
+        let (outcome, message, imported) = match &result {
+            Ok(true) => (SyncLogOutcome::Ok, String::new(), 1),
+            Ok(false) => (SyncLogOutcome::Ok, tr("PDF bereits vorhanden.").into(), 0),
+            Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
+        };
+        let _ = self.log_dab_sync(
+            connection_id,
+            incarnation,
+            SyncLogSource::Statements,
+            outcome,
+            &message,
+            imported,
+        );
+        let _ = self.checkpoint();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_dab_pdf(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        number: String,
+        title: String,
+        received: String,
+        bytes: Vec<u8>,
+        document_id: Option<String>,
+    ) -> CoreResult<bool> {
+        use rusqlite::OptionalExtension;
+        use sha2::{Digest, Sha256};
+        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab
+            || !bytes.starts_with(b"%PDF-")
+            || bytes.len() > 32_000_000
+            || title.trim().is_empty()
+            || title.len() > 4096
+            || !(6..=16).contains(&number.len())
+            || !number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        crate::banking_gate::check_connector("dab")?;
+        let date = iso(&received)?;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if !live_incarnation(&tx, connection_id, incarnation)?
+            || !super::documents_fetch_on(&tx, connection_id)?
+        {
+            return Err(invalid());
+        }
+        let account = dab_document_account(&tx, connection_id, &number)?;
+        let hash = hex::encode(Sha256::digest(&bytes));
+        let manual_source = format!("{}:file:{hash}", dab_source_prefix(&tx, connection_id)?);
+        let post = document_id.is_some();
+        let source = if let Some(document_id) = document_id {
+            if dab_post_known(&tx, connection_id, &number, &document_id)? {
+                return Ok(false);
+            }
+            dab_source(&tx, connection_id, &number, &document_id)?
+        } else {
+            manual_source.clone()
+        };
+        if crate::documents::source_known(&tx, &source)? {
+            return Ok(false);
+        }
+        if crate::documents::same_file(&tx, &bytes)?.is_some() {
+            if post {
+                // The portable login and exact bytes prove the manual capture
+                // belongs here; retain its existing account assignment even if
+                // another currency now makes the bank number ambiguous.
+                let manual_uuid: Option<String> = tx
+                    .query_row(
+                        "SELECT uuid FROM booking_documents WHERE source_url=?1 AND pdf_bytes=?2",
+                        rusqlite::params![manual_source, bytes],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(manual_uuid) = manual_uuid {
+                    let created_at = crate::dates::now_ms() / 1000;
+                    if crate::documents::merge::dab_recapture_conflict(
+                        &tx, &source, &hash, created_at,
+                    )? {
+                        return Err(CoreError::InvalidInput {
+                            message: tr("DAB: Das Dokument wurde gerade gelöscht. Bitte in einer späteren Sekunde erneut speichern.").into(),
+                        });
+                    }
+                    // A shared manual PDF may be promoted to different bank IDs
+                    // on two devices. Keep the local row and metadata, but bind
+                    // its new portable UUID deterministically to this bank ID.
+                    let key = format!("girocrab-dab-promoted-post-v1\0{manual_uuid}\0{source}");
+                    let uuid =
+                        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, key.as_bytes()).to_string();
+                    tx.execute(
+                        "UPDATE booking_documents SET source_url=?1,uuid=?2,created_at=?3
+                         WHERE source_url=?4 AND pdf_bytes=?5",
+                        rusqlite::params![source, uuid, created_at, manual_source, bytes],
+                    )?;
+                }
+                tx.commit()?;
+            }
+            return Ok(false);
+        }
+        if crate::documents::merge::dab_recapture_conflict(
+            &tx,
+            &source,
+            &hash,
+            crate::dates::now_ms() / 1000,
+        )? {
+            return Err(CoreError::InvalidInput {
+                message: tr("DAB: Das Dokument wurde gerade gelöscht. Bitte in einer späteren Sekunde erneut speichern.").into(),
+            });
+        }
+        let inserted = crate::documents::insert_doc(
+            &tx,
+            None,
+            account,
+            &title,
+            crate::documents::account_document_type(&title),
+            "application/pdf",
+            "DAB.pdf",
+            &bytes,
+            &source,
+            &date,
+        )?
+        .is_some();
+        tx.commit()?;
+        Ok(inserted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn dab_post_exports_are_unavailable_without_webkit() {
+        if AVAILABLE {
+            return;
+        }
+        let dir = crate::test_support::TempDir::new("dab_post_platform");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234".to_string();
+        let expected = unavailable().to_string();
+        assert_eq!(
+            v.dab_post_needed(id, token, number.clone(), "42".into())
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            v.dab_post_account_available(id, token, number.clone())
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            v.clone()
+                .import_dab_pdf(
+                    id,
+                    token,
+                    number.clone(),
+                    "Test".into(),
+                    "01.03.2026".into(),
+                    b"%PDF-".to_vec()
+                )
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+        assert_eq!(
+            v.clone()
+                .import_dab_post(
+                    id,
+                    token,
+                    number,
+                    "Test".into(),
+                    "01.03.2026".into(),
+                    b"%PDF-".to_vec(),
+                    "42".into()
+                )
+                .unwrap_err()
+                .to_string(),
+            expected
+        );
+    }
+
     #[test]
     fn dab_unavailable_for_new_connections() {
         if AVAILABLE {
@@ -930,6 +1538,73 @@ mod tests {
     }
 
     #[test]
+    fn dab_capture_distinguishes_excluded_products_from_pending_and_stored() {
+        let dir = crate::test_support::TempDir::new("dab_excluded");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let capture = cash_capture("1234567890", "10,00");
+        let first = v
+            .clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        assert_eq!((first.accounts_updated, first.accounts_excluded), (1, 0));
+        assert!(!v.dab_has_no_active_accounts_inner(id, token).unwrap());
+        let account = v.list_accounts().unwrap()[0].id;
+        v.set_account_archived(account, true).unwrap();
+        let archived = v
+            .clone()
+            .import_dab_snapshot_inner(id, token, capture.clone())
+            .unwrap();
+        assert_eq!(
+            (archived.accounts_updated, archived.accounts_excluded),
+            (0, 1)
+        );
+        assert!(v.dab_has_no_active_accounts_inner(id, token).unwrap());
+        assert!(
+            v.complete_dab_account_sync_inner(id, token, vec![])
+                .is_err()
+        );
+        let last: Option<i64> = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT last_sync_unix FROM bank_connections WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, None);
+        v.set_account_archived(account, false).unwrap();
+        let second = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector,display_name,login_name) VALUES ('dab','Second','Second')", []).unwrap();
+            db.last_insert_rowid()
+        };
+        let second_token = v.dab_sync_incarnation_inner(second).unwrap();
+        let pending = v
+            .clone()
+            .import_dab_snapshot_inner(second, second_token, capture.clone())
+            .unwrap();
+        assert_eq!(
+            (pending.accounts_updated, pending.accounts_excluded),
+            (0, 0)
+        );
+        assert!(v.connection_account_choices(second).unwrap()[0].pending);
+        v.clone()
+            .set_connection_account_choices(second, vec![])
+            .unwrap();
+        let disabled = v
+            .clone()
+            .import_dab_snapshot_inner(second, second_token, capture)
+            .unwrap();
+        assert_eq!(
+            (disabled.accounts_updated, disabled.accounts_excluded),
+            (0, 1)
+        );
+    }
+
+    #[test]
     fn dab_review_stale_selection_keeps_unseen_product_live() {
         let dir = crate::test_support::TempDir::new("dab_stale_selection");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -1036,6 +1711,14 @@ mod tests {
             .unwrap();
         let before_restore = v.connection_account_selection_snapshot(id).unwrap();
         v.set_account_archived(a, false).unwrap();
+        assert!(
+            !v.connection_account_choices(id)
+                .unwrap()
+                .iter()
+                .find(|c| c.account_ref == "cash:1234567890")
+                .unwrap()
+                .enabled
+        );
         assert!(
             v.clone()
                 .set_connection_account_choices_from_snapshot(
@@ -1334,9 +2017,10 @@ mod tests {
         v.db().unwrap().execute_batch("CREATE TEMP TRIGGER fail_second_dab BEFORE INSERT ON accounts
             WHEN NEW.external_ref='cash:2345678901' BEGIN SELECT RAISE(ABORT, 'test transient failure'); END;").unwrap();
         let refs: Vec<_> = numbers.iter().map(|n| format!("cash:{n}")).collect();
+        let draft = v.connection_account_selection_snapshot(id).unwrap();
         assert!(
             v.clone()
-                .set_connection_account_choices(id, refs.clone())
+                .set_connection_account_choices_from_snapshot(id, draft.clone(), refs.clone())
                 .is_err()
         );
         assert_eq!(v.list_accounts().unwrap().len(), 1);
@@ -1352,7 +2036,17 @@ mod tests {
         v.clone()
             .import_dab_snapshot_inner(id, token, cash_capture(numbers[1], "12,00"))
             .unwrap();
-        v.clone().set_connection_account_choices(id, refs).unwrap();
+        // The pre-commit draft is stale. Refreshing after the committed choice
+        // allows retrying just the remaining capture, not the completed one.
+        assert!(
+            v.clone()
+                .set_connection_account_choices_from_snapshot(id, draft, refs.clone())
+                .is_err()
+        );
+        let current = v.connection_account_selection_snapshot(id).unwrap();
+        v.clone()
+            .set_connection_account_choices_from_snapshot(id, current, refs)
+            .unwrap();
         let accounts = v.list_accounts().unwrap();
         assert_eq!(accounts.len(), 3);
         assert_eq!(
@@ -1491,6 +2185,13 @@ mod tests {
             .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "demo".into())
             .unwrap();
         assert_eq!(v.list_bank_connections().unwrap()[0].id, id);
+        // The magic label still reuses the simulated login on this vault.
+        assert_eq!(
+            v.add_bank_connection(ConnectorKind::Dab, "DAB".into(), " Demo ".into())
+                .unwrap(),
+            id
+        );
+        assert_eq!(v.list_bank_connections().unwrap().len(), 1);
         if !AVAILABLE {
             assert!(v.dab_sync_incarnation(id).is_err());
         }
@@ -1714,6 +2415,36 @@ mod tests {
     }
 
     #[test]
+    fn dab_complete_sync_requires_currency_qualified_refs() {
+        let dir = crate::test_support::TempDir::new("dab_complete_fx");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        for currency in ["EUR", "USD"] {
+            let capture = json!({"product":"cash","currency":currency,"number":number,
+                "opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+            assert_eq!(
+                v.clone()
+                    .import_dab_snapshot_inner(id, token, capture.to_string())
+                    .unwrap()
+                    .accounts_updated,
+                1
+            );
+        }
+        assert!(
+            v.complete_dab_account_sync_inner(id, token, vec![format!("cash:{number}")])
+                .is_err()
+        );
+        v.complete_dab_account_sync_inner(
+            id,
+            token,
+            vec![format!("cash:{number}"), format!("cash:USD:{number}")],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn dab_rejects_future_balance_and_out_of_period_booking() {
         let mut c = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00",
             "balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});
@@ -1759,6 +2490,124 @@ mod tests {
             .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), d.to_string())
             .unwrap();
         assert!(v.list_holdings(account).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dab_old_incarnation_cannot_recreate_keychain_mapping() {
+        let dir = crate::test_support::TempDir::new("dab_profile_incarnation");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let old = v.dab_sync_incarnation_inner(id).unwrap();
+        let first = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            v.dab_credential_profile_inner(id, old, first.clone())
+                .unwrap(),
+            first
+        );
+        v.delete_bank_connection(id).unwrap();
+        let next = uuid::Uuid::new_v4().to_string();
+        assert!(
+            v.dab_credential_profile_inner(id, old, next.clone())
+                .is_err()
+        );
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let current = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, old, next.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.dab_credential_profile_inner(id, current, next.clone())
+                .unwrap(),
+            next
+        );
+        assert!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .unwrap()
+                .contains(&first)
+        );
+    }
+
+    #[test]
+    fn dab_profile_allocation_never_reuses_queued_keychain_uuid() {
+        let dir = crate::test_support::TempDir::new("dab_profile_queued");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let fresh = uuid::Uuid::new_v4().to_string();
+        v.set_setting(
+            crate::vault::accounts::DAB_KEYCHAINS_REMOVED.into(),
+            old.to_uppercase(),
+        )
+        .unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .is_err()
+        );
+        let key = format!("web.portal_store.{id}");
+        v.set_setting(key.clone(), old.clone()).unwrap();
+        assert!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.dab_credential_profile_inner(id, incarnation, fresh.clone())
+                .unwrap(),
+            fresh
+        );
+        assert_eq!(v.get_setting(key).unwrap().as_deref(), Some(fresh.as_str()));
+        assert_eq!(
+            v.get_setting(crate::vault::accounts::DAB_KEYCHAINS_REMOVED.into())
+                .unwrap()
+                .as_deref(),
+            Some(old.to_uppercase().as_str())
+        );
+    }
+
+    #[test]
+    fn dab_forgetting_credentials_revokes_mapping_before_cleanup() {
+        let dir = crate::test_support::TempDir::new("dab_profile_forget");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        let next = uuid::Uuid::new_v4().to_string();
+        v.dab_credential_profile_inner(id, incarnation, old.clone())
+            .unwrap();
+        v.dab_rotate_credential_profile_inner(id, incarnation, old.clone(), next.clone())
+            .unwrap();
+        assert_eq!(
+            v.dab_credential_profile_inner(id, incarnation, old.clone())
+                .unwrap(),
+            next
+        );
+        assert!(
+            v.dab_rotate_credential_profile_inner(
+                id,
+                incarnation,
+                old.clone(),
+                uuid::Uuid::new_v4().to_string()
+            )
+            .is_err()
+        );
+        assert!(
+            v.dab_rotate_credential_profile_inner(id, incarnation, next.clone(), old.clone())
+                .is_err()
+        );
+        assert_eq!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .as_deref(),
+            Some(old.as_str())
+        );
+        v.acknowledge_dab_keychain_removals(vec![old]).unwrap();
+        assert!(
+            v.get_setting("web.dab_keychain.removed".into())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1931,11 +2780,840 @@ mod tests {
             assert_eq!(count, 1);
         }
         assert_eq!(v.list_accounts().unwrap().len(), 3);
+        let number = "000000001234";
+        assert!(
+            v.dab_post_needed_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                number.into(),
+                "42".into()
+            )
+            .unwrap()
+        );
+        assert!(
+            v.clone()
+                .import_dab_post_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    b"%PDF-1.4\n%%EOF".to_vec(),
+                    "42".into()
+                )
+                .unwrap()
+        );
+        assert!(
+            !v.dab_post_needed_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                number.into(),
+                "42".into()
+            )
+            .unwrap()
+        );
+        let target: Option<i64> = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT account_id FROM booking_documents WHERE title='Test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(target, None);
         c["currency"] = json!("chf");
         assert!(snapshot(&c.to_string()).is_err());
     }
     #[test]
-    fn dab_repeat_sync_preserves_cash_depot() {
+    fn dab_promotes_manual_pdf_without_changing_original_account_after_fx_discovery() {
+        let dir = crate::test_support::TempDir::new("dab_pdf_promotion_fx");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        let bytes = b"%PDF-1.4\n%%EOF".to_vec();
+        let mut c = json!({"product":"cash","number":number,"currency":"EUR","opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+        v.clone()
+            .import_dab_snapshot_inner(id, incarnation, c.to_string())
+            .unwrap();
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    incarnation,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .unwrap()
+        );
+        let original: (i64, Option<i64>, String) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id, account_id, uuid FROM booking_documents",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(original.1.is_some());
+        c["currency"] = json!("USD");
+        v.clone()
+            .import_dab_snapshot_inner(id, incarnation, c.to_string())
+            .unwrap();
+        assert_eq!(
+            dab_document_account(&v.db().unwrap(), id, number).unwrap(),
+            None
+        );
+        assert!(
+            v.dab_post_needed_inner(id, incarnation, number.into(), "42".into())
+                .unwrap()
+        );
+        assert!(
+            !v.clone()
+                .import_dab_post_inner(
+                    id,
+                    incarnation,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes,
+                    "42".into()
+                )
+                .unwrap()
+        );
+        assert!(
+            !v.dab_post_needed_inner(id, incarnation, number.into(), "42".into())
+                .unwrap()
+        );
+        let still: (i64, Option<i64>, String) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT id, account_id, uuid FROM booking_documents",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((still.0, still.1), (original.0, original.1));
+        assert_ne!(
+            still.2, original.2,
+            "promoted UUID distinguishes bank identities across vaults"
+        );
+    }
+
+    #[test]
+    fn dab_recapture_cannot_report_success_before_known_deletion_second() {
+        let dir = crate::test_support::TempDir::new("dab_recapture_guard");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        let capture = json!({"product":"cash","number":number,"currency":"EUR","opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+        v.clone()
+            .import_dab_snapshot_inner(id, incarnation, capture.to_string())
+            .unwrap();
+        let save = || {
+            v.clone().import_dab_post_inner(
+                id,
+                incarnation,
+                number.into(),
+                "Test".into(),
+                "03.02.2026".into(),
+                b"%PDF-1.4\n%%EOF".to_vec(),
+                "42".into(),
+            )
+        };
+        assert!(save().unwrap());
+        let doc = v
+            .db()
+            .unwrap()
+            .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        v.delete_document(doc).unwrap();
+        // Fix a known future/equal-second timestamp, so the test cannot race the clock.
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE document_tombstones SET deleted_ms=?1",
+                [crate::dates::now_ms() + 60_000],
+            )
+            .unwrap();
+        assert!(save().is_err());
+        let count: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        v.db()
+            .unwrap()
+            .execute("UPDATE document_tombstones SET deleted_ms=1", [])
+            .unwrap();
+        assert!(save().unwrap());
+    }
+
+    #[test]
+    fn dab_local_promotion_uses_bank_capture_time_and_checks_deletion() {
+        let dir = crate::test_support::TempDir::new("dab_local_promotion_time");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let incarnation = v.dab_sync_incarnation_inner(id).unwrap();
+        let number = "000000001234";
+        let capture = json!({"product":"cash","number":number,"currency":"EUR","opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+        v.clone()
+            .import_dab_snapshot_inner(id, incarnation, capture.to_string())
+            .unwrap();
+        let bytes = b"%PDF-1.4\n%%EOF".to_vec();
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    incarnation,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .unwrap()
+        );
+        let identity = || {
+            v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT id,uuid,source_url,created_at FROM booking_documents",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
+        let db = v.db().unwrap();
+        db.execute("UPDATE booking_documents SET created_at=1", [])
+            .unwrap();
+        let source = dab_source(&db, id, number, "42").unwrap();
+        db.execute("INSERT INTO document_tombstones(uuid,content_sha256,source_url,deleted_ms) SELECT 'previous-bank-capture',content_sha256,?1,?2 FROM booking_documents", rusqlite::params![source, crate::dates::now_ms() + 60_000]).unwrap();
+        drop(db);
+        let before = identity();
+        let save = || {
+            v.clone().import_dab_post_inner(
+                id,
+                incarnation,
+                number.into(),
+                "Test".into(),
+                "03.02.2026".into(),
+                bytes.clone(),
+                "42".into(),
+            )
+        };
+        assert!(save().is_err());
+        assert_eq!(identity(), before);
+        v.db()
+            .unwrap()
+            .execute("UPDATE document_tombstones SET deleted_ms=2000", [])
+            .unwrap();
+        let captured = crate::dates::now_ms() / 1000;
+        assert!(!save().unwrap());
+        let after = identity();
+        assert_eq!(after.0, before.0);
+        assert_ne!(after.1, before.1);
+        assert_eq!(after.2, source);
+        assert!(after.3 >= captured);
+        assert!(after.3 > before.3);
+    }
+
+    #[test]
+    fn dab_documents_merge_across_local_connection_ids_and_capture_methods() {
+        let number = "000000001234";
+        // Same portable login, different local IDs, and both capture methods.
+        for mode in [
+            "post",
+            "manual",
+            "promoted",
+            "shared_promoted",
+            "shared_promoted_deleted",
+            "legacy",
+            "deleted",
+            "deleted_same_second",
+            "distinct_access",
+            "distinct_bank_id",
+            "distinct_deleted",
+        ] {
+            let dir = crate::test_support::TempDir::new("dab_document_merge");
+            let make = |name: &str, connection: i64| {
+                let v = Vault::open(dir.join(name).to_string_lossy().into(), vec![7; 32]).unwrap();
+                let db = v.db().unwrap();
+                db.execute(
+                    "INSERT INTO bank_connections(id, connector, display_name, login_name, sync_key, sync_origins)
+                     VALUES (?1, 'dab', 'DAB', 'Test', 'synthetic-shared-dab-key', json_array('synthetic-shared-dab-origin'))",
+                    [connection],
+                ).unwrap();
+                db.execute(
+                    "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                    [],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number)
+                     VALUES (?1, (SELECT id FROM account_groups WHERE name = 'Test'), ?2, 'Test', ?3)",
+                    rusqlite::params![connection, format!("cash:{number}"), number],
+                ).unwrap();
+                drop(db);
+                v
+            };
+            let a = make("a.db", 7);
+            let b = make("b.db", 42);
+            if mode == "distinct_access" || mode == "distinct_deleted" {
+                b.db().unwrap().execute(
+                    "UPDATE bank_connections SET login_name='Other', sync_key='other-key', sync_origins=json_array('other-origin')", []
+                ).unwrap();
+            }
+            let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
+            let post = |v: &Arc<Vault>, id| {
+                v.clone()
+                    .import_dab_post_inner(
+                        id,
+                        v.dab_sync_incarnation_inner(id).unwrap(),
+                        number.into(),
+                        "Test".into(),
+                        "03.02.2026".into(),
+                        bytes.clone(),
+                        "42".into(),
+                    )
+                    .unwrap()
+            };
+            let manual = |v: &Arc<Vault>, id| {
+                v.clone()
+                    .import_dab_pdf_inner(
+                        id,
+                        v.dab_sync_incarnation_inner(id).unwrap(),
+                        number.into(),
+                        "Test".into(),
+                        "03.02.2026".into(),
+                        bytes.clone(),
+                    )
+                    .unwrap()
+            };
+            if mode == "shared_promoted" || mode == "shared_promoted_deleted" {
+                assert!(manual(&a, 7));
+                assert!(manual(&b, 42));
+                let shared: String = a
+                    .db()
+                    .unwrap()
+                    .query_row("SELECT uuid FROM booking_documents", [], |r| r.get(0))
+                    .unwrap();
+                b.db()
+                    .unwrap()
+                    .execute("UPDATE booking_documents SET uuid=?1", [&shared])
+                    .unwrap();
+                assert!(!post(&a, 7));
+                assert!(
+                    !b.clone()
+                        .import_dab_post_inner(
+                            42,
+                            b.dab_sync_incarnation_inner(42).unwrap(),
+                            number.into(),
+                            "Test".into(),
+                            "03.02.2026".into(),
+                            bytes.clone(),
+                            "43".into()
+                        )
+                        .unwrap()
+                );
+                let uuid = |v: &Vault| -> String {
+                    v.db()
+                        .unwrap()
+                        .query_row("SELECT uuid FROM booking_documents", [], |r| r.get(0))
+                        .unwrap()
+                };
+                assert_ne!(uuid(&a), uuid(&b));
+                assert_ne!(uuid(&a), shared);
+                assert_ne!(uuid(&b), shared);
+                if mode == "shared_promoted_deleted" {
+                    let id = a
+                        .db()
+                        .unwrap()
+                        .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+                        .unwrap();
+                    a.delete_document(id).unwrap();
+                }
+            } else if mode == "promoted" {
+                assert!(manual(&a, 7));
+                assert!(manual(&b, 42));
+                assert!(!post(&a, 7));
+                assert!(
+                    b.dab_post_needed_inner(
+                        42,
+                        b.dab_sync_incarnation_inner(42).unwrap(),
+                        number.into(),
+                        "42".into()
+                    )
+                    .unwrap()
+                );
+            } else {
+                assert!(post(&a, 7));
+                if mode == "manual" {
+                    assert!(manual(&b, 42));
+                } else {
+                    assert!(post(&b, 42));
+                }
+            }
+            if mode == "post" {
+                let source = |v: &Vault| -> String {
+                    v.db()
+                        .unwrap()
+                        .query_row("SELECT source_url FROM booking_documents", [], |r| r.get(0))
+                        .unwrap()
+                };
+                assert_eq!(source(&a), source(&b));
+                assert!(!source(&a).contains("Test"));
+            }
+            if mode == "distinct_bank_id" {
+                b.db().unwrap().execute(
+                    "UPDATE booking_documents SET source_url=replace(source_url, ':post:000000001234:42', ':post:000000001234:43')", []
+                ).unwrap();
+            }
+            if mode == "legacy" || mode == "deleted" || mode == "deleted_same_second" {
+                b.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE booking_documents SET source_url = ?1",
+                        [format!("dab:42:post:{number}:42")],
+                    )
+                    .unwrap();
+                assert!(
+                    !b.dab_post_needed_inner(
+                        42,
+                        b.dab_sync_incarnation_inner(42).unwrap(),
+                        number.into(),
+                        "42".into()
+                    )
+                    .unwrap()
+                );
+            }
+            if ["deleted", "deleted_same_second", "distinct_deleted"].contains(&mode) {
+                a.db()
+                    .unwrap()
+                    .execute("UPDATE booking_documents SET created_at = 1", [])
+                    .unwrap();
+                b.db()
+                    .unwrap()
+                    .execute("UPDATE booking_documents SET created_at = 1", [])
+                    .unwrap();
+                let id = a
+                    .db()
+                    .unwrap()
+                    .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+                    .unwrap();
+                a.delete_document(id).unwrap();
+                if mode == "deleted_same_second" {
+                    let seconds: i64 = a
+                        .db()
+                        .unwrap()
+                        .query_row("SELECT deleted_ms/1000 FROM document_tombstones", [], |r| {
+                            r.get(0)
+                        })
+                        .unwrap();
+                    b.db()
+                        .unwrap()
+                        .execute("UPDATE booking_documents SET created_at=?1", [seconds])
+                        .unwrap();
+                }
+            }
+            a.checkpoint().unwrap();
+            b.checkpoint().unwrap();
+            a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+            a.checkpoint().unwrap();
+            b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+            for v in [&a, &b] {
+                assert_eq!(
+                    v.list_bank_connections().unwrap().len(),
+                    if mode == "distinct_access" || mode == "distinct_deleted" {
+                        2
+                    } else {
+                        1
+                    }
+                );
+                let count: i64 = v
+                    .db()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                    .unwrap();
+                let expected = match mode {
+                    "deleted" | "deleted_same_second" => 0,
+                    "distinct_access" | "distinct_bank_id" | "shared_promoted" => 2,
+                    _ => 1,
+                };
+                assert_eq!(count, expected, "{mode}");
+                if mode == "manual" || mode == "promoted" {
+                    let id = v.list_bank_connections().unwrap()[0].id;
+                    assert!(
+                        !v.dab_post_needed_inner(
+                            id,
+                            v.dab_sync_incarnation_inner(id).unwrap(),
+                            number.into(),
+                            "42".into()
+                        )
+                        .unwrap(),
+                        "{mode}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dab_document_resolver_counts_archived_matches_before_routing() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts (id INTEGER, connection_id INTEGER, external_ref TEXT, currency TEXT, deleted_ms INTEGER, archived_unix INTEGER);
+             CREATE TABLE bank_connections (id INTEGER, sync_key TEXT);
+             INSERT INTO bank_connections VALUES (7, 'dab-test-key');
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO accounts VALUES (1, 7, 'cash:000000001234', 'EUR', NULL, NULL);",
+        )
+        .unwrap();
+        let number = "000000001234";
+        assert_eq!(dab_document_account(&db, 7, number).unwrap(), Some(1));
+        // A pending/declined USD product has no row yet, but must block
+        // the currency-free PDF just like an archived sibling.
+        for (reference, enabled, pending, accepted) in [
+            ("cash:USD:000000001234", false, false, false),
+            ("cash:USD:000000001234", false, true, false),
+            ("cash:USD:000000001235", false, false, true),
+            ("cash:USD:000000001234", true, false, true),
+        ] {
+            let choice = json!([{
+                "account_ref": reference, "name": "", "number": "", "owner": "",
+                "enabled": enabled, "pending": pending, "existing_connection": ""
+            }])
+            .to_string();
+            db.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('account_selection:dab-test-key', ?1)",
+                [choice],
+            )
+            .unwrap();
+            assert_eq!(dab_document_account(&db, 7, number).is_ok(), accepted);
+            assert_eq!(
+                matches!(
+                    dab_document_account_resolution(&db, 7, number).unwrap(),
+                    DabDocumentAccount::Active(_)
+                ),
+                accepted
+            );
+        }
+        db.execute("DELETE FROM settings", []).unwrap();
+        db.execute("UPDATE accounts SET archived_unix = 1 WHERE id = 1", [])
+            .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        db.execute_batch(
+            "INSERT INTO accounts VALUES (2, 7, 'cash:USD:000000001234', 'USD', NULL, NULL);",
+        )
+        .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        db.execute("UPDATE accounts SET archived_unix=NULL WHERE id=1", [])
+            .unwrap();
+        assert_eq!(dab_document_account(&db, 7, number).unwrap(), None);
+        // The entire ambiguous number remains excluded if any currency is archived.
+        db.execute("UPDATE accounts SET archived_unix=1 WHERE id IN (1, 2)", [])
+            .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        db.execute(
+            "UPDATE accounts SET archived_unix=NULL WHERE id IN (1, 2)",
+            [],
+        )
+        .unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts VALUES (3, 7, 'depot:000000001234', 'EUR', NULL, NULL);",
+        )
+        .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        assert!(dab_document_account_resolution(&db, 7, number).is_err());
+    }
+
+    #[test]
+    fn archived_dab_account_is_rejected_by_post_and_pdf_import() {
+        let dir = crate::test_support::TempDir::new("dab_archived_documents");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = 7;
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(id, connector, display_name, login_name)
+             VALUES (7, 'dab', 'DAB', 'Test')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+            [],
+        )
+        .unwrap();
+        let number = "000000001234";
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number)
+             VALUES (?1, (SELECT id FROM account_groups WHERE name = 'Test'), ?2, 'Test', ?3)",
+            rusqlite::params![id, format!("cash:{number}"), number],
+        )
+        .unwrap();
+        drop(db);
+        // Verify that the fixture is accepted before archiving.
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(
+            v.dab_post_account_available_inner(id, token, number.into())
+                .unwrap()
+        );
+        assert!(
+            v.dab_post_account_available_inner(id, token, "000000009999".into())
+                .is_err()
+        );
+        assert!(
+            v.dab_post_account_available_inner(id, token, "invalid".into())
+                .is_err()
+        );
+        assert!(
+            v.dab_post_needed_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                number.into(),
+                "42".into()
+            )
+            .unwrap()
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix=1 WHERE connection_id=?1",
+                [id],
+            )
+            .unwrap();
+        assert!(
+            !v.dab_post_account_available_inner(id, token, number.into())
+                .unwrap()
+        );
+        assert!(
+            v.dab_post_account_available_inner(id, token + 1, number.into())
+                .is_err()
+        );
+        let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
+        assert!(
+            v.dab_post_needed_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                number.into(),
+                "42".into()
+            )
+            .is_err()
+        );
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .is_err()
+        );
+        assert!(
+            v.clone()
+                .import_dab_post_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes,
+                    "42".into(),
+                )
+                .is_err()
+        );
+        let count: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix=NULL WHERE connection_id=?1",
+                [id],
+            )
+            .unwrap();
+        let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    token,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .unwrap()
+        );
+        let identity = || {
+            v.db()
+                .unwrap()
+                .query_row("SELECT id, uuid FROM booking_documents", [], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })
+                .unwrap()
+        };
+        let before = identity();
+        assert!(
+            v.dab_post_needed_inner(id, token, number.into(), "42".into())
+                .unwrap()
+        );
+        assert!(
+            !v.clone()
+                .import_dab_post_inner(
+                    id,
+                    token,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone(),
+                    "42".into()
+                )
+                .unwrap()
+        );
+        assert!(
+            !v.dab_post_needed_inner(id, token, number.into(), "42".into())
+                .unwrap()
+        );
+        let promoted = identity();
+        assert_eq!(promoted.0, before.0, "promotion keeps the local stored row");
+        assert_ne!(
+            promoted.1, before.1,
+            "bank document has its own portable UUID"
+        );
+        // A disabled connection is not an account-local exclusion.
+        v.set_documents_fetch(id, false).unwrap();
+        assert!(
+            v.dab_post_account_available_inner(id, token, number.into())
+                .is_err()
+        );
+        v.set_documents_fetch(id, true).unwrap();
+        // Another ID for the same bytes must not erase the first known ID.
+        assert!(
+            !v.clone()
+                .import_dab_post_inner(
+                    id,
+                    token,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes,
+                    "43".into()
+                )
+                .unwrap()
+        );
+        assert!(
+            !v.dab_post_needed_inner(id, token, number.into(), "42".into())
+                .unwrap()
+        );
+        let count: i64 = v
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(identity(), promoted);
+    }
+
+    #[test]
+    fn dab_documents_reject_stale_login_incarnation() {
+        let dir = crate::test_support::TempDir::new("dab_document_incarnation");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let old = v.dab_sync_incarnation_inner(id).unwrap();
+        v.db()
+            .unwrap()
+            .execute("UPDATE bank_connections SET deleted_ms=1 WHERE id=?1", [id])
+            .unwrap();
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let current = v.dab_sync_incarnation_inner(id).unwrap();
+        assert_ne!(old, current);
+        let cash = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00","balance":"0,00","date":"03.02.2026","rows":[]});
+        v.clone()
+            .import_dab_snapshot_inner(id, current, cash.to_string())
+            .unwrap();
+        let number = "1234567890";
+        let bytes = b"%PDF-1.4\n%%EOF".to_vec();
+        assert!(
+            v.dab_post_needed_inner(id, old, number.into(), "42".into())
+                .is_err()
+        );
+        assert!(
+            v.clone()
+                .import_dab_post_inner(
+                    id,
+                    old,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone(),
+                    "42".into()
+                )
+                .is_err()
+        );
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    old,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes.clone()
+                )
+                .is_err()
+        );
+        assert!(
+            v.dab_post_needed_inner(id, current, number.into(), "42".into())
+                .unwrap()
+        );
+        assert!(
+            v.clone()
+                .import_dab_post_inner(
+                    id,
+                    current,
+                    number.into(),
+                    "Test".into(),
+                    "03.02.2026".into(),
+                    bytes,
+                    "42".into()
+                )
+                .unwrap()
+        );
+        let logs = v
+            .list_sync_log(crate::sync_log::SyncLogFilter {
+                connection_id: Some(id),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            logs.iter()
+                .filter(|e| e.source == SyncLogSource::Statements)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn dab_repeat_sync_preserves_cash_depot_and_pdf() {
         let dir = crate::test_support::TempDir::new("dab");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
@@ -1989,6 +3667,59 @@ mod tests {
         assert_eq!(h[0].wkn, "TEST01");
         assert_eq!(h[0].current_price_cents, 1000);
         assert_eq!(h[0].native_price_cents, Some(1400));
+        let pdf = |n: &str| {
+            v.clone().import_dab_pdf_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                n.into(),
+                "Test".into(),
+                "01.02.2026".into(),
+                b"%PDF-1.4\n%%EOF".to_vec(),
+            )
+        };
+        assert!(pdf("000000009999").is_err());
+        assert!(pdf("000000001234").unwrap());
+        assert!(!pdf("000000001234").unwrap());
+        let needed = |n: &str| {
+            v.dab_post_needed_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                n.into(),
+                "12345".into(),
+            )
+        };
+        assert!(needed("000000009999").is_err());
+        assert!(needed("000000001234").unwrap());
+        let post = || {
+            v.clone().import_dab_post_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                "000000001234".into(),
+                "Example".into(),
+                "01.02.2026".into(),
+                b"%PDF-1.4\nTest\n%%EOF".to_vec(),
+                "12345".into(),
+            )
+        };
+        assert!(post().unwrap());
+        assert!(!needed("000000001234").unwrap());
+        assert!(!post().unwrap());
+        let entries = v.list_sync_log(Default::default()).unwrap();
+        let pdfs: Vec<_> = entries
+            .iter()
+            .filter(|e| e.source == SyncLogSource::Statements)
+            .map(|e| (e.outcome, e.imported))
+            .collect();
+        assert_eq!(
+            pdfs,
+            [
+                (SyncLogOutcome::Ok, 0),
+                (SyncLogOutcome::Ok, 1),
+                (SyncLogOutcome::Ok, 0),
+                (SyncLogOutcome::Ok, 1),
+                (SyncLogOutcome::Error, 0)
+            ]
+        );
         let mut bad = d.clone();
         bad["balance"] = json!("99,99 EUR");
         assert!(
@@ -2056,5 +3787,37 @@ mod tests {
             .unwrap();
         assert_eq!(v.list_holdings(other.id).unwrap()[0].quantity, 20.0);
         assert_eq!(v.list_holdings(depot.id).unwrap()[0].quantity, 10.0);
+        assert!(
+            v.clone()
+                .import_dab_pdf_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    "000000011234".into(),
+                    "Test B".into(),
+                    "02.02.2026".into(),
+                    b"%PDF-1.4\nB\n%%EOF".to_vec()
+                )
+                .unwrap()
+        );
+        let target: i64 = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT account_id FROM booking_documents WHERE title='Test B'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(target, other.id);
+        let mut ambiguous = c.clone();
+        ambiguous["number"] = d["number"].clone();
+        v.clone()
+            .import_dab_snapshot_inner(
+                id,
+                v.dab_sync_incarnation_inner(id).unwrap(),
+                ambiguous.to_string(),
+            )
+            .unwrap();
+        assert!(pdf("000000001234").is_err());
     }
 }

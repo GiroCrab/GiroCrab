@@ -51,6 +51,10 @@ pub struct Challenge {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SyncSummary {
     pub accounts_updated: u32,
+    /// Delivered accounts explicitly disabled, archived or deleted; pending approval is not an exclusion.
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub accounts_excluded: u32,
     pub transactions_imported: u32,
     pub transactions_categorized: u32,
     /// New bookings the bank delivered for archived accounts (not stored).

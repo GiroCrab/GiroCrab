@@ -174,7 +174,8 @@ final class FinishedSyncWindowTests: XCTestCase {
             XCTAssertNil(model.quietSyncConnectionID)
         }
 
-        // waiting for a TAN or an approval
+        // waiting for a TAN or an approval in the current vault
+        model.syncVaultRevision = model.vaultRevision
         model.handle(.needsChallenge(challenge: Challenge(kind: .decoupledPush, title: "Freigabe", message: "",
                                                           methodName: "App", redirectUrl: nil, image: nil,
                                                           expiresInSeconds: nil, pollIntervalSeconds: 60)),
@@ -360,6 +361,82 @@ final class FinishedSyncWindowTests: XCTestCase {
                 try await waitUntil("cancelled (\(what))") { model.syncingConnectionID == nil }
             }
         }
+    }
+
+    func testVaultSwapRetiresStandaloneSessionAndRejectsLateResults() async throws {
+        let session = startScheduledFetch()
+        session.bankIsSlow = true
+        defer { session.bankIsSlow = false }
+        model.quietSyncConnectionID = nil // a standalone manual sync
+        let oldRevision = model.syncVaultRevision
+        let newVault = try Vault.open(path: folder.appendingPathComponent("another.girocrab").path,
+                                      key: Data(repeating: 0x54, count: 32))
+        let newID = try newVault.addBankConnection(connector: .fordMoney, displayName: "Other vault", loginName: "demo")
+        XCTAssertEqual(newID, scheduled.id, "connection IDs may coincide across vaults")
+        model.useVault(newVault, demo: true)
+        XCTAssertNotEqual(model.vaultRevision, oldRevision)
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.activeChallenge)
+        try await waitUntil("old session cancelled") { session.cancelled }
+        let before = model.syncLogVersion
+        let oldToast = model.toast
+        end(.fetched)
+        end(.error)
+        XCTAssertEqual(model.syncLogVersion, before, "late callbacks must not log in the new vault")
+        XCTAssertEqual(model.toast, oldToast)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertEqual(model.closingSyncDialogs, 1)
+        XCTAssertTrue(model.setConnectionPin(newID, "12345"))
+        let next = try XCTUnwrap(model.connections.first { $0.id == newID })
+        model.requestSync(next)
+        try await waitUntil("new login queued behind old dialog") { model.syncQueue.map(\.id) == [newID] }
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.webLoginConnection)
+        session.bankIsSlow = false
+        try await waitUntil("new login started after old dialog closed") {
+            model.closingSyncDialogs == 0 && (model.syncingConnectionID == newID || model.activeChallenge?.connection.id == newID || model.pendingLogin?.connection.id == newID)
+        }
+        XCTAssertTrue(model.syncQueue.isEmpty)
+    }
+
+    func testVaultSwapRetiresSkippedSlowDialogBeforeNextSync() async throws {
+        var run = finishedRun()
+        run.retry(failed.id)
+        run.retry(skipped.id)
+        run.start(failed.id)
+        model.syncRun = run
+        let session = ScheduledSession()
+        session.bankIsSlow = true
+        defer { session.bankIsSlow = false }
+        model.activeSession = session
+        model.syncingConnectionID = failed.id
+        model.syncQueue = [skipped]
+        model.skipCurrentSync()
+        try await waitUntil("old dialog closing") { session.cancelled }
+        XCTAssertNotNil(model.syncingConnectionID)
+        let newVault = try Vault.open(path: folder.appendingPathComponent("other.girocrab").path,
+                                      key: Data(repeating: 0x54, count: 32))
+        let id = try newVault.addBankConnection(connector: .fordMoney, displayName: "New", loginName: "demo")
+        model.useVault(newVault, demo: true)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncRun)
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertEqual(model.closingSyncDialogs, 1)
+        XCTAssertTrue(model.setConnectionPin(id, "12345"))
+        let next = try XCTUnwrap(model.connections.first { $0.id == id })
+        model.requestSync(next)
+        try await waitUntil("new login queued behind skipped dialog") { model.syncQueue.map(\.id) == [id] }
+        XCTAssertNil(model.activeSession)
+        XCTAssertNil(model.syncingConnectionID)
+        session.bankIsSlow = false
+        try await waitUntil("new login started") {
+            model.closingSyncDialogs == 0 && (model.syncingConnectionID == id || model.activeChallenge?.connection.id == id || model.pendingLogin?.connection.id == id)
+        }
+        XCTAssertTrue(model.syncQueue.isEmpty)
+        XCTAssertNil(model.syncRun)
     }
 
     /// The same for a login the user skipped in the run.

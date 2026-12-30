@@ -72,6 +72,23 @@ final class BankingPolicySyncTests: XCTestCase {
         return logins.indices.filter { i in keys.filter { $0 == keys[i] }.count == 1 }
     }
 
+    func testStandaloneDABPolicyCallbackDoesNotSurviveVaultLock() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .dab, displayName: "DAB", loginName: "demo")
+        model.reloadAccounts()
+        let dab = try XCTUnwrap(model.connections.first { $0.id == id })
+        // withFreshBankingPolicy schedules its callback for a later main-actor turn.
+        model.requestSync(dab)
+        model.releaseVaultState()
+        model.useVault(vault, demo: true)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.activeChallenge)
+        XCTAssertNil(model.pendingLogin)
+        XCTAssertNil(model.syncRun)
+    }
+
     func testLockedLoginIsLeftOutAndShownAsSkipped() async throws {
         let logins = batch
         let candidates = uniquelyKeyed(logins).filter { $0 > 0 }

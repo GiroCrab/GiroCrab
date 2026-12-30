@@ -702,15 +702,22 @@ impl Vault {
                 if let Err(error) = result {
                     // Replay succeeded for the earlier entries, so keep only
                     // the failed and unattempted captures of the live login.
-                    let db = self.db()?;
-                    let mut remaining = Vec::new();
-                    for entry in std::iter::once(entry).chain(entries) {
-                        if let Some(token) = entry.incarnation
-                            && super::dab::live_incarnation(&db, connection_id, token)?
-                        {
-                            remaining.push(entry);
-                        }
-                    }
+                    // If the vault cannot be read, keep the captures for a later
+                    // attempt; replay still checks policy and the live incarnation.
+                    let db = self.db();
+                    let remaining: Vec<_> = std::iter::once(entry)
+                        .chain(entries)
+                        .filter(|entry| {
+                            entry.incarnation.is_some_and(|token| {
+                                db.as_ref()
+                                    .map(|db| {
+                                        super::dab::live_incarnation(db, connection_id, token)
+                                            .unwrap_or(true)
+                                    })
+                                    .unwrap_or(true)
+                            })
+                        })
+                        .collect();
                     if !remaining.is_empty() {
                         self.pending_account_fetches
                             .lock()
