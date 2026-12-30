@@ -113,7 +113,10 @@ extension AppLogCause {
         case .keyMissing: return .keyMissing
         case .keychain(let status), .keyNotRestored(let status): return .keyStore(code: status)
         case .biometryUnavailable: return .deviceAuthUnavailable
+        case .vaultNotOpened: return .keyStore(code: errSecNotAvailable)
         case .iCloudSyncUnavailable: return .keyStore(code: errSecMissingEntitlement)
+        case .otherKeyInICloud, .otherOwnCopy: return .keyStore(code: errSecDuplicateItem)
+        case .throwAwayKey: return .keyStore(code: errSecNotAvailable)
         case .cancelled: return .interrupted
         }
     }

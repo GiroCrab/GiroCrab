@@ -23,6 +23,7 @@ extension AppModel {
         releaseVaultState()
         // the file of a vault locked just before may still be written
         await waitForBackupWork(patience: .zero)
+        keySharingNotice = nil
         allAccountsCollapsed = false
         expandedCategories = []
         let logProblem: String?
