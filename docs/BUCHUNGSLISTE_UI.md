@@ -46,7 +46,7 @@ Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installatione
 
 Auf dem iPhone steht die Buchungszeile bei Bedienungshilfen-Schriftgrößen untereinander (#4082): der Name neben dem Signet über die ganze Breite, darunter Kategorie und Zweck, dann Zeichen und Betrag. Die Teile einer aufgeteilten Buchung setzen den Betrag unter die Kategorie (`ViewLayout.stacksBookingRow`).
 
-Die Kategorie der Buchung steht in der Zeile, solange **Kategorie in Buchungen** an ist (Mac: [Ansicht anpassen](ANSICHTEN_UI.md), iPhone und iPad: Einstellungen › Darstellung) und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
+Die Kategorie der Buchung steht in der Zeile, solange **Kategorie in Buchungen** an ist ([Ansicht anpassen](ANSICHTEN_UI.md)) und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
 
 | Element | Anzeige auf dem Mac |
 | --- | --- |
@@ -79,7 +79,7 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | --- | --- |
 | Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
-| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in allen drei Dichten mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
+| Vorgemerkt (noch nicht gebucht) | Zeilenfarbe wie bei gebuchten Zeilen, darüber ein Schleier in derselben Farbe, siehe „Vorgemerkte Zeilen“. |
 | Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
 
 Auf dem Mac verwendet „Akzent“ die auf Kontrast geprüfte Farbe des Kopfbands. Bei „Dezent“ werden
@@ -90,6 +90,25 @@ dieselbe Vordergrundfarbe. Negative Beträge behalten ihr Vorzeichen.
 Kategorie- und Symbolfarben werden in der Helligkeit an die Auswahl angepasst. Tags erhalten eine
 eigene deckende Fläche, Bildlogos behalten ihre Farben. `RowTextTests` prüft die Farbpaare für
 alle vier Farbstile in Hell und Dunkel sowie mit „Kontrast erhöhen“.
+
+### Vorgemerkte Zeilen
+
+`PendingRow` (`PendingRow.swift`) legt fest, wie eine noch nicht gebuchte Zeile aussieht, auf Mac, iPhone und iPad und in allen
+drei Dichten gleich:
+
+- Alle Texte und Symbole stehen in der Textfarbe, auch Kategorie, Konto, Tags, Neu-Punkt, gezeichnete Logos und Gutschriften
+  (das Plus bleibt). Etiketten und Logokacheln haben denselben neutralen Grauton. Bildlogos erscheinen in Graustufen.
+- Darüber liegt ein Schleier in der Zeilenfarbe. Seine Deckkraft wird berechnet: so stark, wie es 4,5:1 für Text auf einem
+  Etikett zulässt (mit „Kontrast erhöhen“ 7:1). Auf dem Mac sind das 37,5 % in Hell und 46,5 % in Dunkel.
+- Unter dem Betrag steht „Vorgemerkt“ mit einer Uhr in der Warnfarbe (`PendingLabel`). Der Schleier spart diese Stelle aus.
+  Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt. Auf iPhone und iPad zeigt eine zu lange Kategorie dann
+  nur ihr Symbol.
+  In gestapelten Zeilen (iPhone, Bedienungshilfen-Schriftgrößen) bleibt der Name stehen und wird notfalls gekürzt.
+  In „Kompakt“ entfällt eine Kategorie ohne Platz ganz, wie in gebuchten Zeilen.
+- Die ausgewählte Zeile hat keinen Schleier und sieht aus wie jede ausgewählte Zeile.
+
+Eine Farbe in der Buchungszeile, die nicht aus `RowText` kommt, braucht deshalb `RowTint`, sonst bleibt sie in vorgemerkten
+Zeilen bunt. `PendingRowTests` misst Kontrast und Farben an der gezeichneten Zeile.
 
 ### Saldo
 
@@ -105,6 +124,8 @@ Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips
 | Name, Verwendungszweck, Gegenkonto, Bestellnummer | `.sensitive()` |
 | Betrag, Saldo (Zeile und Tag) | `.sensitive(.amounts)`; Tooltip über `redaction.masking(…, .amounts)` |
 | Kategorie-Etikett | `.sensitive(.labels)`; Tooltip über `redaction.masking(…, .labels)` |
+| Kontextmenü: Tags, Darlehen, Offline-Konten | `SensitiveMenu`: gesperrter Eintrag ohne Untermenü, solange die Namen verborgen sind |
+| Kontextmenü: „Nach „…“ suchen“ | Name über `redaction.masking(…)`, dann gesperrt |
 | Datum, Tagesüberschrift | sichtbar |
 
 Prüfen: `swift run GiroCrabMac --demo-seed --redact --screenshot /tmp/r.png` und `--redact=labels`.

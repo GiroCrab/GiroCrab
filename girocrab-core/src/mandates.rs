@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::connectors::fints::pain008::{DebitScheme, SequenceType, validate_creditor_id};
 use crate::connectors::fints::sepa::{is_sepa_identifier, validate_bic};
-use crate::dates::now_ms;
+use crate::dates::{next_version_stamp, now_ms};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::iban::{normalize_iban, validate_iban};
@@ -141,6 +141,10 @@ pub struct Mandate {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub unclear_due: Option<String>,
+    /// All such due dates, earliest first; `unclear_due` is the last of them.
+    #[uniffi(default = [])]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unclear_dues: Vec<String>,
 }
 
 /// Sequence type of the next collection under a mandate.
@@ -207,6 +211,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
     let one_off: i64 = r.get(8)?;
     let last: Option<String> = r.get(13)?;
     let scheme: String = r.get(7)?;
+    let marker: Option<String> = r.get(14)?;
+    let unclear_dues = marker.map_or(vec![], |m| unclear::dues(&m, last.as_deref()));
     Ok(Mandate {
         id: r.get(0)?,
         account_id: r.get(1)?,
@@ -224,9 +230,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Mandate> {
         next_sequence: next_sequence(one_off != 0, last.as_deref())
             .code()
             .to_string(),
-        unclear_due: r
-            .get::<_, Option<String>>(14)?
-            .and_then(|marker| unclear::due(&marker, last.as_deref())),
+        unclear_due: unclear_dues.last().cloned(),
+        unclear_dues,
         last_collected: last,
     })
 }
@@ -331,16 +336,16 @@ impl Vault {
     /// bookings; the mandate reference remains in their text.
     pub fn delete_mandate(&self, id: i64) -> Result<(), CoreError> {
         let db = self.db()?;
-        let key: Option<(i64, String)> = db
+        let key: Option<(i64, String, i64)> = db
             .query_row(
-                "SELECT account_id, reference FROM mandates WHERE id = ?1",
+                "SELECT account_id, reference, updated_ms FROM mandates WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         db.execute("DELETE FROM mandates WHERE id = ?1", [id])?;
-        if let Some((account_id, reference)) = key {
-            merge::mark_deleted(&db, account_id, &reference, now_ms())?;
+        if let Some((account_id, reference, updated)) = key {
+            merge::mark_deleted(&db, account_id, &reference, next_version_stamp(updated))?;
         }
         Ok(())
     }
@@ -366,8 +371,9 @@ impl Vault {
         if id.is_empty() {
             // kept as an empty value with a stamp: a merge then sees the removal
             db.execute(
-                "UPDATE creditor_ids SET creditor_id = '', updated_ms = ?2 WHERE account_id = ?1",
-                params![account_id, now_ms()],
+                "UPDATE creditor_ids SET creditor_id = '', updated_ms = next_version_stamp(updated_ms)
+                  WHERE account_id = ?1",
+                [account_id],
             )?;
             return Ok(());
         }
@@ -376,7 +382,8 @@ impl Vault {
         }
         db.execute(
             "INSERT INTO creditor_ids(account_id, creditor_id, updated_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(account_id) DO UPDATE SET creditor_id = ?2, updated_ms = ?3",
+             ON CONFLICT(account_id) DO UPDATE SET creditor_id = ?2,
+                 updated_ms = next_version_stamp(creditor_ids.updated_ms)",
             params![account_id, id, now_ms()],
         )?;
         Ok(())
@@ -420,21 +427,23 @@ pub(crate) fn store_mandate(
             "Diese Mandatsreferenz gibt es für dieses Konto schon.",
         )));
     }
-    let now = now_ms();
+    // also after a deletion under this key: a merge must not take the new mandate for the deleted one
+    let deleted = merge::deleted_ms(db, input.account_id, &reference)?.unwrap_or(0);
     Ok(match id {
         Some(id) => {
             // a changed reference or account is a deletion of the old key for the merge
-            let old: Option<(i64, String)> = db
+            let old: Option<(i64, String, i64)> = db
                 .query_row(
-                    "SELECT account_id, reference FROM mandates WHERE id = ?1",
+                    "SELECT account_id, reference, updated_ms FROM mandates WHERE id = ?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             let n = db.execute(
                 "UPDATE mandates SET account_id=?2, debtor_name=?3, debtor_iban=?4, debtor_bic=?5,
                     reference=?6, signed_date=?7, scheme=?8, one_off=?9, default_amount_cents=?10,
-                    default_purpose=?11, note=?12, active=?13, updated_ms=?14 WHERE id = ?1",
+                    default_purpose=?11, note=?12, active=?13,
+                    updated_ms=next_version_stamp(max(updated_ms, ?14)) WHERE id = ?1",
                 params![
                     id,
                     input.account_id,
@@ -449,16 +458,16 @@ pub(crate) fn store_mandate(
                     input.default_purpose.trim(),
                     input.note.trim(),
                     input.active,
-                    now
+                    deleted
                 ],
             )?;
             if n == 0 {
                 return Err(CoreError::invalid(tr("Das Mandat gibt es nicht mehr.")));
             }
-            if let Some((acc, old_ref)) = old
+            if let Some((acc, old_ref, updated)) = old
                 && (acc != input.account_id || old_ref != reference)
             {
-                merge::mark_deleted(db, acc, &old_ref, now)?;
+                merge::mark_deleted(db, acc, &old_ref, next_version_stamp(updated))?;
             }
             merge::unmark_deleted(db, input.account_id, &reference)?;
             id
@@ -468,7 +477,7 @@ pub(crate) fn store_mandate(
                 "INSERT INTO mandates(account_id, debtor_name, debtor_iban, debtor_bic, reference,
                     signed_date, scheme, one_off, default_amount_cents, default_purpose, note,
                     active, created_ms, updated_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     input.account_id,
                     input.debtor_name.trim(),
@@ -482,7 +491,8 @@ pub(crate) fn store_mandate(
                     input.default_purpose.trim(),
                     input.note.trim(),
                     input.active,
-                    now
+                    now_ms(),
+                    next_version_stamp(deleted)
                 ],
             )?;
             merge::unmark_deleted(db, input.account_id, &reference)?;

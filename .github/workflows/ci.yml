@@ -51,6 +51,16 @@ jobs:
       issues: read
     outputs:
       mac-runner: ${{ steps.mac.outputs.label }}
+      # Own Linux server per job, empty = GitHub's runner. The jobs also check the attempt: re-running
+      # single jobs reuses these outputs, and a second attempt belongs to GitHub.
+      own-audit: ${{ steps.linux.outputs.audit }}
+      own-deny: ${{ steps.linux.outputs.deny }}
+      own-windows-app: ${{ steps.linux.outputs.windows-app }}
+      own-rust: ${{ steps.linux.outputs.rust }}
+      own-qt-minimum: ${{ steps.linux.outputs.qt-minimum }}
+      own-debian: ${{ steps.linux.outputs.debian }}
+      own-flatpak-cargo-sources: ${{ steps.linux.outputs.flatpak-cargo-sources }}
+      own-flatpak: ${{ steps.linux.outputs.flatpak }}
       rust: ${{ steps.f.outputs.rust }}
       swift: ${{ steps.f.outputs.swift }}
       macos-local-api: ${{ steps.f.outputs.macos_local_api }}
@@ -167,6 +177,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           ASSOCIATION: ${{ github.event.pull_request.author_association }}
         run: echo "label=$(scripts/ci-mac-runner/pick.sh)" >> "$GITHUB_OUTPUT"
+      # Where the big Linux jobs of pull requests run (scripts/ci-linux-runner/README.md)
+      - name: Pick the Linux runners
+        id: linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: scripts/ci-linux-runner/pick.sh >> "$GITHUB_OUTPUT"
 
   # Known vulnerabilities / unmaintained crates in Cargo.lock (RustSec). Warnings fail the job;
   # accepted exceptions live in `.cargo/audit.toml` with a reason.
@@ -174,7 +193,7 @@ jobs:
     needs: changes
     # No `needs.changes` result on the weekly run (the job is skipped there): run anyway.
     if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-audit || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,7 +214,7 @@ jobs:
   deny:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-deny || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,16 +246,10 @@ jobs:
               || { echo "::error file=$lock::$lock is out of date: cargo update -w --manifest-path $m"; exit 1; }
           done
 
-  # `rust` and `swift` deliberately run in parallel and independently: a red
-  # fmt/Clippy/Rust test run must not hide the Swift build, and vice versa.
-  # The job names stay unchanged so existing required checks keep matching.
-  # Runs on Linux: the core is portable (the Linux and Windows front ends build it too), the
-  # lint scripts are plain bash/awk/grep, and Linux runners are cheap and plentiful. The
-  # macOS-only branches of the core are covered by a targeted test step in `swift`.
   rust:
     needs: changes
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-rust || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -262,6 +275,8 @@ jobs:
         run: scripts/fints-registrierung.sh scan
       - name: THIRD_PARTY_NOTICES.md covers all direct dependencies
         run: scripts/check-third-party-notices.sh
+      - name: THIRD_PARTY_NOTICES.md names no crate version that is missing from the lock files
+        run: python3 -I scripts/update-notice-versions.py --check
       - name: No vault access from views (only via AppModel)
         run: scripts/lint-vault-access.sh
       - name: AppModel internals only in AppModel*.swift
@@ -311,6 +326,8 @@ jobs:
         run: bash -O failglob -c 'node --test GiroCrabLinux/scripts/test-*.mjs'
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
+      - name: Edits stamp what they replace with next_version_stamp, never the plain time (#1840)
+        run: scripts/lint-sync-stamps.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
         run: scripts/lint-ffi-exports.sh
       - name: Every schema step is described in schema.rs and docs/ARCHITECTURE.md
@@ -357,11 +374,24 @@ jobs:
       # Tests run with their own TMPDIR and must leave it empty: leaked test vaults filled the
       # developers' temp directory twice (#1697, then gc-sync-* from sync_merge). Only the empty
       # parent of test_support::TempDir may stay.
-      - if: needs.changes.outputs.rust == 'true'
+      - name: Rust tests (bank data fixtures run in the next step)
+        id: tests
+        if: needs.changes.outputs.rust == 'true'
         run: |
           export TMPDIR="$RUNNER_TEMP/test-tmp"
           mkdir -p "$TMPDIR"
-          cargo nextest run --workspace
+          cargo nextest run --workspace -E 'not test(/^connectors::tests::bankdata::/)'
+      # ADR 0009, #3042: a step of its own shows in the PR that a bank's results changed, also when
+      # another test is red. `--workspace` as above, so nothing is built again; no match is an error.
+      - name: Bank data fixtures match their golden files
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: |
+          export TMPDIR="$RUNNER_TEMP/test-tmp"
+          cargo nextest run --workspace --no-tests=fail -E 'test(/^connectors::tests::bankdata::/)'
+      - name: Tests left no files in TMPDIR
+        if: needs.changes.outputs.rust == 'true'
+        run: |
+          export TMPDIR="$RUNNER_TEMP/test-tmp"
           left=$(find "$TMPDIR" -mindepth 1 ! -path "$TMPDIR/girocrab-tests" | head -n 50)
           if [ -n "$left" ]; then
             echo "::error::Tests left files in TMPDIR (use test_support::TempDir or thread_temp_path):"
@@ -401,7 +431,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.run_attempt == 1 && matrix.os == 'ubuntu-latest' && needs.changes.outputs.own-windows-app || matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -537,7 +567,7 @@ jobs:
     name: Qt 6.6 (Mindestversion, x86_64)
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-qt-minimum || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       # tests never touch a real keyring / Secret Service
@@ -599,7 +629,7 @@ jobs:
         include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
           && '[{"runner":"ubuntu-24.04","arch":"amd64"}]'
           || '[{"runner":"ubuntu-24.04","arch":"amd64"},{"runner":"ubuntu-24.04-arm","arch":"arm64"}]') }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.run_attempt == 1 && matrix.arch == 'amd64' && needs.changes.outputs.own-debian || matrix.runner }}
     container: debian:trixie
     timeout-minutes: 60
     env:
@@ -678,7 +708,7 @@ jobs:
     name: cargo-sources.json aktuell
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.flatpak == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.run_attempt == 1 && needs.changes.outputs.own-flatpak-cargo-sources || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -703,7 +733,7 @@ jobs:
         include: ${{ fromJSON(contains(fromJSON('["pull_request","merge_group"]'), github.event_name)
           && '[{"runner":"ubuntu-24.04","arch":"x86_64"}]'
           || '[{"runner":"ubuntu-24.04","arch":"x86_64"},{"runner":"ubuntu-24.04-arm","arch":"aarch64"}]') }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.run_attempt == 1 && matrix.arch == 'x86_64' && needs.changes.outputs.own-flatpak || matrix.runner }}
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
       options: --privileged

@@ -1,4 +1,5 @@
 import GiroCrabCore
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -46,7 +47,10 @@ final class ActivityRevealTests: XCTestCase {
             model.sidebarSelection = .wealth
             model.wealthScope = .securities
             model.wealthShowsDistributions = true
-            let pick = DistributionPick(year: nil, month: String(t.bookingDate.prefix(7)))
+            // the list with every payment, sorted by amount: found again like the month
+            var settings = DistributionSettings(compares: true, single: true)
+            settings.paymentSort.toggle(.net)
+            let pick = DistributionPick(year: nil, month: String(t.bookingDate.prefix(7)), settings: settings)
             jump(model, t, pick)
             XCTAssertEqual(model.sidebarSelection, .account(t.accountId))
             XCTAssertEqual(model.depotTab, .activities)
@@ -174,4 +178,37 @@ final class ActivityRevealTests: XCTestCase {
         XCTAssertEqual(model.sidebarSelection, .allAccounts)
         XCTAssertNil(model.arrival)
     }
+
+    #if os(macOS)
+    /// The page is new and still loads when the pick arrives: the comparison comes on, the month stays picked.
+    func testTheComparedMonthIsStillPickedOnThePageLoadingAfterTheWayBack() async throws {
+        let model = demoModel()
+        let t = try XCTUnwrap(payments(model).first)
+        let depot = try XCTUnwrap(model.account(for: t.accountId))
+        let month = String(t.bookingDate.prefix(7))
+        let pick = DistributionPick(year: Int(month.prefix(4)), month: month, settings: DistributionSettings(compares: true))
+        model.sidebarSelection = .account(depot.id)
+        model.depotTab = .distributions
+        model.arrival = ViewArrival(view: try XCTUnwrap(model.viewLocation), pick: pick)
+
+        let state = DistributionsState()
+        let page = DistributionsView(page: .account(depot.id), depots: [depot], until: nil, assets: [], state: state,
+                                     wide: true, yearPick: .constant(pick.year))
+        let host = NSHostingView(rootView: page.environment(model).frame(width: 1000, height: 2000))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 2000), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<500 where state.loadedKey == nil {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(state.loadedKey)
+        XCTAssertNil(model.arrival, "taken by the page")
+        XCTAssertTrue(state.settings.compares)
+        XCTAssertEqual(state.pickedMonth, month)
+    }
+    #endif
 }

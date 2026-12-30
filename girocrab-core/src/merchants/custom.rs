@@ -23,7 +23,7 @@ use super::{
     CustomEntry, CustomSpec, MerchantInfo, MerchantKind, MerchantRules, MerchantSettings,
     custom_key, entries, entry_by_key, normalise_words, to_info,
 };
-use crate::dates::now_ms;
+use crate::dates::{next_version_stamp, now_ms};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::schema::has_table;
@@ -243,7 +243,7 @@ fn write_switch(conn: &Connection, key: &str, enabled: bool) -> CoreResult<()> {
     if stored.is_none_or(|(on, _)| on) == enabled {
         return Ok(());
     }
-    let stamp = stored.map_or(0, |(_, ms)| ms + 1).max(now_ms());
+    let stamp = next_version_stamp(stored.map_or(0, |(_, ms)| ms));
     conn.execute(
         "INSERT INTO merchant_switches(merchant_key, enabled, changed_ms) VALUES (?1, ?2, ?3)
          ON CONFLICT(merchant_key) DO UPDATE SET enabled = excluded.enabled,
@@ -418,27 +418,27 @@ impl Vault {
         let joined = needles.join("|");
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let now = now_ms();
         let (uuid, based_on) = match uuid.filter(|u| !u.is_empty()) {
             Some(uuid) => {
-                let stored: Option<(String, String, String, i64)> = tx
+                let stored: Option<(String, String, String)> = tx
                     .query_row(
-                        "SELECT name, needles, based_on, changed_ms FROM custom_merchants
+                        "SELECT name, needles, based_on FROM custom_merchants
                           WHERE uuid = ?1 AND deleted_ms IS NULL",
                         [&uuid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                let Some((old_name, old_needles, based_on, changed)) = stored else {
+                let Some((old_name, old_needles, based_on)) = stored else {
                     return Err(CoreError::invalid(tr(
                         "Diesen eigenen Händler gibt es nicht mehr.",
                     )));
                 };
                 if old_name != name || old_needles != joined {
                     tx.execute(
-                        "UPDATE custom_merchants SET name = ?2, needles = ?3, changed_ms = ?4
+                        "UPDATE custom_merchants SET name = ?2, needles = ?3,
+                                changed_ms = next_version_stamp(changed_ms)
                           WHERE uuid = ?1",
-                        params![uuid, name, joined, now.max(changed + 1)],
+                        params![uuid, name, joined],
                     )?;
                 }
                 (uuid, based_on)
@@ -454,8 +454,8 @@ impl Vault {
                 // strictly after every merchant made so far: two made within one
                 // millisecond keep their order (the older wins a tie on the search word)
                 let created: i64 = tx.query_row(
-                    "SELECT max(?1, coalesce(max(created_ms) + 1, 0)) FROM custom_merchants",
-                    [now],
+                    "SELECT next_version_stamp(coalesce(max(created_ms), 0)) FROM custom_merchants",
+                    [],
                     |r| r.get(0),
                 )?;
                 tx.execute(
@@ -480,20 +480,10 @@ impl Vault {
     /// user switched it off.
     pub fn delete_custom_merchant(&self, uuid: String) -> Result<(), CoreError> {
         let db = self.db()?;
-        let changed: Option<i64> = db
-            .query_row(
-                "SELECT changed_ms FROM custom_merchants WHERE uuid = ?1 AND deleted_ms IS NULL",
-                [&uuid],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(changed) = changed else {
-            return Ok(());
-        };
-        let now = now_ms();
         db.execute(
-            "UPDATE custom_merchants SET deleted_ms = ?2, changed_ms = ?3 WHERE uuid = ?1",
-            params![uuid, now, now.max(changed + 1)],
+            "UPDATE custom_merchants SET deleted_ms = ?2, changed_ms = next_version_stamp(changed_ms)
+              WHERE uuid = ?1 AND deleted_ms IS NULL",
+            params![uuid, now_ms()],
         )?;
         Ok(())
     }
