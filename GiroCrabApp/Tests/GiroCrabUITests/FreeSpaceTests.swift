@@ -166,6 +166,20 @@ final class FreeSpaceTests: XCTestCase {
         XCTAssertNil(model.freeingVault)
     }
 
+    /// A cancelled fetch may still store what the bank sent.
+    func testACancelledFetchStillEndingPutsItOff() async throws {
+        let model = try await openModel(unusedMegabytes: 40)
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        model.activeSession = EndingSession(held)
+        model.cancelSync()
+        XCTAssertTrue(model.activeSession == nil && model.syncingConnectionID == nil, "control")
+        model.lock(freeingSpace: true)
+        XCTAssertNil(model.freeingVault)
+        release.finish()
+        for _ in 0..<500 where model.fetchesEnding > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.fetchesEnding, 0)
+    }
+
     /// The contents stay the same: nothing to write for the other devices.
     func testNoUploadToTheOtherDevices() async throws {
         let v = try AppModel.openSeededDemoVault(at: url, key: key)
@@ -185,4 +199,15 @@ final class FreeSpaceTests: XCTestCase {
         await sync.flushForTesting()
         XCTAssertNotEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [], "a real change is written")
     }
+}
+
+/// A bank dialog whose cancel takes until `held` ends.
+private final class EndingSession: SyncSessionDriving {
+    private let held: AsyncStream<Void>
+    init(_ held: AsyncStream<Void>) { self.held = held }
+    func poll() async throws -> SyncStep { throw CancellationError() }
+    func isFetching() -> Bool { true }
+    func submitCode(code: String) async throws -> SyncStep { throw CancellationError() }
+    func skip() async throws -> SyncStep { throw CancellationError() }
+    func cancel() async { for await _ in held {} }
 }

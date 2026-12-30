@@ -1267,6 +1267,8 @@ public final class AppModel {
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     /// Fetches waiting for the banking policy (`startFetch`).
     @ObservationIgnored var fetchesStarting = 0
+    /// Cancelled ones outside a run that may still store what the bank sent (`cancelSync`).
+    @ObservationIgnored var fetchesEnding = 0
     /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
     /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
     /// Advanzia has a dialog of its own; it counts all the same.
@@ -2780,7 +2782,8 @@ public final class AppModel {
         if showTagManager { applyTagDraft() }
         demoDismissedLock = true
         let hadSchedule = hasScheduledBankSync
-        let idleVault = freeingSpace && activeSession == nil && activeTransfer == nil && !orderEnding ? ownVault : nil
+        let idleVault = freeingSpace && activeSession == nil && fetchesEnding == 0 && !fetchUsesBankDialog && !orderUsesBankDialog
+            ? ownVault : nil
         releaseVaultState()
         if let idleVault { freeUnusedSpace(of: idleVault) }
         scheduledBankSyncPaused = hadSchedule
