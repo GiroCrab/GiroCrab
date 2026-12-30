@@ -1,7 +1,8 @@
 # Eigener macOS-Runner
 
 Ein zusätzlicher Platz für den CI-Job `swift`: pro Job eine frische Tart-VM, danach gelöscht.
-`pick.sh` schickt den Job dorthin, solange der Runner frei ist, sonst zu GitHub.
+`pick.sh` schickt den Job dorthin, solange der Runner frei ist, sonst zu GitHub. Läuft der einzige Job dort seit
+mindestens 8 Minuten, darf ein weiterer auf den Mac warten; mehr als einer wartet nie.
 
 **Risiko:** Das Repository ist öffentlich. Wer ohne Freigabe einen Workflow starten darf, kann
 Code in der VM ausführen, auch mit eigenem `runs-on`. Den Mac deshalb in ein eigenes Netz stellen.
