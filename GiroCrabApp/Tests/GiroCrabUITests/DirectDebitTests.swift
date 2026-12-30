@@ -292,7 +292,7 @@ final class DirectDebitTests: XCTestCase {
         for outcome in [CancelOutcome.cancellationUnknown(reason: "R"), .cancellationFailed(reason: "R")] {
             for unsent in [true, false] {
                 let notice = UnconfirmedTransferCancel(outcome: outcome, debit: true, unsentFiles: unsent)
-                XCTAssertEqual(notice.message.contains("schon selbst bei der Bank eingereicht"), unsent, notice.message)
+                XCTAssertEqual(notice.message.contains("welche selbst bei der Bank eingereicht"), unsent, notice.message)
             }
         }
     }
