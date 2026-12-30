@@ -311,12 +311,12 @@ extension AppModel {
         guard orderRefused, fetchUsesBankDialog else { return nil }
         // it ends already, or is about to begin: nothing to offer, nothing to promise
         if !canPauseFetch {
-            return String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Bitte warten Sie einen Moment und geben Sie ihn dann erneut frei.")
+            return String(localized: "Der Auftrag wurde nicht gesendet, weil gerade ein Abruf läuft. Bitte warten Sie einen Moment und geben Sie den Auftrag dann noch einmal frei.")
         }
         // its login begins anew, and the user has to approve it again
         return advanziaWorkflow?.usesBank == true
-            ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Sie können den Abruf unterbrechen und dann erneut freigeben. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
-            : String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach von selbst neu.")
+            ? String(localized: "Der Auftrag wurde nicht gesendet, weil der Advanzia-Abruf noch nicht fertig ist. Unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
+            : String(localized: "Der Auftrag wurde nicht gesendet, weil gerade ein Abruf läuft. Warten Sie ihn ab oder unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Ein unterbrochener Abruf startet danach von selbst neu.")
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever

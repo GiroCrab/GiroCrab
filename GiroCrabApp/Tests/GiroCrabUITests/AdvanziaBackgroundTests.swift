@@ -256,7 +256,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
     }
     // MARK: never beside an order
 
-    private let notSent = String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Sie können den Abruf unterbrechen und dann erneut freigeben. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
+    private let notSent = String(localized: "Der Auftrag wurde nicht gesendet, weil der Advanzia-Abruf noch nicht fertig ist. Unterbrechen Sie ihn, und geben Sie den Auftrag dann noch einmal frei. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
     /// No key: no download, an order starts at once. Held: it waits until `fetcher` is released.
     private func usePolicy(_ fetcher: HeldFetcher? = nil, key: Curve25519.Signing.PrivateKey? = nil) {
         model.bankingPolicy = BankingPolicy(publicKeys: key.map { [$0.publicKey.rawRepresentation.base64EncodedString()] } ?? [],
