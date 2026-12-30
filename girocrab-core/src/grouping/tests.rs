@@ -4,7 +4,7 @@ use rusqlite::params;
 
 use super::*;
 use crate::models::{AccountKind, BookingDirection, BookingScope, CategoryRole};
-use crate::models::{BookingFilter, TransactionSplitInput};
+use crate::models::{BookingCursor, BookingFilter, TransactionSplitInput};
 use crate::test_support::{TempDir, insert_account, open};
 
 const BY: [BookingGroupBy; 3] = [
@@ -359,6 +359,31 @@ fn an_opened_group_of_one_account_keeps_other_currencies_apart() {
             tags.iter().map(|t| t.sum_cents).sum::<i64>(),
             -listed(&s.v, opened, SIDES[0])
         );
+    }
+}
+
+/// `group_bookings` ignores the page of its filter, so the opened group must not start in the middle.
+#[test]
+fn an_opened_group_starts_at_its_first_booking() {
+    let s = small();
+    let newest = book(&s.v, s.giro, "2026-05-02", -200_00, "Laden", Some(s.fuel));
+    book(&s.v, s.giro, "2026-05-01", -100_00, "Laden", Some(s.fuel));
+    let after = BookingCursor {
+        booking_date: "2026-05-02".into(),
+        id: newest,
+    };
+    for (offset, cursor) in [(0, Some(after)), (1, None)] {
+        let filter = BookingFilter {
+            date_from: Some("2026-05-01".into()),
+            offset,
+            cursor,
+            ..Default::default()
+        };
+        let g = s.v.group_bookings(filter.clone(), BY[0], SIDES[0]).unwrap();
+        assert_eq!(rows(&g), [("Laden", 2, 300_00)]);
+        let opened = open_booking_group(filter, SIDES[0], g.groups[0].key.clone());
+        let page = s.v.list_transactions(opened).unwrap();
+        assert_eq!((page.expense_cents, page.transactions.len()), (-300_00, 2));
     }
 }
 

@@ -326,6 +326,9 @@ pub fn open_booking_group(
 ) -> BookingFilter {
     let mut f = BookingFilter {
         side: Some(side),
+        // from the first booking on, as `group_bookings` counted it
+        offset: 0,
+        cursor: None,
         ..filter
     };
     match key {
