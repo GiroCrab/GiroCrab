@@ -5064,9 +5064,10 @@ struct NewHold {
 
 /// Drops the optimistic bookings of sent transfers the bank has booked by now, or that expired.
 /// A booking stands for one transfer, and one stored before the transfer was sent is an earlier
-/// payment, unless it names the transfer. So a transfer that a hold or booking replaced before
-/// still counts: its booking does not settle the next equal one. One the user deleted does not
-/// (the bank may have refused it).
+/// payment, unless it names the transfer. So a transfer settled before still counts: its booking
+/// does not settle the next equal one. That booking was stored before the transfer went, or, when
+/// a hold replaced the transfer, up to 14 days after it was sent. A later one is not its own: the
+/// user may have deleted a transfer the bank refused and sent it again.
 fn settle_sent_transfers(
     tx: &rusqlite::Connection,
     inserted: &HashSet<i64>,
@@ -5079,7 +5080,7 @@ fn settle_sent_transfers(
     const EXPIRED: &str = "(p.imported_unix < strftime('%s','now') - 14*86400
          AND (p.booking_text NOT LIKE ?3
               OR p.booking_date <= date('now', 'localtime', '-14 days')))";
-    // (id, still in the list, expired), oldest first
+    // (id, still in the list, expired), oldest first; an expired one takes only what is left
     let sent: Vec<(i64, bool, bool)> = tx
         .prepare_cached(&format!(
             "SELECT p.id, p.deleted_ms IS NULL, {EXPIRED} FROM transactions p
@@ -5089,15 +5090,13 @@ fn settle_sent_transfers(
                 AND p.external_id NOT LIKE ?2
                 AND (?1 = '' OR p.external_id NOT LIKE ?1 ESCAPE '\\')
                 AND (p.deleted_ms IS NULL
-                     OR p.external_id NOT LIKE 'pending-hold-%' AND NOT {EXPIRED} AND EXISTS (
-                        SELECT 1 FROM transactions r
-                         WHERE r.account_id = p.account_id AND r.amount_cents = p.amount_cents
-                           AND (r.counterparty_iban = p.counterparty_iban
-                                OR p.external_id = 'pending-' || r.end_to_end_id
-                                OR p.booking_text LIKE 'Sammelüberweisung%')
-                           AND (r.external_id NOT LIKE 'pending-%' OR r.external_id LIKE 'pending-hold-%')
-                           AND r.imported_unix BETWEEN p.imported_unix AND p.deleted_ms / 1000))
-              ORDER BY p.imported_unix, p.id"
+                     -- settled ones as long as their booking could also be a listed one's
+                     OR p.external_id NOT LIKE 'pending-hold-%'
+                        AND MAX(p.imported_unix + 14*86400, p.deleted_ms / 1000) >= (
+                            SELECT MIN(q.imported_unix) FROM transactions q
+                             WHERE q.external_id LIKE 'pending-%' AND q.deleted_ms IS NULL
+                               AND q.external_id NOT LIKE 'pending-hold-%'))
+              ORDER BY p.deleted_ms IS NULL AND {EXPIRED}, p.imported_unix, p.id"
         ))?
         .query_map([managed_hold_like, fints_hold_like, unclear_like], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -5109,7 +5108,7 @@ fn settle_sent_transfers(
     // the bookings that may be the transfer's, and whether they name it or came after it
     let mut booked = tx.prepare_cached(
         "SELECT r.id, p.external_id = 'pending-' || r.end_to_end_id
-                      OR r.imported_unix + (p.deleted_ms IS NOT NULL) > p.imported_unix
+                      OR p.deleted_ms IS NOT NULL OR r.imported_unix > p.imported_unix
            FROM transactions p JOIN transactions r ON r.account_id = p.account_id
             AND r.deleted_ms IS NULL
             AND r.external_id NOT LIKE 'pending-%' AND r.external_id NOT LIKE 'advanzia-hold-%' AND r.amount_cents = p.amount_cents
@@ -5125,11 +5124,24 @@ fn settle_sent_transfers(
                          AND (r.booking_text LIKE '%Sammel%' OR r.purpose LIKE '%Sammel%')
                          AND r.booking_date <= date(p.booking_date, '+7 days')))))
           WHERE p.id = ?1
+            -- what a transfer that is gone can have used up
+            AND (p.deleted_ms IS NULL OR p.external_id = 'pending-' || r.end_to_end_id
+                 OR (r.imported_unix >= p.imported_unix
+                     AND (r.imported_unix <= p.deleted_ms / 1000
+                          OR (r.imported_unix <= p.imported_unix + 14*86400
+                              -- the hold that replaced it came with the same fetch
+                              AND EXISTS (SELECT 1 FROM transactions h
+                                   WHERE h.account_id = p.account_id AND h.external_id LIKE 'pending-hold-%'
+                                     AND h.amount_cents = p.amount_cents
+                                     AND (h.counterparty_iban = p.counterparty_iban
+                                          OR p.external_id = 'pending-' || h.end_to_end_id)
+                                     AND h.imported_unix BETWEEN MAX(p.imported_unix, p.deleted_ms / 1000 - 60)
+                                                             AND p.deleted_ms / 1000)))))
             -- the bank names another transfer of the app
             AND NOT EXISTS (SELECT 1 FROM transactions o
                  WHERE o.account_id = p.account_id AND o.id <> p.id
                    AND r.end_to_end_id <> '' AND o.external_id = 'pending-' || r.end_to_end_id)
-          ORDER BY p.external_id = 'pending-' || r.end_to_end_id DESC, r.booking_date, r.id",
+          ORDER BY p.external_id = 'pending-' || r.end_to_end_id DESC, r.imported_unix, r.booking_date, r.id",
     )?;
     let mut taken = HashSet::new();
     for (id, live, expired) in sent {
