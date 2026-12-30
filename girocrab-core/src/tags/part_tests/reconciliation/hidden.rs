@@ -284,6 +284,58 @@ fn a_later_part_edit_survives_a_whole_edit_unknown_at_split_undo() {
 }
 
 #[test]
+fn an_amount_edit_before_the_first_sync_does_not_redate_an_undo() {
+    both_orders(
+        "",
+        |a, b| {
+            for v in [a, b] {
+                v.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE transactions SET external_id='manual-undo' WHERE id=70001",
+                        [],
+                    )
+                    .unwrap();
+            }
+            a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(a, "first", 150);
+            resplit(a, 200, &[]);
+            resplit(b, 300, &[]);
+            // The offline editor advances splits_ms for the amount, not for a new undo.
+            a.save_manual_booking(
+                70001,
+                Some(BOOKING),
+                crate::offline::ManualBookingSetup {
+                    booking_date: "2026-01-01".into(),
+                    amount_cents: -9900,
+                    counterparty: "Laden".into(),
+                    purpose: String::new(),
+                    category_id: None,
+                    note: String::new(),
+                },
+            )
+            .unwrap();
+        },
+        |v| {
+            let b = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(b.parts.is_empty());
+            assert_eq!(super::super::names(&b.tags), ["Sync-Urlaub"]);
+            let amount: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT amount_cents FROM transactions WHERE id=70001",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(amount, -9900);
+        },
+    );
+}
+
+#[test]
 fn a_tag_on_another_part_cannot_validate_an_older_undo_tag() {
     check_concurrent_undos(150, 400, None, &["Sync-Erstattung"]);
 }
@@ -723,6 +775,12 @@ fn random_edit(v: &Vault, dice: &mut Dice) {
               WHERE ms < 1000000",
         ),
     );
+    let splits_ms = 100 + dice.roll(60) as i64;
+    db.execute(
+        "UPDATE hidden_part_tags SET tags_ms=?1 WHERE part_uuid='@folded-split' AND tags_ms >= 1000000",
+        [splits_ms],
+    )
+    .unwrap();
     for table in ["transactions", "transaction_splits", "hidden_part_tags"] {
         db.execute(
             &format!("UPDATE {table} SET tags_ms=?1 WHERE tags_ms >= 1000000"),
@@ -732,7 +790,7 @@ fn random_edit(v: &Vault, dice: &mut Dice) {
     }
     db.execute(
         "UPDATE transactions SET splits_ms=?1 WHERE splits_ms >= 1000000",
-        [100 + dice.roll(60) as i64],
+        [splits_ms],
     )
     .unwrap();
 }

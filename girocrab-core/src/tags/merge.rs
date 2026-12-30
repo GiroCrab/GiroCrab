@@ -209,6 +209,22 @@ pub(crate) fn reset_fold(conn: &Connection, id: i64, undo: bool) -> CoreResult<(
     Ok(())
 }
 
+/// Called once the undo has its stamp and the links have moved to the booking.
+/// A later amount edit also advances splits_ms, even before the first sync.
+pub(crate) fn record_fold(conn: &Connection, id: i64) -> CoreResult<()> {
+    conn.execute(
+        "INSERT INTO hidden_part_tags(transaction_id, part_uuid, tags_ms, tag_uuids)
+         SELECT t.id, ?2, t.splits_ms,
+                (SELECT json_group_array(uuid) FROM
+                    (SELECT g.uuid FROM transaction_tags x JOIN tags g ON g.id = x.tag_id
+                      WHERE x.transaction_id = t.id AND x.part_uuid = '' AND g.deleted_ms IS NULL
+                      ORDER BY g.uuid))
+           FROM transactions t WHERE t.id = ?1",
+        params![id, FOLDED_SPLIT],
+    )?;
+    Ok(())
+}
+
 /// Choose an undo as a unit (#4343). An undo that saw the winning whole
 /// edit takes precedence, then the later undo. Never rank the derived display.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -222,7 +238,7 @@ impl FoldedSplit {
     fn read(shown: &EntryTags, hidden: &EntryTags, splits_ms: i64) -> Option<Self> {
         let saved = hidden.get(FOLDED_SPLIT);
         let split = match shown.get("") {
-            // Before the first merge the booking itself still has the original union.
+            // Older snapshots can lack a separate undo stamp.
             Some((0, tags)) if !hidden.is_empty() => {
                 saved.cloned().unwrap_or_else(|| (splits_ms, tags.clone()))
             }

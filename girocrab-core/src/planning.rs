@@ -1051,6 +1051,7 @@ pub(crate) fn store_splits(
         // The union (even an empty one) is not an edit of every part (#4343).
         // The actual edits of the parts and the whole stay in hidden_part_tags.
         conn.execute("UPDATE transactions SET tags_ms = 0 WHERE id = ?1", [id])?;
+        crate::tags::merge::record_fold(conn, id)?;
     } else if normalized
         || (existing.is_empty()
             && conn.query_row(
