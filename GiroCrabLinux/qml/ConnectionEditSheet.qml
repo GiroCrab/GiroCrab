@@ -448,7 +448,7 @@ Sheet {
                         Layout.fillWidth: true
                         echoMode: TextInput.Password
                         text: sheet.pin; onTextEdited: sheet.pin = text
-                        placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Trading212" ? qsTr("API-Secret") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte PIN (leer = unverändert)") : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : ["Bitpanda", "Stripe"].indexOf(sheet.kind) >= 0 ? qsTr("API-Schlüssel") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
+                        placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Trading212" ? qsTr("API-Secret") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? (["Bitpanda", "Stripe"].indexOf(sheet.kind) >= 0 ? qsTr("Gespeicherter API-Schlüssel (leer = unverändert)") : qsTr("Gespeicherte PIN (leer = unverändert)")) : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : ["Bitpanda", "Stripe"].indexOf(sheet.kind) >= 0 ? qsTr("API-Schlüssel") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
                     }
                     // ConnectionsUI.swift › „TAN-Verfahren“ (#2047): the bank's methods are known after
                     // the first sync; a key file login has no TAN.

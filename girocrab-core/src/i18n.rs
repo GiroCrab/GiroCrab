@@ -2069,8 +2069,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Stripe: The key may not read payments. The bookings come without the payers' names."
         }
         "Stripe API (eigener eingeschränkter Schlüssel)" => "Stripe API (own restricted key)",
-        "Stripe: Guthaben und alle Bewegungen (Zahlungen, Gebühren, Erstattungen, Auszahlungen). Eingeschränkten Schlüssel im Stripe-Dashboard unter Entwickler → API-Schlüssel anlegen, nur mit Leserechten." => {
-            "Stripe: balance and all movements (payments, fees, refunds, payouts). Create a restricted key in the Stripe dashboard under Developers → API keys, with reading permissions only."
+        "Name (je Stripe-Konto ein eigener)" => "Name (one per Stripe account)",
+        "Stripe: Guthaben und alle Bewegungen (Zahlungen, Gebühren, Erstattungen, Auszahlungen). Eingeschränkten Schlüssel im Stripe-Dashboard unter Entwickler → API-Schlüssel anlegen, nur mit Leserechten für Guthaben und Guthaben-Transaktionen, für die Namen der Zahlenden auch für Zahlungen. Mehrere Stripe-Konten brauchen verschiedene Namen, sonst laufen ihre Umsätze zusammen." => {
+            "Stripe: balance and all movements (payments, fees, refunds, payouts). Create a restricted key in the Stripe dashboard under Developers → API keys, with reading permissions only, for balance and balance transactions, and for payments to get the payers' names. Several Stripe accounts need different names, otherwise their bookings run together."
         }
         "Bitpanda Public API (eigener API-Schlüssel)" => "Bitpanda Public API (own API key)",
         "Name (nur Anzeige)" => "Name (display only)",

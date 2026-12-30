@@ -402,7 +402,7 @@ struct ConnectionEditSheet: View {
                     if usesPin {
                         Toggle(isRah10 ? "Passwort im Tresor speichern" : [.bunq, .bitpanda, .stripe].contains(connection.connector) ? "API-Schlüssel im Tresor speichern" : connection.connector == .ibkr ? "Flex-Query-ID im Tresor speichern" : connection.connector == .bhw ? "Anmeldedaten im Tresor speichern" : connection.connector == .trading212 ? "API-Secret im Tresor speichern" : usesPassword ? "Passwort im Tresor speichern" : "PIN im Tresor speichern", isOn: $storePin)
                         if storePin {
-                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? "Gespeicherte PIN (leer = unverändert)" : (connection.connector == .ibkr ? "Flex-Query-ID" : [.bitpanda, .stripe].contains(connection.connector) ? "API-Schlüssel" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
+                            SecureField(isRah10 ? "Passwort der Schlüsseldatei (leer = unverändert)" : connection.connector == .trading212 ? "API-Secret" : status?.hasPin == true ? ([.bitpanda, .stripe].contains(connection.connector) ? "Gespeicherter API-Schlüssel (leer = unverändert)" : "Gespeicherte PIN (leer = unverändert)") : (connection.connector == .ibkr ? "Flex-Query-ID" : [.bitpanda, .stripe].contains(connection.connector) ? "API-Schlüssel" : connection.connector == .bhw ? "Vorname;TT.MM.JJJJ;PLZ" : usesPassword ? "Passwort" : "PIN"), text: $pin)
                         }
                     }
                     if isFinTs {
@@ -1193,10 +1193,11 @@ struct ConnectionEditSheet: View {
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
         if usesPin {
+            // a write the vault refused keeps the sheet and the entered secret
             if !storePin {
-                model.setConnectionPin(connection.id, nil)
+                guard model.setConnectionPin(connection.id, nil) else { return false }
             } else if !pin.isEmpty {
-                model.setConnectionPin(connection.id, pin)
+                guard model.setConnectionPin(connection.id, pin) else { return false }
             }
         }
         if saveCredentials {

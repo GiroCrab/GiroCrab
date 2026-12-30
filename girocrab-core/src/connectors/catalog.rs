@@ -333,10 +333,10 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             protocol: tr("Stripe API (eigener eingeschränkter Schlüssel)").into(),
             bank_code: String::new(),
             sf_symbol: "creditcard".into(),
-            login_label: tr("Name (nur Anzeige)").into(),
+            login_label: tr("Name (je Stripe-Konto ein eigener)").into(),
             secret_label: tr("API-Schlüssel").into(),
             required_settings: vec![],
-            note: tr("Stripe: Guthaben und alle Bewegungen (Zahlungen, Gebühren, Erstattungen, Auszahlungen). Eingeschränkten Schlüssel im Stripe-Dashboard unter Entwickler → API-Schlüssel anlegen, nur mit Leserechten.").into(),
+            note: tr("Stripe: Guthaben und alle Bewegungen (Zahlungen, Gebühren, Erstattungen, Auszahlungen). Eingeschränkten Schlüssel im Stripe-Dashboard unter Entwickler → API-Schlüssel anlegen, nur mit Leserechten für Guthaben und Guthaben-Transaktionen, für die Namen der Zahlenden auch für Zahlungen. Mehrere Stripe-Konten brauchen verschiedene Namen, sonst laufen ihre Umsätze zusammen.").into(),
         },
         ConnectorKind::Bhw => BankDescriptor {
             kind,

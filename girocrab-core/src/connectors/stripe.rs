@@ -208,6 +208,13 @@ fn bookings(t: &Value) -> CoreResult<Vec<RemoteTransaction>> {
             } else {
                 who.into()
             },
+            // A fetch whose key could not read payments stored the fallback name; this
+            // lets the payer's name replace it once the key may (a name the user edited stays).
+            original_counterparty: if who.is_empty() {
+                String::new()
+            } else {
+                COUNTERPARTY.into()
+            },
             purpose: purpose.clone(),
             booking_text: booking_text.clone(),
             ..Default::default()
@@ -528,6 +535,8 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].amount_cents, 5_000);
         assert_eq!(b[0].counterparty, "Erika Muster");
+        // the name a fetch without the right to read payments stored
+        assert_eq!(b[0].original_counterparty, "Stripe");
         assert_eq!(b[0].purpose, "Ordernumber: 1001");
         assert_eq!(b[0].external_id, "stripe:txn_1");
         assert_eq!(b[0].account_ref, "stripe:EUR");
