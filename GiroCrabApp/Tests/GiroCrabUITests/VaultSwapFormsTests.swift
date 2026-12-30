@@ -29,11 +29,11 @@ final class VaultSwapFormsTests: XCTestCase {
 
     /// Leaves the demo with the form open and approves it. Whatever goes out goes to the simulated bank.
     private func swapAndApprove(_ approve: () -> Void) async throws {
-        XCTAssertTrue(model.orderFormShown, "control")
+        XCTAssertTrue(model.orderFormOpen, "control")
         await wait(1) { false }  // the bank's limits are loaded: a change would end the click
         model.useVault(own, demo: false)
         model.stopAutoSync()
-        XCTAssertFalse(model.orderFormShown)
+        XCTAssertFalse(model.orderFormOpen)
         XCTAssertTrue(model.transferDraft.iban.isEmpty && model.standingDraft.orderRowID == nil)
         XCTAssertFalse(model.batchDraft.rows.contains { $0.iban == iban })
         model.demoActive = true  // simulated bank

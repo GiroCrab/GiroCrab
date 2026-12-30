@@ -104,6 +104,9 @@ extension AppModel {
         (transferAccounts + savingsTransferSources).contains { $0.id == accountID } && bankingGate(forAccount: accountID) == nil
     }
 
+    /// Also a collection form hidden behind another page, unlike `showsOrderSheet`.
+    var orderFormOpen: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
+
     var canTransfer: Bool {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
     }

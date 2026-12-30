@@ -2973,7 +2973,7 @@ public final class AppModel {
     /// The own vault is not replaced while a form or an order is open: its files may be at the bank already, and the
     /// order's outcome belongs to it. Says so. (⇧⌘D and the settings window work over a sheet.)
     func waitsForOpenForm() -> Bool {
-        guard orderFormShown || mandateDraft != nil || activeTransfer != nil || orderEnding else { return false }
+        guard orderFormOpen || mandateDraft != nil || activeTransfer != nil || orderEnding else { return false }
         showToast(String(localized: "Bitte zuerst das offene Formular schließen, auch unter „Lastschriften“, oder den laufenden Auftrag beenden."),
                   notice: true)
         showSettings = false  // iPhone: the sheet with the button would cover the notice

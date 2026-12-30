@@ -112,7 +112,7 @@ final class VaultBackupTests: XCTestCase {
         let outcome = await restore.value
         XCTAssertEqual(outcome, .restored)
         XCTAssertNil(model.mandateDraft)
-        XCTAssertFalse(model.orderFormShown)
+        XCTAssertFalse(model.orderFormOpen)
     }
 
     func testLockingDuringARestoreStaysLocked() async throws {
