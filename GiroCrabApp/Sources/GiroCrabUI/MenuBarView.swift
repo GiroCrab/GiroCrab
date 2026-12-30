@@ -124,8 +124,7 @@ public enum MenuBarActions {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(item(String(localized: "GiroCrab öffnen")) { showMain() })
-        // the reason would show behind an order's form
-        menu.addItem(item(String(localized: "Aktualisieren"), key: "r", enabled: unlocked && model?.showsOrderSheet != true) { refresh() })
+        menu.addItem(item(String(localized: "Aktualisieren"), key: "r", enabled: unlocked) { refresh() })
         menu.addItem(item(String(localized: "Neue Überweisung …"), key: "n", enabled: unlocked && (model?.canOpenNewTransfer ?? false)) {
             model?.openTransfer()
             showMain()

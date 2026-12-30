@@ -664,20 +664,6 @@ final class FetchOrOrderTests: XCTestCase {
         model.syncingConnectionID = nil; model.activeSession = nil
     }
 
-    #if os(macOS)
-    func testTheMenuBarStartsNoFetchBehindAForm() throws {
-        let old = MenuBarActions.model
-        defer { MenuBarActions.model = old }
-        MenuBarActions.model = model
-        let title = String(localized: "Aktualisieren")
-        func enabled() -> Bool? { MenuBarActions.buildMenu().items.first { $0.title == title }?.isEnabled }
-        XCTAssertEqual(enabled(), true)
-        model.showStandingSheet = true
-        XCTAssertEqual(enabled(), false)
-        model.showStandingSheet = false
-    }
-    #endif
-
     // MARK: a fetch that is over leaves nothing behind
 
     /// Cancelled in the turn it was asked for: it must not come up later and take the order's prompt.
