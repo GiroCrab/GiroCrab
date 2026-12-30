@@ -37,6 +37,8 @@ public final class VaultKeyManager: @unchecked Sendable {
         case otherKeyInICloud
         /// This device's own copy is not the key of its vault: the shared one has to stay.
         case otherOwnCopy
+        /// No stored key has opened the vault yet: none is certain enough to be shared.
+        case vaultNotOpened
         /// A demo or development run with a throw-away key never changes the keychain.
         case throwAwayKey
 
@@ -49,7 +51,9 @@ public final class VaultKeyManager: @unchecked Sendable {
             case .otherKeyInICloud:
                 return String(localized: "Im iCloud-Schlüsselbund liegt schon ein anderer Tresor-Schlüssel, etwa von einem anderen Gerät. GiroCrab ersetzt ihn nicht, sonst ließe sich der Tresor dort womöglich nicht mehr öffnen. Das Teilen bleibt hier aus. Sollen beide Geräte denselben Schlüssel nutzen, wählen Sie dort „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Gibt es das andere Gerät nicht mehr, übertragen Sie den Schlüssel auf diesem Weg zwischen Ihren übrigen Geräten.")
             case .otherOwnCopy:
-                return String(localized: "Auf diesem Gerät ist noch ein Schlüssel gespeichert, der nicht zu Ihrem Tresor passt. Der passende liegt nur im iCloud-Schlüsselbund, deshalb bleibt das Teilen an. Wählen Sie hier „Tresor-Schlüssel kopieren“ und dann „Schlüssel einfügen …“, danach lässt es sich ausschalten.")
+                return String(localized: "Auf diesem Gerät ist noch ein Schlüssel gespeichert, der nicht zu Ihrem Tresor passt. Der passende liegt nur im iCloud-Schlüsselbund. Damit er nicht verloren geht, wählen Sie hier „Tresor-Schlüssel kopieren“ und dann „Schlüssel einfügen …“. Vorher lässt sich das Teilen nicht ausschalten.")
+            case .vaultNotOpened:
+                return String(localized: "Öffnen Sie zuerst Ihren Tresor. Erst dann steht fest, welcher Schlüssel geteilt werden soll.")
             case .throwAwayKey:
                 return String(localized: "Im Demo- und Entwicklermodus ändert GiroCrab den Schlüsselbund nicht.")
             case .keyMissing:
@@ -221,6 +225,13 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// The own copy stays all the time, so no interruption can lose the key.
     public func setICloudKeychainSync(_ enabled: Bool) async throws {
         guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
+        guard vaultKey != nil else {
+            // no stored key is proven yet: neither share one nor take one away
+            if enabled { throw KeyError.vaultNotOpened }
+            syncViaICloudKeychain = false
+            sharingNote = .leftInICloud
+            return
+        }
         var key = try await unlock()
         defer { key.resetBytes(in: 0..<key.count) }
         if enabled {
@@ -234,6 +245,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             }
         }
         syncViaICloudKeychain = enabled
+        sharingNote = nil
     }
 
     /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
@@ -243,8 +255,42 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// The own copy does not open the vault; only pasting a key replaces it.
     var hasOtherOwnCopy: Bool { ownCopy != nil && vaultKey != nil && ownCopy != vaultKey }
 
-    /// Storing the last key ended the sharing: iCloud Keychain does not hold that key.
-    private(set) var endedSharing = false
+    /// What the user should know about the shared key although nothing failed: the switch alone does not tell.
+    enum SharingNote {
+        /// Another key was stored here, which iCloud Keychain does not hold.
+        case ended
+        /// Switched off before the vault was opened (`setICloudKeychainSync`).
+        case leftInICloud
+        /// The switch is on, but iCloud Keychain holds no key, or another one.
+        case missing, otherKey
+        /// `hasOtherOwnCopy`
+        case otherOwnCopy
+
+        var text: String {
+            switch self {
+            case .ended: String(localized: "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten.")
+            case .leftInICloud: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um einen Schlüssel dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus.")
+            case .missing: String(localized: "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein.")
+            case .otherKey: String(localized: "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus.")
+            case .otherOwnCopy: KeyError.otherOwnCopy.localizedDescription
+            }
+        }
+    }
+    private(set) var sharingNote: SharingNote?
+
+    /// Only looks: nothing is shared, removed or switched here.
+    private func checkSharing(_ key: Data) {
+        if hasOtherOwnCopy { sharingNote = .otherOwnCopy; return }
+        guard syncViaICloudKeychain else {
+            if sharingNote != .ended, sharingNote != .leftInICloud { sharingNote = nil } // still true
+            return
+        }
+        sharingNote = nil
+        do {
+            // without the entitlement a lookup answers "not found" as well
+            if let shared = try sharedKey() { if shared != key { sharingNote = .otherKey } } else if canShare() { sharingNote = .missing }
+        } catch {} // unclear is not "missing"
+    }
 
     /// The vault opened with `key`. Only now is it certain enough to become the own copy, which a
     /// device that had the key only from iCloud Keychain needs: another one can take it away there.
@@ -252,6 +298,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         guard !Self.keychainBypassed else { return }
         vaultKey = SHA256.hash(data: key)
         if ownCopy == nil { try? addOwnCopy(key) }
+        checkSharing(key)
         #if os(macOS)
         biometricsOff = readBiometricsOff(key: key)
         #endif
@@ -263,6 +310,7 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// Every access to the stored key. Tests replace both: no real keychain, no Touch ID prompt.
     private let keychain: AdvanziaKeychainClient
     private let ownerCheck: (() async throws -> Void)?
+    private let canShare: () -> Bool
 
     /// macOS: every build can use the login keychain, so the own copy is there. iPhone and iPad have only the other one.
     private let usesLoginKeychain: Bool
@@ -273,8 +321,10 @@ public final class VaultKeyManager: @unchecked Sendable {
     static let hasLoginKeychain = false
     #endif
 
-    init(keychain: AdvanziaKeychainClient, usesLoginKeychain: Bool = VaultKeyManager.hasLoginKeychain, ownerCheck: (() async throws -> Void)? = nil) {
+    init(keychain: AdvanziaKeychainClient, usesLoginKeychain: Bool = VaultKeyManager.hasLoginKeychain,
+         canShare: @escaping () -> Bool = { canShareViaICloudKeychain }, ownerCheck: (() async throws -> Void)? = nil) {
         self.keychain = keychain
+        self.canShare = canShare
         self.usesLoginKeychain = usesLoginKeychain
         self.ownerCheck = ownerCheck
     }
@@ -413,8 +463,16 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// Replaces the own copy with a pasted key; `previous` is the vault's key so far. iCloud Keychain
     /// stays as it is: another device may have its key only from there. If the new key cannot be
     /// written, `previous` is written back; only if that fails too (`keyNotRestored`) no own copy is left.
-    public func importKey(_ key: Data, replacing previous: Data) throws {
+    /// Without `previous` (the vault's key is stored nowhere, an earlier `keyNotRestored`) there is no way back.
+    public func importKey(_ key: Data, replacing previous: Data?) throws {
         guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
+        guard let previous else {
+            do { try storeRecoveredKey(key) } catch KeyError.keychain(let status) {
+                vaultKey = SHA256.hash(data: key)
+                throw KeyError.keyNotRestored(status)
+            }
+            return
+        }
         // the choice belongs to the key: it is written again for the key stored below
         let off = biometricsOff
         try removeOwnCopy()
@@ -441,8 +499,9 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// The sharing goes on only if iCloud Keychain holds this device's new key.
     private func ownCopyChanged(to key: Data) {
         vaultKey = SHA256.hash(data: key)
-        endedSharing = syncViaICloudKeychain && (try? sharedKey()) != key
-        if endedSharing { syncViaICloudKeychain = false }
+        let ended = syncViaICloudKeychain && (try? sharedKey()) != key
+        if ended { syncViaICloudKeychain = false }
+        sharingNote = ended ? .ended : nil
     }
 
     #if os(macOS)
@@ -558,6 +617,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         biometricsOff = false
         vaultKey = nil
         ownCopy = nil
+        sharingNote = nil
     }
 
     // MARK: - Keychain

@@ -2069,7 +2069,6 @@ public final class AppModel {
                 let existingSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? 0
                 var keys = try await keyManager.unlockCandidates(allowCreate: existingSize == 0)
                 defer { for i in keys.indices { keys[i].resetBytes(in: 0..<keys[i].count) } }
-                if keyManager.lastUnlockCreatedKey { noteEndedSharing() }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(keyManager.lastUnlockCreatedKey)")
                 guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: keys[0], others: Array(keys.dropFirst())) else { return }
@@ -2128,6 +2127,7 @@ public final class AppModel {
         }
         // only here, not when this returns: by then the flag can belong to the next unlock
         isOpeningOwnVault = false
+        noteSharing()
         StartupClock.mark("own vault opened (background)")
         // A first start or a vault known to be empty (demo) has nothing to lock.
         if lockAfterOpening, !isEmpty || mayHoldRealData {
@@ -2220,7 +2220,6 @@ public final class AppModel {
     /// and shows the reason instead of vanishing (#646).
     func adoptSyncKey(_ text: String) {
         guard keyAdoption != .working else { return }
-        keySharingNotice = nil
         let pasted: Data
         do { pasted = try VaultKeyManager.parseKey(text) } catch {
             keyAdoption = .failed(describe(error)); return
@@ -2269,7 +2268,7 @@ public final class AppModel {
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
-                        if let current { try keyManager.importKey(pasted, replacing: current) } else { try storeRecoveredKeyHandler(pasted) }
+                        try keyManager.importKey(pasted, replacing: current)
                     } catch VaultKeyManager.KeyError.keyNotRestored(let status) {
                         // `current` may be stored nowhere any more; the user still has the pasted key
                         throw VaultKeyManager.KeyError.keyNotRestored(status)
@@ -2278,7 +2277,7 @@ public final class AppModel {
                         if let current { try? v.rekey(newKey: current) }
                         throw error
                     }
-                    noteEndedSharing()
+                    noteSharing()
                 }
                 await cloud.sync(vault: v)
                 // Locked (or swapped) during the awaits: a released vault is never shown again.
@@ -2307,13 +2306,10 @@ public final class AppModel {
     @ObservationIgnored lazy var readCurrentKey: () async throws -> Data = { [keyManager] in try await keyManager.unlock() }
     @ObservationIgnored lazy var storeRecoveredKeyHandler: (Data) throws -> Void = { [keyManager] in try keyManager.storeRecoveredKey($0) }
 
-    /// Storing a key ended the sharing via iCloud Keychain on this device: said in the toast and below the switch.
+    /// Shown below the switch, and in the toast after pasting a key.
     var keySharingNotice: String?
 
-    private func noteEndedSharing() {
-        guard keyManager.endedSharing else { return }
-        keySharingNotice = String(localized: "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten.")
-    }
+    func noteSharing() { keySharingNotice = keyManager.sharingNote?.text }
 
     /// True when the last unlock failed because no stored key opens the existing vault: the
     /// keychain entry is missing or belongs to another key. (A damaged file looks like a wrong
@@ -2342,7 +2338,7 @@ public final class AppModel {
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
                     try storeKey(pasted)
-                    noteEndedSharing()
+                    noteSharing()
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
@@ -2379,7 +2375,7 @@ public final class AppModel {
                     }
                     guard attempt == self.keyAdoptionAttempt else { return }
                     try storeKey(pasted)
-                    noteEndedSharing()
+                    noteSharing()
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
