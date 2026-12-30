@@ -319,15 +319,8 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 `fints_directory.tsv` (FinTS endpoints), `merchants.tsv` (merchant dictionary). Never read them whole; `grep -n` a key instead.
 
 ## Bank-Konnektoren: End-to-End-Pflicht (kein reiner Core-Merge)
-- Bei neuen Konnektoren oder Änderungen an ihrem Aufbau den [ADR 0001](docs/adr/0001-connector-architecture.md) lesen.
-  Die Konnektor-Vorlage dient als Ausgangspunkt. Bestehende Konnektoren bilden auch Besonderheiten ihrer Bank ab.
-- Ein neuer Bank- oder Depot-Konnektor gilt **nicht** als fertig und darf sein Feature-Issue nicht schließen, solange er nur als Parser in `girocrab-core/src/connectors/` existiert.
-- Jeder Konnektor-PR muss zwingend alle vier Ebenen verdrahten:
-  1. Core-Konnektor (`girocrab-core/src/connectors/`)
-  2. Bankenkatalog / Preset-Registrierung
-  3. FFI-Anbindung (`girocrab-core` / UniFFI)
-  4. UI-Einrichtung & Tests in `GiroCrabApp`
-- Vor jedem PR `bash scripts/lint-connectors.sh` ausführen.
+Ein Konnektor gilt erst als fertig, wenn Core, Bankenkatalog, FFI und UI-Einrichtung samt Tests verdrahtet sind. Vor Arbeiten an
+Konnektoren [`.claude/rules/connectors.md`](.claude/rules/connectors.md) lesen.
 
 ### UI-Änderungen in Pull Requests (Pflicht: Vorher / Nachher)
 
