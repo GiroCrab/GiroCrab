@@ -343,32 +343,47 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
     // an account in use can hold.
     let mut order: Vec<_> = (0..cards.len()).collect();
     order.sort_by_key(|i| switched_off.contains(&cards[*i].account.external_ref));
+    // A booking keeps the account it was stored in: the list of a replacement card also holds
+    // what was imported into the account of its predecessor. `None`: stored in an account that
+    // is not part of this fetch.
+    let account_of = |owner: usize, id: &str| {
+        let account = &cards[owner].account.external_ref;
+        match stored.get(id) {
+            Some(holders) if !holders.contains(account) => cards
+                .iter()
+                .map(|c| &c.account.external_ref)
+                .find(|r| holders.contains(*r)),
+            _ => Some(account),
+        }
+    };
     let mut seen = HashSet::new();
     let mut accounts = HashMap::new();
+    // readable accounts with new bookings that wait because of a failed card (`owner`)
+    let mut waiting = HashSet::new();
     let rows = order
         .iter()
         .flat_map(|index| cards[*index].rows.iter().map(move |row| (*index, row)));
     for (index, (paid_with, rows)) in rows {
-        let (Some(owner), Some(rows)) = (owner(index, paid_with, &cards, listed, &failed), rows)
-        else {
+        let Some(owner) = owner(index, paid_with, &cards, listed, &failed) else {
+            // The booking of a card that is known to have failed is covered by its warning.
+            if *paid_with == cards[index].last4 || !failed.contains(*paid_with) {
+                let ids = rows.iter().flatten().map(|t| t.external_id.as_str());
+                let new = rows.is_none() || ids.clone().any(|id| !stored.contains_key(id));
+                let owner = self::owner(index, paid_with, &cards, listed, &HashSet::new());
+                let id = ids.clone().next().unwrap_or_default();
+                if new && let Some(account) = owner.and_then(|owner| account_of(owner, id)) {
+                    waiting.insert(account.clone());
+                }
+            }
+            continue;
+        };
+        let Some(rows) = rows else {
             continue;
         };
         let id = &rows[0].external_id;
-        let mut account = &cards[owner].account.external_ref;
-        // A booking keeps the account it was stored in: the list of a replacement card also
-        // holds what was imported into the account of its predecessor.
-        if let Some(holders) = stored.get(id)
-            && !holders.contains(account)
-        {
-            let Some(holder) = cards
-                .iter()
-                .map(|c| &c.account.external_ref)
-                .find(|r| holders.contains(*r))
-            else {
-                continue; // stored in an account that is not part of this fetch
-            };
-            account = holder;
-        }
+        let Some(account) = account_of(owner, id) else {
+            continue;
+        };
         // Charge and fee each count on their own: only a later list may name the fee. It then
         // joins its charge.
         let account = *accounts.entry(id).or_insert(account);
@@ -382,13 +397,8 @@ fn snapshot(json: &str, stored: &Stored, switched_off: &[String]) -> CoreResult<
         }
     }
     for card in cards {
-        // A readable card whose new bookings wait because of a failed one (`owner`) is named, too.
-        let waits = |(paid_with, rows): &Row| {
-            let held = failed.contains("?") && !paid_with.is_empty()
-                || *paid_with == card.last4 && failed.contains(*paid_with);
-            held && !matches!(rows, Some(rows) if stored.contains_key(&rows[0].external_id))
-        };
-        if card.rows.iter().any(waits) {
+        let id = &card.account.external_ref;
+        if waiting.contains(id) && !switched_off.contains(id) {
             result.warnings.push(trf(
                 "Commerzbank Firmenkartenportal: Umsätze der Karte {0} wurden zurückgestellt, weil eine andere Karte nicht gelesen werden konnte.",
                 &[&card.last4],
@@ -738,13 +748,27 @@ mod tests {
         assert!(r.transactions.is_empty());
         assert_eq!((r.accounts.len(), r.warnings.len()), (1, 2));
         assert!(r.warnings[1].contains("0002"), "the readable card is named");
-        // nothing waits: no booking, or all of them stored already
-        let account = HashSet::from(["commerzbankcards:9900000000000002".to_owned()]);
-        let stored = (1..=3)
-            .map(|n| (format!("commerzbankcards:10000000000{n}"), account.clone()))
-            .collect();
-        let r = snapshot(&f.to_string(), &stored, &[]).unwrap();
-        assert_eq!(r.warnings.len(), 1);
+        // nothing waits: no booking, all of them stored already, or an account not in use
+        let stored = |ids: &[&str], account: &str| -> Stored {
+            let account = HashSet::from([format!("commerzbankcards:{account}")]);
+            ids.iter()
+                .map(|id| (format!("commerzbankcards:{id}"), account.clone()))
+                .collect()
+        };
+        let warnings = |f: &Value, stored: &Stored, off: &[String]| {
+            let r = snapshot(&f.to_string(), stored, off).unwrap();
+            assert!(r.transactions.is_empty());
+            r.warnings.len()
+        };
+        let own = "9900000000000002";
+        let charges = ["100000000001", "100000000002", "100000000003"];
+        let all = [&charges[..], &["100000000002:fee"]].concat();
+        assert_eq!(warnings(&f, &stored(&all, own), &[]), 1);
+        let off = [format!("commerzbankcards:{own}")];
+        assert_eq!(warnings(&f, &Stored::new(), &off), 1);
+        // a fee that came later waits, too, unless its charge is in an account not fetched
+        assert_eq!(warnings(&f, &stored(&charges, own), &[]), 2);
+        assert_eq!(warnings(&f, &stored(&charges, "9900000000000009"), &[]), 1);
         f["cards"][1]["transactions"] = json!([]);
         assert_eq!(read(&f.to_string()).unwrap().warnings.len(), 1);
     }
