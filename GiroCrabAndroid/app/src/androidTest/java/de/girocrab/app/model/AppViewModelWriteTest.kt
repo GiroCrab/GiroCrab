@@ -97,6 +97,19 @@ private class ManualDispatcher : CoroutineDispatcher() {
         while (true) result += queue.poll() ?: break
         return result
     }
+
+    /**
+     * Führt alles aus, bis nichts mehr nachkommt. Manche Ladevorgänge stellen erst über den
+     * Main-Thread ihren nächsten IO-Auftrag ein; ein einzelnes [takeAll] übersieht ihn.
+     */
+    fun runUntilIdle() {
+        while (true) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            val tasks = takeAll()
+            if (tasks.isEmpty()) return
+            tasks.forEach { it.run() }
+        }
+    }
 }
 
 @RunWith(AndroidJUnit4::class)
@@ -3181,10 +3194,10 @@ class AppViewModelWriteTest {
             Account(id = "2", groupId = "g", bankName = "Bank", name = "Spar", iban = null, kind = AccountKind.Giro, balanceCents = 0),
         )
         vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
-        dispatcher.takeAll().forEach { it.run() }
+        dispatcher.runUntilIdle()
 
         vm.selectAccount("1")
-        dispatcher.takeAll().forEach { it.run() }
+        dispatcher.runUntilIdle()
 
         vm.reloadAnalytics(6)
         vm.selectAccount("2")
