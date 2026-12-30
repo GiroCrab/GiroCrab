@@ -27,10 +27,14 @@ cannot_ask() {
 
 sha="$(git rev-parse HEAD)"
 
-# The app is built from the working tree, the check ran on the commit. project.pbxproj is left out:
-# notarize.sh itself writes the version and build number there, also in a run that failed later.
+# The app is built from the working tree, the check ran on the commit. Left out is what notarize.sh
+# itself writes, also in a run that failed later: the TestFlight texts, and in project.pbxproj the
+# version and build number.
+project=GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj
 changed="$(git status --porcelain -- GiroCrabApp girocrab-core uniffi-bindgen .cargo Cargo.toml Cargo.lock \
-  rust-toolchain.toml build-xcframework.sh ':!GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj')"
+  rust-toolchain.toml build-xcframework.sh ':!GiroCrabApp/TestFlight' ":!$project")"
+settings="$(git diff --no-ext-diff --no-color -U0 HEAD -- "$project" | grep -E '^[-+]' | grep -vE '^(---|\+\+\+) |MARKETING_VERSION|CURRENT_PROJECT_VERSION' || true)"
+[ -z "$settings" ] || changed="$changed${changed:+$'\n'} $project:"$'\n'"$settings"
 if [ -n "$changed" ]; then
   echo "error: uncommitted changes would be built, but no iPhone/iPad check has seen them:" >&2
   echo "$changed" >&2

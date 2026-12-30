@@ -82,6 +82,7 @@ esac
 [ -f "$FAKE/$file" ] || { cat "$FAKE/$file.error" >&2; exit 1; }
 jq -r "$filter" "$FAKE/$file"
 '''
+PROJECT = "GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj"
 OFFLINE = "error connecting to api.github.com"
 UNKNOWN = "gh: No commit found for SHA: x (HTTP 422)"
 
@@ -98,8 +99,10 @@ class GateTests(unittest.TestCase):
         shutil.copy(os.path.join(ROOT, GATE), f"{self.repo}/scripts/")
         self.write(f"{self.fake}/gh", GH)
         shutil.copymode(os.path.join(ROOT, GATE), f"{self.fake}/gh")  # runnable like the script itself
-        for path in ("GiroCrabApp/a.swift", "GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj", "README.md"):
+        os.makedirs(f"{self.repo}/GiroCrabApp/TestFlight")
+        for path in ("GiroCrabApp/a.swift", "GiroCrabApp/TestFlight/WhatToTest.de-DE.txt", "README.md"):
             self.write(f"{self.repo}/{path}", "old")
+        self.write(f"{self.repo}/{PROJECT}", "CURRENT_PROJECT_VERSION = 1;\nMARKETING_VERSION = 1.0;\nENABLE_HARDENED_RUNTIME = YES;\n")
         self.env = {"PATH": f"{self.fake}:{os.environ['PATH']}", "HOME": self.repo, "FAKE": self.fake,
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         self.git("init", "-q")
@@ -184,9 +187,16 @@ class GateTests(unittest.TestCase):
     def test_uncommitted_app_sources_stop_the_release(self):
         passed = self.run_of(1, "completed", "success")
         # what notarize.sh writes itself, e.g. in a run that failed later
-        for path in ("GiroCrabApp/Xcode/GiroCrab.xcodeproj/project.pbxproj", "README.md"):
+        for path in ("GiroCrabApp/TestFlight/WhatToTest.de-DE.txt", "README.md"):
             self.write(f"{self.repo}/{path}", "new")
+        self.write(f"{self.repo}/{PROJECT}", "CURRENT_PROJECT_VERSION = 2;\nMARKETING_VERSION = 1.1;\nENABLE_HARDENED_RUNTIME = YES;\n")
         self.assertEqual(self.gate(passed)[0], 0)
+        # any other build setting was not checked
+        self.write(f"{self.repo}/{PROJECT}", "CURRENT_PROJECT_VERSION = 2;\nMARKETING_VERSION = 1.1;\nENABLE_HARDENED_RUNTIME = NO;\n")
+        code, _, err = self.gate(passed)
+        self.assertEqual(code, 1)
+        self.assertIn("ENABLE_HARDENED_RUNTIME = NO", err)
+        self.git("checkout", "--", PROJECT)
         self.write(f"{self.repo}/GiroCrabApp/a.swift", "new")
         code, _, err = self.gate(passed)
         self.assertEqual(code, 1)
