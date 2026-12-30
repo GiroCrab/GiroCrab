@@ -32,7 +32,9 @@ env:
 # Neuer Push auf denselben PR bricht den laufenden Lauf ab (macOS-Runner sind knapp).
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Not on main: in a series of merges the next one cancelled every run, often most
+  # of the way through. There the running one finishes, and only the newest waiting push follows it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # Which parts changed. A push to main compares with the previous head, a PR with its base;
