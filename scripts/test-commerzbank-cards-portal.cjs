@@ -94,6 +94,11 @@ function server(state) {
 }
 const rows = count => Array.from({length: count}, (_, i) => booking(i + 1));
 const lists = p => p.log.filter(r => r.path === 'transaction/transactions');
+/// The ranges asked for, in calendar days: the clock change does not matter.
+const ranges = p => lists(p).map(r => {
+  const [from, to] = [r.body.dateFrom, r.body.dateTo].map(s => Date.parse(s.slice(0, 10) + 'T00:00:00Z'));
+  return (to - from) / 86400000;
+});
 
 test('ready only after the portal loaded its booking list', async () => {
   const p = page(server({rows: rows(3)}));
@@ -116,6 +121,7 @@ test('fetches the active card page by page with the portal headers and restores 
     ['POST', 'transaction/transactions', 1, 1],   // 90 days: refused
     ['POST', 'transaction/transactions', 1, 1], ['POST', 'transaction/transactions', 1, 2], ['POST', 'transaction/transactions', 1, 3],
     ['POST', 'card-service/card/card-context-by-id', 0, 0]]);
+  assert.deepEqual(ranges(p), [90, 30, 30, 30]);
   assert.ok(p.log.every(r => r.headers.Authorization === TOKEN && r.headers.application === 'CoBa'));
   assert.ok(lists(p).every(r => !('merchantName' in r.body) && r.body.pageLimit === 15), 'a search word is not taken over');
   assert.match(lists(p)[0].body.dateFrom, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d{4}$/);
@@ -145,7 +151,7 @@ test('uses a shorter range when the longest one is empty and accepts a card with
   await none.portalLoadsList({Authorization: TOKEN});
   none.log.length = 0;
   assert.equal((await none.collect()).cards[1].transactions.length, 0);
-  assert.equal(lists(none).length, 2, 'every range is asked once');
+  assert.deepEqual(ranges(none), [90, 30], 'every range is asked once');
 });
 
 test('reports refused ranges, a lost session and broken answers', async () => {
@@ -246,7 +252,9 @@ test('only a refused range is shortened silently; a server error is marked, a ra
   // the longest range is one the portal answers: an ordinary fetch reports nothing
   const usual = page(server({rows: rows(3), maxDays: 90, refusal: 503}));
   await usual.portalLoadsList({Authorization: TOKEN});
+  usual.log.length = 0;
   assert.equal((await usual.collect()).cards[1].shortened, undefined);
+  assert.deepEqual(ranges(usual), [90]);
   const run = async refusal => {
     const p = page(server({rows: rows(3), maxDays: 60, refusal}));
     await p.portalLoadsList({Authorization: TOKEN});
