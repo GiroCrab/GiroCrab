@@ -80,7 +80,7 @@ else
   echo "error: the iPhone/iPad check has not run for ${sha:0:12} yet." >&2
 fi
 {
-  echo "       Start it, about 80 to 100 minutes plus the wait for a free Mac:"
+  echo "       Start it, about 1.5 to 2 hours plus the wait for a free Mac:"
   if grep -qxF main <<<"$branches"; then branch=main; else branch="$(head -n 1 <<<"$branches")"; fi
   if [ -z "$branch" ]; then
     branch="ios-check-${sha:0:12}"

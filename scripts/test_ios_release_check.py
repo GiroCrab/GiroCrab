@@ -63,12 +63,6 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", tests)
         self.assertIn("\n    runs-on: macos-latest\n", tests)
 
-    def test_the_cache_filled_on_main_is_the_one_it_reads(self):
-        def cache(text):
-            return re.search(r"path: \|\n(.*?)\n\s+key: (xcf-ios-[^\n]*)", text, re.S).groups()
-        self.assertEqual(cache(job("tests", read(RELEASE))),
-                         cache(job("fill-ios", read(".github/workflows/macos-rust-cache.yml"))))
-
     def test_it_runs_daily_and_by_hand_but_not_for_pull_requests(self):
         triggers = read(RELEASE).split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
@@ -168,7 +162,7 @@ class GateTests(unittest.TestCase):
         code, _, err = self.gate(branches=("feature", "main"))
         self.assertEqual(code, 1)
         self.assertIn("has not run", err)
-        self.assertIn("80 to 100 minutes", err)
+        self.assertIn("1.5 to 2 hours", err)
         self.assertIn("  gh workflow run ios-release-check.yml -R o/r --ref main\n", err)
         self.assertNotIn("git push", err)
 

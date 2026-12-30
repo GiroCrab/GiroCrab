@@ -3,7 +3,7 @@ name: iOS-Release-Check
 # The full iPhone/iPad check on one commit: all navigation tests on both devices and the Swift package
 # tests in the simulator. Once a day on main and by hand before every release ("Run workflow" on its
 # branch): `scripts/notarize.sh --upload` stops unless a run passed on exactly that commit
-# (scripts/check-ios-release.sh). Not for PRs: a run takes a scarce Mac for 80 to 100 minutes. Demo data
+# (scripts/check-ios-release.sh). Not for PRs: a run takes a scarce Mac for 1.5 to 2 hours. Demo data
 # in a throw-away vault, no signing, no secrets; does not replace a test on a device.
 on:
   workflow_dispatch:
@@ -62,23 +62,13 @@ jobs:
       - id: sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Xcode and simulators of this runner
-        id: xcode
         run: |
           xcodebuild -version
           xcrun simctl list devices available
-          # same command in macos-rust-cache.yml
-          echo "key=$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
-      # Read only, written by macos-rust-cache.yml (same path and key).
-      - name: Restore XCFramework with the iOS slices
-        id: xcf
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            generated/GiroCrabCorePackage
-            generated/.stamp
-          key: xcf-ios-nolto-${{ runner.arch }}-${{ steps.xcode.outputs.key }}-${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'scripts/rust-toolchain.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+      # About 15 to 20 minutes. No cache: filling one on every core change on main would cost more Mac time than it
+      # saves. The limits of the steps stay below the one of the job, so a hanging one leaves time for the upload.
       - name: Build Rust core + UniFFI bindings (macOS, iOS, simulator)
-        if: steps.xcf.outputs.cache-hit != 'true'
+        timeout-minutes: 40
         run: |
           rustup toolchain install  # version: rust-toolchain.toml
           ./build-xcframework.sh
