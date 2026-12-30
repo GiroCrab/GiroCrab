@@ -13,8 +13,9 @@ Servern liegen keine Zugangsdaten des Projekts.
 **Im Zweifel GitHub:** Das gilt, wenn die Server keinen freien Platz melden, ihre Statusdatei fehlt oder älter als 3 Minuten ist, beim
 zweiten Versuch und bei allem außer Pull Requests, also auch in der Merge-Queue, auf `main` und bei Releases.
 
-**Sofort ausschalten:** im Repository das Label `linux-runner-aus` anlegen. Löschen schaltet wieder ein. Es wirkt für neue Läufe; einen
-wartenden Lauf holt `/rerun` oder `watch.sh` zu GitHub zurück.
+**Sofort ausschalten:** im Repository das Label `linux-runner-aus` anlegen. Löschen schaltet wieder ein. Es wirkt nur für neue Läufe.
+Einen Lauf, der schon auf einen Server wartet, holt `watch.sh` nach etwa 15 bis 25 Minuten zu GitHub. Schneller geht es von Hand: den Lauf
+abbrechen und dann `/rerun` kommentieren (`/rerun` nimmt nur beendete Läufe).
 
 **Einen Job umziehen:** in `pick.sh` beim Job `no` durch `yes` ersetzen. `android-apk` zieht nur bei Pull Requests aus Forks um, weil er
 sonst Zugangsdaten bekommt.

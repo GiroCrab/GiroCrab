@@ -4,8 +4,10 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fail=0
+list=$("$here/pick.sh" --watch)
 while read -r label workflow; do
   [ -n "$label" ] || continue
-  LABEL=$label WORKFLOW=$workflow "$here/../ci-mac-runner/watch.sh" </dev/null || fail=1
-done < <("$here/pick.sh" --watch)
+  shared=$(awk -v l="$label" '$1 == l { print $2 }' <<<"$list")
+  LABEL=$label WORKFLOW=$workflow SHARED=$shared "$here/../ci-mac-runner/watch.sh" </dev/null || fail=1
+done <<<"$list"
 exit $fail

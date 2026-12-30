@@ -6,22 +6,26 @@
 set -euo pipefail
 label=${LABEL:-macmini-ci}        # also used for the own Linux servers (ci-linux-runner/watch.sh)
 workflow=${WORKFLOW:-ci.yml}
+shared=${SHARED:-$workflow}       # all workflows with jobs for this label, separated by white space
 age=${AGE:-600}         # a job waiting this long ...
 settle=${SETTLE:-180}   # ... while the Mac runs nothing, twice this far apart: the Mac is gone
 pause=${PAUSE:-30}
 
 run_field() { gh api "repos/$REPO/actions/runs/$1" --jq ".$2"; }
-newest_run() {
+# The newest run of the same branch of the same repository, i.e. of the same pull request. Another
+# fork may use the same branch name. (`pull_requests` of a run is empty for forks.)
+newest_run() { # branch, id of its repository (a number or null)
   gh api --method GET "repos/$REPO/actions/workflows/$workflow/runs" \
-    -f branch="$1" -f per_page=1 --jq '.workflow_runs[0].id'
+    -f branch="$1" -f per_page=100 --jq "[.workflow_runs[] | select(.head_repository.id == $2)][0].id"
 }
 
-# "<run> <status> <seconds since created>" for every unfinished job that asks for the Mac.
+# "<run> <status> <seconds since created>" for every unfinished job of a workflow that asks for the Mac.
 # Nothing from a pull request goes into these lines or the jq program.
-mac_jobs() {
-  local status runs run
-  for status in in_progress queued; do
-    runs=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/$workflow/runs" \
+mac_jobs() { # workflow, statuses of its runs
+  local of=$1 status runs run
+  shift
+  for status; do
+    runs=$(gh api --paginate --method GET "repos/$REPO/actions/workflows/$of/runs" \
       -f status="$status" -f per_page=100 --jq '.workflow_runs[].id') || return 1
     for run in $runs; do
       gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" --jq ".jobs[]
@@ -33,18 +37,28 @@ mac_jobs() {
 
 # Runs whose job waits too long while the Mac works on nothing.
 stuck() {
-  local jobs
-  jobs=$(mac_jobs) || return 1
+  local jobs waiting other
+  jobs=$(mac_jobs "$workflow" in_progress queued) || return 1
   ! grep -q ' in_progress ' <<<"$jobs" || return 0   # alive: the others stand in line
-  awk -v age="$age" '$2 == "queued" && $3 > age { print $1 }' <<<"$jobs" | sort -u
+  waiting=$(awk -v age="$age" '$2 == "queued" && $3 > age { print $1 }' <<<"$jobs" | sort -u)
+  [ -n "$waiting" ] || return 0
+  # A job of another workflow keeps it busy just as well.
+  for other in $shared; do
+    [ "$other" != "$workflow" ] || continue
+    jobs=$(mac_jobs "$other" in_progress) || return 1
+    ! grep -q ' in_progress ' <<<"$jobs" || return 0
+  done
+  echo "$waiting"
 }
 
 # Callers use `||`, so `set -e` is off in here: every step checks its result.
 restart() {
-  local run=$1 branch newest still status=""
+  local run=$1 branch fork newest still status=""
   branch=$(run_field "$run" head_branch) || return 1
+  fork=$(run_field "$run" head_repository.id) || return 1
+  [[ $fork =~ ^[0-9]+$ ]] || fork=null   # the repository is gone
   # The re-run joins the concurrency group of ci.yml and would cancel a newer run of the branch.
-  newest=$(newest_run "$branch") || return 1
+  newest=$(newest_run "$branch" "$fork") || return 1
   [ "$newest" = "$run" ] || return 0
   # The Mac may have taken a job since the scan (other restarts take a while).
   still=$(stuck) || return 1
@@ -59,7 +73,7 @@ restart() {
   done
   if [ "$status" = completed ]; then
     for _ in 1 2 3; do
-      newest=$(newest_run "$branch") || break
+      newest=$(newest_run "$branch" "$fork") || break
       [ "$newest" = "$run" ] || return 0   # pushed while we waited
       ! gh run rerun "$run" -R "$REPO" || return 0
       sleep "$pause"
