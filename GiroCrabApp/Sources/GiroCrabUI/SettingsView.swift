@@ -896,6 +896,7 @@ struct SyncFolderSection: View {
     @Binding var showKeySheet: Bool
     /// Shown in the section: a toast would land in the main window, behind Settings on macOS.
     @State private var keyCopyError: String?
+    @State private var keySharingError: String?
 
     @ViewBuilder private var keychainTradeOff: some View {
         if let text = KeychainSyncNote.tradeOff(available: VaultKeyManager.canShareViaICloudKeychain,
@@ -913,7 +914,12 @@ struct SyncFolderSection: View {
                     Task {
                         // Share the vault key via iCloud Keychain (not as a file in iCloud Drive).
                         if !keychainSync {
-                            if (try? await VaultKeyManager.shared.setICloudKeychainSync(true)) != nil { keychainSync = true }
+                            do {
+                                try await VaultKeyManager.shared.setICloudKeychainSync(true)
+                                keychainSync = true
+                            } catch VaultKeyManager.KeyError.otherKeyInICloud {
+                                keySharingError = VaultKeyManager.KeyError.otherKeyInICloud.localizedDescription
+                            } catch {} // e.g. not available in this build: the sync works without sharing
                         }
                         model.syncNow()
                     }
@@ -990,13 +996,15 @@ struct SyncFolderSection: View {
                 Toggle("Tresor-Schlüssel über iCloud-Schlüsselbund teilen", isOn: $keychainSync)
                     .onChange(of: keychainSync) { _, on in
                         guard on != VaultKeyManager.shared.syncViaICloudKeychain else { return }
+                        keySharingError = nil
                         Task {
                             do { try await VaultKeyManager.shared.setICloudKeychainSync(on) }
-                            catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; model.toast = error.localizedDescription }
+                            catch { keychainSync = VaultKeyManager.shared.syncViaICloudKeychain; keySharingError = error.localizedDescription }
                         }
                     }
                     // without the entitlement it could only fail (#909); switching off always works
                     .disabled(!VaultKeyManager.canShareViaICloudKeychain && !keychainSync)
+                VaultKeyCopyErrorLabel(error: keySharingError)
                 if let note = KeychainSyncNote.text(available: VaultKeyManager.canShareViaICloudKeychain) {
                     Text(note).appFont(.caption).foregroundStyle(.secondary)
                 }

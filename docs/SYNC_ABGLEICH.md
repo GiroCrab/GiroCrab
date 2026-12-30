@@ -46,6 +46,11 @@ synchronisierbaren Eintrag ab, unabhängig davon, wo der Ordner liegt. Beim Eins
 mit aktiviert, wo er verfügbar ist (unsignierte Builds können ihn nicht nutzen). Ein zweites Gerät im selben Apple
 Account hat den Schlüssel damit ohne Zutun.
 
+Der geteilte Schlüssel ist eine zweite Kopie: Jedes Gerät behält seinen eigenen Eintrag und liest immer zuerst diesen. Liegt
+im iCloud-Schlüsselbund schon der Schlüssel eines anderen Tresors, ersetzt oder löscht GiroCrab ihn beim Teilen und beim
+Einfügen nicht, sondern bricht mit einer Meldung ab. Ist das Teilen aus, bleibt der Eintrag in iCloud beim Einfügen eines
+Schlüssels unberührt. Nur „App zurücksetzen“ löscht ihn in jedem Fall. Demo- und Entwicklerläufe ändern den Schlüsselbund nicht.
+
 Von Hand übertragen wird nur, wenn der Schalter aus ist, nicht verfügbar ist oder das andere Gerät einen **anderen
 Apple Account** nutzt: **Tresor-Schlüssel kopieren** legt den Schlüssel für 60 Sekunden in die Zwischenablage (nicht als
 Text), **Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Dieser Weg führt über die geteilte Zwischenablage

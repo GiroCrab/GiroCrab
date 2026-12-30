@@ -132,6 +132,31 @@ final class KeyAdoptionTests: XCTestCase {
         cloud.stopAutoSync()
     }
 
+    /// `--fresh-vault`: the key in the keychain belongs to the user's real vault, not to this one.
+    func test_paste_into_the_developer_vault_leaves_the_real_key_alone() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("adopt-fresh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let cloud = CloudSyncManager.shared
+        cloud.setFolderForTesting(folder)
+        defer { cloud.setFolderForTesting(nil); try? FileManager.default.removeItem(at: folder) }
+
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let v = try AppModel.openSeededDemoVault(at: folder.appendingPathComponent("own.sqlite"), key: Data(repeating: 7, count: 32))
+        model.lock()
+        model.vaultState = .unlocking // like `unlock()`
+        await model.adoptOpenedOwnVault(v, isEmpty: false)
+        var imported = false
+        model.readCurrentKey = { Data(repeating: 9, count: 32) }
+        model.importVaultKey = { _, _ in imported = true }
+        model.adoptSyncKey(String(repeating: "ab", count: 32))
+        for _ in 0..<200 where model.keyAdoption == .working { try await Task.sleep(for: .milliseconds(50)) }
+
+        XCTAssertFalse(imported)
+        XCTAssertEqual(model.keyAdoption, .failed(VaultKeyManager.KeyError.throwAwayKey.localizedDescription))
+        model.stopAutoSync()
+        cloud.stopAutoSync()
+    }
+
     func test_paste_with_wrong_key_keeps_missing_key_recovery_open() async throws {
         let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
         guard !model.demoActive, !model.hasOwnVault else { throw XCTSkip("needs a locked, non-demo model") }

@@ -24292,6 +24292,17 @@
         }
       }
     },
+    "Im Demo- und Entwicklermodus ändert GiroCrab den Schlüsselbund nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In demo and developer mode GiroCrab does not change the keychain."
+          }
+        }
+      }
+    },
     "Im Finder anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24376,6 +24387,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The app’s iCloud container holds no vault yet. If your other device (e.g. the Mac app) syncs through a folder of its own, choose that folder here; if it uses the folder “GiroCrab” in iCloud Drive, choose that one. Otherwise switch on syncing on the other device, wait for the first upload and try again."
+          }
+        }
+      }
+    },
+    "Im iCloud-Schlüsselbund liegt schon der Schlüssel eines anderen Tresors, etwa von einem anderen Gerät. GiroCrab ersetzt ihn nicht, sonst ließe sich der andere Tresor womöglich nicht mehr öffnen. Sollen beide Geräte denselben Schlüssel nutzen, wählen Sie dort „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Soll dieses Gerät einen eigenen Schlüssel behalten, lassen Sie das Teilen über den iCloud-Schlüsselbund hier ausgeschaltet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud Keychain already holds the key of another vault, for example from another device. GiroCrab does not replace it, because the other vault might then no longer open. If both devices should use the same key, choose “Copy vault key” there and “Paste key…” here. If this device should keep a key of its own, leave sharing via iCloud Keychain switched off here."
           }
         }
       }
