@@ -985,6 +985,8 @@ struct CashflowCard: View {
                     .init(name: expense, values: rows.map { Double($0.expenseCents) / 100 }),
                 ]
             ))
+            // the height of the bars gives the amounts away; hidden, VoiceOver does not read them either
+            .sensitive(.amounts)
             HStack(spacing: 14) {
                 legendDot(palette.incomeDot, income)
                 legendDot(palette.expenseDot, expense)

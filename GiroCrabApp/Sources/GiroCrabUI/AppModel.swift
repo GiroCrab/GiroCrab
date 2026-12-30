@@ -2819,6 +2819,8 @@ public final class AppModel {
         vault = nil
         resetSubscriptionState()
         resetNavigationHistory()
+        // may name an account or a merchant; its own timer ends with the main view
+        toast = nil
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; publish(CategorySums()); categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]

@@ -457,6 +457,13 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("deleteDocument läuft hier nicht über den Kern")
 
     /**
+     * Exportiert gespeicherte Dokumente in einen Ordner (`Vault::export_documents`); eine leere
+     * [docIds]-Liste exportiert alle. Liefert die Zahl der geschriebenen Dateien.
+     */
+    fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long =
+        throw UnsupportedOperationException("exportDocuments läuft hier nicht über den Kern")
+
+    /**
      * Ordnet eine Datei automatisch einer Buchung zu, wahlweise nur innerhalb eines Kontos
      * (`Vault::auto_match_document_for_account`). Liefert die kernbeschriebene Zusammenfassung
      * oder `null`, wenn kein Umsatz passt — die Datei bleibt dann in „Belege & Postbox“.
@@ -538,6 +545,18 @@ interface OwnVault : AutoCloseable {
      */
     fun connectionStatus(connectionId: Long): ConnectionStatus =
         throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
+
+    /** Whether this connection supports automatic document/statement fetching. */
+    fun documentsFetchSupported(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchSupported läuft hier nicht über den Kern")
+
+    /** Whether document fetching is enabled for this connection (default true). */
+    fun documentsFetchEnabled(connectionId: Long): Boolean =
+        throw UnsupportedOperationException("documentsFetchEnabled läuft hier nicht über den Kern")
+
+    /** Enables/disables document fetching for this connection (`set_documents_fetch`). */
+    fun setDocumentsFetch(connectionId: Long, enabled: Boolean): Unit =
+        throw UnsupportedOperationException("setDocumentsFetch läuft hier nicht über den Kern")
 
     /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
@@ -1760,6 +1779,16 @@ class NativeVaultOpener {
             )
         }
 
+        override fun documentsFetchSupported(connectionId: Long): Boolean =
+            callWith("documentsFetchSupported", connectionId) as? Boolean ?: false
+
+        override fun documentsFetchEnabled(connectionId: Long): Boolean =
+            callWith("documentsFetchEnabled", connectionId) as? Boolean ?: true
+
+        override fun setDocumentsFetch(connectionId: Long, enabled: Boolean) {
+            callWith("setDocumentsFetch", connectionId, enabled)
+        }
+
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
             val list = callWith("fintsTanFunctions", connectionId) as? List<*>
                 ?: throw IllegalStateException("fintsTanFunctions did not return a list")
@@ -2171,6 +2200,12 @@ class NativeVaultOpener {
 
         override fun deleteDocument(docId: Long) {
             callWith("deleteDocument", docId)
+        }
+
+        override fun exportDocuments(destDir: String, docIds: List<Long>, subfolder: String): Long {
+            val raw = callWith("exportDocuments", destDir, docIds, subfolder)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("exportDocuments did not return a count")
         }
 
         override fun autoMatchDocumentForAccount(

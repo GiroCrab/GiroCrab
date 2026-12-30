@@ -770,6 +770,20 @@ fun GiroCrabRoot(
         }
     }
 
+    var documentExportRequest by remember { mutableStateOf<Pair<List<Long>, String>?>(null) }
+    val pickDocumentFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request = documentExportRequest
+        documentExportRequest = null
+        if (uri == null || request == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        vm.exportDocuments(context, uri, request.first, request.second)
+    }
+
     if (state.loading && state.vaultState == VaultState.Locked) {
         Box(Modifier.fillMaxSize())
         return
@@ -1083,6 +1097,14 @@ fun GiroCrabRoot(
                                     runCatching { pickDocument.launch("*/*") }
                                         .onFailure { vm.setNotice("Keine Dateiauswahl verfügbar.") }
                                 },
+                                onExport = { ids, subfolder ->
+                                    documentExportRequest = ids to subfolder
+                                    runCatching { pickDocumentFolder.launch(null) }
+                                        .onFailure {
+                                            documentExportRequest = null
+                                            vm.setNotice("Keine Ordnerauswahl verfügbar.")
+                                        }
+                                },
                                 onLinkDocuments = vm::linkDocuments,
                                 onUnlinkDocuments = vm::unlinkDocuments,
                                 onSetAccount = vm::setDocumentsAccount,
@@ -1127,6 +1149,7 @@ fun GiroCrabRoot(
                             onAddBank = { dialog = ManagementDialog.AddBank },
                             onDeleteBank = vm::deleteBankConnection,
                             onSaveBankEdit = vm::updateBankConnection,
+                            onSaveBankDocumentsFetch = vm::setBankDocumentsFetch,
                             onTanChoice = vm::openTanChoice,
                             onSaveTanChoice = vm::saveTanChoice,
                             onCloseTanChoice = vm::closeTanChoice,
