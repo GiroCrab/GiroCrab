@@ -330,53 +330,64 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
     Ok(())
 }
 
-/// Two copies of one account, only one of them deleted: the account is still in use. It stays as
-/// the user sees it in the live copy, and the bookings deleted together with the other one (same
+/// Which of two copies of one account stays, and which one goes: the one of the kept access,
+/// unless only that one is deleted. The copy in use has the balance, name and note the user sees.
+fn copy_to_keep(conn: &Connection, kept_access: i64, other: i64) -> CoreResult<(i64, i64)> {
+    let gone = account_deleted_ms(conn, kept_access)?.is_some();
+    Ok(if gone && account_deleted_ms(conn, other)?.is_none() {
+        (other, kept_access)
+    } else {
+        (kept_access, other)
+    })
+}
+
+fn account_deleted_ms(conn: &Connection, id: i64) -> CoreResult<Option<i64>> {
+    Ok(
+        conn.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// Two copies of one account, only `gone` is deleted: the bookings deleted together with it (same
 /// stamp) come back. `keep` counts as created after that deletion, or a device that still has it
 /// would delete the account again.
-fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
-    let deleted = |id: i64| {
-        conn.query_row("SELECT deleted_ms FROM accounts WHERE id = ?1", [id], |r| {
-            r.get::<_, Option<i64>>(0)
-        })
+fn keep_live_copy(conn: &Connection, keep: i64, gone: i64) -> CoreResult<()> {
+    let Some(ms) = account_deleted_ms(conn, gone)? else {
+        return Ok(());
     };
-    let (gone, live, ms) = match (deleted(keep)?, deleted(dup)?) {
-        (Some(ms), None) => (keep, dup, ms),
-        (None, Some(ms)) => (dup, keep, ms),
-        (Some(keep_ms), Some(dup_ms)) => {
-            // a third copy may still be in use: then the bookings deleted together with either
-            // of these two come back, and the account counts as created after both deletions
-            let newer = keep_ms.max(dup_ms);
-            // a booking deleted on its own at that very moment in the other copy stays deleted,
-            // one the bank withdrew (`withdraw_booking`) can still come back
+    if let Some(keep_ms) = account_deleted_ms(conn, keep)? {
+        // both deleted. A third copy may still be in use: then the bookings deleted together
+        // with either of these two come back, and the account counts as created after both
+        let newer = keep_ms.max(ms);
+        // a booking deleted on its own at that very moment in the other copy stays deleted,
+        // one the bank withdrew (`withdraw_booking`) can still come back
+        conn.execute(
+            "UPDATE transactions SET deleted_ms = ?1 + 1,
+                    advanzia_hold_ms = advanzia_hold_ms - (advanzia_hold_ms = -deleted_ms)
+              WHERE deleted_ms = ?1
+                AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5))",
+            params![newer, keep, keep_ms, gone, ms],
+        )?;
+        for (id, ms) in [(keep, keep_ms), (gone, ms)] {
             conn.execute(
-                "UPDATE transactions SET deleted_ms = ?1 + 1,
-                        advanzia_hold_ms = advanzia_hold_ms - (advanzia_hold_ms = -deleted_ms)
-                  WHERE deleted_ms = ?1
-                    AND ((account_id = ?2 AND ?1 != ?3) OR (account_id = ?4 AND ?1 != ?5))",
-                params![newer, keep, keep_ms, dup, dup_ms],
+                "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
+                params![newer, id, ms],
             )?;
-            for (id, ms) in [(keep, keep_ms), (dup, dup_ms)] {
-                conn.execute(
-                    "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
-                    params![newer, id, ms],
-                )?;
-            }
-            conn.execute(
-                "UPDATE accounts SET deleted_ms = ?1 WHERE id = ?2",
-                params![newer, keep],
-            )?;
-            // the newer archive edit: the copy in use has to go above it
-            conn.execute(
-                "UPDATE accounts AS k SET archived_unix = d.archived_unix,
-                        archived_ms = d.archived_ms, archive_unknown = d.archive_unknown
-                   FROM accounts d WHERE k.id = ?1 AND d.id = ?2 AND d.archived_ms > k.archived_ms",
-                [keep, dup],
-            )?;
-            return Ok(());
         }
-        (None, None) => return Ok(()),
-    };
+        conn.execute(
+            "UPDATE accounts SET deleted_ms = ?1 WHERE id = ?2",
+            params![newer, keep],
+        )?;
+        // the newer archive edit: the copy in use has to go above it
+        conn.execute(
+            "UPDATE accounts AS k SET archived_unix = d.archived_unix,
+                    archived_ms = d.archived_ms, archive_unknown = d.archive_unknown
+               FROM accounts d WHERE k.id = ?1 AND d.id = ?2 AND d.archived_ms > k.archived_ms",
+            [keep, gone],
+        )?;
+        return Ok(());
+    }
     conn.execute(
         "UPDATE transactions SET deleted_ms = NULL WHERE account_id = ?1 AND deleted_ms = ?2",
         params![gone, ms],
@@ -387,19 +398,18 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
                 advanzia_hold_ms = l.advanzia_hold_ms, restored_ms = l.restored_ms
            FROM transactions l
           WHERE g.account_id = ?1 AND l.account_id = ?2 AND l.external_id = g.external_id",
-        [gone, live],
+        [gone, keep],
     )?;
     // archived or not as in the live copy, stamped above an edit of the other one
     conn.execute(
-        "UPDATE accounts AS k SET deleted_ms = NULL,
-                created_ms = MAX(k.created_ms, l.created_ms, g.created_ms, ?4),
-                archived_unix = l.archived_unix, archive_unknown = l.archive_unknown,
-                archived_ms = CASE WHEN g.archived_ms > l.archived_ms
-                                     OR (g.archived_ms = l.archived_ms
-                                         AND (g.archived_unix IS NULL) != (l.archived_unix IS NULL))
-                                   THEN next_version_stamp(g.archived_ms) ELSE l.archived_ms END
-           FROM accounts l, accounts g WHERE k.id = ?1 AND l.id = ?2 AND g.id = ?3",
-        params![keep, live, gone, crate::dates::next_version_stamp(ms)],
+        "UPDATE accounts AS k SET
+                created_ms = MAX(k.created_ms, g.created_ms, ?3),
+                archived_ms = CASE WHEN g.archived_ms > k.archived_ms
+                                     OR (g.archived_ms = k.archived_ms
+                                         AND (g.archived_unix IS NULL) != (k.archived_unix IS NULL))
+                                   THEN next_version_stamp(g.archived_ms) ELSE k.archived_ms END
+           FROM accounts g WHERE k.id = ?1 AND g.id = ?2",
+        params![keep, gone, crate::dates::next_version_stamp(ms)],
     )?;
     Ok(())
 }
@@ -426,10 +436,15 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
             .optional()?;
         match target {
             Some(t) => {
-                keep_live_copy(conn, t, acc_id)?;
-                merge_duplicate_account(conn, t, acc_id)?;
-                // only true duplicates are left; their data now lives on `t`
-                conn.execute("DELETE FROM accounts WHERE id = ?1", [acc_id])?;
+                let (kept, gone) = copy_to_keep(conn, t, acc_id)?;
+                keep_live_copy(conn, kept, gone)?;
+                merge_duplicate_account(conn, kept, gone)?;
+                // only true duplicates are left; their data now lives on `kept`
+                conn.execute("DELETE FROM accounts WHERE id = ?1", [gone])?;
+                conn.execute(
+                    "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+                    params![keep, kept],
+                )?;
                 crate::offline::loan_payments::reconcile(conn)?;
                 crate::loans::refresh_all(conn)?;
             }
@@ -2223,6 +2238,44 @@ mod tests {
             for v in [&v, &peer] {
                 assert_eq!(bookings(v), ["x1", "x2", "x3"], "synced, {deleted_first}");
             }
+        }
+    }
+
+    /// A login stored twice, its account deleted in one copy: balance, name, note and holdings are
+    /// those of the copy in use, also when the deleted one belongs to the older login.
+    #[test]
+    fn dedup_keeps_the_details_of_the_copy_in_use() {
+        for (gone, live) in [(901, 902), (902, 901)] {
+            let (_dir, v) = crate::test_support::open("dedup-details");
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                .unwrap();
+            for (id, name, cents, deleted) in
+                [(gone, "Alt", 100, "50"), (live, "Haushalt", 200, "NULL")]
+            {
+                db.execute_batch(&format!(
+                    "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                     VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
+                     INSERT INTO accounts(id, connection_id, group_id, external_ref, name, note, balance_cents, created_ms, deleted_ms)
+                     VALUES ({id}, {id}, 900, 'DE1', '{name}', 'Notiz {name}', {cents}, 1, {deleted});
+                     INSERT INTO holdings(account_id, name) VALUES ({id}, 'Fonds {name}');"
+                ))
+                .unwrap();
+            }
+            drop(db);
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
+            let db = v.db().unwrap();
+            let shown: (i64, String, String, i64, String) = db
+                .query_row(
+                    "SELECT a.connection_id, a.name, a.note, a.balance_cents, group_concat(h.name)
+                       FROM accounts a JOIN holdings h ON h.account_id = a.id WHERE a.deleted_ms IS NULL",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            let expected = (901, "Haushalt", "Notiz Haushalt", 200, "Fonds Haushalt");
+            let shown = (shown.0, &*shown.1, &*shown.2, shown.3, &*shown.4);
+            assert_eq!(shown, expected, "deleted: {gone}");
         }
     }
 
