@@ -76,6 +76,14 @@ enum SidebarItem: Hashable {
     }
 }
 
+/// Counts the requests to scroll the booking stream to its top (`AppModel.requestStreamTop`).
+struct StreamTopRequest: Equatable {
+    var all = 0
+    /// Those for another sidebar selection. Without one, only the period is new: on iPhone and iPad, where the
+    /// header scrolls along, the filter row stays on screen.
+    var selections = 0
+}
+
 /// What the main window's booking column shows for a sidebar selection
 /// (`AppModel.mainColumn`). Accounts, groups and categories all show bookings
 /// (or a depot / Sachwerte view, decided by `AccountColumn`).
@@ -177,6 +185,9 @@ enum Period: Hashable, Identifiable {
 
     private static var calendar: Calendar { Calendar(identifier: .gregorian) }
 
+    /// All periods that end today and move along with it (menu and `ChartPeriodChips`).
+    static let rolling: [Period] = [.days(30), .days(90), .months12, .days(3 * 365)]
+
     /// The menu sections; `.custom` is chosen through the date dialog.
     static func menu(now: Date = Date()) -> [[Period]] {
         let c = calendar.dateComponents([.year, .month], from: now)
@@ -196,6 +207,23 @@ enum Period: Hashable, Identifiable {
             quarters,
             (0..<3).map { .year(y - $0) },
         ]
+    }
+
+    /// The month, quarter or year `n` later (negative: earlier). nil: the period has no neighbour, or it has not begun yet.
+    func stepped(by n: Int, now: Date = Date()) -> Period? {
+        let next: Period
+        switch self {
+        case .month(let y, let m):
+            let i = y * 12 + m - 1 + n
+            next = .month(i / 12, i % 12 + 1)
+        case .quarter(let y, let q):
+            let i = y * 4 + q - 1 + n
+            next = .quarter(i / 4, i % 4 + 1)
+        case .year(let y): next = .year(y + n)
+        case .all, .days, .months12, .sinceSalary, .custom: return nil
+        }
+        guard let start = next.range(now: now).0, start <= DateText.iso(now) else { return nil }
+        return next
     }
 
     /// The month before the current one (default of the date dialog, demo print).
@@ -389,6 +417,41 @@ struct PeriodSetting: Equatable {
         return period.range
     }
 
+    /// The period of the same length `n` later (negative: earlier). „30 Tage“ and its like move by their days, and so do the
+    /// ranges ‹ leads to from there, until › is back at today. Other ranges move by their days, too, but whole calendar months
+    /// stay whole. Exception: a custom range of whole months counts as one of the former if it is as long as one and ends a
+    /// multiple of its length before today (1–30 November seen on 30 December); where it came from is not stored.
+    /// nil: no beginning and end, or a later one has not begun yet. The pay cycle has none, because only the latest salary
+    /// is known.
+    func stepped(by n: Int, now: Date = Date()) -> PeriodSetting? {
+        if let next = period.stepped(by: n, now: now) { return PeriodSetting(next) }
+        let calendar = Calendar(identifier: .gregorian), today = DateText.iso(now)
+        let range: (String?, String?)
+        switch period {
+        case .days, .months12: range = period.range(now: now)
+        case .custom: range = (customFrom, customTo)
+        case .all, .sinceSalary, .month, .quarter, .year: return nil
+        }
+        guard let from = range.0.flatMap(DateText.date), let to = DateText.date(range.1 ?? today),
+              let after = calendar.date(byAdding: .day, value: 1, to: to) else { return nil }
+        let days = { (a: Date, b: Date) in calendar.dateComponents([.day], from: a, to: b).day ?? 0 }
+        let rolling = Period.rolling.compactMap { preset in
+            preset.range(now: now).0.flatMap(DateText.date).map { (preset, first: DateText.iso($0), length: days($0, calendar.startOfDay(for: now)) + 1) }
+        }
+        // whole lengths before today: ‹ came from there, even if the range happens to be a calendar month
+        let back = days(to, calendar.startOfDay(for: now)), own = days(from, after)
+        let isRolling = rolling.contains { $0.length == own && back >= 0 && back % own == 0 }
+        let isWhole = !isRolling && calendar.component(.day, from: from) == 1 && calendar.component(.day, from: after) == 1
+        let unit: Calendar.Component = isWhole ? .month : .day
+        let length = isWhole ? calendar.dateComponents([.month], from: from, to: after).month ?? 0 : own
+        guard length > 0, let start = calendar.date(byAdding: unit, value: n * length, to: from),
+              let end = calendar.date(byAdding: unit, value: n * length, to: after).flatMap({ calendar.date(byAdding: .day, value: -1, to: $0) }),
+              n < 0 || DateText.iso(start) <= today else { return nil }
+        let (first, last) = (DateText.iso(start), DateText.iso(end))
+        let preset = last == today ? rolling.first { $0.first == first } : nil
+        return preset.map { PeriodSetting($0.0) } ?? PeriodSetting(.custom, customFrom: first, customTo: last)
+    }
+
     /// The preset name or "15.03.2025 – 30.06.2025".
     var title: String {
         guard let customFrom, let customTo else { return period.title }
@@ -398,7 +461,8 @@ struct PeriodSetting: Equatable {
 
 extension Period {
     /// Relative, launch-independent form for per-category defaults (#425):
-    /// "this year" stays "this year" next January. `nil` for `.custom`.
+    /// "this year" stays "this year" next January. A period older than the menu's entries was reached
+    /// with ‹ and keeps its date ("month:2024-3"). `nil` for `.custom`.
     func storageKey(now: Date = Date()) -> String? {
         let menu = Period.menu(now: now)
         switch self {
@@ -407,9 +471,9 @@ extension Period {
         case .months12: return "months12"
         case .sinceSalary: return "sinceSalary"
         case .custom: return nil
-        case .month: return menu[2].firstIndex(of: self).map { "month:\($0)" }
-        case .quarter: return menu[3].firstIndex(of: self).map { "quarter:\($0)" }
-        case .year: return menu[4].firstIndex(of: self).map { "year:\($0)" }
+        case .month(let y, let m): return menu[2].firstIndex(of: self).map { "month:\($0)" } ?? "month:\(y)-\(m)"
+        case .quarter(let y, let q): return menu[3].firstIndex(of: self).map { "quarter:\($0)" } ?? "quarter:\(y)-\(q)"
+        case .year(let y): return menu[4].firstIndex(of: self).map { "year:\($0)" } ?? "year:\(y)"
         }
     }
 
@@ -425,8 +489,26 @@ extension Period {
         case ("month", let i?) where menu[2].indices.contains(i): self = menu[2][i]
         case ("quarter", let i?) where menu[3].indices.contains(i): self = menu[3][i]
         case ("year", let i?) where menu[4].indices.contains(i): self = menu[4][i]
+        case let (unit?, _) where parts.count == 2:
+            guard let dated = Period.dated(unit, String(parts[1]), now: now) else { return nil }
+            self = dated
         default: return nil
         }
+    }
+
+    /// "2024-3" for a month or quarter, "2019" for a year. nil: damaged, or it has not begun yet.
+    private static func dated(_ unit: String, _ date: String, now: Date) -> Period? {
+        let numbers = date.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+        guard let year = numbers.first, (1900...9999).contains(year) else { return nil }
+        let period: Period
+        switch (unit, numbers.count) {
+        case ("month", 2) where (1...12).contains(numbers[1]): period = .month(year, numbers[1])
+        case ("quarter", 2) where (1...4).contains(numbers[1]): period = .quarter(year, numbers[1])
+        case ("year", 1): period = .year(year)
+        default: return nil
+        }
+        guard let start = period.range(now: now).0, start <= DateText.iso(now) else { return nil }
+        return period
     }
 
     /// `storageKey` plus `.custom`, whose dates are saved separately: the period restored at launch (#840).

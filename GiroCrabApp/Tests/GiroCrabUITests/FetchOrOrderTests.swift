@@ -238,7 +238,7 @@ final class FetchOrOrderTests: XCTestCase {
             XCTAssertEqual(model.transferError, notSent, "the form on screen says it")
             XCTAssertNil(model.mandateError)
             model.showTransferSheet = false
-            model.startOrder { XCTFail("a collection starts") }
+            model.startOrder(errorIn: \.mandateError) { XCTFail("a collection starts") }
             XCTAssertEqual(model.mandateError, notSent, "a collection says it in its own form")
             model.showCollectionSheet = false; model.mandateError = nil
             model.showTransferSheet = true

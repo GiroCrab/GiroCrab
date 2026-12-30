@@ -264,15 +264,15 @@ final class AdvanziaBackgroundTests: XCTestCase {
                                             distribution: .developerID, bundleVersion: "0.7.1")
     }
     /// Clicks in a form without a real order: true if it went out.
-    private func orderGoesOut() -> Bool {
+    private func orderGoesOut(errorIn error: ReferenceWritableKeyPath<AppModel, String?> = \.transferError) -> Bool {
         var sent = false
-        model.startOrder { sent = true }
+        model.startOrder(errorIn: error) { sent = true }
         return sent
     }
     private func checkEveryFormRefuses(_ what: String, line: UInt = #line) {
         let forms: [(ReferenceWritableKeyPath<AppModel, Bool>, () -> Void)] = [
             (\.showTransferSheet, { self.model.startTransfer() }), (\.showBatchSheet, { self.model.startBatch() }),
-            (\.showStandingSheet, { self.model.startStandingOrder() }), (\.showCollectionSheet, { XCTAssertFalse(self.orderGoesOut()) }),
+            (\.showStandingSheet, { self.model.startStandingOrder() }), (\.showCollectionSheet, { XCTAssertFalse(self.orderGoesOut(errorIn: \.mandateError)) }),
         ]
         model.transferDraft.name = "Erika Beispiel"
         for (form, click) in forms {
@@ -352,7 +352,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
         let held = HeldFetcher(.success((open, try key.signature(for: open))))
         usePolicy(held, key: key)
         var sent = false
-        model.startOrder { sent = true }
+        model.startOrder(errorIn: \.transferError) { sent = true }
         XCTAssertNotNil(model.waitingOrderStart)
         model.advanziaWorkflow = job  // whatever let it through
         job.showPrompt = true

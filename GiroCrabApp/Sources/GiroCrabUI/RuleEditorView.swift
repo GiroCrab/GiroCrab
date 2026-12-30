@@ -403,6 +403,7 @@ struct RuleEditorView: View {
         compactColumn = .detail
         selection = nil
         draft = model.newRuleDraft()
+        draftRevision &+= 1  // a fresh form, also when another new rule was open: its name gets the focus
     }
 
     private func save(_ rule: Rule, onlyUncategorized: Bool) {
@@ -460,7 +461,7 @@ struct RuleForm: View {
         VStack(spacing: 0) {
             Form {
                 Section {
-                    TextField("Name", text: $rule.name).sensitive()
+                    TextField("Name", text: $rule.name).sensitive().focusedOnAppear(rule.id == 0)
                     Picker("Kategorie", selection: $rule.categoryId) {
                         // a rule may only add tags (#580)
                         Text("Keine (nur Tags)").tag(Int64(0))

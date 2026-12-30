@@ -401,6 +401,63 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertFalse(model.showCollectionSheet)
     }
 
+    /// The mandate got another reference and a new one took the old: saving the mandate as the form knows it is
+    /// refused, marking it is not (#4406).
+    func testTheLastCollectionSwitchesTheMandateOffInOneStep() async throws {
+        await model.reloadMandates()
+        let mia = try XCTUnwrap(model.mandates.first { $0.active && $0.nextSequence == "RCUR" })
+        model.openCollection()
+        for i in model.collectionLines.indices {
+            model.collectionLines[i].included = model.collectionLines[i].id == mia.id
+            model.collectionLines[i].lastCollection = model.collectionLines[i].id == mia.id
+        }
+        model.buildCollection(dueDate: Date())
+        await settle()
+        XCTAssertEqual(model.collectionFiles.map(\.sequence), ["FNAL"], model.mandateError ?? "")
+        var renamed = MandateDraft(mia), other = MandateDraft(mia)
+        renamed.reference = "M-ANDERS"
+        other.name = "Neu Mitglied"
+        let vault = try XCTUnwrap(model.vault)
+        _ = try vault.saveMandate(id: mia.id, input: renamed.input)
+        _ = try vault.saveMandate(id: nil, input: other.input)
+
+        model.markCollected(model.collectionFiles, dueDate: Date())
+        await settle()
+        XCTAssertFalse(model.showCollectionSheet, model.mandateError ?? "")
+        let marked = try vault.listMandates(accountId: mia.accountId).first { $0.id == mia.id }
+        XCTAssertEqual(marked?.active, false)
+        XCTAssertEqual(marked?.lastCollected, DateText.iso(Date()))
+
+        // by hand it is refused, and that is told
+        model.showBookingSheet = true
+        model.setMandateActive(mia, false)
+        await settle()
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertFalse(model.showBookingSheet, "the details would cover it on the iPhone")
+
+        // the answer comes after the vault was left: not told in the next one
+        model.mandateError = nil
+        model.setMandateActive(mia, false)
+        model.markCollected([], dueDate: Date())
+        model.releaseVaultState()
+        await settle()
+        XCTAssertNil(model.mandateError)
+    }
+
+    /// Nothing was stored, so the form must not close as if it had been.
+    func testMarkingWithoutAnOpenVaultKeepsTheForm() async throws {
+        await model.reloadMandates()
+        model.openCollection()
+        model.buildCollection(dueDate: Date())
+        await settle()
+        model.releaseVaultState()
+        model.markCollected(model.collectionFiles, dueDate: Date())
+        await settle()
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertFalse(model.collectionFiles.isEmpty)
+    }
+
     private func day(_ offset: Int) -> String {
         DateText.iso(Calendar.current.date(byAdding: .day, value: offset, to: Date())!)
     }

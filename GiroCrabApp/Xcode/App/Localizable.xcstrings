@@ -5263,17 +5263,6 @@
         }
       }
     },
-    "Alle %lld anzeigen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show all %lld"
-          }
-        }
-      }
-    },
     "Alle (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13189,6 +13178,17 @@
         }
       }
     },
+    "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen oder Umgebungsvariablen für Demo oder Entwicklung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is a demo run. To add your own accounts, start GiroCrab without launch options or environment variables for demo or development."
+          }
+        }
+      }
+    },
     "Das ist kein privater Schlüssel. Bitte die .pem-Datei wählen, die enablebanking.com beim Registrieren heruntergeladen hat." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14757,6 +14757,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Derivative / structured product"
+          }
+        }
+      }
+    },
+    "Detailansicht bei Buchungsauswahl" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Details on transaction selection"
           }
         }
       }
@@ -19099,6 +19110,17 @@
         }
       }
     },
+    "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Developer vault: its key is publicly known. Please do not enter real credentials."
+          }
+        }
+      }
+    },
     "EquatePlus: %lld Programme aktualisiert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20279,6 +20301,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apply the filters to the categories, too"
+          }
+        }
+      }
+    },
+    "Filter aufheben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear filter"
           }
         }
       }
@@ -25521,6 +25554,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When the API signature is set, GiroCrab fetches with API username, API password and signature; client ID and secret are then not needed."
+          }
+        }
+      }
+    },
+    "Ist die Infospalte ausgeblendet, zeigt bei der Buchungsdichte „Standard“ die ausgewählte Buchung ihre Details in der Liste." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When the inspector is hidden, the selected transaction shows its details in the list at “Standard” density."
           }
         }
       }
@@ -34899,6 +34943,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Next step"
+          }
+        }
+      }
+    },
+    "Nächster Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next period"
           }
         }
       }
@@ -44809,6 +44864,17 @@
         }
       }
     },
+    "Vorheriger Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous period"
+          }
+        }
+      }
+    },
     "Vorheriges Konto" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45503,6 +45569,17 @@
         }
       }
     },
+    "Weitere aufklappen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand others"
+          }
+        }
+      }
+    },
     "Weitere eigene Daten, z. B. Bankzugänge oder Vorlagen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45510,6 +45587,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Other data of yours, such as bank connections or templates"
+          }
+        }
+      }
+    },
+    "Weitere zusammenfassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Combine others"
           }
         }
       }
@@ -47571,6 +47659,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Last checked"
+          }
+        }
+      }
+    },
+    "Zum Blättern einen Zeitraum mit Anfang und Ende wählen, z. B. einen Monat" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To step back and forth, choose a period with a beginning and an end, such as a month"
           }
         }
       }
@@ -50456,6 +50554,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Categorise “%@”"
+          }
+        }
+      }
+    },
+    "„%@“ liegt jetzt in der Gruppe „%@“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@” is now in the group “%2$@”"
+          }
+        }
+      }
+    },
+    "„%@“ liegt jetzt in keiner Gruppe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” is now ungrouped"
           }
         }
       }

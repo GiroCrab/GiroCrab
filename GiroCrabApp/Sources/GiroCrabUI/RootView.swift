@@ -278,6 +278,9 @@ public struct GiroCrabRootView: View {
             splashHold = false
         }
         .onChange(of: scenePhase) { _, phase in CloudSyncManager.shared.sceneChanged(phase) }
+        .onChange(of: CloudSyncManager.shared.clockNote) { old, note in
+            if old == nil, let note { model.showToast(note, notice: true) }
+        }
     }
 }
 
@@ -287,7 +290,13 @@ struct AutoLockOnBackground: ViewModifier {
     let model: AppModel
     @Environment(\.scenePhase) private var phase
     @State private var backgroundedAt: Date?
-    private let timeout: TimeInterval = 60
+    static let timeout: TimeInterval = 60
+
+    /// Someone comes back to the app. They are about to unlock again, so the file is not made
+    /// smaller now (#4113): on iPhone and iPad only locking by hand does that.
+    static func cameBack(to model: AppModel, backgroundedAt: Date?, now: Date = Date()) {
+        if let backgroundedAt, now.timeIntervalSince(backgroundedAt) >= timeout { model.lock() }
+    }
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -296,7 +305,7 @@ struct AutoLockOnBackground: ViewModifier {
             case .background:
                 backgroundedAt = Date()
             case .active:
-                if let t = backgroundedAt, Date().timeIntervalSince(t) >= timeout { model.lock() }
+                Self.cameBack(to: model, backgroundedAt: backgroundedAt)
                 backgroundedAt = nil
             default: break
             }
@@ -654,6 +663,7 @@ struct MainSplitView: View {
                             ideal: showInspector && model.showsBookingInspector ? 700 + InspectorWidth.standard * textScale : 700)
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(BookingListCommands())
         .containerBackground(Theme.surfaces(surfaceStyle).row.color, for: .window)
         .background(Theme.row)
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
@@ -842,6 +852,8 @@ struct MainSplitView: View {
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        // the sheet would cover why no own account can be added
+        .onChange(of: model.ownVaultRefusals) { showsAccounts = false }
     }
 
     private var mobileTabs: some View {
@@ -1187,8 +1199,7 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
-                && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
+            if model.transferBusy || model.orderEnding, !model.showsOrderSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
@@ -1298,7 +1309,7 @@ struct MainSplitView: View {
             cancelNoticeShown = false
             guard model.transferCancelNotice != nil else { return }
             // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
-            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.showsOrderSheet && !Task.isCancelled
             cancelNoticeShown = !Task.isCancelled
         }
         .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {

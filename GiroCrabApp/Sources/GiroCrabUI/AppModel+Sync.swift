@@ -1268,7 +1268,11 @@ extension AppModel {
         let generation = syncGeneration
         guard inRun, s != nil else {
             syncingConnectionID = nil
-            Task { await self.end(s, givenUp, message: message) }
+            fetchesEnding += 1
+            Task {
+                await self.end(s, givenUp, message: message)
+                self.fetchesEnding -= 1
+            }
             // no bank dialog to wait for (a PIN or setup prompt was open): the run is over now
             if inRun { syncNextInQueue() }
             return

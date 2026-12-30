@@ -431,9 +431,10 @@ final class CategoryAssignTests: XCTestCase {
         let parent = try XCTUnwrap(model.categoryTree.first)
         model.selectedBookingIDs = Set(rows.map(\.id))
         let request = NewCategoryRequest(parent: nil, bookings: model.selectedBookings, name: "Haustier", choosesParent: true)
-        XCTAssertTrue(model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
-                                           assigning: request.bookings))
+        let id = model.createCategory(name: request.name, parent: parent.id, symbol: "tag", color: "#123456",
+                                      assigning: request.bookings)
         let new = try XCTUnwrap(model.categories.first { $0.editName == "Haustier" })
+        XCTAssertEqual(id, new.id)
         XCTAssertEqual(new.parentId, parent.id)
         for b in rows { XCTAssertEqual(model.bookings.first { $0.id == b.id }?.categoryId, new.id) }
         XCTAssertEqual(model.selectedBookingIDs, Set(rows.map(\.id)), "the selection stays")
@@ -441,10 +442,10 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertNil(model.errorMessage)
     }
 
-    /// A refused insert reports false, so the categorizer stays open (#3053), and assigns nothing.
-    func testFailedCategoryCreationReportsFalse() throws {
+    /// A refused insert reports nil, so the categorizer stays open (#3053), and assigns nothing.
+    func testFailedCategoryCreationReportsNil() throws {
         let row = try XCTUnwrap(model.bookings.first { $0.splitCount == 0 })
-        XCTAssertFalse(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
+        XCTAssertNil(model.createCategory(name: " ", parent: nil, symbol: "tag", color: "#123456", assigning: [row]))
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(model.bookings.first { $0.id == row.id }?.categoryId, row.categoryId)
     }
