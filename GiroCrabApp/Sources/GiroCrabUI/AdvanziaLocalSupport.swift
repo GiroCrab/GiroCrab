@@ -23,6 +23,8 @@ struct AdvanziaKeychainClient: @unchecked Sendable {
 }
 
 enum AdvanziaLocalSecrets {
+    /// Not in a demo or development run (`AdvanziaKeychainClient.system`).
+    static var canSave: Bool { !VaultKeyManager.keychainBypassed }
     static func key(_ profile: String, dataProtection: Bool = true) -> [String: Any] {
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: AppVariant.keychainService("org.girocrab.advanzia.password.v1"),

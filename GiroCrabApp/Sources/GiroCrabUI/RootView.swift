@@ -842,6 +842,8 @@ struct MainSplitView: View {
         .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
         .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        // the sheet would cover why no own account can be added
+        .onChange(of: model.toast) { _, text in if let text, text == AppModel.ownVaultRefusal { showsAccounts = false } }
     }
 
     private var mobileTabs: some View {

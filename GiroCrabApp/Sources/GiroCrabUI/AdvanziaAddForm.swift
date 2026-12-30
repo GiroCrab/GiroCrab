@@ -7,7 +7,7 @@ import GiroCrabCore
 final class AdvanziaAddState {
     var login = ""
     var password = ""
-    var storePassword = true
+    var storePassword = AdvanziaLocalSecrets.canSave
     var method = AdvanziaAuthMethod.sms
     var portal = AdvanziaPortal.card
     private(set) var busy = false
@@ -105,7 +105,7 @@ struct AdvanziaAddForm: View {
             Picker("Advanzia-Portal", selection: $draft.portal) {
                 ForEach(AdvanziaPortal.allCases) { portal in Text(portal.title).tag(portal) }
             }
-            Toggle("Passwort lokal im Schlüsselbund speichern", isOn: $draft.storePassword)
+            Toggle("Passwort lokal im Schlüsselbund speichern", isOn: $draft.storePassword).disabled(!AdvanziaLocalSecrets.canSave)
             Picker("Freigabeverfahren", selection: $draft.method) {
                 ForEach(AdvanziaAuthMethod.allCases) { method in Text(method.title).tag(method) }
             }

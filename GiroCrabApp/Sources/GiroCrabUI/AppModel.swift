@@ -1438,7 +1438,7 @@ public final class AppModel {
         }
         if options.freshVault {
             // refused: the demo, never on to the normal start with the user's own vault
-            if let refusal = Self.ownVaultRefusal { openDemoVault(); toast = refusal } else { openFreshVault() }
+            if let refusal = Self.ownVaultRefusal { openDemoVault(); showToast(refusal, notice: true) } else { openFreshVault() }
             return
         }
         if !options.demoSeed {
@@ -1999,6 +1999,7 @@ public final class AppModel {
             _ = try v.seedStarterCategories()
             ownVault = v
             useVault(v, demo: false)
+            warnAboutDeveloperVault()
             if let bank = options.tryAddBank,
                let kind = bankCatalog().first(where: { $0.name.lowercased().contains(bank) })?.kind {
                 Task { @MainActor [weak self] in
@@ -2075,7 +2076,13 @@ public final class AppModel {
     /// source code, and be missing at the next normal start. Development builds may open one.
     static var ownVaultRefusal: String? {
         guard VaultKeyManager.isThrowAwayRun, !VaultKeyManager.allowsDeveloperVault else { return nil }
-        return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne die Demo-Option.")
+        return String(localized: "Das ist ein Demo-Lauf. Um eigene Konten anzulegen, starten Sie GiroCrab ohne Startoptionen für Demo oder Entwicklung.")
+    }
+
+    /// Development builds only: a release build refuses that vault. Never in a picture.
+    private func warnAboutDeveloperVault() {
+        guard VaultKeyManager.keychainBypassed, !demoActive, options.screenshotPath == nil else { return }
+        showToast(String(localized: "Entwickler-Tresor: Sein Schlüssel ist öffentlich bekannt. Bitte keine echten Zugangsdaten eintragen."), notice: true)
     }
 
     func unlock() {
@@ -2100,6 +2107,7 @@ public final class AppModel {
                 Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(keyManager.lastUnlockCreatedKey)")
                 self.vaultKeyRead(created: keyManager.lastUnlockCreatedKey, vaultExists: existingSize > 0)
                 guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: keys[0], others: Array(keys.dropFirst())) else { return }
+                self.warnAboutDeveloperVault()
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2226,7 +2234,7 @@ public final class AppModel {
         } else if allowDemo {
             action()
         } else if let refusal = Self.ownVaultRefusal {
-            toast = refusal
+            showToast(refusal, notice: true)
             return false
         } else {
             pendingOwnVaultAction = action
@@ -2690,7 +2698,7 @@ public final class AppModel {
         if let ov = ownVault {
             useVault(ov, demo: false)
         } else if let refusal = Self.ownVaultRefusal {
-            toast = refusal
+            showToast(refusal, notice: true)
         } else {
             leaveMainView(to: .locked)
             unlock()

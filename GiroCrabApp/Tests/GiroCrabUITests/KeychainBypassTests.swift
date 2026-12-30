@@ -72,7 +72,12 @@ final class KeychainBypassTests: XCTestCase {
                 ("bank", { model.addFinTsConnection(name: "Bank", blz: "10000000", url: "https://bank.invalid", login: "kunde") }),
                 ("keyfile", { model.addRah10Connection(bytes: Data(), password: "", name: "", bankKeys: [], expected: []) { keyfileAdded = $0 } }),
             ]
-            for (name, add) in ways { model.toast = nil; add(); XCTAssertEqual(model.toast, refusal, name) }
+            for (name, add) in ways {
+                model.toast = nil
+                add()
+                XCTAssertEqual(model.toast, refusal, name)
+                XCTAssertTrue(model.toastIsNotice, "no success checkmark")
+            }
             XCTAssertEqual(keyfileAdded, false, "the form must not wait")
             XCTAssertFalse(model.showMoneyMoneyImport)
             model.adoptSyncKey(String(repeating: "ab", count: 32))
@@ -93,15 +98,17 @@ final class KeychainBypassTests: XCTestCase {
         guard AppModel.vaultURL == file else { return XCTFail("unlocks another file") }
         _ = try XCTUnwrap(model.vault).createOfflineAccount(name: "Test", kind: .cash, currency: "EUR", openingCents: 0)
         model.lock()
+        model.toast = nil
         model.unlock()
-        for _ in 0..<200 where model.vaultState == .unlocking { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<200 where model.toast == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.toastIsNotice, "its key is public")
         XCTAssertEqual(model.allAccounts.map(\.name), ["Test"])
         XCTAssertEqual(AppDefaults.store.object(forKey: "girocrab.hasRealData") as? Bool, false)
         model.lock()
     }
 
     /// Passwords, browser data, the document folder and the stored sync switch belong to the installed app.
-    func testADemoRunKeepsAwayFromPasswordsAndSyncSettings() throws {
+    func testADemoRunKeepsAwayFromPasswordsAndSyncSettings() async throws {
         let key = "girocrab.sync.enabled", saved = AppDefaults.store.object(forKey: key)
         defer { AppDefaults.store.set(saved, forKey: key) }
         AppDefaults.store.set(true, forKey: key)
@@ -111,7 +118,10 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertNil(AppDefaults.store.object(forKey: "documents.mirrorDir"))
         // refused before the system sees the (incomplete) query
         XCTAssertEqual(AdvanziaKeychainClient.system.add([:]), errSecNotAvailable)
+        XCTAssertFalse(AdvanziaAddState().storePassword)
         XCTAssertFalse(AdvanziaLocalSession.dataStore(profile: UUID().uuidString).isPersistent)
+        let store = await model.portalDataStore(try XCTUnwrap(model.connections.first))
+        XCTAssertFalse(store.isPersistent)
         let cloud = CloudSyncManager()
         XCTAssertFalse(cloud.isEnabled)
         try cloud.setFolder(FileManager.default.temporaryDirectory, chosen: true)

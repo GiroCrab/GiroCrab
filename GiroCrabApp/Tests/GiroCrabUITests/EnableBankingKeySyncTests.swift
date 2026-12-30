@@ -77,7 +77,7 @@ final class EnableBankingKeySyncTests: XCTestCase {
 
     /// Neither does the empty vault of a `--fresh-vault` run, which is no demo.
     @MainActor
-    func testFreshVaultRunNeverUploads() {
+    func testFreshVaultRunNeverUploads() async {
         // both stores: nothing here may reach the real iCloud Keychain
         final class Recorder: EnableBankingKeyStore, EnableBankingLoginStore {
             var used = false
@@ -98,6 +98,8 @@ final class EnableBankingKeySyncTests: XCTestCase {
         defer { VaultKeyManager.shared.syncViaICloudKeychain = wasOn; VaultKeyManager.launchOptions = .current }
         model.saveSetting("enablebanking.application_id", "app-1")
         model.saveSetting("enablebanking.private_key_pem", "KEY-A")
+        model.syncEnableBankingLogins(.open)
+        await model.enableBankingLoginTask?.value
         XCTAssertFalse(store.used)
     }
 
