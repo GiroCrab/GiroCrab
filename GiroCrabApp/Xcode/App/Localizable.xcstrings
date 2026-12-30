@@ -14003,6 +14003,17 @@
         }
       }
     },
+    "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Bitte das Formular schließen, den Abruf beenden oder abbrechen und den Auftrag dann erneut freigeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Advanzia retrieval is not finished yet. This order was not sent. Please close the form, finish or cancel the retrieval, and then approve the order again."
+          }
+        }
+      }
+    },
     "Der Advanzia-Bankkontostand konnte nicht bestätigt werden. Es wurden keine Umsätze importiert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21792,6 +21803,17 @@
         }
       }
     },
+    "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Bitte danach erneut freigeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A fetch is running. This order was not sent. Please approve it again afterwards."
+          }
+        }
+      }
+    },
     "Gerätecode" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26434,6 +26456,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No Retrieval"
+          }
+        }
+      }
+    },
+    "Kein Abruf, solange ein Auftragsformular offen ist. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No fetch while an order form is open. Please fetch again afterwards."
           }
         }
       }
@@ -46441,6 +46474,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The access method can't be switched while a fetch is running."
+          }
+        }
+      }
+    },
+    "Während eines Auftrags ist kein Abruf möglich. Bitte danach erneut abrufen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetching isn't possible while an order is in progress. Please fetch again afterwards."
           }
         }
       }

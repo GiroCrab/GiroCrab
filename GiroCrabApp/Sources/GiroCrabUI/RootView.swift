@@ -1130,6 +1130,7 @@ struct MainSplitView: View {
         #if os(iOS)
         .capturableSheet(isPresented: $model.showRuleEditor) {
             RuleEditorView()
+                .toastOverlay() // instead of the root's, which is behind the sheet
                 .environment(model)
         }
         #endif
@@ -1351,7 +1352,7 @@ struct MainSplitView: View {
                 }
                 .dialogSuppressionToggle(isSuppressed: $enableBankingNoticeSuppressed)
         }
-        .toastOverlay()
+        .toastOverlay(behindSheet: model.showRuleEditor)
     }
 }
 
