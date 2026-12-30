@@ -2168,6 +2168,8 @@ struct PageSums {
     investment: i64,
     /// The currency of `net` (`net_currency`).
     net_currency: String,
+    /// Currency per account, for bookings without one.
+    account_currencies: HashMap<i64, String>,
     net: i64,
     /// Net sum per other currency (#569).
     net_others: std::collections::BTreeMap<String, i64>,
@@ -2193,9 +2195,14 @@ impl PageSums {
 
     /// The net sums keep every currency apart, also within one account: the sums of `add`
     /// take whatever is booked on a single account (`planning::counts_in_sums`). A booking
-    /// without a currency is in the account's, over several accounts in EUR.
-    fn add_net(&mut self, currency: &str, share: i64) {
-        if currency.is_empty() || currency.eq_ignore_ascii_case(&self.net_currency) {
+    /// without a currency is in its account's, also over several accounts.
+    fn add_net(&mut self, account_id: i64, currency: &str, share: i64) {
+        let currency = match (currency, self.account_currencies.get(&account_id)) {
+            ("", Some(own)) if !own.is_empty() => own,
+            ("", _) => "EUR",
+            _ => currency,
+        };
+        if currency.eq_ignore_ascii_case(&self.net_currency) {
             self.net += share;
         } else {
             *self.net_others.entry(currency.to_uppercase()).or_default() += share;
@@ -2633,6 +2640,7 @@ impl Vault {
         };
         let mut sums = PageSums {
             net_currency: net_currency(db, filter)?,
+            account_currencies: account_currencies(db)?,
             ..Default::default()
         };
         let mut kept: Vec<(i64, String)> = Vec::new();
@@ -2660,7 +2668,7 @@ impl Vault {
                         sums.add(flow, share);
                     }
                     if scope.has(account_id) {
-                        sums.add_net(&currency, share);
+                        sums.add_net(account_id, &currency, share);
                     }
                 }
             }) {
@@ -2743,6 +2751,7 @@ impl Vault {
         };
         let mut sums = PageSums {
             net_currency: net_currency(db, filter)?,
+            account_currencies: account_currencies(db)?,
             ..Default::default()
         };
         let mut txs: Vec<Booking> = Vec::new();
@@ -2760,7 +2769,7 @@ impl Vault {
             }
             if scope.has(t.account_id) {
                 for e in parts {
-                    sums.add_net(&t.currency, e.share);
+                    sums.add_net(t.account_id, &t.currency, e.share);
                 }
             }
             // Only the page is kept. `whole_days` adds the rest of its last day:
@@ -2800,6 +2809,12 @@ fn net_currency(db: &rusqlite::Connection, filter: &BookingFilter) -> Result<Str
     Ok(currency
         .filter(|c| !c.is_empty())
         .unwrap_or_else(|| "EUR".into()))
+}
+
+fn account_currencies(db: &rusqlite::Connection) -> Result<HashMap<i64, String>, CoreError> {
+    let mut stmt = db.prepare_cached("SELECT id, currency FROM accounts")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The accounts whose bookings enter the sums (#337). Behind `BookingFilter.respect_in_total`:

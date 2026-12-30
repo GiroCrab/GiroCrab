@@ -1090,6 +1090,8 @@ pub struct BookingPage {
     /// currency if exactly one is chosen, else in EUR, and only bookings in it: the sums above and
     /// the category sums of the sidebar also take other currencies booked on that one account. As
     /// the sums above, counts the totals set with `respect_in_total`, and none before `cursor`.
+    /// A booking without a currency is in its account's here; the sums above take it as EUR
+    /// over several accounts.
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub net_cents: i64,
