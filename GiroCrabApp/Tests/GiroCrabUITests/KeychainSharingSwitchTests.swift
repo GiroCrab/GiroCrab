@@ -158,7 +158,38 @@ final class KeychainSharingSwitchTests: XCTestCase {
     /// On iOS locking the app takes the settings away while the question is open.
     func testTheQuestionEndsWhenTheSettingsGoAway() async throws {
         let sharing = makeSwitch()
-        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let (window, hosting) = try await host(sharing, demoModel())
+        defer { window.orderOut(nil); window.contentView = nil }
+        await sharing.request(false)
+        XCTAssertTrue(sharing.confirming)
+        hosting.rootView = AnyView(EmptyView())
+        for _ in 0..<100 where sharing.confirming { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(sharing.confirming)
+        XCTAssertEqual(calls, [])
+    }
+
+    /// The notice below the switch can be out of date, e.g. after a reset that failed: updating it must not take the question away.
+    func testAnOutdatedNoticeDoesNotEndTheQuestion() async throws {
+        let sharing = makeSwitch()
+        let model = demoModel()
+        model.keySharingNotice = "veraltet"
+        let (window, _) = try await host(sharing, model)
+        defer { window.orderOut(nil); window.contentView = nil }
+        await sharing.request(false, in: model)
+        try await Task.sleep(for: .milliseconds(300)) // time for the view to follow the notice
+        XCTAssertTrue(sharing.confirming)
+        // without a question the notice is updated at once
+        sharing.confirming = false
+        removesKey = false
+        await sharing.request(false, in: model)
+        XCTAssertNil(model.keySharingNotice)
+    }
+
+    private func demoModel() -> AppModel {
+        AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+    }
+
+    private func host(_ sharing: KeychainSharingSwitch, _ model: AppModel) async throws -> (NSWindow, NSHostingView<AnyView>) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0 // nothing flashes up on the developer's screen
@@ -167,15 +198,9 @@ final class KeychainSharingSwitchTests: XCTestCase {
             .onAppear { appeared = true }.environment(model)))
         window.contentView = hosting
         window.orderFront(nil)
-        defer { window.orderOut(nil); window.contentView = nil }
         for _ in 0..<200 where !appeared { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(appeared)
-        await sharing.request(false)
-        XCTAssertTrue(sharing.confirming)
-        hosting.rootView = AnyView(EmptyView())
-        for _ in 0..<100 where sharing.confirming { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(sharing.confirming)
-        XCTAssertEqual(calls, [])
+        return (window, hosting)
     }
     #endif
 }

@@ -724,7 +724,6 @@ struct SecuritySettings: View {
             requireBiometrics = VaultKeyManager.shared.requireBiometrics
             keySharing.refresh() // a recovery or reset can end the sharing
         }
-        .onChange(of: model.keySharingNotice) { keySharing.refresh() } // pasting a key can end it as well
         .modifier(KeychainSharingQuestion(sharing: keySharing))
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
@@ -994,7 +993,7 @@ struct SyncFolderSection: View {
                 #endif
                 Toggle("Tresor-Schlüssel über iCloud-Schlüsselbund teilen", isOn: Binding(
                     get: { keySharing.isOn },
-                    set: { on in Task { await keySharing.request(on); model.noteSharing() } }
+                    set: { on in Task { await keySharing.request(on, in: model) } }
                 ))
                     // without the entitlement it could only fail (#909); switching off always works
                     .disabled(keySharing.isBusy || !VaultKeyManager.canShareViaICloudKeychain && !keySharing.isOn)
@@ -1335,6 +1334,12 @@ final class KeychainSharingSwitch {
         if !on, stored(), removesKey() { confirming = true } else { await apply(on) }
     }
 
+    /// The switch in the settings. The notice follows the change, not the question: a new one would end it (`KeychainSharingQuestion`).
+    func request(_ on: Bool, in model: AppModel) async {
+        await request(on)
+        if !confirming { model.noteSharing() }
+    }
+
     /// Shows the new state at once and, however the change ends, the stored one afterwards.
     /// `mayRemoveSharedKey`: the user said yes to the question; otherwise the shared key stays, whatever happened since.
     func apply(_ on: Bool, mayRemoveSharedKey: Bool = false) async {
@@ -1373,6 +1378,7 @@ struct KeychainSharingQuestion: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onChange(of: model.keySharingNotice) { sharing.refresh() } // pasting a key can end the sharing as well
             .onAppear { sharing.refresh() }
             .onDisappear { sharing.refresh() } // on iOS locking takes the settings away: no question may wait for the next time
             .alert("Tresor-Schlüssel nicht mehr teilen?", isPresented: $sharing.confirming) {
