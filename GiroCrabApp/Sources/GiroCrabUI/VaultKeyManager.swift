@@ -467,7 +467,16 @@ public final class VaultKeyManager: @unchecked Sendable {
             return false
         }
         clearLater(pb, count: count, lifetime: lifetime)
+        copiedKey = (pb, count)
         return true
+    }
+
+    @MainActor private static var copiedKey: (pasteboard: NSPasteboard, count: Int)?
+
+    /// Takes the key copied last off the pasteboard, unless something else was copied since.
+    @MainActor static func clearCopiedKey() {
+        if let copy = copiedKey, copy.pasteboard.changeCount == copy.count { copy.pasteboard.clearContents() }
+        copiedKey = nil
     }
 
     /// The key copied by [`copyKeyToPasteboard`] (here or on another device), if the
@@ -485,7 +494,16 @@ public final class VaultKeyManager: @unchecked Sendable {
     @MainActor public static func copyKeyToPasteboard(_ text: String) -> Bool {
         UIPasteboard.general.setItems([[keyPasteboardType: Data(text.utf8)]],
                                       options: [.expirationDate: Date().addingTimeInterval(keyClipboardLifetime)])
+        copiedKeyCount = UIPasteboard.general.changeCount
         return true
+    }
+
+    @MainActor private static var copiedKeyCount: Int?
+
+    /// See the macOS variant.
+    @MainActor static func clearCopiedKey() {
+        if let count = copiedKeyCount, UIPasteboard.general.changeCount == count { UIPasteboard.general.items = [] }
+        copiedKeyCount = nil
     }
 
     /// See the macOS variant: clears the pasteboard once the key is read.

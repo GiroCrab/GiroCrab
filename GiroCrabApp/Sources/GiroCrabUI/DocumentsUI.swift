@@ -399,7 +399,7 @@ struct DocumentsScopePicker: View {
                     .accessibilityLabel(scope.title).tag(scope)
             }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .fixedSize()
         .help("Alle Dokumente, eigene Belege oder Bankdokumente anzeigen")
