@@ -78,6 +78,125 @@ fn the_newest_of_two_edits_of_a_hidden_part_wins() {
     );
 }
 
+/// A folds both parts into the booking without knowing B's tag edit. B's later
+/// split keeps both parts. C can still have the original split (#4343).
+#[test]
+fn undoing_a_split_does_not_stamp_the_union_as_a_tag_edit() {
+    const REFUND: i64 = 70003;
+    let prepare = |v: &Vault| {
+        v.db().unwrap().execute(
+            "INSERT INTO tags(id,uuid,name,updated_ms) VALUES (70003,'refund','Sync-Erstattung',100)",
+            [],
+        ).unwrap();
+        v.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(v, "first", 150);
+    };
+    let edit = |a: &Vault, b: &Vault| {
+        prepare(a);
+        prepare(b);
+        b.set_part_tags(BOOKING, "first".into(), vec![WORK, REFUND])
+            .unwrap();
+        pin(b, "first", 200);
+        resplit(a, 300, &[]);
+        resplit(b, 400, &RESIZED);
+    };
+    let verify = |v: &Vault| {
+        check(
+            v,
+            [vec!["Sync-Arbeit", "Sync-Erstattung"], vec!["Sync-Urlaub"]],
+            &[(TRIP, -4000), (WORK, -6000)],
+        );
+        assert!(
+            totals(v, BookingFilter::default())
+                .iter()
+                .any(|&(id, _, amount)| id == Some(REFUND) && amount == -6000)
+        );
+    };
+    both_orders("", edit, verify);
+    three_devices(
+        [""; 3],
+        |v| {
+            prepare(&v[2]);
+            edit(&v[0], &v[1]);
+        },
+        verify,
+    );
+}
+
+/// Even an empty union is not a deletion of all tags at the last part's stamp.
+#[test]
+fn undoing_a_tagless_split_does_not_clear_another_parts_edit() {
+    both_orders(
+        "",
+        |a, b| {
+            for v in [a, b] {
+                v.set_part_tags(BOOKING, "second".into(), vec![]).unwrap();
+                pin(v, "second", 150);
+            }
+            a.set_part_tags(BOOKING, "first".into(), vec![]).unwrap();
+            pin(a, "first", 500);
+            b.set_part_tags(BOOKING, "second".into(), vec![WORK])
+                .unwrap();
+            pin(b, "second", 300);
+            resplit(a, 600, &[]);
+            resplit(b, 700, &RESIZED);
+        },
+        |v| check(v, [vec![], vec!["Sync-Arbeit"]], &[(WORK, -4000)]),
+    );
+}
+
+#[test]
+fn two_undone_splits_show_the_union_of_the_later_one() {
+    both_orders(
+        "",
+        |a, b| {
+            a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(a, "first", 150);
+            resplit(a, 200, &[]);
+            b.set_part_tags(BOOKING, "first".into(), vec![]).unwrap();
+            pin(b, "first", 250);
+            resplit(b, 300, &[]);
+        },
+        |v| {
+            let booking = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(booking.parts.is_empty());
+            assert_eq!(super::super::names(&booking.tags), ["Sync-Urlaub"]);
+        },
+    );
+}
+
+#[test]
+fn an_untouched_copy_cannot_clear_the_union_of_an_undone_split() {
+    both_orders(
+        "",
+        |a, b| {
+            a.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(a, "first", 150);
+            resplit(a, 200, &[]);
+            // An old copy from before the booking got any parts or tags.
+            b.db()
+                .unwrap()
+                .execute_batch(
+                    "DELETE FROM transaction_tags WHERE transaction_id=70001;
+                 DELETE FROM transaction_splits WHERE transaction_id=70001;
+                 UPDATE transactions SET tags_ms=0, splits_ms=0 WHERE id=70001;",
+                )
+                .unwrap();
+        },
+        |v| {
+            let booking = super::super::booking(v, BookingFilter::default(), BOOKING).unwrap();
+            assert!(booking.parts.is_empty());
+            assert_eq!(
+                super::super::names(&booking.tags),
+                ["Sync-Arbeit", "Sync-Urlaub"]
+            );
+        },
+    );
+}
+
 #[test]
 fn an_edit_of_the_whole_booking_reaches_the_parts_of_a_later_split() {
     three_devices(

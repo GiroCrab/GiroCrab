@@ -1043,7 +1043,12 @@ pub(crate) fn store_splits(
             )?;
         }
     }
-    if crate::tags::normalize_part_tags(conn, Some(id))? {
+    let normalized = crate::tags::normalize_part_tags(conn, Some(id))?;
+    if lines.is_empty() && !dropped.is_empty() {
+        // The union (even an empty one) is not an edit of every part (#4343).
+        // The actual edits of the parts and the whole stay in hidden_part_tags.
+        conn.execute("UPDATE transactions SET tags_ms = 0 WHERE id = ?1", [id])?;
+    } else if normalized {
         crate::tags::stamp_tags(conn, id)?;
     } else if tags_changed > 0 {
         // the parts that stay kept their tags: only the new ones are an edit

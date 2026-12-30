@@ -227,6 +227,8 @@ pub(crate) fn hide_entries(conn: &Connection, id: i64, entries: &[String]) -> Co
                       WHERE x.transaction_id = t.id AND x.part_uuid = ?2 AND g.deleted_ms IS NULL
                       ORDER BY g.uuid))
            FROM transactions t WHERE t.id = ?1
+             AND NOT (?2 = '' AND t.tags_ms = 0 AND EXISTS (
+                    SELECT 1 FROM hidden_part_tags WHERE transaction_id = ?1))
          ON CONFLICT(transaction_id, part_uuid) DO UPDATE
             SET tags_ms = excluded.tags_ms, tag_uuids = excluded.tag_uuids
           WHERE excluded.tags_ms >= hidden_part_tags.tags_ms",
@@ -837,7 +839,13 @@ pub(crate) fn tag_by_rules(
     if !set.sets_tags() {
         return Ok(changed);
     }
-    let scope = if all { "" } else { " AND t.tags_ms = 0" };
+    let scope = if all {
+        ""
+    } else {
+        // An undone split can show an unstamped union of manually edited parts (#4343).
+        " AND t.tags_ms = 0 AND NOT EXISTS (
+            SELECT 1 FROM hidden_part_tags h WHERE h.transaction_id = t.id AND h.tags_ms > 0)"
+    };
     let ids_json = only.map(serde_json::to_string).transpose()?;
     let ids_sql = if ids_json.is_some() {
         " AND t.id IN (SELECT value FROM json_each(?1))"

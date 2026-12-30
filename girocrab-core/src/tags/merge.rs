@@ -210,15 +210,24 @@ pub(crate) fn entry_tags(
 /// edit of the whole booking reaches every part. A removed part takes its tags with it, even
 /// if a peer edited them later: they come back only with the part. Last in the result: the
 /// tags of the entries the booking does not show, for the next merge (#3974).
-/// `newest_ms` is the newer of the two bookings' stamps.
+/// `newest_ms` is the newer tag stamp. `splits_ms` ranks two undone splits.
 pub(crate) fn merge_part_tags(
     shown: [&EntryTags; 2],
     hidden: [&EntryTags; 2],
     parts: &[String],
     newest_ms: i64,
+    splits_ms: [i64; 2],
 ) -> (TagSet, i64, PartStamps, EntryTags) {
     let mut known = EntryTags::new();
-    for (e, state) in shown.into_iter().chain(hidden).flatten() {
+    // Undoing a split shows a union with no edit stamp (#4343). Only the real whole
+    // edit kept alongside it can compete with the individual parts when they return.
+    let folded = |i: usize| {
+        shown[i]
+            .get("")
+            .filter(|s| s.0 == 0 && !hidden[i].is_empty())
+    };
+    let edits = (0..2).filter(|&i| folded(i).is_none()).map(|i| shown[i]);
+    for (e, state) in edits.chain(hidden).flatten() {
         let newest = known.entry(e.clone()).or_default();
         if state > newest {
             newest.clone_from(state);
@@ -238,10 +247,22 @@ pub(crate) fn merge_part_tags(
     } else {
         parts
     };
+    // While unsplit keep showing the union, unless the other device has a newer
+    // whole edit. Keep the actual whole edit hidden across intermediate merges.
+    let prior = whole
+        .as_ref()
+        .filter(|(ms, tags)| *ms != 0 || !tags.is_empty());
+    let union = (0..2)
+        .filter(|&i| parts.is_empty() && (prior.is_none() || hidden[i].get("") == prior))
+        .filter_map(|i| folded(i).map(|state| (splits_ms[i], state)))
+        .max()
+        .map(|(_, state)| state);
     let merged: EntryTags = entries
         .iter()
         .map(|e| {
-            let state = known.remove(e).max(whole.clone()).unwrap_or_default();
+            let state = union
+                .cloned()
+                .unwrap_or_else(|| known.remove(e).max(whole.clone()).unwrap_or_default());
             (e.clone(), state)
         })
         .collect();
@@ -439,7 +460,8 @@ mod tests {
         let parts = ["p".to_string()];
         let merge = |a: &EntryTags, b: &EntryTags| {
             let none = EntryTags::new();
-            let (tags, tags_ms, part_ms, _) = merge_part_tags([a, b], [&none, &none], &parts, 200);
+            let (tags, tags_ms, part_ms, _) =
+                merge_part_tags([a, b], [&none, &none], &parts, 200, [0; 2]);
             entry_tags(&parts, &tags, tags_ms, &part_ms)
         };
         let (whole, part, older) = (
@@ -463,7 +485,7 @@ mod tests {
             ([&a, &b], [&whole, &EntryTags::new()]),
             ([&b, &a], [&EntryTags::new(), &whole]),
         ] {
-            let (tags, tags_ms, ..) = merge_part_tags(shown, hidden, &[], 5);
+            let (tags, tags_ms, ..) = merge_part_tags(shown, hidden, &[], 5, [0; 2]);
             assert_eq!((tags, tags_ms), (vec![tag("x"), tag("y")], 5));
         }
     }

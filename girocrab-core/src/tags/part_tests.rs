@@ -338,6 +338,35 @@ fn split_edits_carry_the_tags() {
 }
 
 #[test]
+fn an_undone_split_does_not_make_edited_tags_untouched_for_rules() {
+    let dir = TempDir::new("part-tags-undo-rules");
+    let v = open(&dir, "a.db");
+    let id = seed(&v, 3)[2];
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let work = v.create_tag("Arbeit".into(), String::new()).unwrap().id;
+    let parts = split(&v, id, &[-100, -200]);
+    v.save_rule(rule("Laden", "Laden", 0, vec![trip])).unwrap();
+    v.set_part_tags(id, parts[0].clone(), vec![work]).unwrap();
+    v.set_transaction_splits(id, vec![]).unwrap();
+    Vault::apply_rules_inner(&v.db().unwrap(), true).unwrap();
+    let b = booking(&v, BookingFilter::default(), id).unwrap();
+    assert_eq!(names(&b.tags), ["Arbeit"]);
+
+    // Splitting again must not record the union as a previous whole edit.
+    split(&v, id, &[-150, -150]);
+    let previous: String = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT tag_uuids FROM hidden_part_tags WHERE transaction_id = ?1 AND part_uuid = ''",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(previous, "[]");
+}
+
+#[test]
 fn step_68_moves_the_tags_of_split_bookings_to_their_parts() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(
