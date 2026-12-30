@@ -186,6 +186,20 @@ final class SyncPollRetryTests: XCTestCase {
         }
     }
 
+    /// "Überspringen" in "Alle Konten abrufen" is no cancelled fetch in the log either.
+    func testSkippingALoginBeforeTheEndIsLoggedAsSkipped() async throws {
+        let session = FakePollSession()
+        let model = try start(session)
+        let connection = try XCTUnwrap(model.connections.first)
+        model.syncRun = SyncRun(logins: [(connection.id, connection.displayName)])
+        model.syncRun?.start(connection.id)
+        let version = model.syncLogVersion
+        model.skipCurrentSync()
+        for _ in 0..<1000 where model.syncLogVersion == version { await Task.yield() }
+        XCTAssertNotEqual(model.syncLogVersion, version)
+        XCTAssertEqual(try newestLogEntry(model).outcome, .skipped)
+    }
+
     func testCancellingBeforeTheEndIsLoggedAsCancelled() async throws {
         let session = FakePollSession()
         let model = try start(session)
