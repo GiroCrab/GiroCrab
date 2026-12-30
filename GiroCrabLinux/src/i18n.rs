@@ -167,8 +167,11 @@ fn demo_language(args: impl Iterator<Item = OsString>) -> Option<String> {
 }
 
 /// The arguments of the new instance: the ones of this run, without what only applied to it.
+/// A demo run stays one: the Flatpak portal does not pass on `GIROCRAB_DEMO_SEED`, and the new
+/// instance would open the user's vault (#4371).
 fn relaunch_args(
     args: impl Iterator<Item = OsString>,
+    demo_run: bool,
     was_reset: bool,
     demo_language: Option<&str>,
 ) -> Vec<OsString> {
@@ -177,6 +180,10 @@ fn relaunch_args(
     let mut args: Vec<_> = args
         .filter(|a| a != RESET_FLAG && !a.as_bytes().starts_with(DEMO_LANGUAGE_FLAG.as_bytes()))
         .collect();
+    if demo_run && !crate::vault_key::demo_seed_in_args(&args) {
+        // first: a switch missing its value would take it for one
+        args.insert(0, "--demo-seed".into());
+    }
     if was_reset {
         args.push(RESET_FLAG.into());
     }
@@ -197,6 +204,7 @@ pub fn relaunch_if_requested() {
     };
     let args = relaunch_args(
         std::env::args_os().skip(1),
+        crate::vault_key::demo_seed_requested(),
         crate::dispatch::app_was_reset(),
         DEMO_LANGUAGE.get().map(String::as_str),
     );
@@ -228,27 +236,37 @@ mod tests {
     /// A demo run keeps its settings in a folder that is gone after "Neu starten".
     #[test]
     fn restart_of_a_demo_run_keeps_the_chosen_language() {
-        let first = relaunch_args(os(&["--demo-seed"]), false, Some("en"));
+        let first = relaunch_args(os(&["--demo-seed"]), true, false, Some("en"));
         assert_eq!(
             demo_language(first.clone().into_iter()).as_deref(),
             Some("en")
         );
 
         // a second change replaces the first one, "system" drops it
-        let second = relaunch_args(first.clone().into_iter(), false, Some("de"));
+        let second = relaunch_args(first.clone().into_iter(), true, false, Some("de"));
         assert_eq!(
             second,
             os(&["--demo-seed", "--demo-language=de"]).collect::<Vec<_>>()
         );
-        let system = relaunch_args(first.clone().into_iter(), false, Some("system"));
+        let system = relaunch_args(first.clone().into_iter(), true, false, Some("system"));
         assert_eq!(system, os(&["--demo-seed"]).collect::<Vec<_>>());
 
         // „App zurücksetzen“ starts without it
-        let reset = relaunch_args(first.into_iter(), true, None);
+        let reset = relaunch_args(first.into_iter(), true, true, None);
         assert_eq!(
             reset,
             os(&["--demo-seed", "--app-was-reset"]).collect::<Vec<_>>()
         );
+    }
+
+    /// Started by `GIROCRAB_DEMO_SEED=1`: the arguments alone have to say so.
+    #[test]
+    fn restart_of_a_demo_run_stays_a_demo_run() {
+        let args = |given: &[&str], demo| relaunch_args(os(given), demo, false, None);
+        let expect = |args: &[&str]| os(args).collect::<Vec<_>>();
+        assert_eq!(args(&["--dark"], true), expect(&["--demo-seed", "--dark"]));
+        assert_eq!(args(&["--demo-sync"], true), expect(&["--demo-sync"]));
+        assert_eq!(args(&["--dark"], false), expect(&["--dark"]));
     }
 
     #[test]

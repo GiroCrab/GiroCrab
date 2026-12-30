@@ -16,7 +16,7 @@ fn env_flag(name: &str) -> bool {
 /// CLI switches that start a demo run (`AppModel.qml` `optionDemoSeed`, `LaunchOptions.swift`):
 /// `--demo-seed`, `--demo-sync`, or `--screenshot` / `--demo-sheet` / `--demo-settings` with a
 /// non-empty value.
-fn demo_seed_in_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
+pub(crate) fn demo_seed_in_args<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
     args.iter().enumerate().any(|(i, a)| {
         let a = a.as_ref();
         a == "--demo-seed"
