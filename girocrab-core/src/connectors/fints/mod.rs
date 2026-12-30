@@ -481,6 +481,8 @@ pub struct FinTsConnector {
     /// The bank answered a statement request with 3997 ("nur teilweise
     /// ausgeführt"): it delivered less than the requested period.
     partial_statements: bool,
+    /// Start (ISO) sent with the last statement request (camt or MT940).
+    asked_since: String,
     /// A statement request still had pages left after the last one GiroCrab
     /// reads: the list is not complete (#1043).
     truncated_statements: bool,
@@ -619,6 +621,7 @@ impl FinTsConnector {
             tan_medium_override: String::new(),
             tan_function_override: String::new(),
             partial_statements: false,
+            asked_since: String::new(),
             truncated_statements: false,
             unreadable_statements: false,
             sca_in_dialog: false,
@@ -1412,16 +1415,16 @@ impl BankConnector for FinTsConnector {
                 if read_all && stored {
                     // a warning about these statements says enough
                     if ctx.full_fetch && errors.len() == earlier_errors {
-                        // `done`: camt answered, else MT940
-                        let kept = [self.st.kaz_storage_days, self.st.caz_storage_days];
-                        let kept = kept[usize::from(done)];
-                        let asked =
-                            statements::stored_since(&start, &crate::dates::iso(today), kept);
                         let booked = txs
                             .iter()
                             .filter(|t| !t.external_id.starts_with(camt::HOLD_PREFIX));
                         let oldest = booked.map(|t| t.booking_date.as_str()).min();
-                        not_offered.extend(late_start_hint(label, &asked, oldest, today));
+                        not_offered.extend(late_start_hint(
+                            label,
+                            &self.asked_since,
+                            oldest,
+                            today,
+                        ));
                     }
                     let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
                     self.st.listed.insert(label.clone(), period);
