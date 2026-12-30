@@ -945,6 +945,10 @@ impl<'a> Runner<'a> {
         if !page.is_inbox() {
             page = self.followed(ctx, self.portal.get(INBOX).await?).await?;
         }
+        if !page.is_inbox() && page.is_authenticated() {
+            self.followed(ctx, self.portal.get(ABORT).await?).await?;
+            page = self.followed(ctx, self.portal.get(INBOX).await?).await?;
+        }
         if page.is_inbox() {
             return Ok(LoginOutcome::Inbox(page));
         }

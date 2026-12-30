@@ -3061,7 +3061,7 @@ fn store_fetch_inner(
             ));
             // Without a hint, a statements fetch that adds nothing to its account makes the
             // app say the bank may offer no statements per FinTS (`statementsNote`).
-            if data.hints.is_empty() {
+            if data.single_account && data.hints.is_empty() {
                 if stored == 0 && failed == 0 && data.warnings.is_empty() {
                     data.hints.push(if received == 1 {
                         tr("1 Dokument geladen, es war schon vorhanden.").into()
@@ -3071,7 +3071,7 @@ fn store_fetch_inner(
                             &[&received],
                         )
                     });
-                } else if data.single_account {
+                } else if documents_elsewhere == 0 {
                     data.hints.push(if received == 1 {
                         tr("1 Dokument aus dem Postfach geladen.").into()
                     } else {

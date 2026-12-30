@@ -1884,6 +1884,8 @@ fn a_statements_fetch_that_loaded_postfach_documents_says_so() {
     );
     // a regular sync stays quiet about new documents
     assert!(hints(false, b"%PDF b").is_empty());
+    // nor about documents it already had
+    assert!(hints(false, b"%PDF b").is_empty());
 }
 
 // ------------------------------------------------------------------ chipTAN
@@ -2031,6 +2033,25 @@ async fn chip_tan_qr_is_shown_and_the_typed_tan_submitted_once() {
             field("rnd_send", "Senden"),
         ]]
     );
+}
+
+#[tokio::test]
+async fn chip_tan_leaves_an_interstitial_after_the_tan() {
+    let page = |body: String| Page {
+        body,
+        location: None,
+    };
+    let interstitial =
+        || page(r#"<body data-wfid="OTHER"><a class="nav-logout"></a></body>"#.into());
+    let portal = chip_tan_portal("chipTAN QR", Some(interstitial()));
+    portal.gets.lock().unwrap().extend([
+        Ok(interstitial()),
+        Ok(interstitial()),
+        Ok(page(inbox_page("p1", "", ""))),
+    ]);
+    let (res, _) = run_chip_tan(&portal, typed_tan).await;
+    assert!(!res.unwrap().approval_skipped);
+    assert_eq!(tan_posts(&portal).len(), 1);
 }
 
 #[tokio::test]
