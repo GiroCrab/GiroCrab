@@ -30,7 +30,8 @@ final class AdvanziaAddState {
             task = Task {
                 defer { self.busy = false; self.task = nil }
                 let secret = self.password
-                guard let connection = await self.persist(pin: pin, model: model, token: token) else { return }
+                let saved = await model.holdingPortalCleanup { await self.persist(pin: pin, model: model, token: token) }
+                guard let connection = saved else { return }
                 guard self.generation == token, model.isCurrent(pin), !Task.isCancelled else { return }
                 self.password = ""
                 // Start is deferred until the add sheet has dismissed, so the first
@@ -45,7 +46,7 @@ final class AdvanziaAddState {
         guard canAdd else { return nil }
         busy = true; error = nil
         defer { busy = false }
-        let result = await persist(pin: pin, model: model, token: generation)
+        let result = await model.holdingPortalCleanup { await persist(pin: pin, model: model, token: generation) }
         if result != nil { password = "" }
         return result
     }
@@ -72,6 +73,11 @@ final class AdvanziaAddState {
                 if store { try AdvanziaLocalSecrets.save(password: secret, for: profileID, using: keychain) }
                 else { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }
             }.value
+            if store, !(try await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+                error = AdvanziaConnectionSettingsState.loginDeleted
+                await model.advanziaSettingsDidSave(pin: pin)
+                return nil
+            }
             guard model.isCurrent(pin), generation == token, !Task.isCancelled else { return nil }
             await model.advanziaSettingsDidSave(pin: pin)
             guard model.isCurrent(pin), generation == token, !Task.isCancelled else { return nil }

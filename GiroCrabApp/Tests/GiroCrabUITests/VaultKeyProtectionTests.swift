@@ -339,6 +339,50 @@ final class VaultKeyProtectionTests: XCTestCase {
         }
     }
 
+    #if os(macOS)
+    /// The backup reminder and a copy of the earlier key follow the key the vault really has.
+    func testReminderAndCopiedKeyFollowTheVaultsKey() async throws {
+        let cloud = CloudSyncManager.shared
+        cloud.setFolderForTesting(folder)
+        let pb = NSPasteboard(name: NSPasteboard.Name("de.girocrab.test.\(UUID().uuidString)"))
+        let backedUp = AppModel.vaultBackedUpKey
+        defer {
+            cloud.setFolderForTesting(nil); cloud.stopAutoSync(); pb.releaseGlobally()
+            AppDefaults.store.removeObject(forKey: backedUp)
+        }
+        let keychain = FakeVaultKeychain(own: own)
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        model.keyManager = manager(keychain)
+        model.vaultState = .unlocking
+        _ = try await model.openOwnVault(path: try makeVault("reminder", key: own), key: own)
+        AppDefaults.store.set(true, forKey: backedUp)
+        VaultKeyManager.copyKeyToPasteboard(own.base64EncodedString(), pasteboard: pb)
+
+        // nothing changed in the end: the vault is back on its key
+        keychain.failures["delete login"] = errSecInteractionNotAllowed
+        await paste(pasted, into: model)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: backedUp))
+        XCTAssertEqual(pb.types?.isEmpty, false)
+
+        // stays on the pasted key although it could not be stored
+        keychain.failures = ["add login": errSecInteractionNotAllowed]
+        await paste(pasted, into: model)
+        XCTAssertEqual(model.keyAdoption, .failed(VaultKeyManager.KeyError.keyNotRestored(errSecInteractionNotAllowed).localizedDescription))
+        XCTAssertFalse(AppDefaults.store.bool(forKey: backedUp))
+        XCTAssertNil(VaultKeyManager.keyFromPasteboard(pb))
+
+        // storing the same key again is no change: a backup made meanwhile counts
+        AppDefaults.store.set(true, forKey: backedUp)
+        let generation = model.vaultKeyGeneration
+        keychain.failures = [:]
+        await paste(pasted, into: model)
+        XCTAssertEqual(model.keyAdoption, .done)
+        XCTAssertEqual(model.vaultKeyGeneration, generation)
+        XCTAssertTrue(AppDefaults.store.bool(forKey: backedUp))
+        model.stopAutoSync()
+    }
+    #endif
+
     private func paste(_ key: Data, into model: AppModel) async {
         model.adoptSyncKey(key.base64EncodedString())
         for _ in 0..<200 where model.keyAdoption == .working { try? await Task.sleep(for: .milliseconds(50)) }
