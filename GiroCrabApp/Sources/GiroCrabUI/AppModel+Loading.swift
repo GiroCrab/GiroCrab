@@ -1051,12 +1051,20 @@ extension AppModel {
         loadCategorySuggestion(keepShown: true)
     }
 
-    /// After a reload: the multiple selection keeps only bookings the list still
-    /// shows (plus the inspector's own booking, which may be sticky).
+    /// After a reload or a click: the multiple selection keeps only bookings the list still shows. Any other would be
+    /// deleted or exported with them, unseen. The inspector's own booking, which may be sticky, stays only alone.
     func pruneMultiSelection() {
         guard !selectedBookingIDs.isEmpty else { return }
         let visible = Set(visibleBookings.map(\.id))
-        let kept = selectedBookingIDs.filter { visible.contains($0) || $0 == selectedBookingID }
+        var kept = selectedBookingIDs.intersection(visible)
+        if let id = selectedBookingID, !visible.contains(id), selectedBookingIDs.contains(id) {
+            if kept.isEmpty {
+                kept = [id]
+            } else {
+                // before the others go: of a multiple selection the auto review checks nothing
+                selectedBookingID = visibleBookings.first { kept.contains($0.id) }?.id
+            }
+        }
         if kept.count != selectedBookingIDs.count { selectedBookingIDs = kept }
     }
 

@@ -171,6 +171,8 @@ extension AppModel {
             selectedBookingIDs = [id]
             selectedBookingID = id
         }
+        // the click can end the stay of a row that no longer fits the list
+        if isMultiSelection { pruneMultiSelection() }
         #if os(macOS)
         if fromListClick, autoReviewDelay == .onAccountSwitch, !isMultiSelection,
            selectedBookingID == id, let booking = selectedBooking, !booking.checked {
