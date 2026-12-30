@@ -161,7 +161,11 @@ pub fn app_was_reset() -> bool {
 }
 
 /// Removes the settings file (and the lock file QSettings may leave next to it).
+/// A demo run never deletes the installed app's settings.
 pub fn remove_settings_file() -> Result<(), String> {
+    if crate::vault_key::demo_seed_requested() {
+        return Ok(());
+    }
     let conf = settings_file();
     remove_if_present(&conf)?;
     remove_if_present(&std::path::PathBuf::from(format!(
@@ -184,7 +188,7 @@ fn reset_app() -> R {
         crate::vault_key::keychain_bypassed()
             && std::env::var_os("XDG_DATA_HOME").is_some()
             && std::env::var_os("XDG_CONFIG_HOME").is_some(),
-        "reset_app in tests only with GIROCRAB_NO_KEYCHAIN and temporary XDG dirs"
+        "reset_app in tests only when the keyring is bypassed (GIROCRAB_NO_KEYCHAIN or demo args) and XDG dirs are temporary"
     );
     crate::sessions::cancel_all();
     crate::local_api::stop();
@@ -3939,6 +3943,131 @@ mod tests {
         let r = call_ok("unlock_own", json!({ "allow_create": true }));
         assert_eq!(r["account_count"], json!(0));
         call_ok("lock", json!({}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Issue #4371: „App zurücksetzen“ in a demo run – whether started by CLI flag (`--demo-seed`,
+    /// `--demo-sync`, `--screenshot`, `--demo-sheet`, `--demo-settings`) or by `GIROCRAB_DEMO_SEED`
+    /// – must never touch the user's real vault, keyring entry or `GiroCrab.conf`.
+    #[test]
+    fn app_reset_in_demo_run_preserves_real_vault_and_settings() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        struct Guard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                crate::vault_key::set_test_args(None);
+                for (k, v) in &self.0 {
+                    set_env(k, v.as_ref());
+                }
+            }
+        }
+        let keys = [
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "GIROCRAB_NO_KEYCHAIN",
+            "GIROCRAB_DEMO_SEED",
+        ];
+        let _guard = Guard(keys.iter().map(|k| (*k, std::env::var_os(k))).collect());
+
+        let dir = std::env::temp_dir().join(format!("girocrab-demo-reset-{}", std::process::id()));
+        let (data, config) = (dir.join("data"), dir.join("config"));
+        std::fs::create_dir_all(data.join("GiroCrab")).unwrap();
+        std::fs::create_dir_all(config.join("GiroCrab")).unwrap();
+        set_env("XDG_DATA_HOME", Some(&data));
+        set_env("XDG_CONFIG_HOME", Some(&config));
+        set_env("GIROCRAB_NO_KEYCHAIN", Option::<&str>::None);
+        set_env("GIROCRAB_DEMO_SEED", Option::<&str>::None);
+
+        // Baseline: without demo flags or env vars, the real vault path is selected.
+        crate::vault_key::set_test_args(Some(&[]));
+        assert!(!crate::vault_key::demo_seed_requested());
+        assert!(!crate::vault_key::keychain_bypassed());
+        assert_eq!(
+            vault_path().file_name().and_then(|n| n.to_str()),
+            Some("tresor.girocrab")
+        );
+
+        let real_vault = data.join("GiroCrab/tresor.girocrab");
+        let real_sides: Vec<_> = ["", "-wal", "-shm", "-journal"]
+            .iter()
+            .map(|s| std::path::PathBuf::from(format!("{}{s}", real_vault.display())))
+            .collect();
+        let conf = settings_file();
+        let conf_lock = std::path::PathBuf::from(format!("{}.lock", conf.display()));
+
+        let modes: &[(&[&str], Option<&str>)] = &[
+            (&["--demo-seed"], None),
+            (&["--demo-sync"], None),
+            (&["--screenshot", "/tmp/girocrab-shot.png"], None),
+            (&["--demo-sheet", "transfer"], None),
+            (&["--demo-settings", "security"], None),
+            (&[], Some("1")),
+        ];
+
+        for &(args, env_demo) in modes {
+            crate::vault_key::set_test_args(Some(args));
+            set_env("GIROCRAB_NO_KEYCHAIN", Option::<&str>::None);
+            set_env("GIROCRAB_DEMO_SEED", env_demo);
+
+            for p in &real_sides {
+                std::fs::write(p, "real-vault").unwrap();
+            }
+            std::fs::write(&conf, "[General]\nhasRealData=true\n").unwrap();
+            std::fs::write(&conf_lock, "lock").unwrap();
+
+            assert!(crate::vault_key::demo_seed_requested(), "{args:?}");
+            assert!(crate::vault_key::keychain_bypassed(), "{args:?}");
+            let info = call_ok("vault_info", json!({}));
+            assert_eq!(info["demo_seed"], json!(true), "{args:?}");
+            assert_eq!(info["keychain_bypassed"], json!(true), "{args:?}");
+            let dev_vault = vault_path();
+            assert_eq!(
+                dev_vault.file_name().and_then(|n| n.to_str()),
+                Some("tresor-dev.girocrab"),
+                "{args:?}"
+            );
+
+            // Create a throw-away dev vault and side file to verify only those are removed.
+            call_ok("unlock_own", json!({ "allow_create": true }));
+            call_ok("use_own", json!({}));
+            // Keyring operations stay on the throw-away key and never touch the Secret Service.
+            let exported = call_ok("export_key", json!({}));
+            assert_eq!(
+                crate::vault_key::parse_key(exported.as_str().unwrap())
+                    .unwrap()
+                    .as_slice(),
+                &[0x42; 32],
+                "export_key uses throw-away key for {args:?}"
+            );
+            crate::vault_key::store(&[0x11; 32]).unwrap();
+            let dev_journal = std::path::PathBuf::from(format!("{}-journal", dev_vault.display()));
+            std::fs::write(&dev_journal, "dev-journal").unwrap();
+            assert!(dev_vault.exists());
+
+            call_ok("reset_app", json!({}));
+            // Also mirror `main`'s post-engine cleanup after `app_was_reset()`.
+            remove_settings_file().unwrap();
+
+            assert!(
+                !dev_vault.exists() && !dev_journal.exists(),
+                "throw-away vault deleted for {args:?}"
+            );
+            for p in &real_sides {
+                assert_eq!(
+                    std::fs::read_to_string(p).ok().as_deref(),
+                    Some("real-vault"),
+                    "real vault file {} preserved for {args:?}",
+                    p.display()
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(&conf).ok().as_deref(),
+                Some("[General]\nhasRealData=true\n"),
+                "settings preserved for {args:?}"
+            );
+            assert!(conf_lock.exists(), "settings lock preserved for {args:?}");
+        }
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -30,9 +30,25 @@ use cxx_qt_lib::{QQmlApplicationEngine, QQuickStyle, QString, QUrl};
 unsafe extern "C" {
     fn girocrab_prepare_qt();
     fn girocrab_create_app(argc: c_int, argv: *mut *mut c_char, version: *const c_char);
+    fn girocrab_set_settings_dir(path: *const c_char);
     fn girocrab_exec_app() -> c_int;
     fn girocrab_destroy_app();
     fn _exit(code: c_int) -> !;
+}
+
+/// Throw-away directory for QSettings during a demo run, created with mode 0700 and removed on exit.
+fn create_demo_settings_dir() -> Result<std::path::PathBuf, std::io::Error> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("girocrab-demo-settings-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    Ok(dir)
 }
 
 fn main() {
@@ -48,6 +64,28 @@ fn main() {
     }
     // SAFETY: plain Qt setters, called once before the application object exists.
     unsafe { girocrab_prepare_qt() };
+    // Demo runs keep QSettings in a throw-away folder so `~/.config/GiroCrab/GiroCrab.conf`
+    // is never modified (issue #4371). Set before QApplication exists so no QSettings can ever
+    // see the real config directory; fail closed rather than falling back to `~/.config`.
+    let demo_settings_dir = if vault_key::demo_seed_requested() {
+        let dir = match create_demo_settings_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("GiroCrab: Demo-Einstellungsordner konnte nicht angelegt werden: {e}");
+                std::process::exit(1);
+            }
+        };
+        let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("GiroCrab: Ungültiger Pfad für den Demo-Einstellungsordner.");
+            std::process::exit(1);
+        };
+        // SAFETY: `QSettings::setPath` is static and called before any QApplication or QSettings exists.
+        unsafe { girocrab_set_settings_dir(c.as_ptr()) };
+        Some(dir)
+    } else {
+        None
+    };
     // Decrypted QuickLook copies a crash or force quit may have left behind.
     dispatch::remove_quicklook_files();
     // QApplication (created in C++, cpp/prepare.cpp): the print dialog needs
@@ -89,6 +127,9 @@ fn main() {
     drop(engine);
     // SAFETY: the engine is dropped; nothing uses the application any more.
     unsafe { girocrab_destroy_app() };
+    if let Some(dir) = demo_settings_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     // „App zurücksetzen“: QML `Settings` may have written values back while closing.
     if dispatch::app_was_reset()
         && let Err(e) = dispatch::remove_settings_file()

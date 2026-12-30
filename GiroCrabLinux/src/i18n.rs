@@ -108,8 +108,13 @@ pub fn set_choice(choice: &str) -> Result<(), String> {
 /// QML translator, default locale and the core's language follow the stored choice.
 pub fn setup() {
     // LanguagePreference.startupQuestion, decided once per process like RootView on the Mac.
-    // SAFETY: plain query of QSettings / QLocale; the application object exists.
-    let question = c_str(unsafe { girocrab_language_question() });
+    // Demo runs use a throw-away settings dir and never block on a first-run language prompt.
+    let question = if crate::vault_key::demo_seed_requested() {
+        "none".to_string()
+    } else {
+        // SAFETY: plain query of QSettings / QLocale; the application object exists.
+        c_str(unsafe { girocrab_language_question() })
+    };
     let _ = QUESTION.set(question);
     let code = match choice().as_str() {
         "system" => system_language(),

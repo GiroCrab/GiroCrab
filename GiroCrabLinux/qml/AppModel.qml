@@ -480,7 +480,7 @@ QtObject {
     /// Real data may exist in the (encrypted, hence unreadable while locked) vault.
     /// Without a stored answer, an existing vault file counts as real data.
     function vaultMayHoldRealData() {
-        if (defaults.hasRealData !== "") return defaults.hasRealData === "true"
+        if (!optionDemoSeed && defaults.hasRealData !== "") return defaults.hasRealData === "true"
         return vaultInfo.size > 0
     }
 
@@ -554,7 +554,7 @@ QtObject {
             celebrationTimer.next = () => {
                 if (r.account_count === 0 && !r.has_connections) {
                     // Nothing synced yet: show demo bookings so the UI can be judged.
-                    defaults.hasRealData = "false"
+                    if (!optionDemoSeed) defaults.hasRealData = "false"
                     openDemo(true)
                     toast = qsTr("Ihr Tresor ist noch leer – Sie sehen Demo-Daten")
                 } else {
@@ -601,7 +601,7 @@ QtObject {
         selectFirstBookingOnLoad = true
         reloadAll(() => {
             demoActive = demo
-            if (!demo) defaults.hasRealData = "true"
+            if (!demo && !optionDemoSeed) defaults.hasRealData = "true"
             // nothing of the demo stays clickable under the own accounts: spinner until the list is there
             showSelectionPlaceholder()
             page = null; bookings = []; rebuildStream()
