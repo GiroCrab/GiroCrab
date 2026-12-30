@@ -77,7 +77,7 @@ struct DepotTabPicker: View {
         return Picker("Ansicht", selection: $model.depotTab) {
             ForEach(DepotTab.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .modifier(ToolbarPickerStyle())
         .labelsHidden()
         .help("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (⌘1, ⌘2, ⌘3, ⌘4)")
     }
