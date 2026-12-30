@@ -969,6 +969,9 @@ class AppViewModel(
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
         private set
+    /** The last asset-history read; kept separate so opening history never hides an in-flight write. */
+    var assetHistoryJob: Job? = null
+        private set
     /** The preview call in flight; a newer keystroke drops it instead of racing it (#1880). */
     private var previewJob: Job? = null
     /**
@@ -4021,7 +4024,7 @@ class AppViewModel(
                 assetHistoryError = null,
             )
         }
-        lastWrite = viewModelScope.launch(ioDispatcher) {
+        assetHistoryJob = viewModelScope.launch(ioDispatcher) {
             val outcome = runCatching { vault.assetItemHistory(id) }
             synchronized(recipientLock) {
                 if (cleared || gen != assetHistoryGen || ownVault !== vault ||
