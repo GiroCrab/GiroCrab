@@ -38,17 +38,33 @@ unsafe extern "C" {
 
 /// Throw-away directory for QSettings during a demo run, created with mode 0700 and removed on exit.
 fn create_demo_settings_dir() -> Result<std::path::PathBuf, std::io::Error> {
-    use std::os::unix::fs::DirBuilderExt;
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute() && p.is_dir())
         .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!("girocrab-demo-settings-{}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    Ok(dir)
+    create_private_dir(
+        &base,
+        &format!("girocrab-demo-settings-{}", std::process::id()),
+    )
+}
+
+/// Creates a new directory with mode 0700 in `base`. The temp dir is shared and the name can be
+/// guessed, so a path that already exists (also a symlink) is never used: the next name is tried.
+fn create_private_dir(
+    base: &std::path::Path,
+    name: &str,
+) -> Result<std::path::PathBuf, std::io::Error> {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut taken = None;
+    for n in 0..100 {
+        let dir = base.join(format!("{name}-{n}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(taken.unwrap_or_else(|| std::io::ErrorKind::AlreadyExists.into()))
 }
 
 fn main() {
@@ -71,13 +87,14 @@ fn main() {
         let dir = match create_demo_settings_dir() {
             Ok(dir) => dir,
             Err(e) => {
-                eprintln!("GiroCrab: Demo-Einstellungsordner konnte nicht angelegt werden: {e}");
+                // Terminal only and before the language is known: English like in `ocr.rs`.
+                eprintln!("GiroCrab: cannot create the settings folder for the demo run: {e}");
                 std::process::exit(1);
             }
         };
         let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
             let _ = std::fs::remove_dir_all(&dir);
-            eprintln!("GiroCrab: Ungültiger Pfad für den Demo-Einstellungsordner.");
+            eprintln!("GiroCrab: invalid path of the settings folder for the demo run");
             std::process::exit(1);
         };
         // SAFETY: `QSettings::setPath` is static and called before any QApplication or QSettings exists.
@@ -148,4 +165,31 @@ fn main() {
     let _ = std::io::stderr().flush();
     // SAFETY: `_exit` ends the process at once; nothing runs after it.
     unsafe { _exit(code) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_private_dir;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    /// #4371: a directory or symlink placed under the expected name must not receive the
+    /// settings of a demo run.
+    #[test]
+    fn private_dir_never_reuses_an_existing_path() {
+        let base =
+            std::env::temp_dir().join(format!("girocrab-private-dir-{}", std::process::id()));
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir(base.join("demo-0")).unwrap();
+        symlink(&elsewhere, base.join("demo-1")).unwrap();
+
+        let dir = create_private_dir(&base, "demo").unwrap();
+        assert_eq!(dir, base.join("demo-2"));
+        assert_eq!(
+            std::fs::symlink_metadata(&dir).unwrap().mode() & 0o777,
+            0o700
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
