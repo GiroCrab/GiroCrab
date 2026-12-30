@@ -396,6 +396,10 @@ class AppViewModelBatchDebitTest {
         assertEquals("no default lines may be rebuilt", 1, vault.buildCalls.size)
 
         vm.acknowledgeCollectionUnknown()
+        awaitCondition {
+            "1" !in vm.state.value.collectionUncertainAccountIds &&
+                vm.state.value.collectionError == null
+        }
         assertFalse("1" in vm.state.value.collectionUncertainAccountIds)
         assertNull(vm.state.value.collectionError)
     }
