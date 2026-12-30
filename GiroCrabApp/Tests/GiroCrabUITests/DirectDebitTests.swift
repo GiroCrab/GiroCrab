@@ -199,7 +199,9 @@ final class DirectDebitTests: XCTestCase {
                     if moment == "closed" { model.reopenCollection() }
                 }
                 XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(name), \(moment)")
-                XCTAssertEqual(model.mandateError, kept ? nil : AppModel.collectionFilesOutdated, "\(name), \(moment)")
+                // only files the form had offered can be at the bank already
+                let told = AppModel.collectionFilesOutdated + (moment == "built" ? " " + AppModel.collectionFilesHandedIn : "")
+                XCTAssertEqual(model.mandateError, kept ? nil : told, "\(name), \(moment)")
                 XCTAssertTrue(model.collectionLines[0].included, "\(name): the tick stays")
             }
         }
@@ -220,7 +222,7 @@ final class DirectDebitTests: XCTestCase {
         await model.reloadMandates()
         XCTAssertEqual(model.collectionLines.map(\.id), Array(before.dropFirst()))
         XCTAssertTrue(model.collectionFiles.isEmpty)
-        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged + " " + AppModel.collectionFilesHandedIn)
         model.buildCollection(dueDate: Calendar.current.date(byAdding: .day, value: 5, to: Date())!)
         await settle()
         XCTAssertFalse(model.collectionFiles.isEmpty, "the others can go out")

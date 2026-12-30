@@ -38,9 +38,10 @@ struct CollectionSheet: View {
             Divider()
             if model.collectionFiles.isEmpty {
                 List {
-                    ForEach($model.collectionLines) { $line in
+                    ForEach(model.collectionLines) { line in
+                        let entry = entry(line)
                         HStack(spacing: 10) {
-                            Toggle("", isOn: $line.included).labelsHidden()
+                            Toggle("", isOn: entry.included).labelsHidden()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(line.mandate.debtorName).fontWeight(ViewLayout.rowTitleWeight).sensitive()
                                 Text("\(line.mandate.reference) · \(line.mandate.sequenceText)")
@@ -52,15 +53,15 @@ struct CollectionSheet: View {
                             }
                             Spacer()
                             if line.mandate.nextSequence == "RCUR" {
-                                Toggle("Letzter Einzug", isOn: $line.lastCollection)
+                                Toggle("Letzter Einzug", isOn: entry.lastCollection)
                                     #if os(macOS)
                                     .toggleStyle(.checkbox)
                                     #endif
                                     .help("Setzt den Folgetyp FNAL; danach wird das Mandat deaktiviert.")
                             }
-                            TextField("Zweck", text: $line.purpose)
+                            TextField("Zweck", text: entry.purpose)
                                 .textFieldStyle(.roundedBorder).frame(width: 180 * textScale)
-                            TextField("Betrag", text: $line.amountText)
+                            TextField("Betrag", text: entry.amountText)
                                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                                 .frame(width: 90 * textScale)
                                 .foregroundStyle(line.included && line.cents == nil ? Theme.negative : Theme.text)
@@ -88,6 +89,12 @@ struct CollectionSheet: View {
                       defaultFilename: exporting?.fileName ?? "lastschrift.xml") { _ in exporting = nil }
         // files dropped (a mandate changed, another date): nothing of them is saved or confirmed any more
         .onChange(of: model.collectionFiles.isEmpty) { _, none in if none { exporting = nil; b2bConfirmed = false } }
+    }
+
+    /// By id, not by position: a reload can take a line out while someone types in it or in one below.
+    private func entry(_ line: CollectionLine) -> Binding<CollectionLine> {
+        Binding(get: { model.collectionLines.first { $0.id == line.id } ?? line },
+                set: { new in if let i = model.collectionLines.firstIndex(where: { $0.id == line.id }) { model.collectionLines[i] = new } })
     }
 
     private var filesList: some View {

@@ -397,7 +397,7 @@ final class OrderStartTests: XCTestCase {
             let left = ["unclear", "not started"].contains(end) ? [] : Array(files.dropFirst())
             XCTAssertEqual(model.collectionFiles.map(\.fileName), left.map(\.fileName), end)
             let ticked = Set(model.collectionLines.filter(\.included).map(\.mandate.id))
-            XCTAssertEqual(ticked, Set(files.dropFirst(end == "unclear" ? 2 : 1).flatMap(\.mandateIds)), end)
+            XCTAssertEqual(ticked, Set(files.dropFirst(["unclear", "not started"].contains(end) ? 2 : 1).flatMap(\.mandateIds)), end)
             if end != "not started" {
                 model.collectionFiles = []  // as a new due date does
                 model.buildCollection(dueDate: due)
@@ -432,7 +432,8 @@ final class OrderStartTests: XCTestCase {
             XCTAssertNil(model.debitRun)
             XCTAssertTrue(model.showCollectionSheet)
             XCTAssertTrue(model.collectionFiles.isEmpty, "they contain the mandate")
-            XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+            // files the form still offered can be at the bank already
+            XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged + (seen ? " " + AppModel.collectionFilesHandedIn : ""))
             XCTAssertEqual(Set(model.collectionLines.filter(\.included).map(\.id)), before.subtracting([id]))
             XCTAssertEqual(model.collectionLines[i].amountText, "7,00")
             XCTAssertNotNil(model.collectionLines[i].mandate.openCollectionHint)
@@ -510,9 +511,10 @@ final class OrderStartTests: XCTestCase {
         model.mandateError = "Eine ältere Meldung."
         model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
         XCTAssertFalse(model.collectionLines[i].included)
-        XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged)
+        let told = "Eine ältere Meldung. \(AppModel.collectionStatusChanged) \(AppModel.collectionFilesHandedIn)"
+        XCTAssertEqual(model.mandateError, told)
         model.refreshCollectionLines(from: model.mandates.map { $0.id == elsewhere.id ? elsewhere : $0 }, of: elsewhere.accountId)
-        XCTAssertEqual(model.mandateError, "Eine ältere Meldung. " + AppModel.collectionStatusChanged, "once")
+        XCTAssertEqual(model.mandateError, told, "once")
     }
 
     /// Ticked although one is unclear, and then another device reports a second one. The row names only the latest.

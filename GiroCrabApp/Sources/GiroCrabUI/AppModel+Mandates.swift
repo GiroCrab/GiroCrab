@@ -48,7 +48,12 @@ extension AppModel {
     }
 
     static var collectionFilesOutdated: String {
-        String(localized: "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen, aber nicht, wenn sie schon bei der Bank eingereicht sind.")
+        String(localized: "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen.")
+    }
+
+    /// The user may have uploaded the dropped files by hand; the app does not know.
+    static var collectionFilesHandedIn: String {
+        String(localized: "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen.")
     }
 
     /// The form shows what became of its mandates (a hint, the next sequence type). Entries stay, and so does a tick
@@ -71,8 +76,9 @@ extension AppModel {
         // files still being built have the old selection, also when the form is closed and the tick is set again
         if unticked { collectionBuild &+= 1 }
         guard showCollectionSheet, debitRun == nil else { return }
-        dropOutdatedFiles()
+        let dropped = dropOutdatedFiles()
         if unticked { tell(Self.collectionStatusChanged) }
+        if dropped { tell(Self.collectionFilesHandedIn) }
     }
 
     /// Next to what the form already says, e.g. that the order was cancelled.
@@ -94,10 +100,12 @@ extension AppModel {
         return same ? nil : Self.collectionFilesOutdated
     }
 
-    private func dropOutdatedFiles() {
-        guard let change = whatChanged(since: collectionFiles) else { return }
+    @discardableResult
+    private func dropOutdatedFiles() -> Bool {
+        guard let change = whatChanged(since: collectionFiles) else { return false }
         collectionFiles = []
         tell(change)
+        return true
     }
 
     /// Open returns of one mandate, newest first.

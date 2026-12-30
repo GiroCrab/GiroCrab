@@ -17810,13 +17810,13 @@
         }
       }
     },
-    "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen, aber nicht, wenn sie schon bei der Bank eingereicht sind." : {
+    "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A mandate has changed, so the files were discarded. Please check and create them again, but not if they have already been submitted to the bank."
+            "value" : "A mandate has changed, so the files were discarded. Please check and create them again."
           }
         }
       }
@@ -39122,6 +39122,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Silver"
+          }
+        }
+      }
+    },
+    "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If the discarded files have already been submitted to the bank, please only create them again and mark them as collected; do not submit them again."
           }
         }
       }
