@@ -813,7 +813,7 @@ private fun AnalyticsPanel(
             }
             if (flowTotals != null) {
                 Text(
-                    "Kernsummen für die gewählten Konten und den Zeitraum, ohne Chip- und Dokumentfilter",
+                    "Summen für die gewählten Konten und den Zeitraum; Filter ändern nur die angezeigten Buchungen.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -841,7 +841,7 @@ private fun AnalyticsPanel(
                         }
                         if (topState.fromCore) {
                             Text(
-                                "Monatskopf und Kategorien aus dem Kern; Suche und Chips filtern nur die Zeilen",
+                                "Monatssummen und Kategorien gelten für die gewählten Konten und den Zeitraum; Suche und Filter ändern nur die angezeigten Buchungen.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

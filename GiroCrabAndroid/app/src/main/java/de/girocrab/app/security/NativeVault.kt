@@ -1102,7 +1102,7 @@ class NativeVaultOpener {
         /** Directory-based FFI calls must never run on a handle that was already closed. */
         private inline fun <T> withOpenHandle(what: String, block: () -> T): T =
             synchronized(stateLock) {
-                check(!closed) { "Tresor-Handle ist geschlossen ($what)." }
+                check(!closed) { "Der Tresor ist nicht mehr geöffnet." }
                 block()
             }
 
@@ -1718,7 +1718,7 @@ class NativeVaultOpener {
         @Suppress("UNCHECKED_CAST")
         override fun connectionStatus(connectionId: Long): ConnectionStatus {
             val value = callWith("connectionStatus", connectionId) as? CoreConnectionStatus
-                ?: throw IllegalStateException("connectionStatus lieferte keinen Kern-Status")
+                ?: throw IllegalStateException("Der Bankzugang konnte nicht gelesen werden.")
             return ConnectionStatus(
                 hasPin = value.hasPin,
                 hasSession = value.hasSession,

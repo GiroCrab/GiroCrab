@@ -666,7 +666,7 @@ fun PaymentsScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
                 listOf(
-                    Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus dem Kern"),
+                    Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus deinen Buchungen"),
                     Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
                     Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
                     Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),
@@ -876,7 +876,7 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind – plus wiederkehrende Zahlungen aus dem Kern.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind – plus wiederkehrende Zahlungen, die GiroCrab aus deinen Buchungen erkennt.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1130,7 +1130,7 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
                     }
                     Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "Schema ${m.scheme.label} · Mandatsreferenz ${if (masked) "••••" else m.reference}",
+                        "Lastschriftart: ${m.scheme.uiLabel} · Mandatsreferenz ${if (masked) "••••" else m.reference}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (m.defaultAmountCents > 0) {
@@ -2253,7 +2253,7 @@ private fun SubscriptionsTab(
     ) {
         item {
             Text(
-                "Wiederkehrende Zahlungen, die der Kern aus den Buchungen erkennt oder die du selbst markiert hast. Betrag und nächster Termin kommen aus dem Tresor.",
+                "Wiederkehrende Zahlungen, die GiroCrab aus deinen Buchungen erkennt oder die du selbst markiert hast. Betrag und nächster Termin stehen in deinem Tresor.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
