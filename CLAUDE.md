@@ -99,7 +99,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   a launch route, light and dark, to `build/ui-shots/<platform>/` with a `manifest.json`; exit 1 if an image is missing. macOS needs `swift build -q`;
   iPhone/iPad build the app (xcframework with the simulator slice) under a separate bundle id with announcements off and a fixed status bar.
   Overview page with buttons to (re)generate: double-click `scripts/ui-shots.command` (or `ui-shots.py serve --open`); `ui-shots.py index|compare` build the HTML page without a server; `ui-shots.py pdf` (button "Review-PDF" on the page, macOS only) writes `review.pdf` (high-res) and `review-klein.pdf` (under 25 MB) with one landscape page per screen.
-- **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
+- **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test`; CI runs them once a day on main
+  and before every release, `ios-release-check.yml`, not for PRs):
   - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
     (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that the booking list, wealth, documents,
     planned, direct debits and subscriptions open (not every `--view` value), the sidebar opens, the settings menu is reachable and the booking list scrolls. iPhone ~7 min; needs the iOS
@@ -301,6 +302,9 @@ whenever `README.md`, `docs/screenshots/**`, `docs/assets/**` or a release chang
 ## Release checklist (`scripts/notarize.sh --upload vX.Y.Z`)
 - Before running: update `../girocrab.de` + icon/buttons/screenshots in lockstep (see above); bump `version` in `Cargo.toml`, and in `README.md` rename `### ✨ Neu in v…` / `### ✨ What's new in v…` to the new version with updated highlights (DE + EN).
 - The script aborts if `Cargo.toml` differs from the tag (override: `ALLOW_VERSION_MISMATCH=1`) or if those README headings lack the tag version.
+- It also aborts unless `ios-release-check.yml` (iPhone + iPad in the simulator) passed on exactly the commit `HEAD` (`scripts/check-ios-release.sh`; stable and beta, not `--nightly`).
+  Merge the version bump first, then start the check on that commit: `gh workflow run ios-release-check.yml -R GiroCrab/GiroCrab --ref main` (about 1.5–2 h); any later commit needs a new one.
+  Emergency override: `ALLOW_UNCHECKED_IOS=1`, also for re-uploading a tag from before this check.
 - It sets `MARKETING_VERSION` in `project.pbxproj` and `Aktuelle Version: **v…**` / `Current version: **v…**` in `README.md` (stable tags only), then verifies both. Commit those changes afterwards.
 
 

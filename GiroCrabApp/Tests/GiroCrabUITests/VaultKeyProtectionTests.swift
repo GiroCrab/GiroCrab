@@ -105,8 +105,9 @@ final class VaultKeyProtectionTests: XCTestCase {
     }
 
     /// `opened`: the key that opened the vault before.
-    private func manager(_ keychain: FakeVaultKeychain, sharing: Bool = false, opened: Data? = nil, canShare: Bool = true) async -> VaultKeyManager {
-        let manager = VaultKeyManager(keychain: keychain.client, usesLoginKeychain: !keychain.phone, canShare: { canShare }, ownerCheck: {})
+    private func manager(_ keychain: FakeVaultKeychain, sharing: Bool = false, opened: Data? = nil, canShare: Bool = true,
+                         ownerCheck: @escaping () async throws -> Void = {}) async -> VaultKeyManager {
+        let manager = VaultKeyManager(keychain: keychain.client, usesLoginKeychain: !keychain.phone, canShare: { canShare }, ownerCheck: ownerCheck)
         manager.syncViaICloudKeychain = sharing
         if let opened { // as the app does: read, then open
             _ = try? await manager.unlockCandidates()
@@ -144,7 +145,7 @@ final class VaultKeyProtectionTests: XCTestCase {
     func testWhatOneDeviceDoesNeverLocksOutTheOther() async throws {
         let actions: [(String, (VaultKeyManager) async throws -> Void)] = [
             ("paste", { try $0.importKey(self.pasted, replacing: self.own) }),
-            ("stop sharing", { try await $0.setICloudKeychainSync(false) }),
+            ("stop sharing", { try await $0.setICloudKeychainSync(false, mayRemoveSharedKey: true) }),
             ("reset", { $0.destroyKey() }),
         ]
         for phone in [false, true] {
@@ -171,12 +172,12 @@ final class VaultKeyProtectionTests: XCTestCase {
             let key = try await manager.unlock()
             XCTAssertEqual(key, own, "copied and shared: the key of the open vault")
             // the only copy that fits stays, until the user pastes it here
-            await assertRefused(.otherOwnCopy) { try await manager.setICloudKeychainSync(false) }
+            await assertRefused(.otherOwnCopy) { try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true) }
             XCTAssertEqual(keychain.changes, [])
             XCTAssertTrue(manager.hasOtherOwnCopy)
             XCTAssertEqual(manager.sharingNote, .otherOwnCopy, "said before switching off fails")
             try manager.importKey(own, replacing: own)
-            try await manager.setICloudKeychainSync(false)
+            try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true)
             XCTAssertEqual(keychain.own, own)
             XCTAssertNil(keychain.icloud.key)
         }
@@ -225,7 +226,7 @@ final class VaultKeyProtectionTests: XCTestCase {
             let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(other))
             keychain.failures["copy icloud"] = errSecInteractionNotAllowed
             let manager = await manager(keychain, sharing: sharing, opened: own)
-            await assertRefused(.keychain(errSecInteractionNotAllowed)) { try await manager.setICloudKeychainSync(!sharing) }
+            await assertRefused(.keychain(errSecInteractionNotAllowed)) { try await manager.setICloudKeychainSync(!sharing, mayRemoveSharedKey: true) }
             XCTAssertEqual(keychain.changes, [])
             XCTAssertEqual(manager.syncViaICloudKeychain, sharing)
         }
@@ -234,7 +235,7 @@ final class VaultKeyProtectionTests: XCTestCase {
     func testStoppingLeavesTheKeyOfAnotherDevice() async throws {
         let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(other))
         let manager = await manager(keychain, sharing: true, opened: own)
-        try await manager.setICloudKeychainSync(false)
+        try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true)
         XCTAssertEqual(keychain.changes, [])
         XCTAssertFalse(manager.syncViaICloudKeychain)
     }
@@ -261,7 +262,7 @@ final class VaultKeyProtectionTests: XCTestCase {
         for (ownKey, shared) in [(nil, other), (own, own), (own, nil)] as [(Data?, Data?)] {
             let keychain = FakeVaultKeychain(own: ownKey, icloud: FakeICloud(shared))
             let manager = await manager(keychain, sharing: true)
-            try await manager.setICloudKeychainSync(false)
+            try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true)
             XCTAssertFalse(manager.syncViaICloudKeychain)
             XCTAssertEqual(manager.sharingNote, .leftInICloud)
             await assertRefused(.vaultNotOpened) { try await manager.setICloudKeychainSync(true) }
@@ -331,11 +332,103 @@ final class VaultKeyProtectionTests: XCTestCase {
     func testSwitchingBeforeOpeningWhereSharingIsNotAvailable() async throws {
         let keychain = FakeVaultKeychain(own: own)
         let manager = await manager(keychain, sharing: true, canShare: false)
-        try await manager.setICloudKeychainSync(false)
-        XCTAssertNil(manager.sharingNote)
+        try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true)
+        XCTAssertEqual(manager.sharingNote, .outOfReach)
         await assertRefused(.iCloudSyncUnavailable) { try await manager.setICloudKeychainSync(true) }
         XCTAssertFalse(manager.syncViaICloudKeychain)
         XCTAssertEqual(keychain.changes, [])
+    }
+
+    /// The switch in the settings with the real key manager behind it.
+    func testTheSwitchAsksOnlyWhereTheSharedKeyGoes() async {
+        let keychain = FakeVaultKeychain(icloud: FakeICloud(own))
+        let locked = await manager(keychain, sharing: true)
+        let before = KeychainSharingSwitch(locked)
+        await before.request(false)
+        XCTAssertFalse(before.confirming)
+        XCTAssertFalse(before.isOn)
+        XCTAssertEqual(keychain.changes, [])
+        XCTAssertEqual(locked.sharingNote, .leftInICloud)
+
+        let opened = await manager(keychain, sharing: true, opened: own)
+        let after = KeychainSharingSwitch(opened)
+        await after.request(false)
+        XCTAssertTrue(after.confirming)
+        XCTAssertTrue(after.isOn)
+        XCTAssertEqual(keychain.icloud.key, own, "not before the answer")
+        await after.apply(false, mayRemoveSharedKey: true)
+        XCTAssertNil(after.error)
+        XCTAssertFalse(after.isOn)
+        XCTAssertNil(keychain.icloud.key)
+        XCTAssertEqual(keychain.own, own)
+    }
+
+    /// The vault opens in the background after the switch found nothing to ask: the shared key stays.
+    func testWithoutTheQuestionTheSharedKeyStays() async throws {
+        for (stored, note) in [(true, .leftInICloud), (false, .notStored)] as [(Bool, VaultKeyManager.SharingNote)] {
+            let keychain = FakeVaultKeychain(icloud: FakeICloud(own))
+            if !stored { keychain.failures["add login"] = errSecInteractionNotAllowed }
+            let manager = await manager(keychain, sharing: true)
+            _ = try await manager.unlockCandidates()
+            let sharing = KeychainSharingSwitch(stored: { manager.syncViaICloudKeychain }, removesKey: { manager.stoppingRemovesSharedKey }, store: {
+                manager.vaultOpened(with: self.own)
+                try await manager.setICloudKeychainSync($0, mayRemoveSharedKey: $1)
+            })
+            await sharing.request(false)
+            XCTAssertFalse(sharing.confirming)
+            XCTAssertNil(sharing.error)
+            XCTAssertFalse(sharing.isOn)
+            XCTAssertEqual(keychain.icloud.key, own)
+            XCTAssertEqual(manager.sharingNote, note)
+        }
+    }
+
+    /// What was seen in iCloud Keychain at the opening can be out of date: the question comes anyway.
+    func testTheQuestionDoesNotRelyOnTheNote() async {
+        let keychain = FakeVaultKeychain(own: own)
+        let manager = await manager(keychain, sharing: true, opened: own)
+        XCTAssertEqual(manager.sharingNote, .missing)
+        keychain.icloud.key = own // shared by another device since
+        let sharing = KeychainSharingSwitch(manager)
+        await sharing.request(false)
+        XCTAssertTrue(sharing.confirming)
+        XCTAssertEqual(keychain.icloud.key, own)
+    }
+
+    /// The only copy that fits is in iCloud Keychain: refused at once, without a question or Touch ID.
+    func testTheSwitchRefusesAtOnceWithAnotherOwnCopy() async {
+        var asked = 0
+        let keychain = FakeVaultKeychain(own: other, icloud: FakeICloud(own))
+        let manager = await manager(keychain, sharing: true, opened: own, ownerCheck: { asked += 1 })
+        asked = 0
+        let sharing = KeychainSharingSwitch(manager)
+        await sharing.request(false)
+        XCTAssertFalse(sharing.confirming)
+        XCTAssertEqual(sharing.error, VaultKeyManager.KeyError.otherOwnCopy.localizedDescription)
+        XCTAssertTrue(sharing.isOn)
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(keychain.changes, [])
+    }
+
+    /// The notarized Mac app cannot reach iCloud Keychain, whether the vault was opened or not.
+    func testTheSwitchDoesNotAskWhereICloudIsOutOfReach() async throws {
+        for opened in [nil, own] {
+            var asked = 0
+            let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
+            let manager = await manager(keychain, sharing: true, opened: opened, canShare: false, ownerCheck: { asked += 1 })
+            asked = 0
+            let sharing = KeychainSharingSwitch(manager)
+            await sharing.request(false)
+            XCTAssertFalse(sharing.confirming)
+            XCTAssertFalse(sharing.isOn)
+            XCTAssertNil(sharing.error)
+            XCTAssertEqual(manager.sharingNote, .outOfReach)
+            XCTAssertEqual(keychain.changes, [])
+            XCTAssertEqual(asked, 0, "no Touch ID")
+            _ = try await manager.unlockCandidates() // as the app does: read, then open
+            manager.vaultOpened(with: own)
+            XCTAssertEqual(manager.sharingNote, .outOfReach, "still true")
+        }
     }
 
     // MARK: - Pasting a key
@@ -498,7 +591,7 @@ final class VaultKeyProtectionTests: XCTestCase {
             let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
             keychain.marker = VaultKeyManager.biometricsOffValue(for: own)
             let manager = await manager(keychain, sharing: sharing)
-            await assertRefused(.throwAwayKey) { try await manager.setICloudKeychainSync(!sharing) }
+            await assertRefused(.throwAwayKey) { try await manager.setICloudKeychainSync(!sharing, mayRemoveSharedKey: true) }
             await assertRefused(.throwAwayKey) { try manager.importKey(pasted, replacing: own) }
             manager.vaultOpened(with: pasted)
             try manager.storeRecoveredKey(pasted)
@@ -520,8 +613,8 @@ final class VaultKeyProtectionTests: XCTestCase {
             for keychain in [FakeVaultKeychain(own: own, phone: phone), FakeVaultKeychain(icloud: FakeICloud(own), phone: phone)] {
                 let sharing = keychain.icloud.key != nil
                 let manager = await manager(keychain, sharing: sharing, opened: own)
-                try await manager.setICloudKeychainSync(!sharing)
-                try await manager.setICloudKeychainSync(sharing)
+                try await manager.setICloudKeychainSync(!sharing, mayRemoveSharedKey: true)
+                try await manager.setICloudKeychainSync(sharing, mayRemoveSharedKey: true)
                 XCTAssertTrue(keychain.neverEmpty, "\(keychain.changes)")
                 XCTAssertEqual(keychain.own, own)
             }
@@ -532,7 +625,7 @@ final class VaultKeyProtectionTests: XCTestCase {
         let keychain = FakeVaultKeychain(own: own, icloud: FakeICloud(own))
         keychain.failures["delete icloud"] = errSecInteractionNotAllowed
         let manager = await manager(keychain, sharing: true, opened: own)
-        await assertRefused(.keychain(errSecInteractionNotAllowed)) { try await manager.setICloudKeychainSync(false) }
+        await assertRefused(.keychain(errSecInteractionNotAllowed)) { try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true) }
         XCTAssertTrue(manager.syncViaICloudKeychain)
         XCTAssertEqual(keychain.changes, [])
     }
@@ -555,7 +648,7 @@ final class VaultKeyProtectionTests: XCTestCase {
             try await manager.setICloudKeychainSync(true)
             XCTAssertEqual(keychain.icloud.key, own)
             XCTAssertTrue(manager.syncViaICloudKeychain)
-            try await manager.setICloudKeychainSync(false)
+            try await manager.setICloudKeychainSync(false, mayRemoveSharedKey: true)
             XCTAssertNil(keychain.icloud.key)
             XCTAssertEqual(keychain.own, own)
             XCTAssertFalse(manager.syncViaICloudKeychain)

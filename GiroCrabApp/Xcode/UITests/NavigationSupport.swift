@@ -96,12 +96,14 @@ extension XCTestCase {
         let toggle = app.switches[title].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), "kein Schalter „\(title)“", file: file, line: line)
         let wanted = on ? "1" : "0"
-        if toggle.value as? String != wanted {
+        // ein langsamer Rechner verschluckt manchmal einen Tipp, dann noch einmal
+        for _ in 0..<2 where toggle.value as? String != wanted {
             let inner = toggle.switches.firstMatch
             (inner.exists ? inner : toggle).tap()
+            // der neue Wert erscheint erst nach der Bewegung des Schalters
+            let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: toggle)
+            _ = XCTWaiter().wait(for: [switched], timeout: 5)
         }
-        // der neue Wert erscheint erst nach der Bewegung des Schalters
-        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: toggle)
-        XCTAssertEqual(XCTWaiter().wait(for: [switched], timeout: 5), .completed, "„\(title)“ lässt sich nicht umschalten", file: file, line: line)
+        XCTAssertEqual(toggle.value as? String, wanted, "„\(title)“ lässt sich nicht umschalten", file: file, line: line)
     }
 }

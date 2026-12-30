@@ -239,15 +239,21 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     /// Shares the key via iCloud Keychain, or takes the shared copy away again (on every device).
-    /// The own copy stays all the time, so no interruption can lose the key.
-    public func setICloudKeychainSync(_ enabled: Bool) async throws {
+    /// The own copy stays all the time, so no interruption can lose the key. Without `mayRemoveSharedKey`
+    /// (the user was asked) only the switch goes off: the vault can open between the question and this.
+    public func setICloudKeychainSync(_ enabled: Bool, mayRemoveSharedKey: Bool = false) async throws {
         guard !Self.keychainBypassed else { throw KeyError.throwAwayKey }
-        if enabled, !canShare() { throw KeyError.iCloudSyncUnavailable }
-        guard vaultKey != nil else {
+        guard canShare() else {
+            // this build cannot reach iCloud Keychain: only the switch can go off
+            if enabled { throw KeyError.iCloudSyncUnavailable }
+            switchOffHere(.outOfReach)
+            return
+        }
+        if !enabled, hasOtherOwnCopy { throw KeyError.otherOwnCopy }
+        guard vaultKey != nil, enabled || mayRemoveSharedKey else {
             // no stored key is proven yet: neither share one nor take one away
             if enabled { throw KeyError.vaultNotOpened }
-            syncViaICloudKeychain = false
-            sharingNote = canShare() ? .leftInICloud : nil
+            switchOffHere(.leftInICloud)
             return
         }
         var key = try await unlock()
@@ -267,9 +273,18 @@ public final class VaultKeyManager: @unchecked Sendable {
         checkSharing(key)
     }
 
+    /// Only the switch goes off. That the vault's key is not stored here (`checkSharing`) is more important than `note`.
+    private func switchOffHere(_ note: SharingNote) {
+        syncViaICloudKeychain = false
+        if !needsOwnCopy { sharingNote = note }
+    }
+
     /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
     private var vaultKey: SHA256Digest?
     private var ownCopy: SHA256Digest?
+
+    /// Whether switching the sharing off can take the shared key away (`setICloudKeychainSync`); it is refused with `hasOtherOwnCopy`.
+    var stoppingRemovesSharedKey: Bool { vaultKey != nil && canShare() && !hasOtherOwnCopy }
 
     /// Whether the vault opens with `key`; false as long as it was not opened.
     func isVaultKey(_ key: Data) -> Bool { vaultKey == SHA256.hash(data: key) }
@@ -284,8 +299,10 @@ public final class VaultKeyManager: @unchecked Sendable {
     enum SharingNote {
         /// Another key was stored here, which iCloud Keychain does not hold.
         case ended
-        /// Switched off before the vault was opened (`setICloudKeychainSync`).
+        /// Switched off before the vault was opened, or while it was opening (`setICloudKeychainSync`).
         case leftInICloud
+        /// Switched off in a build that cannot reach iCloud Keychain.
+        case outOfReach
         /// The switch is on, but iCloud Keychain holds no key, or another one.
         case missing, otherKey
         /// `hasOtherOwnCopy`
@@ -297,6 +314,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             switch self {
             case .ended: String(localized: "Das Teilen über den iCloud-Schlüsselbund ist auf diesem Gerät jetzt aus. Liegt dort ein anderer Schlüssel, bleibt er für Ihre anderen Geräte erhalten.")
             case .leftInICloud: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil der Tresor noch nicht geöffnet war. Um den Schlüssel dieses Geräts dort zu entfernen, öffnen Sie den Tresor und schalten Sie das Teilen ein und wieder aus.")
+            case .outOfReach: String(localized: "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil diese App-Version ihn nicht erreicht. Liegt dort ein Schlüssel, bleibt er erhalten.")
             case .missing: String(localized: "Im iCloud-Schlüsselbund liegt zurzeit kein Tresor-Schlüssel, etwa weil ein anderes Gerät das Teilen ausgeschaltet hat. Um ihn wieder zu teilen, schalten Sie das Teilen hier aus und wieder ein.")
             case .otherKey: String(localized: "Im iCloud-Schlüsselbund liegt ein anderer Tresor-Schlüssel als auf diesem Gerät, der hiesige wird also nicht geteilt. Sollen beide Geräte denselben nutzen, wählen Sie auf dem anderen „Tresor-Schlüssel kopieren“ und hier „Schlüssel einfügen …“. Sonst schalten Sie das Teilen hier aus.")
             case .otherOwnCopy: KeyError.otherOwnCopy.localizedDescription
@@ -311,7 +329,10 @@ public final class VaultKeyManager: @unchecked Sendable {
         if hasOtherOwnCopy { sharingNote = .otherOwnCopy; return }
         if needsOwnCopy { sharingNote = .notStored; return }
         guard syncViaICloudKeychain else {
-            if sharingNote != .ended, sharingNote != .leftInICloud { sharingNote = nil } // still true
+            switch sharingNote {
+            case .ended, .leftInICloud, .outOfReach: break // still true
+            default: sharingNote = nil
+            }
             return
         }
         sharingNote = nil
