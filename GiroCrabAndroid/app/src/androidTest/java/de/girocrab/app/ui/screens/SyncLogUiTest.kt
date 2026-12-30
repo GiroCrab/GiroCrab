@@ -65,6 +65,7 @@ class SyncLogUiTest {
         assertEquals("Kontoauszüge", syncLogSourceLabel(SyncLogSource.STATEMENTS))
         assertEquals("Teilweise", syncLogOutcomeLabel(SyncLogOutcome.PARTIAL))
         assertEquals("Abgebrochen", syncLogOutcomeLabel(SyncLogOutcome.CANCELLED))
+        assertEquals("Übersprungen", syncLogOutcomeLabel(SyncLogOutcome.SKIPPED))
     }
 
     @Test

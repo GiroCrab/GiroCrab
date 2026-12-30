@@ -13079,6 +13079,17 @@
         }
       }
     },
+    "Das Teilen ist hier aus. Der iCloud-Schlüsselbund blieb unverändert, weil diese App-Version ihn nicht erreicht. Liegt dort ein Schlüssel, bleibt er erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing is off here. iCloud Keychain was left unchanged, because this version of the app cannot reach it. If a key is stored there, it is kept."
+          }
+        }
+      }
+    },
     "Das Teilen über den iCloud-Schlüsselbund benötigt ein signiertes Release-Build von GiroCrab und ist in dieser Version nicht verfügbar. Die Option bleibt aus. Kopieren Sie den Tresor-Schlüssel stattdessen manuell („Tresor-Schlüssel kopieren“) und fügen Sie ihn auf dem anderen Gerät ein." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14069,6 +14080,17 @@
         }
       }
     },
+    "Der Bankzugang dieses Kontos ist nicht mehr vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank connection of this account no longer exists."
+          }
+        }
+      }
+    },
     "Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14307,6 +14329,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The interest rate must be between 0 and 30 %."
+          }
+        }
+      }
+    },
+    "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The status of a mandate has changed. Please check your selection."
           }
         }
       }
@@ -15438,6 +15471,17 @@
         }
       }
     },
+    "Die Fälligkeit ist vorbei. Bitte die Dateien neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The due date has passed. Please create the files again."
+          }
+        }
+      }
+    },
     "Die Gruppe ist leer." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16251,13 +16295,13 @@
         }
       }
     },
-    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor." : {
+    "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The other files of this collection were not sent. Prepare the collection again for their mandates."
+            "value" : "The other files of this collection were not sent. If you have already submitted any of them to the bank yourself, create only those again and mark them as collected. For the rest of these files, prepare the collection again."
           }
         }
       }
@@ -17827,6 +17871,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "An account without a bank connection. You enter the bookings yourself."
+          }
+        }
+      }
+    },
+    "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A mandate has changed, so the files were discarded. Please check and create them again."
           }
         }
       }
@@ -29878,6 +29933,17 @@
         }
       }
     },
+    "Liegt der Schlüssel dieses Geräts im iCloud-Schlüsselbund, wird er dort für alle Geräte entfernt; hier bleibt er gespeichert. Ein anderer Schlüssel bleibt dort liegen. Andere Geräte mit einer eigenen Kopie öffnen ihren Tresor weiter. Ein Gerät, das ihn nur aus iCloud hat, braucht ihn wieder: Fügen Sie ihn dort mit „Schlüssel einfügen …“ ein, oder schalten Sie das Teilen hier wieder ein." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If this device’s key is in iCloud Keychain, it is removed there for all devices; it stays stored here. A different key there is left alone. Other devices with their own copy still open their vault. A device that only has it from iCloud needs it again: paste it there with “Paste key…”, or switch sharing on again here."
+          }
+        }
+      }
+    },
     "Limette" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33532,6 +33598,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No longer in the depot since"
+          }
+        }
+      }
+    },
+    "Nicht mehr teilen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Sharing"
           }
         }
       }
@@ -39202,6 +39279,17 @@
         }
       }
     },
+    "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If the discarded files have already been submitted to the bank, please only create them again and mark them as collected; do not submit them again."
+          }
+        }
+      }
+    },
     "Sitzung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42374,6 +42462,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Copy vault key?"
+          }
+        }
+      }
+    },
+    "Tresor-Schlüssel nicht mehr teilen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing the vault key?"
           }
         }
       }

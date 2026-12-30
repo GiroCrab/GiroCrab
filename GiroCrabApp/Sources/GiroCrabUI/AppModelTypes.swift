@@ -623,6 +623,12 @@ protocol SyncSessionDriving: AnyObject {
     func submitCode(code: String) async throws -> SyncStep
     func skip() async throws -> SyncStep
     func cancel() async
+    /// What the sync stored, also when the user cancelled while it was being stored (#4114).
+    func stored() -> SyncSummary?
+}
+
+extension SyncSessionDriving {
+    func stored() -> SyncSummary? { nil }
 }
 
 extension SyncSession: SyncSessionDriving {}
@@ -785,7 +791,7 @@ struct UnconfirmedTransferCancel: Identifiable {
     }
 
     func text(reference shown: String?) -> String {
-        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Bereiten Sie den Einzug für deren Mandate neu vor.") : nil
+        let unsent = unsentFiles ? String(localized: "Die übrigen Dateien dieses Einzugs wurden nicht gesendet. Haben Sie davon schon welche selbst bei der Bank eingereicht, erzeugen Sie nur diese neu und markieren Sie sie als eingezogen. Für die restlichen dieser Dateien bereiten Sie den Einzug neu vor.") : nil
         if debit, case .cancellationUnknown(let reason) = outcome {
             return [Self.debitUnclear, reason, unsent].compactMap { $0 }.joined(separator: "\n\n")
         }

@@ -115,7 +115,16 @@ impl Asked {
 }
 
 /// A bank that knows its dialog steps; returns its address and what it was asked for.
-fn bank(pages: Vec<String>, mut on_document: OnDocument) -> (String, Arc<Mutex<Asked>>) {
+fn bank(pages: Vec<String>, on_document: OnDocument) -> (String, Arc<Mutex<Asked>>) {
+    bank_with(parameters(), pages, on_document)
+}
+
+/// [`bank`] with bank and user parameters of its own.
+fn bank_with(
+    parameters: String,
+    pages: Vec<String>,
+    mut on_document: OnDocument,
+) -> (String, Arc<Mutex<Asked>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/fints", listener.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(Asked::default()));
@@ -134,10 +143,10 @@ fn bank(pages: Vec<String>, mut on_document: OnDocument) -> (String, Arc<Mutex<A
                     });
                 }
                 if find("HKSYN").is_some() {
-                    Some(head(&format!("{}HISYN:30:4:5+SYSTEM1'", parameters())).into_bytes())
+                    Some(head(&format!("{parameters}HISYN:30:4:5+SYSTEM1'")).into_bytes())
                 } else if find("HKIDN").is_some() {
                     let ask = "HIRMS:3:2:4+3955::Bitte in der App freigeben.'HITAN:4:7:5+4++TASK1+Bitte freigeben.'";
-                    Some(head(&format!("{ask}{}", parameters())).into_bytes())
+                    Some(head(&format!("{ask}{parameters}")).into_bytes())
                 } else if find("HKPOF").is_some() && pages.is_empty() {
                     Some(refused("9210"))
                 } else if find("HKEKP").is_some() {
@@ -607,6 +616,157 @@ fn an_entry_that_fits_several_accounts_belongs_to_none() {
     ];
     let giro = Some(account_label(&same[0].0));
     assert_eq!(mailbox::owner(&read(GIRO), &same), giro);
+}
+
+/// Fetches the account `label` of a login with these user parameters and one entry per account
+/// reference (KTI). Returns the references loaded and the log.
+fn fetch_listed(
+    parameters: String,
+    label: &str,
+    references: &[&str],
+) -> (Vec<String>, Vec<String>) {
+    let mut loaded = Vec::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let log = crate::depot_debug::captured(|| {
+        runtime.block_on(async {
+            let list = references.iter().enumerate().map(|(i, kti)| {
+                format!("HIPOF:5:2:3+{i}++Depotauszug+20250701+N++0+++{kti}+20340105+++4:PDF:1'")
+            });
+            let (url, asked) = bank_with(parameters, vec![list.collect()], all_documents());
+            let l = login(&url);
+            let sql = "UPDATE accounts SET external_ref = ?1 WHERE external_ref = ?2";
+            let db = l.vault.db().unwrap();
+            db.execute(sql, [label, DEPOT_A]).unwrap();
+            drop(db);
+            l.fetch(label).await.unwrap();
+            for id in asked.lock().unwrap().documents() {
+                loaded.push(references[id.parse::<usize>().unwrap()].to_string());
+            }
+        });
+    });
+    (loaded, log)
+}
+
+/// The user parameters with `reference` (number:sub-account:280:bank code) for depot A.
+fn depot_listed_as(reference: &str) -> String {
+    parameters().replace(&format!("{DEPOT_A}::280:12030000"), reference)
+}
+
+/// Another account in the user parameters, a cash account.
+fn listed(reference: &str, iban: &str, orders: &str) -> String {
+    format!("HIUPD:22:6:4+{reference}+{iban}+kunde+1+EUR+Muster++Konto++{orders}'")
+}
+
+/// [`fetch_listed`] for depot A with sub-account 55, `more` accounts listed after it.
+fn fetch_with_sub(more: &str, references: &[&str]) -> (Vec<String>, Vec<String>) {
+    let own = depot_listed_as(&format!("{DEPOT_A}:55:280:12030000"));
+    fetch_listed(own + more, &format!("{DEPOT_A}-55"), references)
+}
+
+#[test]
+fn an_entry_without_the_sub_account_reaches_its_depot() {
+    let fits = format!("::{DEPOT_A}::280:12030000");
+    let references = [
+        fits.as_str(),
+        &format!("::{DEPOT_A}:01:280:12030000"),
+        &format!("::{DEPOT_A}::280:10000000"),
+        &format!("::{DEPOT_A}"),
+        &format!("::{DEPOT_B}:01:280:12030000"),
+        "::599999999::280:12030000",
+        "DE89370400440532013000:COBADEFFXXX",
+        "",
+    ];
+    let (loaded, log) = fetch_with_sub("", &references);
+    assert_eq!(loaded, [fits.as_str()]);
+
+    // the log counts why the others have no account, and names none of them
+    let line = "mailbox: unassigned: iban_unknown=1 number_missing=1 number_unknown=1 blz_missing=1 blz_other=1 sub_only_entry=1 sub_only_account=0 sub_other=1 several=0 shared_key=0 account: has_iban=false has_sub=true";
+    assert!(log.iter().any(|l| l == line), "{log:?}");
+    for l in log.iter().filter(|l| l.starts_with("mailbox: ")) {
+        for private in [DEPOT_A, DEPOT_B, "599999999", "DE89", "Depotauszug"] {
+            assert!(!l.contains(private), "{l}");
+        }
+    }
+}
+
+#[test]
+fn a_number_two_accounts_carry_needs_the_sub_account() {
+    let open = format!("::{DEPOT_A}::280:12030000");
+    let exact = format!("::{DEPOT_A}:55:280:12030000");
+    assert_eq!(fetch_with_sub("", &[&open, &exact]).0.len(), 2);
+    // the second account allows no order GiroCrab fetches with: only the user parameters list
+    // it. Without a bank code it is one of the login's bank.
+    for blz in ["12030000", ""] {
+        let unused = listed(&format!("{DEPOT_A}:66:280:{blz}"), "", "HKPOF:1");
+        let (loaded, log) = fetch_with_sub(&unused, &[&open, &exact]);
+        assert_eq!(loaded, [exact.as_str()]);
+        assert!(log.iter().any(|l| l.contains(" several=1 ")), "{log:?}");
+    }
+    // an account without a sub-account is named exactly, whatever else is listed
+    let unused = listed(&format!("{DEPOT_A}:66:280:12030000"), "", "HKPOF:1");
+    let (loaded, _) = fetch_listed(parameters() + &unused, DEPOT_A, &[&open]);
+    assert_eq!(loaded, [open.as_str()]);
+}
+
+#[test]
+fn only_a_dkb_depot_may_lack_its_sub_account_in_the_entry() {
+    let label = format!("{DEPOT_A}-55");
+    let other_bank = depot_listed_as(&format!("{DEPOT_A}:55:280:10000000"));
+    let cash = depot_listed_as("599999999::280:12030000")
+        + &listed(
+            &format!("{DEPOT_A}:55:280:12030000"),
+            "",
+            "HKSAL:1+HKPOF:1+HKKAA:1",
+        );
+    for (parameters, blz) in [(other_bank, "10000000"), (cash, "12030000")] {
+        let open = format!("::{DEPOT_A}::280:{blz}");
+        let (loaded, log) = fetch_listed(parameters, &label, &[&open]);
+        assert!(loaded.is_empty(), "{blz}");
+        assert!(log.iter().any(|l| l.contains(" sub_only_account=1 ")));
+    }
+}
+
+#[test]
+fn an_account_replaced_in_the_user_parameters_still_counts() {
+    const IBAN: &str = "DE89370400440532013000";
+    let cash = |sub: &str| {
+        let reference = format!("{DEPOT_A}:{sub}:280:12030000");
+        listed(&reference, IBAN, "HKSAL:1+HKPOF:1+HKKAA:1")
+    };
+    let open = format!("::{DEPOT_A}::280:12030000");
+    let by_iban = format!("{IBAN}:COBADEFFXXX:{DEPOT_A}::280:12030000");
+    // a cash account listed after the depot, with the same number and sub-account
+    let (loaded, log) = fetch_listed(parameters() + &cash(""), IBAN, &[&open, &by_iban]);
+    assert_eq!(loaded, [by_iban.as_str()]);
+    assert!(log.iter().any(|l| l.contains(" several=1 ")), "{log:?}");
+    // the same if only HKWPD tells the depot from the cash account
+    let same = format!("{DEPOT_A}::280:12030000");
+    let two = depot_listed_as("599999999::280:12030000")
+        + &listed(&same, "", "HKWPD:1+HKPOF:1+HKKAA:1")
+        + &listed(&same, "", "HKSAL:1+HKPOF:1+HKKAA:1");
+    assert!(fetch_listed(two, DEPOT_A, &[&open]).0.is_empty());
+    // and before it
+    let depot = depot_listed_as(&format!("{DEPOT_A}:55:280:12030000"));
+    let (loaded, _) = fetch_listed(cash("55") + &depot, &format!("{DEPOT_A}-55"), &[&open]);
+    assert!(loaded.is_empty());
+}
+
+#[test]
+fn a_repeated_account_list_does_not_make_an_account_its_own_rival() {
+    // the bank sends the list with every dialog: the account of the other bank replaces and is
+    // replaced each time, depot A stays the one listed last
+    let depot = |blz: &str| {
+        let reference = format!("{DEPOT_A}::280:{blz}");
+        listed(&reference, "", "HKWPD:1+HKPOF:1+HKKAA:1")
+    };
+    let list = depot_listed_as("599999999::280:12030000") + &depot("10000000") + &depot("12030000");
+    let own = format!("::{DEPOT_A}::280:12030000");
+    let other = format!("::{DEPOT_A}::280:10000000");
+    let (loaded, _) = fetch_listed(list, DEPOT_A, &[&own, &other]);
+    assert_eq!(loaded, [own.as_str()]);
 }
 
 #[test]
