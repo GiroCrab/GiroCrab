@@ -27,6 +27,7 @@ extension AppModel {
 
     /// Turns the document folder on (all documents are copied once) or off.
     func setDocumentMirror(_ url: URL?) {
+        if VaultKeyManager.isThrowAwayRun { return } // the folder is the installed app's choice
         if let url {
             documentMirrorPath = url.path
             AppDefaults.store.set(url.path, forKey: Self.mirrorDirKey)

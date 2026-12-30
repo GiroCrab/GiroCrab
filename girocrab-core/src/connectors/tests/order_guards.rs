@@ -1,0 +1,361 @@
+//! What a `TransferSession` lets go out, and what it says and keeps when an order is given up at each
+//! point of its dialog.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+
+use super::direct_debit_unclear::{after_a_kill, day, session_with, unclear, vault};
+use super::*;
+use crate::vault::Vault;
+
+/// One answer of the bank, in the order the session asks.
+enum Says {
+    Ready,
+    Asks(ChallengeKind),
+    /// "Not approved yet."
+    Waits,
+    /// The name does not match.
+    OtherName,
+    Nothing,
+}
+use Says::*;
+
+const PUSH: Says = Asks(ChallengeKind::DecoupledPush);
+const TAN: Says = Asks(ChallengeKind::Code);
+
+struct Bank {
+    says: VecDeque<Says>,
+    asked: Arc<Mutex<Vec<&'static str>>>,
+    submitted: bool,
+    cancel_hangs: bool,
+}
+
+impl Bank {
+    async fn answer(&mut self, question: &'static str) -> CoreResult<Phase> {
+        self.asked.lock().unwrap().push(question);
+        let challenge = |kind| Challenge {
+            kind,
+            title: String::new(),
+            message: String::new(),
+            method_name: String::new(),
+            redirect_url: None,
+            image: None,
+            expires_in_seconds: None,
+            poll_interval_seconds: 0,
+        };
+        match self.says.pop_front().expect("nothing more is asked") {
+            Ready => Ok(Phase::Ready),
+            Asks(kind) => Ok(Phase::Challenge(challenge(kind))),
+            Waits => Ok(Phase::Pending(challenge(ChallengeKind::DecoupledPush))),
+            OtherName => Ok(Phase::ConfirmPayee(PayeeCheck {
+                result: PayeeMatch::NoMatch,
+                entered_name: "B".into(),
+                iban: String::new(),
+                bank_name: None,
+                reason: None,
+                notice: None,
+            })),
+            Nothing => std::future::pending().await,
+        }
+    }
+    async fn order(&mut self) -> CoreResult<Phase> {
+        self.submitted = true;
+        self.answer("order").await
+    }
+}
+
+#[async_trait]
+impl BankConnector for Bank {
+    async fn begin(&mut self, _: &ConnectContext) -> CoreResult<Phase> {
+        self.answer("login").await
+    }
+    async fn respond(&mut self, _: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        self.answer(match r {
+            ChallengeResponse::Code(_) => "TAN",
+            ChallengeResponse::Poll => "poll",
+            ChallengeResponse::ConfirmPayee => "confirm",
+        })
+        .await
+    }
+    async fn fetch(&mut self, _: &ConnectContext) -> CoreResult<FetchResult> {
+        Ok(FetchResult::default())
+    }
+    async fn finish(&mut self, _: &ConnectContext) {
+        self.asked.lock().unwrap().push("end");
+    }
+    async fn cancel_transfer(&mut self, ctx: &ConnectContext) -> CancelOutcome {
+        self.asked.lock().unwrap().push("cancel");
+        if self.cancel_hangs {
+            std::future::pending::<()>().await;
+        }
+        self.finish(ctx).await;
+        CancelOutcome::Cancelled
+    }
+    async fn send_transfer(&mut self, _: &ConnectContext, _: &TransferJob) -> CoreResult<Phase> {
+        self.order().await
+    }
+    async fn send_direct_debit(&mut self, _: &ConnectContext, _: &DebitJob) -> CoreResult<Phase> {
+        self.order().await
+    }
+    fn order_submitted(&self) -> bool {
+        self.submitted
+    }
+}
+
+type Asked = Arc<Mutex<Vec<&'static str>>>;
+
+fn bank(says: impl IntoIterator<Item = Says>) -> Bank {
+    Bank {
+        says: says.into_iter().collect(),
+        asked: Asked::default(),
+        submitted: false,
+        cancel_hangs: false,
+    }
+}
+
+fn ctx() -> ConnectContext {
+    ConnectContext {
+        connection_id: 1,
+        since: "2020-01-01".into(),
+        ..Default::default()
+    }
+}
+
+/// The collection of M-1, due in 5 days.
+fn debit(v: &Arc<Vault>, bank: Bank) -> (TransferSession, Asked) {
+    let asked = bank.asked.clone();
+    let s = session_with(v, "M-1", &day(5), Box::new(bank), ctx());
+    (s, asked)
+}
+
+fn transfer(v: &Arc<Vault>, bank: Bank) -> (TransferSession, Asked) {
+    let asked = bank.asked.clone();
+    let account = v.list_accounts().unwrap().remove(0).id;
+    let job = TransferJob {
+        source_iban: "DE02120300000000202051".into(),
+        source_owner: "A".into(),
+        recipient_name: "B".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        recipient_bic: None,
+        amount_cents: 100,
+        purpose: "x".into(),
+        instant: false,
+        execution_date: None,
+        end_to_end_id: "GC1".into(),
+    };
+    let order = OrderKind::Single(job);
+    let s = TransferSession::new(Arc::clone(v), Box::new(bank), ctx(), order, account);
+    (s, asked)
+}
+
+/// Gives up on `step` once it waits for a bank that does not answer.
+async fn cut<T>(step: impl Future<Output = T>) -> Option<T> {
+    let limit = std::time::Duration::from_secs(1);
+    tokio::time::timeout(limit, step).await.ok()
+}
+
+fn asked(asked: &Asked) -> Vec<&'static str> {
+    std::mem::take(&mut *asked.lock().unwrap())
+}
+
+fn disk(v: &Vault, full: bool) {
+    let sql = if full {
+        "CREATE TRIGGER full BEFORE INSERT ON settings WHEN NEW.key LIKE 'mandate.sending.%'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+    } else {
+        "DROP TRIGGER full"
+    };
+    v.db().unwrap().execute_batch(sql).unwrap();
+}
+
+fn notes(v: &Vault) -> i64 {
+    let sql = "SELECT count(*) FROM settings WHERE key LIKE 'mandate.sending.%'";
+    v.db().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn collected(v: &Vault) -> Option<String> {
+    let all = v.list_mandates(None).unwrap();
+    let m = all.into_iter().find(|m| m.reference == "M-1").unwrap();
+    m.last_collected
+}
+
+#[tokio::test]
+async fn a_collection_whose_note_cannot_be_stored_is_not_sent() {
+    let (v, _dir) = vault();
+    disk(&v, true);
+    let (s, log) = debit(&v, bank([Ready]));
+    let e = s.start().await.unwrap_err();
+    // not `BankingBlocked`: the app drops the prepared files on that one
+    assert!(matches!(e, CoreError::Database { .. }), "{e:?}");
+    let text = e.to_string();
+    assert!(text.contains("nicht an die Bank gesendet"), "{text}");
+    assert!(text.contains("disk full"), "{text}");
+    assert_eq!(asked(&log), ["login", "end"]);
+    assert!(!s.awaits_order_approval());
+    assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
+    assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+    drop(s);
+    assert_eq!(
+        (notes(&v), unclear(&v, "M-1"), collected(&v)),
+        (0, None, None)
+    );
+    // and again, once there is room
+    disk(&v, false);
+    let (s, _) = debit(&v, bank([Ready, Ready]));
+    assert!(matches!(s.start().await, Ok(TransferStep::Finished { .. })));
+    assert_eq!(collected(&v), Some(day(5)));
+}
+
+/// The bank has the order, but executes nothing without the TAN.
+#[tokio::test]
+async fn a_tan_whose_note_cannot_be_stored_is_not_sent() {
+    let (v, _dir) = vault();
+    let (s, log) = debit(&v, bank([Ready, TAN]));
+    s.start().await.unwrap();
+    disk(&v, true);
+    let text = s
+        .submit_code("123456".into())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        text.contains("TAN wurde nicht an die Bank gesendet"),
+        "{text}"
+    );
+    assert_eq!(asked(&log), ["login", "order", "end"]);
+    assert_eq!(s.cancel().await, CancelOutcome::Cancelled);
+    drop(s);
+    assert_eq!(
+        (notes(&v), unclear(&v, "M-1"), collected(&v)),
+        (0, None, None)
+    );
+    assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), None);
+}
+
+/// The approval may already be given: the question goes on, and so does the attempt to note it.
+#[tokio::test]
+async fn a_note_that_cannot_be_stored_does_not_stop_the_questions_about_an_approval() {
+    for cancelled in [false, true] {
+        let (v, _dir) = vault();
+        let (s, log) = debit(&v, bank([Ready, PUSH, Waits, Waits, Waits, Ready]));
+        s.start().await.unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "DELETE FROM settings WHERE key LIKE 'mandate.sending.%'",
+                [],
+            )
+            .unwrap();
+        disk(&v, true);
+        for _ in 0..2 {
+            let step = s.poll().await;
+            assert!(matches!(step, Ok(TransferStep::StillWaiting { .. })));
+        }
+        assert_eq!(asked(&log), ["login", "order", "poll", "poll"]);
+        assert_eq!(notes(&v), 0, "control");
+        if cancelled {
+            assert!(matches!(
+                s.cancel().await,
+                CancelOutcome::CancellationUnknown { .. }
+            ));
+            assert_eq!(unclear(&v, "M-1"), Some(day(5)));
+            continue;
+        }
+        disk(&v, false);
+        s.poll().await.unwrap();
+        assert_eq!(notes(&v), 1, "stored as soon as it can be");
+        assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
+        assert_eq!((notes(&v), collected(&v)), (0, Some(day(5))));
+    }
+}
+
+/// An order on its way that the connector does not count as sent yet.
+#[tokio::test(start_paused = true)]
+async fn the_note_of_a_collection_stays_until_its_cancel_is_confirmed() {
+    for (hangs, left) in [(false, None), (true, Some(day(5)))] {
+        let (v, _dir) = vault();
+        let mut bank = bank([Ready, Nothing]);
+        bank.cancel_hangs = hangs;
+        let s = NeverSubmitted(bank);
+        let s = session_with(&v, "M-1", &day(5), Box::new(s), ctx());
+        assert!(cut(s.start()).await.is_none(), "control: on its way");
+        cut(s.cancel()).await;
+        assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), left);
+    }
+}
+
+/// The note of an earlier collection of the mandate gives way to that of the one being sent.
+#[tokio::test]
+async fn the_note_names_the_due_date_of_the_collection_being_sent() {
+    let (v, _dir) = vault();
+    let mandates = v.list_mandates(None).unwrap();
+    let id = mandates.iter().find(|m| m.reference == "M-1").unwrap().id;
+    v.set_setting(format!("mandate.sending.{id}"), day(9))
+        .unwrap();
+    let (s, _) = debit(&v, bank([Ready, PUSH]));
+    s.start().await.unwrap();
+    assert_eq!(unclear(&after_a_kill(&v).0, "M-1"), Some(day(5)));
+}
+
+/// `Bank`, but it never counts the order as sent.
+struct NeverSubmitted(Bank);
+
+#[async_trait]
+impl BankConnector for NeverSubmitted {
+    async fn begin(&mut self, c: &ConnectContext) -> CoreResult<Phase> {
+        self.0.begin(c).await
+    }
+    async fn respond(&mut self, c: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+        self.0.respond(c, r).await
+    }
+    async fn fetch(&mut self, c: &ConnectContext) -> CoreResult<FetchResult> {
+        self.0.fetch(c).await
+    }
+    async fn cancel_transfer(&mut self, c: &ConnectContext) -> CancelOutcome {
+        self.0.cancel_transfer(c).await
+    }
+    async fn send_direct_debit(&mut self, c: &ConnectContext, j: &DebitJob) -> CoreResult<Phase> {
+        self.0.send_direct_debit(c, j).await
+    }
+}
+
+#[tokio::test]
+async fn an_order_starts_once() {
+    let (v, _dir) = vault();
+    let (s, log) = transfer(&v, bank([Ready, PUSH, Ready]));
+    assert!(matches!(s.poll().await, Err(CoreError::SessionClosed)));
+    s.start().await.unwrap();
+    assert!(matches!(s.start().await, Err(CoreError::SessionClosed)));
+    assert_eq!(
+        asked(&log),
+        ["login", "order"],
+        "nothing for the second start"
+    );
+    // the order itself goes on
+    assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
+}
+
+#[tokio::test]
+async fn nothing_but_the_users_answer_gets_past_the_name_check() {
+    let (v, _dir) = vault();
+    let (s, log) = transfer(&v, bank([Ready, OtherName, PUSH, Ready]));
+    s.start().await.unwrap();
+    for step in [s.poll().await, s.submit_code("123456".into()).await] {
+        let Ok(TransferStep::NeedsPayeeConfirmation { check }) = step else {
+            panic!("the question is still open: {step:?}");
+        };
+        assert_eq!(check.result, PayeeMatch::NoMatch);
+    }
+    assert_eq!(asked(&log), ["login", "order"]);
+    let step = s.confirm_payee().await;
+    assert!(matches!(step, Ok(TransferStep::NeedsChallenge { .. })));
+    // answered once: a second click does not reach the bank and does not end the order
+    assert!(matches!(
+        s.confirm_payee().await,
+        Err(CoreError::SessionClosed)
+    ));
+    assert_eq!(asked(&log), ["confirm"]);
+    assert!(matches!(s.poll().await, Ok(TransferStep::Finished { .. })));
+}

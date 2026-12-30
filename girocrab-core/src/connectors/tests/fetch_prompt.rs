@@ -512,3 +512,91 @@ async fn a_manual_sync_logs_in_where_every_login_sends_a_code() {
         );
     }
 }
+
+/// Delivers the given documents as (bytes, account ref).
+struct Delivering(Vec<(&'static str, &'static str)>);
+
+#[async_trait]
+impl BankConnector for Delivering {
+    async fn begin(&mut self, _ctx: &ConnectContext) -> CoreResult<Phase> {
+        Ok(Phase::Ready)
+    }
+    async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
+        Err(CoreError::protocol("no login challenge"))
+    }
+    async fn fetch(&mut self, _ctx: &ConnectContext) -> CoreResult<FetchResult> {
+        Ok(FetchResult {
+            documents: self
+                .0
+                .iter()
+                .map(|(name, account_ref)| crate::documents::RemoteDocument {
+                    account_ref: (*account_ref).into(),
+                    booking_external_id: None,
+                    doc_type: "kontoauszug".into(),
+                    title: (*name).into(),
+                    mime_type: "application/pdf".into(),
+                    file_name: format!("{name}.pdf"),
+                    bytes: name.as_bytes().to_vec(),
+                    source_url: format!("test:{name}"),
+                    date: "2026-12-01".into(),
+                    delivered: String::new(),
+                })
+                .collect(),
+            single_account: true,
+            ..Default::default()
+        })
+    }
+}
+
+/// The app's note on documents filed elsewhere must not mix them up with a stored one that
+/// only now gets the asked account.
+#[tokio::test]
+async fn a_statements_fetch_counts_the_new_documents_not_on_the_asked_account() {
+    const ASKED: &str = "DE89370400440532013000";
+    let (vault, connection_id) = test_vault();
+    let db = vault.db().unwrap();
+    db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO accounts(group_id, connection_id, external_ref, name)
+         VALUES (last_insert_rowid(), ?1, ?2, 'Giro')",
+        rusqlite::params![connection_id, ASKED],
+    )
+    .unwrap();
+    drop(db);
+    let fetch = async |documents: Documents, delivered: Vec<(&'static str, &'static str)>| {
+        let ctx = ConnectContext {
+            connection_id,
+            documents,
+            ..Default::default()
+        };
+        let s = SyncSession::new(
+            vault.clone(),
+            ConnectorKind::FinTsGeneric,
+            Box::new(Delivering(delivered)),
+            ctx,
+            None,
+        );
+        match s.start().await.unwrap() {
+            SyncStep::Finished { summary } => summary,
+            step => panic!("{step:?}"),
+        }
+    };
+    let statements = || Documents::StatementsOnly(ASKED.into());
+    fetch(statements(), vec![("notice", "")]).await;
+    let s = fetch(
+        statements(),
+        vec![("notice", ASKED), ("statement", ASKED), ("foreign", "")],
+    )
+    .await;
+    assert_eq!((s.documents_imported, s.documents_elsewhere), (2, 1));
+    let s = fetch(
+        Documents::On {
+            statements: Vec::new(),
+            catchup_since: None,
+        },
+        vec![("later", "")],
+    )
+    .await;
+    assert_eq!((s.documents_imported, s.documents_elsewhere), (1, 0));
+}

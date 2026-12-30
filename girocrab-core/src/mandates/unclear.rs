@@ -217,13 +217,14 @@ impl Vault {
         Ok(())
     }
 
-    /// Before `d`, or its TAN, leaves for the bank.
+    /// Before `d`, or its TAN, leaves for the bank, and at each question about its approval: writes only what is missing.
     pub(crate) fn record_sending_debit(&self, d: &DebitSubmission) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         for id in &d.mandate_ids {
             tx.execute(
-                "INSERT OR REPLACE INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)",
+                "INSERT INTO main.settings(key, value) VALUES ('mandate.sending.' || ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value",
                 params![id, d.job.collection_date],
             )?;
         }

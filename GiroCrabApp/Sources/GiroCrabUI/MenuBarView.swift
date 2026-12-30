@@ -135,7 +135,7 @@ public enum MenuBarActions {
             AppDefaults.store.set(!privateMode, forKey: MenuBarSummary.privateKey)
         })
         if unlocked {
-            menu.addItem(item(String(localized: "Tresor sperren"), key: "l", enabled: canLock) { model?.lock() })
+            menu.addItem(item(String(localized: "Tresor sperren"), key: "l", enabled: canLock) { model?.lock(freeingSpace: true) })
         } else {
             menu.addItem(item(String(localized: "Tresor entsperren"), key: "l") { model?.unlock() })
         }

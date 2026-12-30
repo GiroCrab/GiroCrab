@@ -700,12 +700,12 @@ struct SecuritySettings: View {
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
                 Section {
-                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock() }
+                    Button("Jetzt sperren", systemImage: "lock.fill") { model.lock(freeingSpace: true) }
                 }
             }
             Section {
                 Button("App zurücksetzen …", systemImage: "trash", role: .destructive) { confirmReset = true }
-                    .disabled(model.isResettingApp)
+                    .disabled(!model.canResetApp)
                 Text("Löscht Tresor, Schlüssel, Einstellungen und Zwischenspeicher auf diesem Gerät und beginnt neu. Das lässt sich nicht rückgängig machen.")
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Zurücksetzen").appSectionHeader() }

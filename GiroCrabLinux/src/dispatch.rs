@@ -2235,7 +2235,7 @@ fn split_editor_data(v: &Vault, a: &Value) -> R {
     let state = v
         .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
-    let (booking_cents, parts) = (state.amount_cents, state.parts);
+    let (booking_cents, parts, split_state) = (state.amount_cents, state.parts, state.split_state);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,
@@ -2254,17 +2254,30 @@ fn split_editor_data(v: &Vault, a: &Value) -> R {
         "booking_cents": booking_cents.to_string(),
         "parts": parts,
         "stored_parts_differ": stored_parts_differ,
+        "split_state": split_state,
     }))
 }
 
+/// `split_state`: from the `split_editor_data` the edit is based on; the core refuses to replace
+/// a split that changed since (#4049).
 fn set_transaction_splits(v: &Vault, a: &Value) -> R {
-    let mut splits: Vec<Value> = arg(a, "splits")?;
-    for part in &mut splits {
-        part["amount_cents"] = json!(split_cents(part, "amount_cents")?);
-    }
-    let splits = serde_json::from_value(Value::Array(splits)).map_err(|e| e.to_string())?;
-    v.set_transaction_splits(arg(a, "transaction_id")?, splits)
-        .map_err(|e| e.to_string())?;
+    let splits: Vec<Value> = arg(a, "splits")?;
+    let rows = splits
+        .into_iter()
+        .map(|mut part| {
+            part["amount_cents"] = json!(split_cents(&part, "amount_cents")?);
+            Ok(girocrab_core::models::TaggedSplitInput {
+                part: serde_json::from_value(part).map_err(|e| e.to_string())?,
+                tag_ids: None, // not edited in this sheet
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    v.save_tagged_splits(arg(a, "transaction_id")?, rows, arg(a, "split_state")?)
+        .map_err(|e| match e {
+            // the sheet shows it: a split changed meanwhile is no invalid input
+            girocrab_core::CoreError::InvalidInput { message } => message,
+            e => e.to_string(),
+        })?;
     ok(())
 }
 
@@ -2826,7 +2839,7 @@ mod tests {
         let refund = booking(6000, "2026-11-02");
         call(
             "set_transaction_splits",
-            json!({"transaction_id":refund, "splits":[{"uuid":null, "category_id":cat, "amount_cents":2000, "note":"First"}, {"uuid":null, "category_id":cat, "amount_cents":4000, "note":"Second"}]}),
+            json!({"transaction_id":refund, "split_state":"", "splits":[{"uuid":null, "category_id":cat, "amount_cents":2000, "note":"First"}, {"uuid":null, "category_id":cat, "amount_cents":4000, "note":"Second"}]}),
         );
         let parts = call("list_transaction_splits", json!({"transaction_id":refund}));
         let pair = json!({"refund_id":refund, "refund_part":parts[1]["uuid"], "original_id":original, "original_part":""});
@@ -4220,7 +4233,7 @@ mod tests {
         assert!(amounts[0].is_string());
         call(
             "set_transaction_splits",
-            json!({ "transaction_id": b["id"], "splits": [
+            json!({ "transaction_id": b["id"], "split_state": editor["split_state"], "splits": [
             { "category_id": cat["id"], "amount_cents": amounts[0], "note": "" },
             { "category_id": null, "amount_cents": amounts[1], "note": "x" }] }),
         );
@@ -4238,6 +4251,25 @@ mod tests {
         assert_eq!(saved["parts"][0]["amount_cents"], amounts[0]);
         assert_eq!(saved["parts"][1]["amount_cents"], amounts[1]);
         assert_eq!(saved["stored_parts_differ"], false);
+        // the sheet was opened before this split was stored: it must not replace it (#4049)
+        for splits in [
+            json!([]),
+            json!([
+            { "category_id": null, "amount_cents": amounts[0], "note": "" },
+            { "category_id": null, "amount_cents": amounts[1], "note": "" }]),
+        ] {
+            let outdated = json!({ "transaction_id": b["id"], "splits": splits,
+                                   "split_state": editor["split_state"] });
+            let refused = dispatch_vault(&v, "set_transaction_splits", &outdated)
+                .unwrap()
+                .unwrap_err();
+            // shown in the sheet as it is, without "Ungültige Eingabe"
+            assert!(refused.starts_with("Die Aufteilung"), "{refused}");
+        }
+        assert_eq!(
+            call("split_editor_data", json!({ "transaction_id": b["id"] })),
+            saved
+        );
         // a split booking gets a category only by giving up its split (#1662)
         assert!(
             dispatch_vault(
@@ -4972,6 +5004,7 @@ mod tests {
             "set_transaction_splits",
             json!({
                 "transaction_id": tx_id,
+                "split_state": "",
                 "splits": [
                     { "uuid": null, "category_id": null, "amount_cents": half, "note": "Darlehensteil" },
                     { "uuid": null, "category_id": null, "amount_cents": amount - half, "note": "Rest" },
@@ -5010,7 +5043,8 @@ mod tests {
         );
         call(
             "set_transaction_splits",
-            json!({ "transaction_id": tx_id, "splits": [] }),
+            json!({ "transaction_id": tx_id, "splits": [],
+                    "split_state": call("split_editor_data", json!({ "transaction_id": tx_id }))["split_state"] }),
         );
 
         let accounts = call("list_accounts", json!({}));

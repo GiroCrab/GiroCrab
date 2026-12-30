@@ -58,6 +58,10 @@ für alle Geräte. Das Ausschalten lässt ihn liegen, wenn der Tresor seit dem S
 anderer Schlüssel liegt als der dieses Tresors oder wenn die App-Version den iCloud-Schlüsselbund nicht erreicht. Kann der
 Schlüssel verschwinden, fragt die App vorher nach; ohne diese Zustimmung entfernt sie ihn beim Ausschalten nie. Ein Gerät, das den Tresor seit dem Update noch nicht geöffnet hat, braucht ihn danach wieder.
 
+Demo- und Entwicklerläufe (`--demo-seed`, `--fresh-vault`, `GIROCRAB_DEMO_SEED`) öffnen nie den eigenen Tresor, gleichen nichts
+ab und ändern weder den Tresor-Schlüssel noch den geteilten Enable-Banking-Zugang, auch nicht beim Zurücksetzen. Dasselbe bewirkt
+`GIROCRAB_NO_KEYCHAIN` in Entwickler-Versionen; die fertige App beachtet es nicht und arbeitet mit dem eigenen Tresor.
+
 Passt kein gespeicherter Schlüssel, bietet der Sperrbildschirm „Schlüssel einfügen …“ an. Bekannte Grenze: Stammt der
 Schlüssel in iCloud von einem Gerät, das es nicht mehr gibt, lässt sich das Teilen nicht einschalten.
 

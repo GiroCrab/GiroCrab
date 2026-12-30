@@ -370,6 +370,8 @@ func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // as for the passwords (`AdvanziaKeychainClient.system`): the browser data can be the user's
+    if VaultKeyManager.isThrowAwayRun { return true }
     // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
     // data store call while this process has made no data store yet, as right after an
     // unlock (#3210): make the default one first.
@@ -406,7 +408,8 @@ extension AppModel {
     /// connection incarnation; a vault swap meanwhile returns the nonpersistent
     /// fallback without leaving a late store unqueued.
     func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
-        guard let pin = pinVault() else { return .nonPersistent() }
+        // nobody would delete one made in a throw-away run (`removePortalDataStore`)
+        guard !VaultKeyManager.isThrowAwayRun, let pin = pinVault() else { return .nonPersistent() }
         let candidate = UUID().uuidString
         let claimed: String?
         do {
@@ -450,7 +453,7 @@ extension AppModel {
             store = (stored ?? nil).flatMap(UUID.init(uuidString:))
         }
         await clearPortalSession(c.connector)
-        guard let store else { return }
+        guard !VaultKeyManager.isThrowAwayRun, let store else { return }
         let data = WKWebsiteDataStore(forIdentifier: store)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         await data.removeData(ofTypes: types, for: await data.dataRecords(ofTypes: types))
