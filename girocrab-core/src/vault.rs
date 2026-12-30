@@ -200,9 +200,8 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
-    /// Broken rows known so far (`vault_check`).
     #[cfg(test)]
-    check_seen: Mutex<Vec<i64>>,
+    check_seen: Mutex<crate::vault_check::BrokenRows>,
     /// Serialize incoming DAB snapshots and the replay of approved snapshots.
     pub(crate) dab_capture_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
@@ -382,7 +381,7 @@ pub(crate) struct DbGuard<'a> {
     #[cfg(any(debug_assertions, test))]
     caller: &'static Location<'static>,
     #[cfg(test)]
-    check_seen: &'a Mutex<Vec<i64>>,
+    check_seen: &'a Mutex<crate::vault_check::BrokenRows>,
 }
 
 impl Deref for DbGuard<'_> {
@@ -924,10 +923,12 @@ impl Vault {
         conn.set_prepared_statement_cache_capacity(64);
         let refund_offsets = crate::refunds::OffsetSlot::default();
         refund_offsets.register(&conn)?;
+        #[cfg(test)]
+        let check_seen = Mutex::new(crate::vault_check::broken_rows(&conn));
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
             #[cfg(test)]
-            check_seen: Mutex::new(Vec::new()),
+            check_seen,
             dab_capture_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
