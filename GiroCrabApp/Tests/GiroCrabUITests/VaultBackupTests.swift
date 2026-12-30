@@ -13,9 +13,17 @@ final class VaultBackupTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .open)
         XCTAssertTrue(model.hasOwnVault)
         model.period = .all
+        AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey)
     }
 
-    override func tearDown() async throws { model = nil }
+    override func tearDown() async throws {
+        model = nil
+        AppDefaults.store.removeObject(forKey: AppModel.vaultBackedUpKey)
+    }
+
+    private var showsHint: Bool {
+        model.showsBackupHint(backedUp: AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey))
+    }
 
     private func temp(_ name: String) -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)")
@@ -158,6 +166,51 @@ final class VaultBackupTests: XCTestCase {
         let other = try Vault.open(path: temp("device").path, key: Data(repeating: 4, count: 32))
         try other.restoreBackup(backupPath: file.path, password: password)
         XCTAssertEqual(Int(try other.accountCount()), model.allAccounts.count)
+    }
+
+    /// The reminder (#3032) ends with the saved file, not when the backup is made or cancelled.
+    func testHintEndsWithTheSavedBackup() async throws {
+        let (url, _) = try demoBackup()
+        let restored = await restore(url, password)
+        XCTAssertTrue(restored, model.toast ?? "")
+        XCTAssertTrue(showsHint)
+        let made = await model.makeBackup(password: password)
+        XCTAssertNotNil(made)
+        XCTAssertTrue(showsHint, "the save dialog may still be cancelled")
+        model.backupSaved()
+        XCTAssertFalse(showsHint)
+        XCTAssertEqual(AppDefaults.store.object(forKey: AppModel.vaultBackedUpKey) as? Bool, true, "nothing but the answer is stored")
+
+        model.lock()
+        XCTAssertTrue(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "still known after locking")
+        model.vaultKeyChanged()
+        XCTAssertFalse(AppDefaults.store.bool(forKey: AppModel.vaultBackedUpKey), "another key: remind again")
+    }
+
+    func testBackupWithoutAccountsKeepsTheHint() async {
+        let made = await model.makeBackup(password: password)
+        XCTAssertNotNil(made)
+        model.backupSaved()
+        XCTAssertTrue(showsHint)
+    }
+
+    /// The key changed while the save dialog was open: that file is not this vault's.
+    func testBackupOfAnEarlierKeyKeepsTheHint() async throws {
+        let (url, _) = try demoBackup()
+        let restored = await restore(url, password)
+        XCTAssertTrue(restored, model.toast ?? "")
+        let made = await model.makeBackup(password: password)
+        XCTAssertNotNil(made)
+        model.vaultKeyChanged()
+        model.backupSaved()
+        XCTAssertTrue(showsHint)
+    }
+
+    func testNoHintInTheDemoOrWhileLocked() {
+        let demo = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        XCTAssertFalse(demo.showsBackupHint(backedUp: false))
+        model.lock()
+        XCTAssertFalse(showsHint)
     }
 
     /// Restoring must not sync while iCloud Sync is off: `syncNow` starts

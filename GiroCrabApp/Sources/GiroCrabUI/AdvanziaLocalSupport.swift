@@ -15,6 +15,9 @@ struct AdvanziaKeychainClient: @unchecked Sendable {
     }, add: { SecItemAdd($0 as CFDictionary, nil) },
        update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
        delete: { SecItemDelete($0 as CFDictionary) })
+    /// Holds nothing and takes nothing.
+    static let unavailable = Self(copy: { _ in (errSecItemNotFound, nil) }, add: { _ in errSecNotAvailable },
+                                  update: { _, _ in errSecNotAvailable }, delete: { _ in errSecItemNotFound })
 }
 
 enum AdvanziaLocalSecrets {
