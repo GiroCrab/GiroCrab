@@ -634,6 +634,17 @@
       "testers_wanted": true
     },
     {
+      "id": "stripe",
+      "bank": "Stripe",
+      "adapter": "stripe",
+      "interface": "RestApi",
+      "generic": false,
+      "active_maintainers": 0,
+      "active_testers": 0,
+      "maintainers_wanted": true,
+      "testers_wanted": true
+    },
+    {
       "id": "traderepublic",
       "bank": "Trade Republic",
       "adapter": "traderepublic",

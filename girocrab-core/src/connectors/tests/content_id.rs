@@ -2868,6 +2868,66 @@ fn camt_booking_whose_payee_name_the_user_edited_keeps_it() {
     assert_eq!(names_of(&v, -1_299), ["Mein Name"]);
 }
 
+/// Stripe without the right to read payments stores its own name as the payer; once the key
+/// may read them, the payer's name replaces it, unless the user edited the name.
+#[test]
+fn stripe_booking_stored_without_the_payer_takes_the_name_once_it_is_readable() {
+    let named = |who: &str| RemoteTransaction {
+        external_id: "stripe:txn_1".into(),
+        original_counterparty: if who == "Stripe" { "" } else { "Stripe" }.into(),
+        ..tx("2026-12-01", 5_000, who)
+    };
+    let (v, conn) = setup();
+    store_fetch(
+        &v,
+        ConnectorKind::Stripe,
+        conn,
+        fetch(vec![named("Stripe")]),
+    )
+    .unwrap();
+    store_fetch(
+        &v,
+        ConnectorKind::Stripe,
+        conn,
+        fetch(vec![named("Erika Muster")]),
+    )
+    .unwrap();
+    assert_eq!(names_of(&v, 5_000), ["Erika Muster"]);
+    // without the right again, the name stays
+    store_fetch(
+        &v,
+        ConnectorKind::Stripe,
+        conn,
+        fetch(vec![named("Stripe")]),
+    )
+    .unwrap();
+    assert_eq!(names_of(&v, 5_000), ["Erika Muster"]);
+
+    let (v, conn) = setup();
+    store_fetch(
+        &v,
+        ConnectorKind::Stripe,
+        conn,
+        fetch(vec![named("Stripe")]),
+    )
+    .unwrap();
+    let id = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM transactions", [], |r| r.get(0))
+        .unwrap();
+    v.update_transaction_text(id, "Mein Name".into(), "Einkauf".into())
+        .unwrap();
+    store_fetch(
+        &v,
+        ConnectorKind::Stripe,
+        conn,
+        fetch(vec![named("Erika Muster")]),
+    )
+    .unwrap();
+    assert_eq!(names_of(&v, 5_000), ["Mein Name"]);
+}
+
 /// A booking with a content id is another row when its name differs: it is not renamed.
 #[test]
 fn content_id_booking_with_another_name_stays_a_second_row() {

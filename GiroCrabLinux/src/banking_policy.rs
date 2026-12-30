@@ -499,6 +499,7 @@ pub fn display_name(id: &str) -> String {
         "lbssued" => "LBS Süd",
         "bitpanda" => "Bitpanda",
         "ethereum" => "Ethereum-Adressen",
+        "stripe" => "Stripe",
         other => other,
     };
     match tail {

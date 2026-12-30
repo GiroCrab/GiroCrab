@@ -116,6 +116,9 @@ pub enum ConnectorKind {
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
+    /// Stripe balance and balance transactions via the official Stripe API
+    /// (restricted key with reading permissions only).
+    Stripe,
 }
 
 impl ConnectorKind {
@@ -168,6 +171,7 @@ impl ConnectorKind {
             ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
+            ConnectorKind::Stripe => "stripe",
         }
     }
     /// Connector key of an Advanzia login at mein.gebuhrenfrei.com. Its own key keeps it
@@ -257,6 +261,7 @@ impl ConnectorKind {
             ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
+            ConnectorKind::Stripe,
         ]
     }
 }

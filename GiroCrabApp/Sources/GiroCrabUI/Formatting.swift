@@ -686,6 +686,7 @@ extension ConnectorKind {
         case .lbsSued: return "LBS Süd"
         case .bitpanda: return "Bitpanda"
         case .ethereum: return "Ethereum-Adressen"
+        case .stripe: return "Stripe"
         }
     }
 
@@ -739,6 +740,7 @@ extension ConnectorKind {
         case .lbsSued: return "#E2001A"
         case .bitpanda: return "#26B074"
         case .ethereum: return "#627EEA"
+        case .stripe: return "#635BFF"
         }
     }
 
@@ -799,6 +801,7 @@ extension ConnectorKind {
         case .lbsSued: return "LBS"
         case .bitpanda: return "BP"
         case .ethereum: return "ETH"
+        case .stripe: return "ST"
         }
     }
 }

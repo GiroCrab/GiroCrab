@@ -22011,6 +22011,17 @@
         }
       }
     },
+    "Gespeicherter API-Schlüssel (leer = unverändert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored API Key (empty = unchanged)"
+          }
+        }
+      }
+    },
     "Gespeicherter Zugangscode (leer = unverändert)" : {
       "extractionState" : "manual",
       "localizations" : {
