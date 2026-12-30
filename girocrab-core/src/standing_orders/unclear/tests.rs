@@ -282,25 +282,34 @@ async fn an_order_given_up_at_the_name_check_is_unclear_only_if_the_app_asks_for
     }
 }
 
-/// A copy of the vault made while the order is on its way, such as a backup, takes it for unclear. The
-/// clear end counts, whether the copy is merged before or after it.
+/// A session at the name check, its vault, and an opened copy made while the order was on its way, such
+/// as a backup: there the order is unclear.
+async fn asked_and_copied(
+    dir: &TempDir,
+    refuses: bool,
+) -> (TransferSession, Arc<Vault>, Arc<Vault>) {
+    let v = device(dir, "a", 5);
+    let path = dir.join("copy").to_string_lossy().to_string();
+    let bank = AsksName {
+        refuses,
+        copies: Some((v.file_path(), path.clone())),
+        ..Default::default()
+    };
+    let s = session(&v, bank);
+    s.start().await.unwrap();
+    let copy = Vault::open(path, KEY.to_vec()).unwrap();
+    assert_eq!([unclear(&v).len(), unclear(&copy).len()], [0, 1]);
+    (s, v, copy)
+}
+
+/// The clear end counts, whether the copy is merged before or after it.
 #[tokio::test]
 async fn an_opened_copy_does_not_bring_a_clear_order_back() {
     for end in ["accepted", "refused", "cancelled", "dropped"] {
         for merged_first in [true, false] {
             let case = format!("{end}, merged first: {merged_first}");
             let dir = TempDir::new("standing-unclear-copy");
-            let v = device(&dir, "a", 5);
-            let path = dir.join("copy").to_string_lossy().to_string();
-            let bank = AsksName {
-                refuses: end == "refused",
-                copies: Some((v.file_path(), path.clone())),
-                ..Default::default()
-            };
-            let s = session(&v, bank);
-            s.start().await.unwrap();
-            let copy = Vault::open(path, KEY.to_vec()).unwrap();
-            assert_eq!(unclear(&copy).len(), 1, "{case}");
+            let (s, v, copy) = asked_and_copied(&dir, end == "refused").await;
             if merged_first {
                 merge(&v, &copy);
                 assert_eq!(unclear(&v).len(), 1, "{case}");
@@ -315,4 +324,17 @@ async fn an_opened_copy_does_not_bring_a_clear_order_back() {
             assert_eq!([unclear(&v), unclear(&copy)], [vec![], vec![]], "{case}");
         }
     }
+}
+
+/// Its note could not become unclear again if the answer got lost. This bank would accept it.
+#[tokio::test]
+async fn an_order_settled_elsewhere_meanwhile_is_not_sent() {
+    let dir = TempDir::new("standing-unclear-settled");
+    let (s, v, copy) = asked_and_copied(&dir, false).await;
+    let id = unclear(&copy).remove(0).1;
+    copy.settle_unclear_standing_order(id).unwrap();
+    merge(&v, &copy);
+    let error = s.confirm_payee().await.unwrap_err().to_string();
+    assert!(error.contains("nicht angelegt"), "{error}");
+    assert_eq!(v.list_standing_orders(vec![]).unwrap().len(), 0);
 }

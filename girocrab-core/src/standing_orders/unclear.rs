@@ -131,7 +131,8 @@ pub(crate) fn recover_sending(db: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Notes the new standing order `id` of this account as `state`.
+/// Notes the new standing order `id` of this account as `state`. An error for one that is about to be
+/// sent, but was settled on another device while the bank waited here: a lost answer would leave no trace.
 pub(super) fn record(
     db: &Connection,
     account_id: i64,
@@ -140,6 +141,9 @@ pub(super) fn record(
     state: State,
 ) -> CoreResult<()> {
     if let Some(n) = find(db, id)? {
+        if state == State::Sending && n.note.state == State::Settled {
+            return Err(CoreError::invalid("standing order already settled"));
+        }
         return move_to(db, n, state);
     }
     // the account may have become part of another one while the bank asked for the TAN

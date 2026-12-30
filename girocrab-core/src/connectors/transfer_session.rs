@@ -385,20 +385,23 @@ impl TransferSession {
                     };
                 }
                 Ok(Phase::Ready) => {
-                    // a collection is noted before the dialog ends: that waits for the network. Not a
-                    // transfer: its end may still tell what became of the order (bunq)
-                    if matches!(st.order, OrderKind::Debit(_))
+                    // What the vault notes or books is stored before the dialog ends: that waits for the network.
+                    // Any other result is read after it: bunq may only then find the transfer approved.
+                    if st.order.is_noted()
                         && let TransferResult::Unknown { reason } = st.connector.transfer_result()
                     {
                         let step = self.outcome_unknown(st, reason);
                         st.connector.finish(&st.ctx).await;
                         return Ok(step);
                     }
-                    let result = st.connector.transfer_result();
-                    if !matches!(result, TransferResult::Executed { .. }) {
+                    let accepted = matches!(
+                        st.connector.transfer_result(),
+                        TransferResult::Executed { .. }
+                    );
+                    if !accepted {
                         st.connector.finish(&st.ctx).await;
                     }
-                    return match result {
+                    return match st.connector.transfer_result() {
                         TransferResult::Executed { instant } => {
                             st.stage = Stage::Executed;
                             // The money is gone either way: a failed write is
@@ -409,8 +412,9 @@ impl TransferSession {
                                 .err()
                                 .map(|e| e.to_string());
                             st.in_flight = false;
-                            // stored before the dialog ends: that waits for the network
-                            st.connector.finish(&st.ctx).await;
+                            if accepted {
+                                st.connector.finish(&st.ctx).await;
+                            }
                             Ok(TransferStep::Finished {
                                 outcome: TransferOutcome {
                                     instant,

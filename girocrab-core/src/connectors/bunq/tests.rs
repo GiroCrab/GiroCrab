@@ -1767,12 +1767,13 @@ impl BankConnector for LoggedIn {
     }
 }
 
-/// Sends a transfer, polls `polls` times, cancels four times and names the answers. Once
-/// `replies` are used up, a further question to bunq would end as "unknown".
-async fn cancel_answers(
+/// A transfer that waits for its approval. bunq answers with `replies`.
+async fn sent_transfer(
     replies: Vec<Option<(u16, &'static str)>>,
-    polls: usize,
-) -> [&'static str; 4] {
+) -> (
+    crate::connectors::TransferSession,
+    crate::test_support::TempDir,
+) {
     let (base, _) = scripted_server(replies).await;
     let dir = crate::test_support::TempDir::new("girocrab-bunq-cancel");
     let path = dir.join("v.db").to_string_lossy().to_string();
@@ -1796,6 +1797,16 @@ async fn cancel_answers(
         1,
     );
     s.start().await.unwrap();
+    (s, dir)
+}
+
+/// Sends a transfer, polls `polls` times, cancels four times and names the answers. Once
+/// `replies` are used up, a further question to bunq would end as "unknown".
+async fn cancel_answers(
+    replies: Vec<Option<(u16, &'static str)>>,
+    polls: usize,
+) -> [&'static str; 4] {
+    let (s, _dir) = sent_transfer(replies).await;
     for _ in 0..polls {
         s.poll().await.unwrap();
     }
@@ -1832,6 +1843,27 @@ async fn cancelling_an_unclear_order_fails_for_good_once_the_approval_shows() {
     let mut replies = vec![None; 5];
     replies.extend([REFUSED, Some((200, ACCEPTED))]);
     assert_eq!(cancel_answers(replies, 3).await, ["failed"; 4]);
+}
+
+/// Reported as unclear, the user might send it again.
+#[tokio::test]
+async fn an_approval_that_only_shows_when_the_dialog_ends_counts() {
+    // three polls without an answer, then `finish` cannot withdraw the approved draft
+    let mut replies = vec![None; 3];
+    replies.extend([REFUSED, Some((200, ACCEPTED))]);
+    let (s, _dir) = sent_transfer(replies).await;
+    for _ in 0..2 {
+        let step = s.poll().await.unwrap();
+        assert!(
+            matches!(step, crate::connectors::TransferStep::StillWaiting { .. }),
+            "{step:?}"
+        );
+    }
+    let step = s.poll().await.unwrap();
+    assert!(
+        matches!(step, crate::connectors::TransferStep::Finished { .. }),
+        "{step:?}"
+    );
 }
 
 #[tokio::test]
