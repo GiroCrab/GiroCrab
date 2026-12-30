@@ -72,7 +72,11 @@ impl Vault {
     /// account is bound, changing it would orphan that account, so it is refused. A
     /// Gebührenfrei login is one from the start (`add_advanzia_connection`).
     pub fn set_advanzia_portal(&self, connection_id: i64, portal: String) -> CoreResult<()> {
-        choose_portal(&*self.db()?, connection_id, portal)
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        choose_portal(&tx, connection_id, portal)?;
+        tx.commit()?;
+        Ok(())
     }
 }
 
@@ -112,6 +116,7 @@ pub(crate) fn rekey_gebuhrenfrei(db: &Connection) -> CoreResult<usize> {
     Ok(early.len())
 }
 
+/// Caller holds the transaction.
 fn choose_portal(db: &Connection, connection_id: i64, portal: String) -> CoreResult<()> {
     let (_, mut state) = connection(db, connection_id)?;
     if portal_or_default(&state.portal) == portal {
@@ -134,8 +139,6 @@ fn choose_portal(db: &Connection, connection_id: i64, portal: String) -> CoreRes
     }
     state.portal = portal;
     // A new portal is a new browser namespace; never reuse the old profile.
-    state.profile_id = uuid::Uuid::new_v4().to_string();
     state.bank_account_id = None;
-    store_state(db, connection_id, &encode_state(&state)?)?;
-    Ok(())
+    store_with_new_profile(db, connection_id, &mut state)
 }

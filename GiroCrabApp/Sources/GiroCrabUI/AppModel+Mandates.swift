@@ -35,7 +35,7 @@ extension AppModel {
         guard load > mandatesShown else { return true } // a newer load is already shown
         mandatesShown = load
         mandates = r.0
-        refreshCollectionLines()
+        refreshCollectionLines(from: mandates, of: acc)
         creditorID = r.1
         suggestedCreditorID = r.2
         openMandateReturns = r.3
@@ -43,13 +43,75 @@ extension AppModel {
         return true
     }
 
-    /// The open form shows what became of its mandates (a hint after an unclear outcome, the next sequence type);
-    /// ticks and entries stay.
-    private func refreshCollectionLines() {
+    static var collectionStatusChanged: String {
+        String(localized: "Der Status eines Mandats hat sich geändert. Bitte die Auswahl prüfen.")
+    }
+
+    static var collectionFilesOutdated: String {
+        String(localized: "Ein Mandat hat sich geändert, die Dateien wurden deshalb verworfen. Bitte prüfen und neu erzeugen.")
+    }
+
+    /// The user may have uploaded the dropped files by hand; the app does not know.
+    static var collectionFilesHandedIn: String {
+        String(localized: "Sind die verworfenen Dateien schon bei der Bank eingereicht, bitte nur neu erzeugen und als eingezogen markieren, nicht noch einmal einreichen.")
+    }
+
+    /// The form shows what became of its mandates (a hint, the next sequence type). Entries stay, and so does a tick
+    /// unless the bank has or may have a collection the user was not told about when ticking (#4044). A mandate of
+    /// `account` that is gone (deleted on another device; a new reference is a new mandate there) leaves the form.
+    /// `mandates`: all of the account.
+    func refreshCollectionLines(from mandates: [Mandate], of account: Int64) {
         let current = Dictionary(uniqueKeysWithValues: mandates.map { ($0.id, $0) })
+        let gone = { (l: CollectionLine) in l.mandate.accountId == account && current[l.id] == nil }
+        var unticked = collectionLines.contains { $0.included && gone($0) }
+        collectionLines.removeAll(where: gone)
         for i in collectionLines.indices {
-            if let m = current[collectionLines[i].id] { collectionLines[i].mandate = m }
+            guard let m = current[collectionLines[i].id] else { continue }
+            if collectionLines[i].included, m.hasCollectionUnknown(to: collectionLines[i].mandate) {
+                collectionLines[i].included = false
+                unticked = true
+            }
+            collectionLines[i].mandate = m
         }
+        // files still being built have the old selection, also when the form is closed and the tick is set again
+        if unticked { collectionBuild &+= 1 }
+        guard showCollectionSheet, debitRun == nil else { return }
+        dropOutdatedFiles()
+        if unticked { tell(Self.collectionStatusChanged) }
+    }
+
+    /// Next to what the form already says, e.g. that the order was cancelled.
+    private func tell(_ change: String) {
+        if mandateError?.contains(change) == true { return }
+        mandateError = [mandateError, change].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Why the files must not be used any more, else nil: a mandate in them is no longer ticked, or not as it was when
+    /// they were built (another device can have changed its IBAN since).
+    func whatChanged(since files: [DebitFile]) -> String? {
+        let ticked = Dictionary(uniqueKeysWithValues: collectionLines.filter(\.included).map { ($0.id, $0) })
+        let ids = files.flatMap(\.mandateIds)
+        guard ids.allSatisfy({ ticked[$0] != nil }) else { return Self.collectionStatusChanged }
+        let same = ids.allSatisfy { id in
+            guard let line = ticked[id], let built = collectionFileMandates[id] else { return false }
+            return line.mandate.givesSameDebit(as: built, purpose: line.purpose)
+        }
+        return same ? nil : Self.collectionFilesOutdated
+    }
+
+    private func dropOutdatedFiles() {
+        guard let change = whatChanged(since: collectionFiles) else { return }
+        dropOfferedFiles()
+        tell(change)
+    }
+
+    /// Files the app takes back without the user having changed anything: the form had offered them for saving, so they
+    /// may be at the bank. Every such place goes through here, except a cancel that came too late: there the form is
+    /// gone too, and the notice says it (`UnconfirmedTransferCancel.unsentFiles`).
+    func dropOfferedFiles() {
+        guard !collectionFiles.isEmpty else { return }
+        collectionFiles = []
+        droppedFilesMayBeHandedIn = true
     }
 
     /// Open returns of one mandate, newest first.
@@ -218,33 +280,67 @@ extension AppModel {
 
     // MARK: Einzug
 
+    /// Not during a running collection: it still needs its lines and date.
+    var canOpenCollection: Bool { mandates.contains(where: \.active) && !orderEnding && debitRun == nil }
+
     func openCollection() {
         let active = mandates.filter(\.active)
-        guard !active.isEmpty, !orderEnding else { return }
+        guard canOpenCollection else { return }
         collectionLines = active.map {
             CollectionLine(mandate: $0, included: $0.openCollectionHint == nil,
                            amountText: $0.defaultAmountCents > 0 ? Money.plain($0.defaultAmountCents) : "",
                            purpose: $0.defaultPurpose)
         }
         collectionFiles = []
+        collectionDue = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
         mandateError = nil
+        droppedFilesMayBeHandedIn = false
         showCollectionSheet = true
     }
 
-    /// Builds the files for the included lines.
-    func buildCollection(dueDate: Date) {
-        guard let acc = effectiveMandateAccount?.id else { return }
-        let items = collectionLines.filter(\.included).compactMap { l -> CollectionItem? in
+    /// The form comes back with what is left of its collection. Files for a day that has passed meanwhile do not:
+    /// the date picker cannot show it, so the form would say another date than the one that is submitted.
+    func reopenCollection() {
+        if DateText.iso(collectionDue) < DateText.iso(Date()) {
+            collectionDue = Date()
+            dropOfferedFiles()
+        }
+        dropOutdatedFiles()
+        showCollectionSheet = true
+        mandatesVersion += 1
+    }
+
+    /// What the form collects as it is now.
+    var collectionItems: [CollectionItem] {
+        collectionLines.filter(\.included).compactMap { l in
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
+    }
+
+    /// Builds the files for the included lines. Files that no longer fit the lines when they are done are dropped:
+    /// what is submitted or marked must be what the file list shows.
+    func buildCollection(dueDate: Date) {
+        guard let acc = effectiveMandateAccount?.id else { return }
+        let items = collectionItems
         let due = DateText.iso(dueDate)
+        collectionBuild &+= 1
+        let build = collectionBuild
+        let mandates = Dictionary(uniqueKeysWithValues: collectionLines.map { ($0.id, $0.mandate) })
         Task { @MainActor in
             do {
-                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }) else { return }
-                collectionFiles = files
+                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
+                      build == collectionBuild, items == collectionItems else { return }
+                collectionFileMandates = mandates
                 mandateError = nil
+                if let change = whatChanged(since: files) {  // a mandate changed while they were being built
+                    dropOfferedFiles()
+                    tell(change)
+                } else {
+                    collectionFiles = files
+                }
             } catch {
-                collectionFiles = []
+                guard build == collectionBuild, items == collectionItems else { return }
+                dropOfferedFiles()
                 mandateError = describe(error)
             }
         }
@@ -270,6 +366,7 @@ extension AppModel {
             }
             showCollectionSheet = false
             collectionFiles = []
+            droppedFilesMayBeHandedIn = false
             mandatesVersion += 1
         }
     }
