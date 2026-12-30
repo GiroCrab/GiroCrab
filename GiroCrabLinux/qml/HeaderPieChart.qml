@@ -147,6 +147,7 @@ Item {
         Canvas {
             id: canvas
             Layout.preferredWidth: pie.height; Layout.fillHeight: true
+            Sensitive { amounts: true }  // the size of a slice is its share
             onPaint: {
                 const ctx = getContext("2d")
                 ctx.reset()

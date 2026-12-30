@@ -14,7 +14,9 @@ use crate::vault::bookings::{SumsScope, sums_over_totals};
 
 pub(crate) mod entry_sql;
 pub(crate) mod parts;
+mod replace;
 mod split_ids;
+pub(crate) mod split_state;
 pub(crate) use split_ids::migrate as stable_split_ids;
 
 pub(crate) const PLANNING_SCHEMA: &str = "
@@ -157,8 +159,8 @@ impl Vault {
         }
         let db = self.db()?;
         let n = db.execute(
-            "UPDATE categories SET budget_cents = ?1, budget_ms = ?3 WHERE id = ?2",
-            params![budget_cents, category_id, crate::dates::now_ms()],
+            "UPDATE categories SET budget_cents = ?1, budget_ms = next_version_stamp(budget_ms) WHERE id = ?2",
+            params![budget_cents, category_id],
         )?;
         if n == 0 {
             return Err(CoreError::NotFound {
@@ -253,9 +255,54 @@ impl Vault {
         set_transaction_splits_on(&mut db, transaction_id, &splits, Vec::new())
     }
 
+    /// Read draft defaults together so opening the editor never writes tags.
+    pub fn split_editor_state(&self, transaction_id: i64) -> Result<SplitEditorState, CoreError> {
+        let db = self.db()?;
+        let amount_cents = split_booking_amount(&db, transaction_id)?;
+        let parts = read_transaction_splits(&db, transaction_id)?;
+        let tags_by_uuid = crate::tags::part_tags_for_bookings(&db, &[transaction_id])?
+            .into_iter()
+            .map(|((_, uuid), tags)| (uuid, tags.into_iter().map(|t| t.id).collect()))
+            .collect();
+        Ok(SplitEditorState {
+            amount_cents,
+            parts,
+            tags_by_uuid,
+            common_tag_ids: crate::tags::common_tags(&db, transaction_id)?,
+            split_state: split_state::of(&db, transaction_id)?,
+        })
+    }
+
+    /// Save draft tags and amounts in one transaction, even for parts without a UUID.
+    /// `expected_split_state`: the `SplitEditorState::split_state` the draft started from; when
+    /// the stored split differs by now, nothing is saved (#4049).
+    pub fn save_tagged_splits(
+        &self,
+        transaction_id: i64,
+        rows: Vec<TaggedSplitInput>,
+        expected_split_state: String,
+    ) -> Result<(), CoreError> {
+        let mut parts = Vec::with_capacity(rows.len());
+        let mut edits = Vec::new();
+        for (i, row) in rows.into_iter().enumerate() {
+            parts.push(row.part);
+            if let Some(tags) = row.tag_ids {
+                edits.push((i, tags));
+            }
+        }
+        let mut db = self.db()?;
+        if split_state::of(&db, transaction_id)? != expected_split_state {
+            return Err(CoreError::invalid(tr(
+                "Die Aufteilung wurde inzwischen geändert. Es wurde nichts gespeichert.",
+            )));
+        }
+        set_transaction_splits_on(&mut db, transaction_id, &parts, edits)
+    }
+
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
     /// booking has either its own category or a split (#1662). For the question the apps ask
-    /// when a split booking gets a category.
+    /// when a split booking gets a category. Does not check what it removes:
+    /// `replace_splits_with_category` does.
     pub fn replace_split_with_category(
         &self,
         transaction_id: i64,
@@ -617,18 +664,6 @@ pub(crate) fn cashflow_for(
         .collect())
 }
 
-impl Vault {
-    /// Read the exact booking amount and its stored splits for the split editor.
-    pub fn split_editor_data(
-        &self,
-        transaction_id: i64,
-    ) -> Result<(i64, Vec<TransactionSplit>), CoreError> {
-        let db = self.db()?;
-        let amount = split_booking_amount(&db, transaction_id)?;
-        Ok((amount, read_transaction_splits(&db, transaction_id)?))
-    }
-}
-
 fn split_booking_amount(db: &rusqlite::Connection, transaction_id: i64) -> Result<i64, CoreError> {
     db.query_row(
         "SELECT amount_cents FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
@@ -832,8 +867,41 @@ pub(crate) fn validate_splits(
     })
 }
 
+/// Whether the parts of booking `id` are exactly `lines`: same identities, values and order.
+fn has_parts(
+    conn: &rusqlite::Connection,
+    id: i64,
+    lines: &[TransactionSplitInput],
+) -> Result<bool, CoreError> {
+    let stored = conn
+        .prepare_cached(
+            "SELECT uuid, category_id, amount_cents, note FROM transaction_splits
+              WHERE transaction_id = ?1 ORDER BY position",
+        )?
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(stored.len() == lines.len()
+        && stored
+            .iter()
+            .zip(lines)
+            .all(|((uuid, category, amount, note), line)| {
+                line.uuid.as_ref() == Some(uuid)
+                    && line.category_id == *category
+                    && line.amount_cents == *amount
+                    && line.note.trim() == note
+            }))
+}
+
 /// Replaces the splits of booking `id`, retaining the identities of kept parts,
-/// and stamps `splits_ms`. The amounts are the caller's to check.
+/// and stamps `splits_ms`. The parts the booking already has are no edit. The amounts are the
+/// caller's to check.
 pub(crate) fn store_splits(
     conn: &rusqlite::Connection,
     id: i64,
@@ -841,6 +909,9 @@ pub(crate) fn store_splits(
 ) -> Result<(), CoreError> {
     for category in lines.iter().filter_map(|l| l.category_id) {
         ensure_live_category(conn, category)?;
+    }
+    if has_parts(conn, id, lines)? {
+        return Ok(());
     }
     // a part the edit adds gets the tags every entry had so far: splitting a tagged booking
     // changes no tag's sum (#2773)
@@ -914,6 +985,11 @@ pub(crate) fn store_splits(
     }
     let mut loans_changed = false;
     let dropped: Vec<String> = existing.difference(&kept).cloned().collect();
+    // another device may still show what this edit removes (#3974)
+    crate::tags::hide_entries(conn, id, &dropped)?;
+    if existing.is_empty() && !lines.is_empty() {
+        crate::tags::hide_entries(conn, id, &[String::new()])?;
+    }
     for uuid in &dropped {
         conn.execute("DELETE FROM transaction_splits WHERE uuid=?1", [uuid])?;
         if old_loan_amounts.contains_key(uuid) {
@@ -950,9 +1026,9 @@ pub(crate) fn store_splits(
         ])?;
     }
     conn.prepare_cached(
-        "UPDATE transactions SET splits_ms = MAX(splits_ms + 1, ?2) WHERE id = ?1",
+        "UPDATE transactions SET splits_ms = next_version_stamp(splits_ms) WHERE id = ?1",
     )?
-    .execute(params![id, crate::dates::now_ms()])?;
+    .execute([id])?;
     // links added or dropped by the edit
     let mut tags_changed = 0;
     for uuid in &added {
@@ -976,6 +1052,31 @@ pub(crate) fn store_splits(
     if loans_changed {
         crate::loans::refresh_all(conn)?;
     }
+    Ok(())
+}
+
+/// Drops the parts of booking `id` that no longer add up to its amount after a merge changed it.
+/// No edit, so no stamp. Which part had which tags stays known (#3974).
+pub(crate) fn drop_unfit_parts(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
+    let parts: Vec<String> = conn
+        .prepare_cached(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id = ?1
+                AND (SELECT SUM(amount_cents) FROM transaction_splits WHERE transaction_id = ?1)
+                    != (SELECT amount_cents FROM transactions WHERE id = ?1)",
+        )?
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if parts.is_empty() {
+        return Ok(());
+    }
+    crate::tags::hide_entries(conn, id, &parts)?;
+    conn.execute(
+        "DELETE FROM transaction_splits WHERE transaction_id = ?1",
+        [id],
+    )?;
+    conn.execute("UPDATE transactions SET splits_ms = 0 WHERE id = ?1", [id])?;
+    crate::tags::normalize_part_tags(conn, Some(id))?;
+    enforce_split_rules_for(conn, id)?;
     Ok(())
 }
 
@@ -1172,7 +1273,10 @@ pub(crate) fn enforce_split_rules_on(
 
 /// A part or a booking never gets a deleted category: its row stays, so the foreign key alone
 /// lets it pass (CodeRabbit #1855).
-fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<(), CoreError> {
+pub(crate) fn ensure_live_category(
+    conn: &rusqlite::Connection,
+    category: i64,
+) -> Result<(), CoreError> {
     let live: bool = conn
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND deleted_ms IS NULL)",
@@ -1191,10 +1295,11 @@ fn ensure_live_category(conn: &rusqlite::Connection, category: i64) -> Result<()
 /// own (its splits carry them, #654), unless the user set it.
 pub(crate) fn clear_split_category(conn: &rusqlite::Connection, id: i64) -> Result<(), CoreError> {
     conn.prepare_cached(
-        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL, category_ms = ?2
+        "UPDATE transactions SET category_id = NULL, category_source = 'none', rule_id = NULL,
+                category_ms = next_version_stamp(category_ms)
           WHERE id = ?1 AND category_id IS NOT NULL AND category_source != 'manual'",
     )?
-    .execute(params![id, crate::dates::now_ms()])?;
+    .execute([id])?;
     Ok(())
 }
 
@@ -1275,11 +1380,11 @@ mod tests {
             )
             .unwrap();
         }
-        let (amount, parts) = v.split_editor_data(id).unwrap();
-        assert_eq!(amount, i64::MIN);
+        let state = v.split_editor_state(id).unwrap();
+        assert_eq!(state.amount_cents, i64::MIN);
         assert!(split_amounts_match(
-            amount,
-            parts.iter().map(|part| part.amount_cents)
+            state.amount_cents,
+            state.parts.iter().map(|part| part.amount_cents)
         ));
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
@@ -1545,6 +1650,24 @@ mod tests {
         assert!(v.list_transaction_splits(id).unwrap().is_empty());
         v.set_transaction_splits(id, vec![part(None, -40), part(None, -60)])
             .unwrap();
+        drop(v);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// It would count as set by hand without showing a category, and rules would skip it.
+    #[test]
+    fn a_booking_never_gets_a_deleted_category() {
+        let (v, dir) = vault();
+        let kept = cat(&v, "Test-Bleibt", None);
+        let gone = cat(&v, "Test-Weg", None);
+        let id = tx(&v, "deleted-cat", "2025-01-01", -100, None);
+        v.set_transaction_category(id, Some(kept)).unwrap();
+        v.delete_category(gone).unwrap();
+        assert!(v.set_transaction_category(id, Some(gone)).is_err());
+        let list = v.list_transactions(BookingFilter::default()).unwrap();
+        let booking = list.transactions.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(booking.category_id, Some(kept), "keeps what it had");
+        v.set_transaction_category(id, None).unwrap();
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
     }

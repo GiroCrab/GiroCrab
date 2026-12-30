@@ -91,7 +91,14 @@ WebLoginFlow {
     if (!Number.isSafeInteger(n) || n <= 0) throw new Error('quirion: Ungültige Konto-ID.');
     return String(n);
   };
-  const fields = (object, keys) => Object.fromEntries(keys.filter(k => object?.[k] !== undefined).map(k => [k, object[k]]));
+  // GIROCRAB_DEPOT_DEBUG=1 only: a row's field names ('?' = not in \`keys\`) with every value blanked.
+  let shapes = false;
+  const blank = (v, keys) => Array.isArray(v) ? [] : v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v).map(([k,x]) =>
+        [(keys.includes(k) ? '' : '?') + (/^[A-Za-z_]{1,39}[0-9]?$/.test(k) ? k : '<id>'), blank(x,keys)]))
+    : {number:0,string:'',boolean:false}[typeof v] ?? null;
+  const fields = (object, keys) => ({...Object.fromEntries(keys.filter(k => object?.[k] !== undefined).map(k => [k, object[k]])),
+    ...(shapes && object ? {shape:blank(object,keys)} : {})});
   const cashKeys = ['accountHolder','iban','sortKey','currency','exchangeRate','balance'];
   const txKeys = ['amount','currency','status','bookingDate','valutaDate','type','verwendungszweck','Verwendungszweck',
     'creditorAccountHolder','creditorIban','debtorAccountHolder','debtorIban'];
@@ -107,7 +114,8 @@ WebLoginFlow {
   };
   window.__gcQuirion = {
     ready: () => !!authorization,
-    collect: async () => {
+    collect: async debug => {
+      shapes = debug === true;
       const user = await json(prefix + 'user');
       if (!Array.isArray(user.businessPartner)) throw new Error('quirion: Keine Konten erkannt.');
       const partners = [];
@@ -185,7 +193,7 @@ WebLoginFlow {
         const id = connection.id
         let summary = null, downloaded = 0, failed = 0
         progress = qsTr("Depotpositionen und Umsatzhistorie abrufen …")
-        run("return await window.__gcQuirion.collect();", {}, gen)
+        run("return await window.__gcQuirion.collect(debug);", { debug: AppModel.depotDebug() }, gen)
             .then(snapshot => AppModel.corePromise("import_quirion_snapshot", { connection_id: id, snapshot_json: snapshot }))
             .then(s => {
                 summary = s

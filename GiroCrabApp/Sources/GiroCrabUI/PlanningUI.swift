@@ -65,9 +65,49 @@ extension AppModel {
         splitBooking = booking
     }
 
-    func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking) -> String? {
+    /// The stored split with its state, for an edit; `nil`: could not be read.
+    func splitEditorState(for booking: Booking) async -> SplitEditorState? {
+        let id = booking.id
+        return try? await vaultOffMain { try $0.splitEditorState(transactionId: id) }
+    }
+
+    /// What goes when the split of `booking` is removed; `nil`: could not be read.
+    func categoryReplacement(for booking: Booking) -> CategoryReplacement? {
+        try? vault?.categoryReplacement(transactionIds: [booking.id])
+    }
+
+    /// What goes with the parts of `booking` that `rows` no longer has, besides what the sheet shows of
+    /// them; `nil`: could not be read. A change after this makes the split state outdated, so
+    /// `saveSplits` refuses it (#4049).
+    func lostWithRemovedParts(_ rows: [TransactionSplitInput], for booking: Booking) -> [String]? {
+        guard let vault, let stored = try? vault.splitEditorState(transactionId: booking.id),
+              let links = try? vault.refundLinks(transactionId: booking.id).filter({ !$0.inactive }) else { return nil }
+        let refunds = Set(links.map { $0.refundId == booking.id ? $0.refundPart : $0.originalPart })
+        let shown = bookings.first { $0.id == booking.id } ?? booking
+        let loans = Set(shown.parts.filter { $0.loanAccountId != nil }.map(\.uuid))
+        let removed = stored.parts.filter { part in !rows.contains { $0.uuid == part.uuid } }
+        // the core hands the identity of a linked part on to the only new one with its amount (ADR 0004)
+        let gone = removed.filter { part in
+            !(refunds.union(loans).contains(part.uuid)
+                && removed.filter { $0.amountCents == part.amountCents }.count == 1
+                && rows.filter { $0.uuid == nil && $0.amountCents == part.amountCents }.count == 1)
+        }.map(\.uuid)
+        let staying = Set(stored.parts.filter { !gone.contains($0.uuid) }.flatMap { stored.tagsByUuid[$0.uuid] ?? [] } + stored.commonTagIds)
+        var lost: [String] = []
+        if !refunds.isDisjoint(with: gone) { lost.append(String(localized: "Erstattungszuordnungen")) }
+        if !loans.isDisjoint(with: gone) { lost.append(String(localized: "Darlehenszuordnungen")) }
+        if !gone.allSatisfy({ staying.isSuperset(of: stored.tagsByUuid[$0] ?? []) }) { lost.append(String(localized: "Tags")) }
+        return lost
+    }
+
+    /// Error text, or `nil` on success. `splitState`: the one of the `splitEditorState` the edit is
+    /// based on; when the stored split is another one by now, the core saves nothing (#4049).
+    func saveSplits(_ parts: [TransactionSplitInput], for booking: Booking, basedOn splitState: String) -> String? {
         guard let vault else { return nil }
-        do { try vault.setTransactionSplits(transactionId: booking.id, splits: parts) } catch { return "\(error)" }
+        do {
+            try vault.saveTaggedSplits(transactionId: booking.id, rows: parts.map { TaggedSplitInput(part: $0, tagIds: nil) },
+                                       expectedSplitState: splitState)
+        } catch { return describe(error) }
         invalidateTotals()
         reloadBookings(); reloadCategories(); reloadAccounts()
         // splitting drops a loan link a rule made (#1662)
@@ -127,27 +167,59 @@ extension AppModel {
 
 // MARK: - Collapse chevron (GitHub #603)
 
-struct CardChevron: View {
+/// Title of a collapsible card above the booking list. Same arrow as in the sidebar
+/// (`DisclosureChevron`); like there, the title and the empty space next to it toggle too. Replaces the
+/// `Spacer` of the header, so the controls and amounts on the right stay outside the button.
+struct CardDisclosureTitle: View {
+    let title: LocalizedStringKey
     @Binding var collapsed: Bool
-    var customTitle: LocalizedStringKey? = nil
+
     var body: some View {
-        let title: LocalizedStringKey = customTitle ?? (collapsed ? "Einblenden" : "Ausblenden")
         Button {
             withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { collapsed.toggle() }
         } label: {
-            Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-                .appFont(.caption, weight: .semibold)
-                .foregroundStyle(BandText.secondary)
-                .padding(4)
-                .contentShape(Rectangle())
+            HStack(spacing: DisclosureChevron.gap) {
+                DisclosureChevron(open: !collapsed).foregroundStyle(BandText.secondary)
+                    .frame(height: 15) // lower than a sidebar row
+                Text(title).appFont(.subheadline, weight: .semibold)
+                #if os(macOS)
+                Spacer(minLength: 0)
+                #endif
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        #if os(macOS)
-        .padding(.leading, -4)  // the glyph, not its click area, sits on the column's edge
+        .accessibilityLabel(collapsed ? Text("„\(Text(title))“ ausklappen") : Text("„\(Text(title))“ einklappen"))
+        .accessibilityValue(collapsed ? "Eingeklappt" : "Ausgeklappt")
+        .accessibilityAddTraits(.isHeader)
+        #if !os(macOS)
+        Spacer() // outside the button: inside, it takes the room of the period picker on an iPhone
         #endif
-        .help(title)
-        .accessibilityLabel(title)
     }
+}
+
+/// Title row of a card. On iPhone and iPad what does not fit beside the title goes below it:
+/// squeezed, a long title breaks into single letters.
+private struct CardHeader<Beside: View>: View {
+    let title: LocalizedStringKey
+    @Binding var collapsed: Bool
+    @ViewBuilder let beside: Beside
+
+    var body: some View {
+        #if os(iOS)
+        ViewThatFits(in: .horizontal) {
+            HStack { titleButton; beside }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack { titleButton }
+                HStack { beside }
+            }
+        }
+        #else
+        HStack { titleButton; beside }
+        #endif
+    }
+
+    private var titleButton: some View { CardDisclosureTitle(title: title, collapsed: $collapsed) }
 }
 
 // MARK: - Budget bar
@@ -168,6 +240,7 @@ enum BudgetTone {
 }
 
 struct BudgetBar: View {
+    @Environment(\.reportRedaction) private var redaction
     let percent: Double
     var body: some View {
         GeometryReader { geo in
@@ -178,17 +251,18 @@ struct BudgetBar: View {
             }
         }
         .frame(height: 6)
+        .sensitive(.amounts)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Budgetverbrauch"))
-        .accessibilityValue(Self.spokenValue(percent))
+        .accessibilityValue(Self.spokenValue(percent, redaction: redaction))
     }
 
-    /// "85 % des Budgets verbraucht"; over budget (red bar) is never spoken as 100 %.
-    static func spokenValue(_ percent: Double) -> Text {
+    /// "85 % des Budgets verbraucht"; over budget (red bar) is never spoken as 100 %. Hidden with the amounts.
+    static func spokenValue(_ percent: Double, redaction: ReportRedaction) -> String {
         let rounded = Int(percent.rounded())
-        return percent > 100
-            ? Text("\(max(rounded, 101)) % des Budgets verbraucht, überschritten")
-            : Text("\(min(rounded, 100)) % des Budgets verbraucht")
+        return redaction.masking(percent > 100
+            ? String(localized: "\(max(rounded, 101)) % des Budgets verbraucht, überschritten")
+            : String(localized: "\(min(rounded, 100)) % des Budgets verbraucht"), .amounts)
     }
 }
 
@@ -198,6 +272,7 @@ struct BudgetBar: View {
 /// hover state of either.
 struct BudgetRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.reportRedaction) private var redaction
     let s: CategoryBudgetStatus
     /// The month the budget is measured for; the drilldown shows it (the budget
     /// counts this month's bookings).
@@ -212,7 +287,7 @@ struct BudgetRow: View {
             Button(action: showBookings) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.labels)
+                        Text(s.name).appFont(.callout).foregroundStyle(Theme.text).sensitive(.categoryNames)
                         Spacer()
                         Text("\(Money.format(s.spentCents)) / \(Money.format(s.budgetCents))")
                             .sensitive(.amounts)
@@ -224,7 +299,7 @@ struct BudgetRow: View {
             }
             .buttonStyle(.plain)
             // the button merges its children; keep the bar's value
-            .accessibilityValue(BudgetBar.spokenValue(s.percent))
+            .accessibilityValue(BudgetBar.spokenValue(s.percent, redaction: redaction))
             .accessibilityHint(Text("Buchungen dieser Kategorie anzeigen"))
             .accessibilityAction(named: Text("Budget bearbeiten …"), editBudget)
             .onHover { inside in
@@ -278,10 +353,7 @@ struct BudgetProgressCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardChevron(collapsed: $collapsed)
-                Text("Monatsbudgets").appFont(.subheadline, weight: .semibold)
-                Spacer()
+            CardHeader(title: "Monatsbudgets", collapsed: $collapsed) {
                 if collapsed {
                     if !items.isEmpty {
                         Text("\(Money.format(totalSpent)) / \(Money.format(totalBudget))")
@@ -341,13 +413,14 @@ struct BudgetEditorSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Monatsbudget").appFont(.title3, weight: .bold)
-            Text(category?.path ?? "").foregroundStyle(BandText.secondary).sensitive(.labels)
+            Text(category?.path ?? "").foregroundStyle(BandText.secondary).sensitive(.categoryNames)
             HStack {
                 TextField(Money.plain(0), text: $text)
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                     .appFont(.body, monospacedDigit: true).frame(maxWidth: 160)
                 Text("€ pro Monat").foregroundStyle(BandText.secondary)
             }
+            .sensitive(.amounts)
             Text("Ausgaben der Unterkategorien zählen mit.").appFont(.caption).foregroundStyle(BandText.tertiary)
             HStack {
                 if category?.budgetCents != nil {
@@ -659,7 +732,7 @@ private struct CashflowBookingDetailSheet: View {
                                     Text(row.booking.categoryName)
                                         .appFont(.caption)
                                         .foregroundStyle(Theme.secondary)
-                                        .sensitive(.labels)
+                                        .sensitive(.categoryNames)
                                 }
                             }
                             Spacer(minLength: 8)
@@ -709,6 +782,8 @@ struct CashflowCard: View {
     @AppStorage("chartColorPalette") private var paletteRaw = ChartColorPalette.girocrab.rawValue
     @State private var granularity: PeriodGranularity = .month
     @State private var rows: [PeriodCashflow] = []
+    /// Currency of `rows`, set with them: a new selection keeps the old rows until its own are loaded.
+    @State private var currency = "EUR"
     @State private var loadedContext: String?
     @State private var loadedGranularity: PeriodGranularity?
     @AppStorage(ViewLayout.cashflowCollapsedKey) private var collapsed = true
@@ -780,18 +855,18 @@ struct CashflowCard: View {
     }
 
     /// Income, expenses and the balance of one period, at the pointer.
-    private func hoverCard(_ r: PeriodCashflow, income: String, expense: String) -> some View {
+    static func hoverCard(_ r: PeriodCashflow, title: String, income: String, expense: String, currency: String, onBand: Bool) -> some View {
         let net = r.incomeCents - r.expenseCents
         func line(_ title: String, _ cents: Int64, _ color: BandText) -> some View {
             HStack(spacing: 10) {
                 Text(title).foregroundStyle(BandText.secondary)
                 Spacer(minLength: 0)
-                Text(verbatim: Money.format(cents)).sensitive(.amounts).foregroundStyle(color)
+                Text(verbatim: Money.format(cents, currency: currency)).sensitive(.amounts).foregroundStyle(color)
             }
             .appFont(.caption, monospacedDigit: true)
         }
         return VStack(alignment: .leading, spacing: 2) {
-            Text(label(r.key)).appFont(.caption, weight: .semibold)
+            Text(title).appFont(.caption, weight: .semibold)
             line(income, r.incomeCents, .inflow)
             line(expense, r.expenseCents, BandText(spec: Theme.outflowSpec))
             line(String(localized: "Saldo"), net, net >= 0 ? .inflow : BandText(spec: Theme.outflowSpec))
@@ -812,14 +887,11 @@ struct CashflowCard: View {
              Bar(period: label(r.key), kind: expense, euros: Double(r.expenseCents) / 100)]
         }
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
-            HStack {
-                CardChevron(collapsed: $collapsed)
-                Text("Cashflow").appFont(.subheadline, weight: .semibold)
-                Spacer()
+            CardHeader(title: "Cashflow", collapsed: $collapsed) {
                 if collapsed {
                     if let last = rows.last {
                         let net = last.incomeCents - last.expenseCents
-                        Text("\(label(last.key)): \(Money.format(net))")
+                        Text("\(label(last.key)): \(Money.format(net, currency: currency))")
                             .sensitive(.amounts)
                             .appFont(.subheadline, weight: .semibold, monospacedDigit: true)
                             .foregroundStyle(net >= 0 ? Theme.inflow : Theme.outflow)
@@ -843,11 +915,14 @@ struct CashflowCard: View {
                     Text("Jahr").tag(PeriodGranularity.year)
                 }
                 .pickerStyle(.segmented).labelsHidden().macFrame(width: 220)
+                #if os(iOS)
+                .frame(idealWidth: 170) // readable down to this width: beside the title as long as that is left
+                #endif
                 }
             }
             if !collapsed {
             Chart(bars) { b in
-                BarMark(x: .value("Zeitraum", b.period), y: .value("€", b.euros))
+                BarMark(x: .value("Zeitraum", b.period), y: .value("Betrag", b.euros))
                     .foregroundStyle(by: .value("Art", b.kind))
                     .position(by: .value("Art", b.kind))
                     .clipShape(RoundedRectangle(cornerRadius: 5))
@@ -890,7 +965,10 @@ struct CashflowCard: View {
                 AxisMarks { v in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
                         .foregroundStyle(Theme.border)
-                    AxisValueLabel { Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize() }
+                    // Where the names do not all fit, the newer period keeps its own.
+                    AxisValueLabel(collisionResolution: .greedy(priority: Double(v.index), minimumSpacing: 0)) {
+                        Text(verbatim: v.as(String.self) ?? "").appFont(.caption2).fixedSize()
+                    }
                 }
             }
             .frame(height: 124)
@@ -901,6 +979,7 @@ struct CashflowCard: View {
                 categoryTitle: String(localized: "Zeitraum"),
                 categories: rows.map { label($0.key) },
                 valueTitle: String(localized: "Betrag"),
+                currency: currency,
                 series: [
                     .init(name: income, values: rows.map { Double($0.incomeCents) / 100 }),
                     .init(name: expense, values: rows.map { Double($0.expenseCents) / 100 }),
@@ -916,7 +995,7 @@ struct CashflowCard: View {
         }
         .hoverCardHost(spot) { period in
             if let row = rows.first(where: { label($0.key) == period }) {
-                hoverCard(row, income: income, expense: expense)
+                Self.hoverCard(row, title: period, income: income, expense: expense, currency: currency, onBand: onBand)
             }
         }
         .capturableSheet(item: $selectedBar) { selection in
@@ -941,14 +1020,16 @@ struct CashflowCard: View {
         .task(id: calculationContext) {
             let context = calculationContext
             let requestedGranularity = granularity
+            let ids = accountIds
             // calculation context like `currentFilter` (#337): overview, group,
             // kind / bank = overall money figure; a directly requested single
             // account is a proof view and keeps its sums
-            if let loaded = await model.cashflow(granularity, count: granularity == .year ? 5 : 6, accountIds: accountIds,
+            if let loaded = await model.cashflow(granularity, count: granularity == .year ? 5 : 6, accountIds: ids,
                                                  respectInTotal: model.sidebarSelection?.usesTotalsContext ?? true) {
                 guard !Task.isCancelled else { return }
                 guard context == calculationContext else { return }
                 rows = loaded
+                currency = model.flowCurrency(forAccounts: ids)
                 loadedContext = context
                 loadedGranularity = requestedGranularity
                 hovered = nil
@@ -1054,6 +1135,35 @@ enum SplitMath {
     }
 }
 
+/// What `SplitSheet` knows about the stored split (#4049). It is read off the main thread, so the
+/// answer to an earlier save attempt can arrive after a later one or after a reload.
+struct SplitReadState {
+    /// What the stored split looked like when it was read; the core saves only while it still does.
+    private(set) var splitState = ""
+    /// Only loading again helps: the split could not be read, or it is another one by now (e.g. after a sync).
+    private(set) var needsReload = false
+    private var newest = 0
+
+    /// The split was read for the sheet; `nil`: could not be read.
+    mutating func loaded(_ stored: String?) {
+        newest += 1
+        needsReload = stored == nil
+        if let stored { splitState = stored }
+    }
+
+    /// Saving failed; pass the result to `checked` with what is stored now.
+    mutating func saveFailed() -> Int {
+        newest += 1
+        return newest
+    }
+
+    /// `nil`: could not be read, so it may be another one, too.
+    mutating func checked(_ stored: String?, after attempt: Int) {
+        guard attempt == newest else { return }
+        needsReload = stored != splitState
+    }
+}
+
 struct SplitSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -1078,6 +1188,9 @@ struct SplitSheet: View {
     /// The stored split was read (an empty result counts). Until then, and after a failed read,
     /// nothing can be added, picked or saved: a draft must never replace a split it has not seen.
     @State private var loaded = false
+    @State private var read = SplitReadState()
+    /// The stored split is being read; after a failed read another try is possible.
+    @State private var loading = false
     /// The loaded parts no longer add up to the booking (its amount changed after saving): the
     /// first part shows the rest instead of what was stored (#1663), so the sheet says so.
     @State private var storedPartsDiffer = false
@@ -1087,15 +1200,17 @@ struct SplitSheet: View {
     @FocusState private var focusedPart: UUID?
     /// The part the share buttons fill: the one typed in last, else the last part.
     @State private var pickTarget: UUID?
-    /// Removing a split whose parts carry loan links asks first (#2345).
+    /// Removing a split whose parts carry refund or loan links asks first (#2345).
     @State private var confirmRemoveSplit = false
-
-    private var hasPartLoanLinks: Bool {
-        booking.parts.contains { $0.loanAccountId != nil }
-    }
+    @State private var lostLinks: CategoryReplacement?
+    /// Saving without some of the stored parts asks first when more goes with them than the sheet shows (#4049).
+    @State private var confirmRemovedParts: (rows: [TransactionSplitInput], lost: [String])?
 
     /// The booking was deleted or merged while the sheet is open (#2710): nothing can be saved.
     private var gone: Bool { model.goneBookingIDs.contains(booking.id) }
+
+    /// Nothing is saved for a booking that is gone or over a split this sheet has not shown.
+    private var canWrite: Bool { !gone && !read.needsReload }
 
     /// Amount fields hold up to "−1.234.567,89" at every text size (#343).
     private var amountWidth: CGFloat { 120 * textScale }
@@ -1113,7 +1228,7 @@ struct SplitSheet: View {
             #endif
         }
         .frame(maxWidth: stacked ? .infinity : 190, alignment: .leading)
-        .sensitive(.labels)
+        .sensitive(.categoryNames)
     }
 
     @ViewBuilder private func amountField(_ p: Binding<Part>, isRest: Bool, draft: SplitDraft) -> some View {
@@ -1163,7 +1278,7 @@ struct SplitSheet: View {
         let draft = calculateSplitDraft(bookingCents: booking.amountCents, splitOffTexts: parts.dropFirst().map(\.amount))
         VStack(alignment: .leading, spacing: 14) {
             Text("Umsatz aufteilen").appFont(.title3, weight: .bold)
-            let headline = Text("\(booking.merchantName) · \(Money.format(booking.amountCents))")
+            let headline = Text("\(booking.merchantName) · \(Money.format(booking.amountCents, currency: booking.currency))")
                 .foregroundStyle(BandText.secondary).sensitive([.personal, .amounts])
             // One line while it fits; at large text sizes the share buttons move under the text (#2581).
             ViewThatFits(in: .horizontal) {
@@ -1232,67 +1347,121 @@ struct SplitSheet: View {
                 Text("Die Buchung ist nicht mehr vorhanden.").appFont(.callout).foregroundStyle(Theme.negative)
             } else if let error {
                 Text(error).appFont(.callout).foregroundStyle(Theme.negative)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if read.needsReload, !gone {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !parts.isEmpty {
+                        Text("Beim Neuladen gehen Ihre Eingaben in diesem Fenster verloren.")
+                            .appFont(.callout).foregroundStyle(BandText.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button("Aufteilung neu laden", systemImage: "arrow.clockwise") { Task { await load() } }
+                        .disabled(loading)
+                }
             }
             HStack {
                 if hasSplits {
                     Button("Aufteilung aufheben", role: .destructive) {
-                        if hasPartLoanLinks {
+                        // as stored now: this sheet does not show the links
+                        guard let lost = model.categoryReplacement(for: booking) else {
+                            error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                            return
+                        }
+                        lostLinks = lost
+                        if !lost.lostLinks.isEmpty {
                             confirmRemoveSplit = true
                         } else {
-                            error = model.saveSplits([], for: booking)
-                            if error == nil { dismiss() }
+                            store([])
                         }
                     }
-                    .disabled(gone)
+                    .disabled(!canWrite)
                 }
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 let toSave = draft.amountsToSave
                 Button("Speichern") {
-                    guard loaded, !gone, let toSave else { return }
+                    guard loaded, canWrite, let toSave else { return }
                     let inputs = zip(parts, toSave).map { part, cents in
                         TransactionSplitInput(uuid: part.uuid, categoryId: part.categoryID, amountCents: cents, note: part.note)
                     }
-                    error = model.saveSplits(inputs, for: booking)
-                    if error == nil { dismiss() }
+                    guard let lost = model.lostWithRemovedParts(inputs, for: booking) else {
+                        error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+                        return
+                    }
+                    if lost.isEmpty { store(inputs) } else { confirmRemovedParts = (inputs, lost) }
                 }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || gone)
+                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!loaded || toSave == nil || !canWrite)
+                .alert("Teile entfernen?",
+                       isPresented: Binding(get: { confirmRemovedParts != nil }, set: { if !$0 { confirmRemovedParts = nil } }),
+                       presenting: confirmRemovedParts) { request in
+                    Button("Teile entfernen", role: .destructive) {
+                        guard canWrite else { return }
+                        store(request.rows)
+                    }
+                    Button("Abbrechen", role: .cancel) {}
+                } message: { request in
+                    Text("Mit den entfernten Teilen gehen auch verloren: \(request.lost.formatted(.list(type: .and))).")
+                }
             }
         }
         .padding(22)
         .macFrame(width: 600)
         .alert("Aufteilung entfernen?", isPresented: $confirmRemoveSplit) {
             Button("Aufteilung aufheben", role: .destructive) {
-                guard !gone else { return }
-                error = model.saveSplits([], for: booking)
-                if error == nil { dismiss() }
+                guard canWrite else { return }
+                store([])
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            if let lostLinks, lostLinks.refunds {
+                Text("Damit gehen auch verloren: \(lostLinks.lostLinks.formatted(.list(type: .and))).")
+            } else {
+                Text("Mindestens ein Teil dieser Buchung ist einem Darlehen zugeordnet. Wenn Sie die Aufteilung aufheben, fällt die Darlehenszuordnung weg.")
+            }
         }
         // "50 %" becomes the amount once the field is left (#1663)
         .onChange(of: focusedPart) { old, new in
             if let old { settle(old) }
             if let new { pickTarget = new }
         }
-        .task {
-            guard let existing = await model.splits(for: booking) else {
-                // never offer a fresh split over one that could not be read
-                error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
-                return
-            }
-            hasSplits = !existing.isEmpty
-            let opening = SplitMath.opening(bookingCents: booking.amountCents, stored: existing.map(\.amountCents), presetPercent: presetPercent)
-            storedPartsDiffer = opening.storedPartsDiffer
-            ignoredShare = opening.ignoredShare
-            if existing.isEmpty {
-                parts = [Part(categoryID: booking.categoryId), Part(amount: opening.amounts[1])]
-                focusedPart = parts.last?.id
-            } else {
-                parts = zip(existing, opening.amounts).map { Part(uuid: $0.uuid, categoryID: $0.categoryId, amount: $1, note: $0.note) }
-            }
-            loaded = true
+        .task { await load() }
+    }
+
+    /// Reads the stored split into the sheet; also the way on after another edit won (#4049).
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        loaded = false
+        let state = await model.splitEditorState(for: booking)
+        read.loaded(state?.splitState)
+        guard let state else {
+            // never offer a fresh split over one that could not be read
+            error = String(localized: "Die bestehende Aufteilung konnte nicht geladen werden.")
+            return
+        }
+        let existing = state.parts
+        error = nil
+        hasSplits = !existing.isEmpty
+        let opening = SplitMath.opening(bookingCents: booking.amountCents, stored: existing.map(\.amountCents), presetPercent: presetPercent)
+        storedPartsDiffer = opening.storedPartsDiffer
+        ignoredShare = opening.ignoredShare
+        if existing.isEmpty {
+            parts = [Part(categoryID: booking.categoryId), Part(amount: opening.amounts[1])]
+            focusedPart = parts.last?.id
+        } else {
+            parts = zip(existing, opening.amounts).map { Part(uuid: $0.uuid, categoryID: $0.categoryId, amount: $1, note: $0.note) }
+        }
+        loaded = true
+    }
+
+    private func store(_ inputs: [TransactionSplitInput]) {
+        error = model.saveSplits(inputs, for: booking, basedOn: read.splitState)
+        guard error != nil else { return dismiss() }
+        let attempt = read.saveFailed()
+        Task {
+            let now = await model.splitEditorState(for: booking)
+            read.checked(now?.splitState, after: attempt)
         }
     }
 
@@ -1379,7 +1548,7 @@ private struct SplitCategoryPicker: View {
                     .accessibilityHidden(true)
                 Text(selected?.path ?? model.uncategorizedLabel)
                     .lineLimit(1)
-                    .sensitive(.labels)
+                    .sensitive(.categoryNames)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down")
                     .appFont(.caption2)
@@ -1407,7 +1576,7 @@ private struct SplitCategoryPicker: View {
     private func popover(hits: [GiroCrabCore.Category], visibleCount: Int, selectedID: Int64) -> some View {
         VStack(spacing: 0) {
             PillSearchField(placeholder: "Kategorie suchen …", text: $query, focused: $searchFocused)
-                .sensitive(.labels)
+                .sensitive(.categoryNames)
                 .onKeyPress(.escape) {
                     handleEscape()
                     return .handled
@@ -1471,7 +1640,7 @@ private struct SplitCategoryPicker: View {
                     .foregroundStyle(color)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .sensitive(.labels)
+                    .sensitive(.categoryNames)
                 Spacer(minLength: 4)
                 if selected {
                     Image(systemName: "checkmark")

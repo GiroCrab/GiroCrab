@@ -29,7 +29,8 @@ im selben Ordner wie `girocrab.exe` mit.
 3. Wählen Sie **Schlüssel erzeugen**, dann **MCP-Konfiguration kopieren**. Fügen Sie den Eintrag im
    MCP-Client ein. Er enthält den absoluten Programmpfad und den Schlüssel im Klartext als
    `GIROCRAB_API_TOKEN`. Halten Sie die Konfiguration geheim. GiroCrab versucht, die Kopie nach
-   60 Sekunden aus der Zwischenablage zu löschen.
+   60 Sekunden aus der Zwischenablage zu löschen, beim Beenden sofort. Fügen Sie sie deshalb ein,
+   bevor Sie GiroCrab beenden.
 4. **Verbindung testen** prüft die lokale Schnittstelle und den neuen Schlüssel. Testen Sie auch
    die Einrichtung im Client mit `get_info` und `list_accounts`.
 
@@ -102,7 +103,8 @@ einem Absturz liegen, erkennt der nächste Start sie über `girocrab.sock.lock` 
 ```
 
 Fehler: `{"v":1,"error":{"code":"…","message":"…"}}` mit `disabled`, `unauthorized`, `locked`,
-`unsupported_version`, `unknown_method`, `invalid_params`, `not_shared`, `read_only` (Änderungen sind
+`unsupported_version`, `unknown_method`, `invalid_params`, `not_shared`, `conflict` (die Änderung beruht
+auf einem veralteten Stand, nichts wurde geändert), `read_only` (Änderungen sind
 nicht erlaubt), `busy` (zu viele Verbindungen, später erneut versuchen), `internal`. Ohne gültigen Schlüssel verrät keine Antwort etwas über die
 Freigabe oder die Daten: Anfragen mit gültigem Format erhalten `unauthorized`, auch wenn die Freigabe
 ausgeschaltet ist. Fehlerhafte oder zu große Anfragen, eine fremde Version, `busy` und `locked` werden vor der
@@ -113,14 +115,15 @@ Schlüsselprüfung beantwortet.
 | Methode | Parameter | Ergebnis |
 |---|---|---|
 | `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, `allows_split_edits`, `allows_rule_edits`, letzter Abruf |
-| `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf |
+| `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf; `offline` ist `true` bei Offline-Konten, also Konten ohne Bankverbindung, auf denen die App eigene Buchungen annimmt: auch importierte Giro- und Sparkonten, nicht aber Depots, Sachwerte, Wallets und Darlehen, die nicht als Offline-Konto angelegt sind. Archivierte (`archived`) behalten das Kennzeichen, nehmen in der App aber keine Buchungen an |
 | `categories` | – | Kategorienbaum (`id`, `parent_id`, `name`, `path`, `depth`, `role`, `effective_role`) |
 | `tags` | – | Tags (`id`, `name`, `booking_count`: nur Buchungen geteilter Konten) |
+| `account_groups` | – | eigene Kontogruppen, soweit die geteilten Konten sie zeigen: `groups` und `ungrouped_account_ids` (siehe „Kontogruppen“) |
 | `transactions` | `account_ids`, `date_from`, `date_to`, `category_id`, `include_subcategories`, `uncategorized_only`, `direction` (`income`/`expense`/`all`), `search`, `cursor`, `limit` (1–500, Standard 100; größere Werte werden auf 500 begrenzt) | Buchungen, neueste zuerst, mit `next_cursor` |
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
-| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`, `tags`; `[]` hebt die Aufteilung auf), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
+| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`, `tags`; `[]` hebt die Aufteilung auf), `expected_split_state` (Pflicht bei einer aufgeteilten Buchung), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
@@ -144,7 +147,9 @@ mit `uuid`, `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow
 optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelassen), so wie
 `summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
 Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
-ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
+ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`. Dazu nennt eine
+aufgeteilte Buchung `split_state`, den Stand ihrer Aufteilung. Der Wert ist nur zum Zurückschicken an
+`set_splits` gedacht und gilt bis zum nächsten Start der App.
 
 Jede Kategorie nennt ihre Rolle in Auswertungen ([ADR 0003](adr/0003-category-roles.md)): `consumption`,
 `income`, `salary`, `investment`, `loan` oder `neutral`. `role` ist die an der Kategorie gesetzte Rolle,
@@ -188,6 +193,10 @@ App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
   `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
   Kategorien oder UUIDs sowie vorgemerkte oder einem Darlehen zugeordnete Buchungen ergeben
   `invalid_params`. Antwort ist die geänderte Buchung im Format von `transactions`.
+  Ist die Buchung schon aufgeteilt, muss `expected_split_state` dem `split_state` entsprechen, mit dem sie
+  gelesen wurde. Fehlt der Wert, ist er `null` oder haben sich Teile, Notizen, Tags oder Verknüpfungen seitdem geändert,
+  antwortet `set_splits` mit `conflict` und ändert nichts. Dann die Buchung neu lesen und die Änderung
+  auf dieser Grundlage wiederholen (#4049).
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
 
@@ -238,6 +247,25 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   `changed_transactions` nennt, wie viele Buchungen sich geändert haben.
 - Ändern und Löschen von Regeln geht nur in der App.
 
+## Kontogruppen
+
+`account_groups` braucht keinen Schalter und liefert die eigenen Gruppen der Ansicht „Nach Gruppe“:
+
+- `groups` ist der Baum in der Reihenfolge der Seitenleiste, jede Gruppe direkt gefolgt von ihren
+  Untergruppen: `id` (bleibt für die Lebensdauer der Gruppe gleich), `parent_id` (`null` = oberste Ebene),
+  `name`, `depth`, `position` (Platz unter den aufgeführten Gruppen derselben Ebene, ab 0), `symbol`
+  (Name des Symbols, wie die App ihn speichert), `color` (`#RRGGBB` oder `null`) und `account_ids`: die
+  eigenen geteilten Konten der Gruppe (ohne die ihrer Untergruppen) in der Reihenfolge der Seitenleiste,
+  mit den `id` aus `accounts`.
+- `ungrouped_account_ids` nennt die geteilten Konten ohne Gruppe („Ohne Gruppe“).
+- Aufgeführt wird eine Gruppe, die selbst oder in einer Untergruppe ein geteiltes Konto enthält. Leere
+  Gruppen und Gruppen mit nur nicht geteilten Konten erscheinen nicht. Nicht geteilte Konten werden weder
+  genannt noch gezählt.
+- Gruppennamen werden wie Kontonamen behandelt: Ohne geteilte IBANs/Kontonummern werden lange Ziffernfolgen
+  darin unkenntlich gemacht.
+- Die festen Abschnitte der Ansicht „Nach Kontoart“ sind keine eigenen Gruppen und werden nicht geliefert;
+  `accounts` nennt die Art jedes Kontos in `kind`.
+
 ## MCP-Adapter (`girocrab-mcp`)
 
 Für KI-Assistenten und andere MCP-Clients gibt es einen kleinen Adapter, den der Client selbst startet
@@ -251,7 +279,7 @@ Unter [Windows](#windows) verwendet der Adapter die feste Pipe und ausschließli
 Auf dem Mac liegt der Adapter der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
 mit der App). Einstellungen › Analyse › „Für KI-Assistenten“ zeigt den fertigen Eintrag für die
 MCP-Konfiguration mit diesem Pfad, direkt nach dem Erzeugen eines Schlüssels auch mit dem Schlüssel, und
-kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert).
+kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert, beim Beenden sofort).
 „Verbindung testen“ startet das Hilfsprogramm so, wie es der Client tut, und meldet, ob Socket und
 Schlüssel passen. In Entwickler-Builds: `cargo build --release -p girocrab-mcp` (→ `target/release/`).
 
@@ -292,6 +320,7 @@ Den Schlüssel nie als Argument übergeben (die Befehlszeile ist für andere Pro
 | `set_tags` | `set_tags` | nur mit erlaubten Änderungen |
 | `set_splits` | `set_splits` | nur mit erlaubten Aufteilungsänderungen |
 | `list_rules` | `rules` | Ergebnis als `items` in `structuredContent` |
+| `list_account_groups` | `account_groups` | |
 | `create_rule` | `create_rule` | nur mit erlaubtem Anlegen von Regeln |
 
 Alle Tools außer `set_category`, `set_tags`, `set_splits` und `create_rule` sind als nur lesend markiert

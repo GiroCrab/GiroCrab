@@ -725,7 +725,7 @@ fn split_transactions(items: &[Value], account_ref: &str) -> Vec<RemoteTransacti
 
 /// `entry_reference` values that identify nothing: empty or only zeros. Some banks send
 /// `"0"` for every pending card authorisation, so it cannot tell two of them apart.
-fn is_placeholder_ref(r: &str) -> bool {
+pub(super) fn is_placeholder_ref(r: &str) -> bool {
     r.trim().chars().all(|c| c == '0')
 }
 
@@ -1595,14 +1595,32 @@ impl BankConnector for EnableBankingConnector {
                 self.st.accounts.len()
             ));
         }
+        // No account at all (#1788): no success, as right after the consent. Nothing
+        // is marked as revoked, an empty list does not prove that.
+        if !self.card_mode() && self.st.accounts.is_empty() {
+            return Err(no_linked_accounts());
+        }
         self.upgrade_legacy_accounts().await;
         let mut out = FetchResult::default();
         // One account (#1124): its requests only, for the PSD2 daily limit
         // and the per-account history flags.
         let refs: Vec<String> = self.st.accounts.iter().map(|a| a.ext_ref.clone()).collect();
-        let only = ctx.only_among(&refs);
+        // A rename still to be applied counts under its new ref: the vault renames first.
+        let requested = ctx.only_account.as_ref().map(|o| {
+            let renamed = self.st.renames.iter().find(|(old, _)| old == o);
+            renamed.map_or(o, |(_, new)| new).clone()
+        });
+        let only = requested.as_ref().filter(|r| refs.contains(r));
         let mut wanted = self.st.accounts.clone();
-        wanted.retain(|a| only.is_none_or(|o| a.ext_ref == o));
+        wanted.retain(|a| only.is_none_or(|o| a.ext_ref == *o));
+        // The one account asked for is not in the consent (#1788): the bank has
+        // nothing to answer, and the other accounts' answers would be dropped.
+        let uncovered = requested
+            .clone()
+            .filter(|r| !self.card_mode() && !refs.contains(r));
+        if uncovered.is_some() {
+            wanted.clear();
+        }
         if self.card_mode() {
             for a in wanted {
                 self.fetch_card(ctx, &mut out, &a).await?;
@@ -1613,6 +1631,7 @@ impl BankConnector for EnableBankingConnector {
         out.hold_prefix = Some(HOLD_PREFIX.into());
         out.renamed_refs = self.st.renames.clone();
         out.revoked_refs = self.st.revoked.clone();
+        out.revoked_refs.extend(uncovered);
         out.bank_name = Some(if self.st.aspsp_name.is_empty() {
             self.aspsp_default.clone()
         } else {
@@ -2449,6 +2468,60 @@ mod tests {
     }
 
     use super::*;
+
+    /// #1788: without a client any request to the bank would fail this test.
+    #[tokio::test]
+    async fn an_account_outside_the_consent_asks_the_bank_for_nothing() {
+        let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        connector.st.session_id = "session".into();
+        connector.st.accounts = vec![EbAccount {
+            uid: "uid-1".into(),
+            ext_ref: "covered".into(),
+            details_done: true,
+            ..Default::default()
+        }];
+        let ctx = ConnectContext {
+            only_account: Some("uncovered".into()),
+            ..Default::default()
+        };
+        let result = connector.fetch(&ctx).await.unwrap();
+        assert!(result.accounts.is_empty() && result.transactions.is_empty());
+        assert_eq!(result.revoked_refs, ["uncovered"]);
+        assert_eq!(connector.st.accounts[0].listed_on, "");
+    }
+
+    #[tokio::test]
+    async fn a_consent_without_accounts_is_no_success() {
+        for only_account in [None, Some("uncovered".to_string())] {
+            let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+            let ctx = ConnectContext {
+                only_account,
+                ..Default::default()
+            };
+            assert!(matches!(
+                connector.fetch(&ctx).await,
+                Err(CoreError::Bank { code, .. }) if code == "EB_NO_ACCOUNTS"
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renamed_account_outside_the_consent_counts_under_its_new_ref() {
+        let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        connector.st.accounts = vec![EbAccount {
+            uid: "uid-1".into(),
+            ext_ref: "covered".into(),
+            details_done: true,
+            ..Default::default()
+        }];
+        connector.st.renames = vec![("old".into(), "new".into())];
+        let ctx = ConnectContext {
+            only_account: Some("old".into()),
+            ..Default::default()
+        };
+        let result = connector.fetch(&ctx).await.unwrap();
+        assert_eq!(result.revoked_refs, ["new"]);
+    }
 
     /// A connector whose API is on this machine: `answer` gets the request and returns status and JSON.
     fn local_connector(

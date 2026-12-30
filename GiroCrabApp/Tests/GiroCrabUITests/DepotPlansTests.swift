@@ -119,26 +119,65 @@ final class DepotPlansTests: XCTestCase {
         XCTAssertNotEqual(DepotPlans.key(("2026-01-01", nil)), DepotPlans.key((nil, "2026-01-01")))
     }
 
-    private func pixels(_ view: some View) throws -> Data {
-        let r = ImageRenderer(content: view.frame(width: 420, height: 220).background(Color.white))
-        r.scale = 1
-        let image = try XCTUnwrap(r.cgImage)
-        return try XCTUnwrap(image.dataProvider?.data as Data?)
+    /// The ISIN is the security's own, as in the list of positions, and personal like there.
+    func testThePlanListShowsTheIsinOfTheSecurityAndHidesItAsPersonal() throws {
+        let dashboard = try plans()
+        let isins = dashboard.plans.map(\.merchant.isin)
+        let held = Set(try XCTUnwrap(model.vault).listHoldings(accountId: depot).map(\.isin))
+        XCTAssertTrue(isins.allSatisfy { !$0.isEmpty && held.contains($0) }, "\(isins) \(held)")
+        let grid = PlanGrid(dashboard: dashboard).environment(model).frame(width: 900)
+        let visible = try DrawnContent(grid), hidden = try DrawnContent(grid.environment(\.reportRedaction, .personal))
+        for plan in dashboard.plans {
+            XCTAssertTrue(visible.contains(plan.merchant.isin), visible.text)
+            XCTAssertFalse(hidden.contains(plan.merchant.isin), hidden.text)
+            XCTAssertTrue(hidden.contains(plan.merchant.name), hidden.text)
+        }
     }
 
-    /// Amounts (bar widths, shares) are hidden for `.amounts`, names only for `.labels`; with none nothing is.
+    /// Amounts and shares are hidden for `.amounts`, names only for `.labels`; with none nothing is.
     func testTheShareCardHidesAmountsAndNamesAsRequested() throws {
-        let card = DepotPlanShareCard(dashboard: try plans(), currency: "EUR")
-        let plain = try pixels(card)
-        let amounts = try pixels(card.environment(\.reportRedaction, .amounts))
-        let labels = try pixels(card.environment(\.reportRedaction, .labels))
-        XCTAssertNotEqual(plain, amounts)
-        XCTAssertNotEqual(plain, labels)
-        XCTAssertNotEqual(amounts, labels)
+        let dashboard = try plans()
+        let active = dashboard.plans.enumerated().filter { $0.element.active && $0.element.monthlyCents > 0 }
+        XCTAssertEqual(active.count, 2)
+        let total = max(active.reduce(Int64(0)) { $0 + $1.element.monthlyCents }, 1)
+        let card = DepotPlanShareCard(dashboard: dashboard, currency: "EUR")
+        try assertHidesColor(card.shareBar(active, total: total).frame(width: 420))
+        // The demo plans can have equal rates. A single visible row must not satisfy both checks.
+        let figures = active.flatMap { _, plan in
+            [Money.format(plan.monthlyCents), DepotFormat.percent(Double(plan.monthlyCents) * 100 / Double(total), digits: 0)]
+        }
+        for mode: ReportRedaction in [[], .amounts, .labels] {
+            let drawn = try DrawnContent(card.environment(\.reportRedaction, mode).frame(width: 900))
+            XCTAssertTrue(drawn.contains(String(localized: "Anteil an der Sparrate")), drawn.text)
+            for (_, plan) in active {
+                XCTAssertEqual(drawn.contains(plan.merchant.name), mode != .labels, drawn.text)
+            }
+            for (figure, matches) in Dictionary(grouping: figures, by: { $0 }) {
+                XCTAssertEqual(drawn.occurrences(of: figure), mode == .amounts ? 0 : matches.count, drawn.text)
+            }
+        }
     }
 
     func testTheHeaderChartIsHiddenWithAmountsRedaction() throws {
-        let header = DepotPlansChart(dashboard: try plans(), currency: "EUR").environment(model)
-        XCTAssertNotEqual(try pixels(header), try pixels(header.environment(\.reportRedaction, .amounts)))
+        let dashboard = try plans()
+        let chart = DepotPlansChart(dashboard: dashboard, currency: "EUR")
+        try assertHidesColor(chart.chart(dashboard).frame(width: 420))
+        let header = chart.environment(model).frame(width: 420, height: 220)
+        let visible = try DrawnContent(header), hidden = try DrawnContent(header.environment(\.reportRedaction, .amounts))
+        XCTAssertTrue(visible.contains(Money.symbol("EUR")))
+        XCTAssertTrue(visible.contains(model.depotPeriodTitle))
+        XCTAssertEqual(hidden.text.trimmingCharacters(in: .whitespacesAndNewlines), model.depotPeriodTitle)
+    }
+    /// „Konsum vs. Investition“: the height of a column gives its amount away, so the whole chart is hidden.
+    func testTheConsumptionChartIsHiddenWithAmountsRedaction() throws {
+        let dashboard = try XCTUnwrap(model.vault).investmentDashboard(months: 6)
+        XCTAssertTrue(dashboard.monthly.contains { $0.investmentCents > 0 }, "control: there is a column")
+        let chart = InvestmentFlowChart(dashboard: dashboard).frame(width: 420)
+        let hidden = chart.environment(\.reportRedaction, .amounts)
+        XCTAssertTrue(try drawsColor(chart))
+        XCTAssertFalse(try drawsColor(hidden))
+        let title = String(localized: "Konsum vs. Investition")
+        XCTAssertTrue(try DrawnContent(chart).contains(title))
+        XCTAssertEqual(try DrawnContent(hidden).text.trimmingCharacters(in: .whitespacesAndNewlines), title)
     }
 }

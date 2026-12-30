@@ -26,6 +26,21 @@ final class BookingDensityDetailsTests: XCTestCase {
         XCTAssertTrue(BookingDensity.spacious.showsDetails(isActive: false))
     }
 
+    func testStandardRowTurnsSpaciousOnlyWhenActiveAndInspectorHidden() {
+        XCTAssertEqual(BookingDensity.standard.rowDensity(isActive: true, inspectorShown: false, detailOnSelection: true), .spacious)
+        XCTAssertEqual(BookingDensity.standard.rowDensity(isActive: false, inspectorShown: false, detailOnSelection: true), .standard)
+        XCTAssertEqual(BookingDensity.standard.rowDensity(isActive: true, inspectorShown: true, detailOnSelection: true), .standard)
+    }
+
+    func testStandardRowStaysWhenSettingIsOff() {
+        XCTAssertEqual(BookingDensity.standard.rowDensity(isActive: true, inspectorShown: false, detailOnSelection: false), .standard)
+    }
+
+    func testOtherDensitiesIgnoreHiddenInspector() {
+        XCTAssertEqual(BookingDensity.compact.rowDensity(isActive: true, inspectorShown: false, detailOnSelection: true), .compact)
+        XCTAssertEqual(BookingDensity.spacious.rowDensity(isActive: false, inspectorShown: false, detailOnSelection: true), .spacious)
+    }
+
     func testClickInStandardDoesNotPinRowToTop() {
         // A click expands the row in place instead of scrolling the list (#993).
         XCTAssertNil(SelectionScrollAnchor.anchor(density: .standard, byKeyboard: false))

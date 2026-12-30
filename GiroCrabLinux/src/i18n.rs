@@ -6,8 +6,9 @@
 //! ([`setup`]) and a change takes effect after a restart, like on the Mac.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsString};
 use std::os::raw::c_char;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,6 +17,11 @@ const EN_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/en.json"));
 
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 static RELAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// `--demo-language=de|en`: the choice made in a demo run, for the instance after "Neu starten".
+/// The settings folder of a demo run is deleted when it ends.
+const DEMO_LANGUAGE_FLAG: &str = "--demo-language=";
+static DEMO_LANGUAGE: OnceLock<String> = OnceLock::new();
 
 static QUESTION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -108,9 +114,19 @@ pub fn set_choice(choice: &str) -> Result<(), String> {
 /// QML translator, default locale and the core's language follow the stored choice.
 pub fn setup() {
     // LanguagePreference.startupQuestion, decided once per process like RootView on the Mac.
-    // SAFETY: plain query of QSettings / QLocale; the application object exists.
-    let question = c_str(unsafe { girocrab_language_question() });
+    // Demo runs use a throw-away settings dir and never block on a first-run language prompt.
+    let question = if crate::vault_key::demo_seed_requested() {
+        "none".to_string()
+    } else {
+        // SAFETY: plain query of QSettings / QLocale; the application object exists.
+        c_str(unsafe { girocrab_language_question() })
+    };
     let _ = QUESTION.set(question);
+    if crate::vault_key::demo_seed_requested()
+        && let Some(choice) = demo_language(std::env::args_os().skip(1))
+    {
+        let _ = set_choice(&choice);
+    }
     let code = match choice().as_str() {
         "system" => system_language(),
         chosen => chosen.to_string(),
@@ -135,7 +151,48 @@ pub fn acknowledge_system_language() {
 
 /// "Neu starten" (also after „App zurücksetzen“): QML quits, `main` starts a new instance once the old one is gone.
 pub fn request_relaunch() {
+    // Read now: `main` deletes the settings of a demo run before it starts the new instance.
+    // After „App zurücksetzen“ the language starts anew as well.
+    if crate::vault_key::demo_seed_requested() && !crate::dispatch::app_was_reset() {
+        let _ = DEMO_LANGUAGE.set(choice());
+    }
     RELAUNCH.store(true, Ordering::Relaxed);
+}
+
+/// The language passed on by the demo run before this one.
+fn demo_language(args: impl Iterator<Item = OsString>) -> Option<String> {
+    args.filter_map(|a| a.into_string().ok())
+        .find_map(|a| a.strip_prefix(DEMO_LANGUAGE_FLAG).map(str::to_string))
+        .filter(|c| c == "de" || c == "en")
+}
+
+/// The arguments of the new instance: the ones of this run, without what only applied to it.
+/// A demo run stays one: the Flatpak portal does not pass on `GIROCRAB_DEMO_SEED`, and the new
+/// instance would open the user's vault (#4371).
+fn relaunch_args(
+    args: impl Iterator<Item = OsString>,
+    demo_run: bool,
+    was_reset: bool,
+    demo_language: Option<&str>,
+) -> Vec<OsString> {
+    // After „App zurücksetzen“ the new instance says so once (Mac: toast after the reset).
+    const RESET_FLAG: &str = "--app-was-reset";
+    let given: Vec<_> = args
+        .filter(|a| a != RESET_FLAG && !a.as_bytes().starts_with(DEMO_LANGUAGE_FLAG.as_bytes()))
+        .collect();
+    // ours first: a switch missing its value at the end would take them for one
+    let mut args = Vec::new();
+    if demo_run && !crate::vault_key::demo_seed_in_args(&given) {
+        args.push("--demo-seed".into());
+    }
+    if was_reset {
+        args.push(RESET_FLAG.into());
+    }
+    if let Some(language @ ("de" | "en")) = demo_language {
+        args.push(format!("{DEMO_LANGUAGE_FLAG}{language}").into());
+    }
+    args.extend(given);
+    args
 }
 
 /// Starts the new instance after "Neu starten" (with the same arguments). In the Flatpak
@@ -147,15 +204,12 @@ pub fn relaunch_if_requested() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    // After „App zurücksetzen“ the new instance says so once (Mac: toast after the reset).
-    const RESET_FLAG: &str = "--app-was-reset";
-    let mut args: Vec<_> = std::env::args_os()
-        .skip(1)
-        .filter(|a| a != RESET_FLAG)
-        .collect();
-    if crate::dispatch::app_was_reset() {
-        args.push(RESET_FLAG.into());
-    }
+    let args = relaunch_args(
+        std::env::args_os().skip(1),
+        crate::vault_key::demo_seed_requested(),
+        crate::dispatch::app_was_reset(),
+        DEMO_LANGUAGE.get().map(String::as_str),
+    );
     let result = if std::path::Path::new("/.flatpak-info").exists() {
         std::process::Command::new("flatpak-spawn")
             .arg(exe)
@@ -171,7 +225,61 @@ pub fn relaunch_if_requested() {
 
 #[cfg(test)]
 mod tests {
-    use super::english;
+    use super::{demo_language, english, relaunch_args};
+    use std::ffi::OsString;
+
+    fn os(args: &[&str]) -> std::vec::IntoIter<OsString> {
+        args.iter()
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// A demo run keeps its settings in a folder that is gone after "Neu starten".
+    #[test]
+    fn restart_of_a_demo_run_keeps_the_chosen_language() {
+        let first = relaunch_args(os(&["--demo-seed"]), true, false, Some("en"));
+        assert_eq!(
+            demo_language(first.clone().into_iter()).as_deref(),
+            Some("en")
+        );
+
+        // a second change replaces the first one, "system" drops it
+        let second = relaunch_args(first.clone().into_iter(), true, false, Some("de"));
+        assert_eq!(
+            second,
+            os(&["--demo-language=de", "--demo-seed"]).collect::<Vec<_>>()
+        );
+        let system = relaunch_args(first.clone().into_iter(), true, false, Some("system"));
+        assert_eq!(system, os(&["--demo-seed"]).collect::<Vec<_>>());
+
+        // „App zurücksetzen“ starts without it
+        let reset = relaunch_args(first.into_iter(), true, true, None);
+        assert_eq!(
+            reset,
+            os(&["--app-was-reset", "--demo-seed"]).collect::<Vec<_>>()
+        );
+    }
+
+    /// Started by `GIROCRAB_DEMO_SEED=1`: the arguments alone have to say so.
+    #[test]
+    fn restart_of_a_demo_run_stays_a_demo_run() {
+        let args = |given: &[&str], demo| relaunch_args(os(given), demo, false, None);
+        let expect = |args: &[&str]| os(args).collect::<Vec<_>>();
+        assert_eq!(args(&["--dark"], true), expect(&["--demo-seed", "--dark"]));
+        assert_eq!(args(&["--demo-sync"], true), expect(&["--demo-sync"]));
+        // the switch without its value stays last
+        assert_eq!(
+            relaunch_args(os(&["--screenshot"]), true, true, Some("en")),
+            expect(&[
+                "--demo-seed",
+                "--app-was-reset",
+                "--demo-language=en",
+                "--screenshot"
+            ])
+        );
+        assert_eq!(args(&["--dark"], false), expect(&["--dark"]));
+    }
 
     #[test]
     fn catalog_and_linux_texts_have_english() {

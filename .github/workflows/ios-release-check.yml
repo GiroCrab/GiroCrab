@@ -1,0 +1,124 @@
+name: iOS-Release-Check
+
+# The full iPhone/iPad check on one commit: all navigation tests on both devices and the Swift package
+# tests in the simulator. Once a day on main and by hand before every release ("Run workflow" on its
+# branch): `scripts/notarize.sh --upload` stops unless a run passed on exactly that commit
+# (scripts/check-ios-release.sh). Not for PRs: a run takes a scarce Mac for 1.5 to 2 hours. Demo data
+# in a throw-away vault, no signing, no secrets; does not replace a test on a device.
+on:
+  workflow_dispatch:
+  schedule:
+    # Not on the full hour, when GitHub delays scheduled runs the most.
+    - cron: "23 1 * * *"
+
+permissions:
+  contents: read
+
+# No push starts or cancels it. Runs by hand never wait for each other or for the daily one.
+concurrency:
+  group: ios-release-check-${{ github.event_name == 'schedule' && 'daily' || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # as in the `swift` job of ci.yml
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+
+jobs:
+  # The daily run skips a commit that already passed. By hand it always tests.
+  commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.earlier.outputs.run }}
+    steps:
+      - id: earlier
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A failed query means: test.
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ios-release-check.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" \
+            --jq '.workflow_runs[0].html_url // empty') || run=""
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  # One job: the app framework is built once, and only one of the scarce Macs is taken.
+  tests:
+    needs: commit
+    if: needs.commit.outputs.passed == ''
+    runs-on: macos-latest
+    timeout-minutes: 215
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      navigation: ${{ steps.navigation.outcome }}
+      package: ${{ steps.package.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Xcode and simulators of this runner
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available
+      # About 15 to 20 minutes. No cache: filling one on every core change on main would cost more Mac time than it
+      # saves. The limits of the steps stay below the one of the job, so a hanging one leaves time for the upload.
+      - name: Build Rust core + UniFFI bindings (macOS, iOS, simulator)
+        timeout-minutes: 40
+        run: |
+          rustup toolchain install  # version: rust-toolchain.toml
+          ./build-xcframework.sh
+      - name: Framework is current and has the iOS slices
+        id: framework
+        run: ./build-xcframework.sh --check --need-ios --need-sim
+      # Exit codes: head of the script.
+      - name: All navigation tests on iPhone and iPad
+        id: navigation
+        timeout-minutes: 120
+        run: scripts/ui-nav-check.sh both
+      - name: All Swift package tests on iOS
+        id: package
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        timeout-minutes: 45
+        run: scripts/ui-nav-check.sh package
+      - name: Upload results (xcresult, logs)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-release-check-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/ui-nav-check/*.xcresult
+            build/ui-nav-check/*.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The one answer. A check that was skipped, cancelled or found no Mac counts as failed.
+  # ci-rerun.yml knows this job by its name.
+  result:
+    needs: [commit, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every required check passed on this commit
+        env:
+          PASSED: ${{ needs.commit.outputs.passed }}
+          TESTED: ${{ needs.tests.outputs.sha }}
+          NAVIGATION: ${{ needs.tests.outputs.navigation }}
+          PACKAGE: ${{ needs.tests.outputs.package }}
+          JOB: ${{ needs.tests.result }}
+        run: |
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          say "Commit: $GITHUB_SHA"
+          if [ -n "$PASSED" ]; then say "Schon bestanden, nicht noch einmal geprüft: $PASSED"; exit 0; fi
+          say "- Navigationstests iPhone und iPad: ${NAVIGATION:-nicht gelaufen}"
+          say "- Swift-Package-Tests auf iOS: ${PACKAGE:-nicht gelaufen}"
+          if [ "$JOB $NAVIGATION $PACKAGE $TESTED" = "success success success $GITHUB_SHA" ]; then
+            say "Gesamt: bestanden"
+          else
+            say "Gesamt: NICHT bestanden (Job: $JOB, geprüfter Commit: ${TESTED:-keiner})"; exit 1
+          fi

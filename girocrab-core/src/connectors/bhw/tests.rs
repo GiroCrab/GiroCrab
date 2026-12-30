@@ -388,7 +388,7 @@ fn mailbox_messages_find_their_contract() {
 fn the_debug_shape_carries_no_values() {
     let v = json!({ "messages": [{ "id": 42, "name": "Erika Mustermann", "contractId": "1234567890",
                                    "isRead": false, "x": null }] });
-    let s = shape(&v);
+    let s = shape(&v, 3);
     assert!(s.starts_with("{messages:[1x {"), "{s}");
     for part in [
         "id:num",
@@ -400,7 +400,7 @@ fn the_debug_shape_carries_no_values() {
         assert!(s.contains(part), "{s}");
     }
     assert!(!s.contains("Erika") && !s.contains("1234567890") && !s.contains("42"));
-    assert_eq!(shape(&json!([])), "[]");
+    assert_eq!(shape(&json!([]), 3), "[]");
 }
 
 #[test]

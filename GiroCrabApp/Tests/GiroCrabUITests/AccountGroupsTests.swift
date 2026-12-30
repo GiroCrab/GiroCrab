@@ -569,6 +569,92 @@ final class AccountGroupsTests: XCTestCase {
         XCTAssertEqual(model.headerBalance?.cents, g.balanceCents)
     }
 
+    /// The rows by kind and bank name every currency, like the groups; the euros stay what they were.
+    func testSectionsByKindAndBankShowEveryCurrency() throws {
+        for (cents, accounts) in model.groups.map({ ($0.balanceCents, $0.accounts) }) + model.bankGroups.map({ ($0.balanceCents, $0.accounts) }) {
+            let sums = AppModel.displaySectionBalances(accounts, enabled: [])
+            XCTAssertEqual(sums.last { $0.currency == "EUR" }?.cents ?? 0, cents, "\(accounts.map(\.name))")
+        }
+        let vault = try XCTUnwrap(model.vault)
+        let usd = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 700_00)
+        model.reloadAccounts()
+        let header = { [model] () throws -> DrawnContent in
+            let model = try XCTUnwrap(model)
+            let group = try XCTUnwrap(model.groups.first { $0.accounts.contains { $0.id == usd } })
+            return try DrawnContent(SectionHeader(name: group.name, sfSymbol: group.sfSymbol,
+                                                  balances: AppModel.displaySectionBalances(group.accounts, enabled: []),
+                                                  item: .group(group.id)).environment(model).frame(width: 300))
+        }
+        XCTAssertTrue(try header().contains(Money.format(700_00, currency: "USD")))
+        _ = try vault.createOfflineAccount(name: "Euro", kind: .cash, currency: "EUR", openingCents: 5_00)
+        model.reloadAccounts()
+        let cash = try XCTUnwrap(model.groups.first { $0.accounts.contains { $0.id == usd } })
+        XCTAssertEqual(AppModel.displaySectionBalances(cash.accounts, enabled: []).map(\.currency), ["USD", "EUR"])
+        let both = try header()
+        for text in [Money.format(700_00, currency: "USD"), Money.format(cash.balanceCents)] { XCTAssertTrue(both.contains(text), both.text) }
+        try vault.setAccountIncludeInTotal(accountId: usd, includeInTotal: false)
+        model.reloadAccounts()
+        XCTAssertFalse(try header().contains(Money.format(700_00, currency: "USD")), "left out of the total")
+    }
+
+    /// A group whose accounts all have the same foreign currency shows their sum in it, not zero.
+    func testAGroupOfOneForeignCurrencyShowsItsSum() throws {
+        let vault = try XCTUnwrap(model.vault)
+        let ids = try [700_00, 50_00].map { try vault.createOfflineAccount(name: "Dollar \($0)", kind: .cash, currency: "USD", openingCents: $0) }
+        model.reloadAccounts()
+        let uuid = try XCTUnwrap(model.createUserGroup(name: "Reise (569)", moving: ids[0]))
+        model.sidebarSelection = .userGroup(uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        let second = try XCTUnwrap(model.allAccounts.first { $0.id == ids[1] })
+        model.moveAccount(second.id, to: uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(750_00, currency: "USD"))
+        let header = try DrawnContent(StreamHeaderCard(part: .diagram).environment(try XCTUnwrap(model)).frame(width: 900))
+        XCTAssertFalse(header.contains("Zusätzlich"), header.text)
+
+        // a euro account beside them: the euros, and the dollars next to them
+        let eur = try vault.createOfflineAccount(name: "Euro (569)", kind: .cash, currency: "EUR", openingCents: 5_00)
+        model.reloadAccounts()
+        model.moveAccount(eur, to: uuid)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
+        XCTAssertEqual(model.headerTotalSplit?.others.map(\.cents), [750_00])
+        let mixed = try DrawnContent(StreamHeaderCard(part: .diagram).environment(try XCTUnwrap(model)).frame(width: 900))
+        XCTAssertTrue(mixed.contains(Money.format(750_00, currency: "USD")), mixed.text)
+
+        // filtered to some of its accounts: only those count, in the band and next to it
+        model.categoryAccountFilter = Set(ids)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(750_00, currency: "USD"))
+        XCTAssertNil(model.headerTotalSplit?.others.first)
+        model.categoryAccountFilter = [eur]
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
+        XCTAssertNil(model.headerTotalSplit, "the group's dollars are filtered out")
+        model.categoryAccountFilter = [eur, ids[1]]
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(5_00, currency: "EUR"))
+        XCTAssertEqual(model.headerTotalSplit?.others.map(\.cents), [50_00])
+    }
+
+    /// „Alle Konten“ with accounts in dollars only does not call them euros.
+    func testAllAccountsInOneForeignCurrencyKeepIt() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        _ = try vault.createOfflineAccount(name: "Dollar", kind: .cash, currency: "USD", openingCents: 700_00)
+        _ = try vault.createOfflineAccount(name: "Festgeld", kind: .timeDeposit, currency: "USD", openingCents: 100_00)
+        model.reloadAll()
+        model.sidebarSelection = .allAccounts
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        XCTAssertEqual(model.headerOverallTotal, 800_00, "the line below, in the same currency")
+        model.sidebarSelection = .group(try XCTUnwrap(model.groups.first { $0.accounts.contains { $0.kind == .cash } }).id)
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"), "by kind")
+
+        // euros only in a deposit: the line below names them in euros
+        _ = try vault.createOfflineAccount(name: "Sparbrief", kind: .timeDeposit, currency: "EUR", openingCents: 1_000_00)
+        model.reloadAll()
+        model.sidebarSelection = .allAccounts
+        XCTAssertEqual(model.bookingBandFigure?.value, Money.format(700_00, currency: "USD"))
+        XCTAssertEqual(model.headerOverallTotal, 1_000_00)
+        let band = try DrawnContent(StreamHeaderCard(part: .band).environment(model).frame(width: 900))
+        XCTAssertTrue(band.contains(Money.format(1_000_00, currency: "EUR")), band.text)
+    }
+
     // MARK: view switch & per-device state
 
     func testViewChoiceAndCollapseStatePersist() throws {
