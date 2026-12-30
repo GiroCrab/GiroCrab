@@ -341,6 +341,26 @@ final class CategorySumFilterTests: XCTestCase {
         XCTAssertFalse(AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:])).categorySumsFollowAccountFilter)
     }
 
+    /// Other dates of an own period are another period: in a category view all sums follow them, a pinned one keeps them
+    /// for itself, and the list starts at its top.
+    func testNewDatesOfAnOwnPeriodCountInEveryCategory() throws {
+        let (a, b) = (try XCTUnwrap(topCategories.first), try XCTUnwrap(topCategories.dropFirst().first))
+        let day = { (text: String) in try XCTUnwrap(DateText.date(text)) }
+        let from = { (id: Int64) in self.model.categorySumsRequest.perCategory[id]?.from }
+        model.sidebarSelection = .category(a.id)
+        model.applyCustomPeriod(from: try day("2026-04-01"), to: try day("2026-04-30"))
+        XCTAssertEqual([from(a.id), from(b.id)], ["2026-04-01", "2026-04-01"])
+        let top = model.streamTopRequest.all
+        model.applyCustomPeriod(from: try day("2026-05-01"), to: try day("2026-05-31"))
+        XCTAssertEqual([from(a.id), from(b.id)], ["2026-05-01", "2026-05-01"])
+        XCTAssertGreaterThan(model.streamTopRequest.all, top)
+
+        model.toggleCategoryPin()
+        model.applyCustomPeriod(from: try day("2026-06-01"), to: try day("2026-06-30"))
+        model.sidebarSelection = .category(b.id)
+        XCTAssertEqual([from(a.id), from(b.id)], ["2026-06-01", "2026-05-01"], "pinned: its own dates, the other keeps the shared ones")
+    }
+
     /// A main category's filters also act on its subcategories; a subcategory can be pinned and then counts by
     /// its own filters instead.
     func testMainCategoryFiltersActOnSubcategoriesUntilTheyArePinned() throws {

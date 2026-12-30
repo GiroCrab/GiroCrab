@@ -58,12 +58,23 @@ struct KeychainEnableBankingKeyStore: EnableBankingKeyStore {
     }
 
     func save(_ app: EnableBankingApp) throws {
-        let data = try JSONEncoder().encode(app)
-        SecItemDelete(query as CFDictionary)
-        var q = query
-        q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = SecItemAdd(q as CFDictionary, nil)
+        try Self.write(JSONEncoder().encode(app), query)
+    }
+
+    /// Update first, add only when there is none: a failed write (e.g. the device was locked
+    /// meanwhile) never leaves the item deleted (on every device, it is synchronizable).
+    static func write(_ data: Data, _ query: [String: Any],
+                      update: (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
+                      add: (CFDictionary) -> OSStatus = { SecItemAdd($0, nil) }) throws {
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            // as the vault key shared the same way (`VaultKeyManager.store`)
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
+        ]
+        var status = update(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = add(query.merging(attributes) { $1 } as CFDictionary)
+        }
         enableBankingKeyLog.info("keychain save: status \(status, privacy: .public)")
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))

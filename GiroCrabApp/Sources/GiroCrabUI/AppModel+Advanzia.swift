@@ -14,6 +14,7 @@ extension AppModel {
             if Self.isMagicDemoLogin(connection.loginName) { requestSync(connection) }
             return
         }
+        if refusesFetch(connection) { return }
         if let running = advanziaWorkflow {
             if running.connection.id == connection.id && password == nil {
                 running.showPrompt = true
@@ -26,6 +27,11 @@ extension AppModel {
         advanziaWorkflow = flow
         if !showAddBank { flow.start() }
     }
+
+    /// False during an order, and says so.
+    func canRunAdvanzia(_ connection: BankConnection) -> Bool { !refusesFetch(connection) }
+    /// Why no Advanzia fetch can go on right now.
+    var advanziaRefusal: String? { orderUsesBankDialog ? Self.skippedByOrder : nil }
 
     /// Imports affect counters, the selected ledger and the dashboard. Keep the
     /// bulk queries off the main actor and bind every refresh to the imported vault.

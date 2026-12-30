@@ -188,6 +188,23 @@ final class BookingExportTests: XCTestCase {
         XCTAssertEqual(filter.limit, 0)
     }
 
+    /// The dialog counts what the file holds, whatever amounts the list is narrowed to.
+    func testCamtCountIgnoresTheAmountFilter() async throws {
+        let model = demoModel()
+        let account = try camtAccount(model).id
+        func count(camt: Bool) async throws -> Int {
+            let page = try await model.loadExportPage(accountIDs: [account], period: .all, bookingIDs: nil, options: nil,
+                                                      ignoreListFilters: camt, withKpi: false)
+            return try XCTUnwrap(page).bookings.count
+        }
+        let all = try await count(camt: true)
+        XCTAssertGreaterThan(all, 0)
+        model.amountFilter = AmountFilter(minCents: Int64.max)
+        let listed = try await count(camt: false), camt = try await count(camt: true)
+        XCTAssertEqual(listed, 0)
+        XCTAssertEqual(camt, all)
+    }
+
     // MARK: - CSV / XML edge cases, files
 
 

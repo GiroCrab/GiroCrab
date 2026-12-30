@@ -50,6 +50,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                ruleSaveError = nil
                 reloadSecuritySymbols()
             }
             showRuleEditor = false
@@ -337,8 +338,13 @@ public final class AppModel {
     /// value does not notify, so a switch between accounts or categories leaves them alone
     /// (re-running them re-created and re-laid out every column of the window).
     private(set) var mainColumn: MainColumn = .bookings {
-        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`)
-        didSet { if oldValue == .directDebits, mainColumn != oldValue { resumePaymentLink() } }
+        // leaving „Lastschriften“ takes its collection form off the screen (`showsOrderSheet`), and with it what a
+        // click there approved
+        didSet {
+            guard oldValue == .directDebits, mainColumn != oldValue else { return }
+            cancelOrderStart()
+            resumePaymentLink()
+        }
     }
     /// The column shows „Alle Konten“ / „Neue Umsätze“: flags instead of `shownSelection`, so a
     /// switch between categories leaves the views reading them alone.
@@ -365,12 +371,14 @@ public final class AppModel {
     var untrackedSidebarSelection: SidebarItem? { _sidebarSelection }
     /// Bumped when the booking stream should scroll back to its top for a new selection
     /// (`requestStreamTop`).
-    var streamTopRequest = 0
+    var streamTopRequest = StreamTopRequest()
     /// Bumped when the booking stream should scroll to its end: the rest of the list arrived
     /// after a jump to the end (`loadRestOfStream`, #2372).
     var streamEndRequest = 0
     /// A background selection load still has to bring the stream to the top when it publishes.
     @ObservationIgnored var streamTopPending = false
+    /// Whether the waiting request is for a new period only (`StreamTopRequest.selections`).
+    @ObservationIgnored var streamTopKeepsFilters = false
     /// Set while a vault is adopted: `reloadAll()` follows at once, so the selection's own
     /// reload (the same queries again, on the main thread) is skipped.
     @ObservationIgnored var resetsSelectionBeforeReloadAll = false
@@ -419,7 +427,7 @@ public final class AppModel {
     }
     var period: Period = .all {
         didSet {
-            if oldValue != period { requestStreamTop(); dropMultiSelection() }
+            if oldValue != period { requestStreamTop(keepsFilters: true); dropMultiSelection() }
             guard !suspendsPeriodReload else { return }
             persistCategorySet()
             periodDidChange()
@@ -891,7 +899,16 @@ public final class AppModel {
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
     /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
-    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
+    var collectionFiles: [DebitFile] = [] { didSet { collectionBuild &+= 1; cancelOrderStart() } }
+    /// The mandates the files were built from (`whatChanged`).
+    @ObservationIgnored var collectionFileMandates: [Int64: Mandate] = [:]
+    /// Files the form had offered were dropped: they may be at the bank already (`collectionFilesHandedIn`). Said next to
+    /// `mandateError`, not in it, so that no error takes its place while files can be submitted. Ends with this collection.
+    var droppedFilesMayBeHandedIn = false
+    /// Newest state of the files: a build that started before it (other date, a file accepted meanwhile) comes too late.
+    @ObservationIgnored var collectionBuild = 0
+    /// Due date of the collection being prepared. Not state of its sheet: that closes for the TAN and comes back after a cancel.
+    var collectionDue = Date()
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).
@@ -902,13 +919,22 @@ public final class AppModel {
         didSet { AppDefaults.store.set(Array(expandedCategories), forKey: Self.expandedCategoriesKey(demo: demoActive)) }
     }
     var showRuleEditor = false {
-        didSet { if showRuleEditor, rulesStale { reloadRules() } }
+        didSet {
+            if showRuleEditor, rulesStale { reloadRules() }
+            // an error that came while the editor was closing: its alert went down with it
+            if !showRuleEditor, let error = ruleSaveError {
+                ruleSaveError = nil
+                showError(error.title, error.message)
+            }
+        }
     }
     /// Rule match counts / investment dashboard are out of date (category change);
     /// reloaded when the rule editor opens or the Investments scope is shown.
     @ObservationIgnored var rulesStale = false
     @ObservationIgnored var dashboardStale = false
     var ruleDraft: Rule?
+    /// A failed save the rule editor still has to show; cleared by its „OK“ (`ruleSaveFailed`).
+    var ruleSaveError: (title: String, message: String)?
     #if os(macOS)
     // Opening commands also raise an editor that is already open.
     var ruleEditorRequest = 0
@@ -992,6 +1018,11 @@ public final class AppModel {
                 if inBatch { skipPortalInSyncBatch(c) } else { showError(gate.title, gate.detail) }
                 return
             }
+            if let c = webLoginConnection, orderUsesBankDialog {
+                webLoginConnection = nil
+                _ = refusesFetch(c)
+                return
+            }
             // a portal login of "Alle Konten abrufen" closed: on with the next login once
             // its sheet is gone (RootView's onDismiss), so the next window is not opened
             // while this one is still being dismissed
@@ -1040,8 +1071,13 @@ public final class AppModel {
     /// Logins whose application was changed here and on another device (#962).
     /// Observed: the bank login sheet enables "Speichern" for them.
     var enableBankingLoginConflicts: Set<Int64> = []
+    /// The logins' keys in the store as of the last sync: a login can be forgotten there even
+    /// when the vault cannot list them while it is deleted.
+    @ObservationIgnored var enableBankingSyncKeys: [Int64: String] = [:]
     /// Closed on lock/reset so no running upload writes after it (#962).
     @ObservationIgnored var enableBankingUploadGate = EnableBankingUploadGate()
+    /// How often each login (sync key) was deleted here since the app started (`forgetEnableBankingLogin`).
+    @ObservationIgnored var enableBankingForgetRequests: [String: Int] = [:]
     /// The personal vault while demo data is shown (nil if never unlocked).
     private(set) var ownVault: Vault? {
         didSet { if oldValue !== ownVault { reconcileLocalApiServer() } }
@@ -1236,6 +1272,15 @@ public final class AppModel {
     var netRefundsWriteGeneration = 0
     var transferBusy = false
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    /// Fetches waiting for the banking policy (`startFetch`).
+    @ObservationIgnored var fetchesStarting = 0
+    /// A fetch and an order share one bank dialog (`activeChallenge`, `pollTask`), so only one of them runs.
+    /// `startOrder` asks the first, `refusesFetch` the second: every start goes through one of the two.
+    /// Advanzia has a dialog of its own; it counts all the same.
+    var fetchUsesBankDialog: Bool {
+        syncingConnectionID != nil || fetchesStarting > 0 || syncRunActive || advanziaWorkflow?.usesBank == true
+    }
+    var orderUsesBankDialog: Bool { activeTransfer != nil || waitingOrderStart != nil || orderEnding }
     var syncQueue: [BankConnection] = []
     /// What the login waiting in `syncQueue` outside a run was asked for (`waitsForBankDialog`).
     @ObservationIgnored var queuedSyncTargets = SyncTargets()
@@ -1250,6 +1295,8 @@ public final class AppModel {
     /// Bumped by every sync start, cancel, skip and lock: a deferred step of
     /// an older one (e.g. the end of "Überspringen") checks it before acting.
     @ObservationIgnored var syncGeneration = 0
+    /// How often a fetch of each login told the state of its history (`rememberHistory`).
+    @ObservationIgnored var historyReports: [Int64: Int] = [:]
     /// Security lock for bank connections; tests swap in their own instance.
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Requests in `withFreshBankingPolicy` that have not started yet.
@@ -2067,12 +2114,12 @@ public final class AppModel {
                 // key (e.g. iCloud Keychain not synced yet) is an error, never a
                 // fresh key that would shadow the real one.
                 let existingSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? 0
-                var key = try await VaultKeyManager.shared.unlock(allowCreate: existingSize == 0)
-                defer { key.resetBytes(in: 0..<key.count) }
+                var keys = try await keyManager.unlockCandidates(allowCreate: existingSize == 0)
+                defer { for i in keys.indices { keys[i].resetBytes(in: 0..<keys[i].count) } }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: Self.vaultURL.path)[.size] as? Int) ?? -1
-                Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(VaultKeyManager.shared.lastUnlockCreatedKey)")
-                self.vaultKeyRead(created: VaultKeyManager.shared.lastUnlockCreatedKey, vaultExists: existingSize > 0)
-                guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: key) else { return }
+                Self.debugLog("unlock: vault=\(Self.vaultURL.lastPathComponent) size=\(fileSize) key_created_new=\(keyManager.lastUnlockCreatedKey)")
+                self.vaultKeyRead(created: keyManager.lastUnlockCreatedKey, vaultExists: existingSize > 0)
+                guard let v = try await self.openOwnVault(path: Self.vaultURL.path, key: keys[0], others: Array(keys.dropFirst())) else { return }
                 if CloudSyncManager.shared.isEnabled {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
@@ -2090,10 +2137,23 @@ public final class AppModel {
         }
     }
 
+    /// Opens the vault with the first of `keys` that fits. A wrong key changes nothing in the file.
+    nonisolated private static func openVault(path: String, keys: [Data], keyManager: VaultKeyManager) throws -> Vault {
+        for (index, key) in keys.enumerated() {
+            do {
+                let vault = try Vault.open(path: path, key: key)
+                keyManager.vaultOpened(with: key)
+                return vault
+            } catch CoreError.WrongKey where index < keys.count - 1 {}
+        }
+        throw CoreError.WrongKey
+    }
+
     /// Opens and shows the own vault once the owner was authenticated (`unlock()`).
     /// Nil when `lock()` came while the file was being opened: nothing is shown then
     /// and the vault, with its file lock, is released.
-    func openOwnVault(path: String, key: Data) async throws -> Vault? {
+    /// `others`: stored keys to try when `key` does not open it (`unlockCandidates`).
+    func openOwnVault(path: String, key: Data, others: [Data] = []) async throws -> Vault? {
         lockAfterOpening = false
         isOpeningOwnVault = true
         let mayHoldRealData = Self.vaultMayHoldRealData // asked before the file exists
@@ -2101,9 +2161,10 @@ public final class AppModel {
         // Opening (key derivation, migrations) and the emptiness check run off the
         // main thread: the lock screen's crab keeps moving meanwhile.
         let (v, isEmpty): (Vault, Bool)
+        let keyManager = keyManager
         do {
             (v, isEmpty) = try await Self.offMain { () throws -> (Vault, Bool) in
-                let v = try Vault.open(path: path, key: key)
+                let v = try Self.openVault(path: path, keys: [key] + others, keyManager: keyManager)
                 _ = try v.seedStarterCategories()
                 let connections = (try? v.listBankConnections()) ?? []
                 return (v, try v.accountCount() == 0 && connections.isEmpty)
@@ -2114,6 +2175,7 @@ public final class AppModel {
         }
         // only here, not when this returns: by then the flag can belong to the next unlock
         isOpeningOwnVault = false
+        noteSharing()
         StartupClock.mark("own vault opened (background)")
         // A first start or a vault known to be empty (demo) has nothing to lock.
         if lockAfterOpening, !isEmpty || mayHoldRealData {
@@ -2231,7 +2293,14 @@ public final class AppModel {
         keyAdoption = .working
         Task {
             do {
-                let current = try await readCurrentKey()
+                // Nil: an earlier try could not store the key of the open vault (`keyNotRestored`).
+                let current: Data?
+                do { current = try await readCurrentKey() } catch VaultKeyManager.KeyError.keyMissing { current = nil }
+                // Already the vault's key, only this device's copy of it is missing or old: that needs no other device.
+                if keyManager.isVaultKey(pasted), keyManager.needsOwnCopy {
+                    try keyManager.importKey(pasted, replacing: current)
+                    noteSharing()
+                }
                 let cloud = CloudSyncManager.shared
                 // A sync already running would make this one return at once and leave
                 // the previous run's result behind (#1503): wait for it first.
@@ -2246,29 +2315,36 @@ public final class AppModel {
                     self.keyAdoption = .notFound(KeyAdoptionState.notFoundMessage(location: cloud.location), searched: cloud.folderName)
                     return
                 }
-                if pasted != current {
+                if pasted != current, !keyManager.isVaultKey(pasted) {
+                    // `--fresh-vault`: `current` belongs to the user's real vault, not to this one.
+                    if options.freshVault { throw VaultKeyManager.KeyError.throwAwayKey }
                     // First, so that quitting halfway never hides the reminder.
                     let backedUp = AppDefaults.store.bool(forKey: Self.vaultBackedUpKey)
                     self.vaultKeyChanged()
                     try v.rekey(newKey: pasted)
                     do {
                         // On failure importKey writes `current` back into the keychain.
-                        try VaultKeyManager.shared.importKey(pasted, replacing: current)
+                        try keyManager.importKey(pasted, replacing: current)
+                    } catch VaultKeyManager.KeyError.keyNotRestored(let status) {
+                        // `current` may be stored nowhere any more; the user still has the pasted key
+                        self.vaultRekeyed()
+                        throw VaultKeyManager.KeyError.keyNotRestored(status)
                     } catch {
                         // keep vault and keychain consistent: both on `current` again
-                        if (try? v.rekey(newKey: current)) != nil, backedUp {
+                        if let current, (try? v.rekey(newKey: current)) != nil, backedUp {
                             AppDefaults.store.set(true, forKey: Self.vaultBackedUpKey) // the backup still is of this key
                         }
                         throw error
                     }
                     self.vaultRekeyed()
+                    noteSharing()
                 }
                 await cloud.sync(vault: v)
                 // Locked (or swapped) during the awaits: a released vault is never shown again.
                 guard self.ownVault === v else { self.keyAdoption = .idle; return }
                 self.finishKeyAdoption(vault: v)
                 self.keyAdoption = .done
-                self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
             }
@@ -2290,16 +2366,24 @@ public final class AppModel {
 
     /// Test hooks so recovery tests never touch the user's real vault or Keychain.
     @ObservationIgnored var recoveryVaultURLOverride: URL?
-    @ObservationIgnored var readCurrentKey: () async throws -> Data = { try await VaultKeyManager.shared.unlock() }
-    @ObservationIgnored var storeRecoveredKeyHandler: (Data) throws -> Void = { try VaultKeyManager.shared.storeRecoveredKey($0) }
+    @ObservationIgnored var keyManager = VaultKeyManager.shared
+    @ObservationIgnored lazy var readCurrentKey: () async throws -> Data = { [keyManager] in try await keyManager.unlock() }
+    @ObservationIgnored lazy var storeRecoveredKeyHandler: (Data) throws -> Void = { [keyManager] in try keyManager.storeRecoveredKey($0) }
 
-    /// True when the last unlock failed because the keychain entry for an existing vault is missing.
+    /// Shown below the switch, and in the toast after pasting a key.
+    var keySharingNotice: String?
+
+    func noteSharing() { keySharingNotice = keyManager.sharingNote?.text }
+
+    /// True when the last unlock failed because no stored key opens the existing vault: the
+    /// keychain entry is missing or belongs to another key. (A damaged file looks like a wrong
+    /// key as well; a pasted key is stored only if it opens the vault.)
     public var isMissingKeyRecoveryAllowed: Bool {
         guard ownVault == nil, !demoActive, case .failed(let msg) = vaultState else { return false }
-        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription
+        return msg == VaultKeyManager.KeyError.keyMissing.errorDescription || msg == describe(CoreError.WrongKey)
     }
 
-    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while the keychain lost its entry (`KeyError.keyMissing`).
+    /// Recovery when `tresor.girocrab` exists on disk (or in iCloud) while no stored key opens it (`isMissingKeyRecoveryAllowed`).
     private func adoptSyncKeyWhileLocked(_ pasted: Data) {
         keyAdoption = .working
         let path = (recoveryVaultURLOverride ?? Self.vaultURL).path
@@ -2319,6 +2403,7 @@ public final class AppModel {
                     guard attempt == self.keyAdoptionAttempt else { return }
                     self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
+                    noteSharing()
                     // like `unlock()`: `useOwnVaultAfterUnlock` opens the UI only from `.unlocking`
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: isEmpty)
@@ -2331,7 +2416,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                    self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
                 } else {
                     // The provisional vault at the final path goes away unless its key was stored.
                     var keepFile = false
@@ -2356,6 +2441,7 @@ public final class AppModel {
                     guard attempt == self.keyAdoptionAttempt else { return }
                     self.vaultKeyChanged() // before the key: quitting in between must not hide the reminder
                     try storeKey(pasted)
+                    noteSharing()
                     keepFile = true
                     self.vaultState = .unlocking
                     await self.adoptOpenedOwnVault(opened, isEmpty: !hasData)
@@ -2364,7 +2450,7 @@ public final class AppModel {
                     guard self.ownVault === opened else { self.keyAdoption = .idle; return }
                     self.finishKeyAdoption(vault: opened)
                     self.keyAdoption = .done
-                    self.toast = String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv")
+                    self.toast = [String(localized: "Tresor-Schlüssel übernommen – Abgleich aktiv"), self.keySharingNotice].compactMap { $0 }.joined(separator: "\n")
                 }
             } catch {
                 self.keyAdoption = .failed(describe(error)); self.toast = describe(error)
