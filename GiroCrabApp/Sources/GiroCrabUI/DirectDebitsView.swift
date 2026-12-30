@@ -354,6 +354,15 @@ extension Mandate {
         (lastCollected ?? "") > (known.lastCollected ?? "") || !Set(unclearDues).isSubset(of: known.unclearDues)
     }
 
+    /// Whether a debit file built from `other` is right for this mandate. Everything counts, also what is added to
+    /// `Mandate` later, except what no file contains; a new collection is `hasCollectionUnknown`.
+    func givesSameDebit(as other: Mandate) -> Bool {
+        var m = self
+        (m.note, m.defaultAmountCents) = (other.note, other.defaultAmountCents)
+        (m.lastCollected, m.unclearDue, m.unclearDues) = (other.lastCollected, other.unclearDue, other.unclearDues)
+        return m == other
+    }
+
     /// "Erster Einzug" / "Folgeeinzug" / "Einmalig".
     var sequenceText: String {
         switch nextSequence {

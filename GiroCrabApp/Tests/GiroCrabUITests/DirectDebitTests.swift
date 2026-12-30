@@ -159,6 +159,46 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertTrue(model.collectionFiles.isEmpty)
     }
 
+    /// Another device changed a mandate while the form is open: its files still have the old data. Also when they are
+    /// still being built, and when the form was closed meanwhile.
+    func testFilesWithOldMandateDataAreDropped() async throws {
+        let due = Calendar.current.date(byAdding: .day, value: 5, to: Date())!
+        let changes: [(String, Bool, (inout Mandate) -> Void)] = [
+            ("IBAN", false, { $0.debtorIban = "DE02120300000000202051" }), ("BIC", false, { $0.debtorBic = "BYLADEM1001" }),
+            ("name", false, { $0.debtorName = "Anders" }), ("reference", false, { $0.reference = "M-NEU" }),
+            ("date", false, { $0.signedDate = "2020-01-02" }), ("scheme", false, { $0.scheme = $0.scheme == .core ? .b2b : .core }),
+            ("sequence", false, { $0.nextSequence = "OOFF" }), ("inactive", false, { $0.active = false }),
+            ("note", true, { $0.note = "Anders" }), ("default amount", true, { $0.defaultAmountCents = 1 }),
+        ]
+        await model.reloadMandates()
+        for (name, same, change) in changes {
+            let built = try XCTUnwrap(model.mandates.first)
+            var now = built
+            change(&now)
+            XCTAssertNotEqual(now, built, "control: \(name)")
+            XCTAssertEqual(now.givesSameDebit(as: built), same, name)
+        }
+        for (name, kept, change) in changes where ["IBAN", "note"].contains(name) {
+            for moment in ["built", "being built", "closed"] {
+                model.openCollection()
+                var changed = model.mandates
+                change(&changed[try XCTUnwrap(changed.firstIndex { $0.id == model.collectionLines[0].id })])
+                model.buildCollection(dueDate: due)
+                if moment == "being built" { model.refreshCollectionLines(from: changed) }
+                await settle()
+                if moment != "being built" {
+                    XCTAssertFalse(model.collectionFiles.isEmpty, "control: \(name)")
+                    model.showCollectionSheet = moment == "built"
+                    model.refreshCollectionLines(from: changed)
+                    if moment == "closed" { model.reopenCollection() }
+                }
+                XCTAssertEqual(!model.collectionFiles.isEmpty, kept, "\(name), \(moment)")
+                XCTAssertEqual(model.mandateError, kept ? nil : AppModel.collectionStatusChanged, "\(name), \(moment)")
+                XCTAssertTrue(model.collectionLines[0].included, "\(name): the tick stays")
+            }
+        }
+    }
+
     /// The core refuses after the login because a mandate changed: the files must not be saved or marked either.
     func testFilesRefusedByTheCoreAreGoneWhenTheFormComesBack() async throws {
         await model.reloadMandates()

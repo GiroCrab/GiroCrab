@@ -50,7 +50,7 @@ extension AppModel {
             let ids = Set(file.mandateIds)
             // last look before sending: another device may have collected since the form was filled in
             refreshCollectionLines(from: try vault.listMandates(accountId: run.accountID))
-            guard run.remaining.allSatisfy(isTicked) else { return failDebitRun(message: Self.collectionStatusChanged) }
+            guard run.remaining.allSatisfy(isCurrent) else { return failDebitRun(message: Self.collectionStatusChanged) }
             let request = DirectDebitRequest(
                 accountId: run.accountID, items: run.items.filter { ids.contains($0.mandateId) },
                 collectionDate: run.due, sequence: file.sequence,

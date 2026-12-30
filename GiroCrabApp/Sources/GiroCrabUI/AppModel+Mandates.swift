@@ -62,9 +62,9 @@ extension AppModel {
         }
         // files still being built have the old selection, also when the form is closed and the tick is set again
         if unticked { collectionBuild &+= 1 }
-        guard unticked, showCollectionSheet, debitRun == nil else { return }
+        guard showCollectionSheet, debitRun == nil else { return }
         dropOutdatedFiles()
-        tellStatusChanged()
+        if unticked { tellStatusChanged() }
     }
 
     /// Next to what the form already says, e.g. that the order was cancelled.
@@ -73,12 +73,18 @@ extension AppModel {
         mandateError = [mandateError, Self.collectionStatusChanged].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    func isTicked(_ file: DebitFile) -> Bool {
-        Set(file.mandateIds).isSubset(of: collectionLines.filter(\.included).map(\.id))
+    /// Whether the file still says what the form shows: its mandates are ticked and as they were when it was built
+    /// (another device can have changed the IBAN since). Only such a file may be saved, marked or submitted.
+    func isCurrent(_ file: DebitFile) -> Bool {
+        let ticked = Dictionary(uniqueKeysWithValues: collectionLines.filter(\.included).map { ($0.id, $0.mandate) })
+        return file.mandateIds.allSatisfy { id in
+            guard let now = ticked[id], let built = collectionFileMandates[id] else { return false }
+            return now.givesSameDebit(as: built)
+        }
     }
 
     private func dropOutdatedFiles() {
-        if collectionFiles.allSatisfy(isTicked) { return }
+        if collectionFiles.allSatisfy(isCurrent) { return }
         collectionFiles = []
         tellStatusChanged()
     }
@@ -293,12 +299,15 @@ extension AppModel {
         let due = DateText.iso(dueDate)
         collectionBuild &+= 1
         let build = collectionBuild
+        let mandates = Dictionary(uniqueKeysWithValues: collectionLines.map { ($0.id, $0.mandate) })
         Task { @MainActor in
             do {
                 guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
                       build == collectionBuild, items == collectionItems else { return }
+                collectionFileMandates = mandates
                 collectionFiles = files
                 mandateError = nil
+                dropOutdatedFiles()  // a mandate changed while they were being built
             } catch {
                 guard build == collectionBuild, items == collectionItems else { return }
                 collectionFiles = []

@@ -451,6 +451,33 @@ final class OrderStartTests: XCTestCase {
         }
     }
 
+    /// Another device changed the IBAN and the page has not loaded it: the last look before sending notices it.
+    func testAMandateChangedElsewhereIsNotSubmittedUnseen() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let old = try XCTUnwrap(model.collectionLines.first(where: \.included)).mandate
+        var draft = MandateDraft(old)
+        draft.iban = "DE02120300000000202051"
+        XCTAssertNotEqual(old.debtorIban, draft.iban, "control")
+        _ = try XCTUnwrap(model.vault).saveMandate(id: old.id, input: draft.input)
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the answer") { model.mandateError != nil || model.activeTransfer != nil }
+        XCTAssertNil(model.activeTransfer)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertTrue(model.collectionFiles.isEmpty, "they have the old IBAN")
+        XCTAssertEqual(model.mandateError, AppModel.collectionStatusChanged)
+        XCTAssertEqual(model.collectionLines.first { $0.id == old.id }?.mandate.debtorIban, draft.iban, "the form shows the new one")
+
+        // built again it goes out
+        model.buildCollection(dueDate: due)
+        try await waitUntil("the files") { !model.collectionFiles.isEmpty }
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order (\(model.mandateError ?? ""))") { model.activeTransfer != nil }
+        model.cancelSync()
+        try await waitUntil("the form") { model.showCollectionSheet }
+    }
+
     /// What the row says stays the same, or is nothing: the tick goes all the same.
     func testACollectionTheHintDoesNotShowUnticksToo() async throws {
         fetcher.release()
