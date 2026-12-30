@@ -423,6 +423,7 @@ final class BookingPagingTests: XCTestCase {
         ]
         for (name, move) in ways {
             if name == "↓ on the last row" { model.moveSelection(Int.max) } // the selection stays the same then
+            if name == "Ende, with more to load" { model.pendingDayJump = nil } // else Ende changes the position by clearing it
             let before = model.streamPosition
             move()
             XCTAssertNotEqual(model.streamPosition, before, name)
