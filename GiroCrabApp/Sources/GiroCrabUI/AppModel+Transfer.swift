@@ -309,10 +309,14 @@ extension AppModel {
     /// Why the last click in the form on screen sent nothing. Beside the form's error, and gone with the fetch.
     var orderRefusal: String? {
         guard orderRefused, fetchUsesBankDialog else { return nil }
+        // it ends already, or is about to begin: nothing to offer, nothing to promise
+        if !canPauseFetch {
+            return String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Bitte warten Sie einen Moment und geben Sie ihn dann erneut frei.")
+        }
         // its login begins anew, and the user has to approve it again
         return advanziaWorkflow?.usesBank == true
             ? String(localized: "Der Advanzia-Abruf ist noch nicht fertig. Dieser Auftrag wurde nicht gesendet. Sie können den Abruf unterbrechen und dann erneut freigeben. Der Abruf beginnt danach von vorn, mit einer neuen Anmeldung bei Advanzia.")
-            : String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach neu.")
+            : String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen. Er startet danach von selbst neu.")
     }
 
     /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever

@@ -15,7 +15,8 @@ final class FetchOrOrderTests: XCTestCase {
     private var model: AppModel!
     private var fetcher: HeldFetcher?
     private let iban = "DE89370400440532013000"
-    private let notSent = String(localized: "Gerade läuft ein Abruf. Dieser Auftrag wurde nicht gesendet. Sie können warten oder den Abruf unterbrechen und dann erneut freigeben. Der Abruf startet danach neu.")
+    private let notSent = String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Sie können warten oder den Abruf unterbrechen. Er startet danach von selbst neu.")
+    private let stopping = String(localized: "Gerade läuft ein Abruf, deshalb wurde dieser Auftrag nicht gesendet. Bitte warten Sie einen Moment und geben Sie ihn dann erneut frei.")
     private var orders: [OrderSession] { BankVault.orders }
     private var fetches: [FetchSession] { BankVault.fetches }
 
@@ -463,9 +464,10 @@ final class FetchOrOrderTests: XCTestCase {
         try await settle()
         XCTAssertEqual(fetch.cancels, 1)
         XCTAssertTrue(model.fetchUsesBankDialog && !model.canPauseFetch, "its bank dialog still closes")
+        XCTAssertEqual(model.orderRefusal, stopping, "offers and promises nothing")
         model.pauseFetch()
         model.startTransfer()
-        XCTAssertTrue(orders.isEmpty && model.orderRefusal == notSent)
+        XCTAssertTrue(orders.isEmpty && model.orderRefusal == stopping)
         closing.open(())
         try await waitUntil("the end of the message") { model.orderRefusal == nil }
         model.pauseFetch()
@@ -684,6 +686,7 @@ final class FetchOrOrderTests: XCTestCase {
         let c = try login, other = try XCTUnwrap(model.syncAllConnections().last)
         let account = try XCTUnwrap(model.allAccounts.first { $0.connectionId == c.id && !$0.isArchived })
         XCTAssertTrue(c.id != other.id && model.setConnectionPin(c.id, "12345"))
+        let second = model.syncAllConnections()[1].id
         for (standingOrder, all) in [(true, false), (true, true), (false, false)] {
             let before = fetches.count
             if all { model.requestSyncAll() } else { model.requestSync(other) }
@@ -703,7 +706,7 @@ final class FetchOrOrderTests: XCTestCase {
             try await end(fetches[before + 1], .finished)
             model.toast = nil
             try await waitUntil("the repeat (standing order: \(standingOrder), all: \(all))") { fetches.count == before + 3 }
-            XCTAssertEqual(fetches[before + 2].login, fetches[before].login)
+            XCTAssertEqual(fetches[before + 2].login, all ? second : other.id)
             XCTAssertEqual(model.syncRunActive, all)
             if all { model.cancelAllSync() } else { try await end(fetches[before + 2], .finished) }
             try await waitUntil("the end") { !model.fetchUsesBankDialog }

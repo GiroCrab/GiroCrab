@@ -891,9 +891,10 @@ struct OrderRefusalLine: View {
                 Label(text, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(Theme.negative).appFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Abruf unterbrechen") { model.pauseFetch() }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.canPauseFetch)
+                if model.canPauseFetch {
+                    Button("Abruf unterbrechen") { model.pauseFetch() }
+                        .buttonStyle(.bordered)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20).padding(.vertical, 8)
