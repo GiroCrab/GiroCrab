@@ -132,9 +132,9 @@ Sheet {
         const b = booking, generation = loadGeneration
         error = AppModel.saveSplits(inputs, b, splitState)
         if (error === "") { close(); return }
-        // refused because of another edit?
+        // refused because of another edit? Only `load` clears `outdated`: checks can answer out of order
         AppModel.splitEditorData(b, data => {
-            if (AppModel.splitBookingID === b.id && generation === loadGeneration) outdated = data === null || data.split_state !== splitState
+            if (AppModel.splitBookingID === b.id && generation === loadGeneration && (data === null || data.split_state !== splitState)) outdated = true
         })
     }
     function save() {

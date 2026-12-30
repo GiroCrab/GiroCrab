@@ -140,6 +140,22 @@ test("a check after a refused save that answers after the sheet loaded again is 
     assert.equal(s.outdated, false, "the sheet shows the current split");
 });
 
+test("an older check that answers late does not take back a conflict found meanwhile (#4049)", () => {
+    const s = splitSheet();
+    const data = state => ({ booking_cents: "-1000", parts: [], stored_parts_differ: false, split_state: state });
+    s.booking = { id: 7, category_id: 4, amount_cents: -1000 };
+    s.AppModel.saveSplits = () => "refused";
+    vm.runInContext("load()", s);
+    s.done(data("first"));
+    vm.runInContext("store([])", s);
+    const older = s.done;
+    vm.runInContext("store([])", s);
+    s.done(data("second"));
+    assert.equal(s.outdated, true);
+    older(data("first"));
+    assert.equal(s.outdated, true, "only loading again clears it");
+});
+
 test("a split that cannot be read can be loaded again, with the booking as it is by then", () => {
     const s = splitSheet();
     s.booking = { id: 7, category_id: null, amount_cents: -1000 };
