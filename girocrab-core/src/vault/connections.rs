@@ -321,7 +321,16 @@ fn keep_live_copy(conn: &Connection, keep: i64, dup: i64) -> CoreResult<()> {
     let (gone, live, ms) = match (deleted(keep)?, deleted(dup)?) {
         (Some(ms), None) => (keep, dup, ms),
         (None, Some(ms)) => (dup, keep, ms),
-        _ => return Ok(()),
+        (Some(ms), Some(dup_ms)) => {
+            // a third copy may still be in use: then the bookings deleted together with either
+            // of these two come back
+            conn.execute(
+                "UPDATE transactions SET deleted_ms = ?1 WHERE account_id = ?2 AND deleted_ms = ?3",
+                params![ms, dup, dup_ms],
+            )?;
+            return Ok(());
+        }
+        (None, None) => return Ok(()),
     };
     conn.execute(
         "UPDATE transactions SET deleted_ms = NULL WHERE account_id = ?1 AND deleted_ms = ?2",
@@ -2050,6 +2059,52 @@ mod tests {
             for v in [&v, &peer] {
                 assert_eq!(bookings(v), ["x1", "x2", "x3"], "synced, {deleted_first}");
             }
+        }
+    }
+
+    /// A login stored three times, only one copy in use: the bookings of both deleted ones come
+    /// back, whichever copies are merged first. One deleted on its own stays deleted.
+    #[test]
+    fn dedup_keeps_the_bookings_of_two_deleted_copies() {
+        for live in [901, 902, 903] {
+            let (dir, v) = crate::test_support::open("dedup-two-deleted");
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO account_groups(id, name) VALUES (900, 'G')", [])
+                .unwrap();
+            for id in [901, 902, 903] {
+                // deleted at different times
+                let deleted = if id == live {
+                    "NULL".into()
+                } else {
+                    (id - 800).to_string()
+                };
+                db.execute_batch(&format!(
+                    "INSERT INTO bank_connections(id, connector, display_name, login_name, created_ms)
+                     VALUES ({id}, 'fints:52090000', 'VB', '1234567890', 1);
+                     INSERT INTO accounts(id, connection_id, group_id, external_ref, name, created_ms, deleted_ms)
+                     VALUES ({id}, {id}, 900, 'DE1', 'Giro', 1, {deleted});
+                     INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, deleted_ms)
+                     VALUES ({id}, 'with-{id}', '2026-11-01', -100, {deleted}),
+                            ({id}, 'alone-{id}', '2026-11-02', -200, 40);"
+                ))
+                .unwrap();
+            }
+            drop(db);
+            assert_eq!(v.deduplicate_bank_connections().unwrap(), 2);
+            let shown: Vec<String> = v
+                .db()
+                .unwrap()
+                .prepare(
+                    "SELECT t.external_id FROM transactions t JOIN accounts a ON a.id = t.account_id
+                      WHERE a.deleted_ms IS NULL AND t.deleted_ms IS NULL ORDER BY 1",
+                )
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(shown, ["with-901", "with-902", "with-903"], "live {live}");
+            drop(dir);
         }
     }
 
