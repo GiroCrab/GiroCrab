@@ -273,7 +273,7 @@ final class FetchOrOrderTests: XCTestCase {
         let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 5, to: Date()))
         model.buildCollection(dueDate: due)
         try await waitUntil("the files") { !model.collectionFiles.isEmpty }
-        model.collectionFiles = [model.collectionFiles[0], model.collectionFiles[0]]
+        XCTAssertGreaterThan(model.collectionFiles.count, 1, "control: a second file follows")
         model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
         try await waitUntil("file 1") { orders.count == 1 }
         orders[0].answer.open(.success(.finished(outcome: TransferOutcome(instant: false, endToEndId: "GC1", recordError: nil))))
