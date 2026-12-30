@@ -247,6 +247,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
         syncViaICloudKeychain = enabled
         sharingNote = nil
+        checkSharing(key)
     }
 
     /// Fingerprints, never the keys: which key opened the vault, and which one the own copy holds.
@@ -486,9 +487,12 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
         // the choice belongs to the key: it is written again for the key stored below
         let off = biometricsOff
-        do { try removeOwnCopy() } catch KeyError.keychain(let status) {
-            guard !isStored(previous) else { throw KeyError.keychain(status) }
-            vaultKey = SHA256.hash(data: key) // the copy that fits went first: the vault stays on the pasted key
+        var deleted = false
+        do { try removeOwnCopy(deleted: &deleted) } catch KeyError.keychain(let status) {
+            // Only a Mac has two places. If the copy that fits was the one already deleted, and iCloud
+            // Keychain has none either, the vault stays on the pasted key.
+            guard deleted, ownCopy != SHA256.hash(data: previous), (try? sharedKey()) != previous else { throw KeyError.keychain(status) }
+            vaultKey = SHA256.hash(data: key)
             throw KeyError.keyNotRestored(status)
         }
         do { try addOwnCopy(key) } catch {
@@ -505,7 +509,8 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// Stores a pasted key that opens the vault, when no stored one does.
     public func storeRecoveredKey(_ key: Data) throws {
         if Self.keychainBypassed { return }
-        try removeOwnCopy()
+        var deleted = false
+        try removeOwnCopy(deleted: &deleted)
         try addOwnCopy(key)
         ownCopyChanged(to: key)
         try? writeBiometricsOff(false, key: key)
@@ -757,17 +762,13 @@ public final class VaultKeyManager: @unchecked Sendable {
         ownCopy = SHA256.hash(data: key)
     }
 
-    /// Whether an own copy still is `key`. The one place on iPhone and iPad keeps its copy when deleting it
-    /// fails, and reading it there would ask for Face ID.
-    private func isStored(_ key: Data) -> Bool {
-        !usesLoginKeychain || ownQueries().contains { (try? value($0)) == key }
-    }
-
     /// Never touches the shared copy. The one that is read first goes last: after an error it is still there.
-    private func removeOwnCopy() throws {
+    /// `deleted`: whether one was gone by then.
+    private func removeOwnCopy(deleted: inout Bool) throws {
         for query in ownQueries().reversed() {
             let status = keychain.delete(query)
             guard [errSecSuccess, errSecItemNotFound, errSecMissingEntitlement].contains(status) else { throw KeyError.keychain(status) }
+            deleted = deleted || status == errSecSuccess
         }
         ownCopy = nil
     }
